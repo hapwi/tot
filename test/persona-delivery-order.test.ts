@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { rememberFact } from "../src/personal-memory.ts";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
-import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import type { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
@@ -21,6 +21,7 @@ import {
   nativeThread,
 } from "./fixtures/native-projection.ts";
 import { personaInvocation, projectBotMessageText, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
+import { personaThreadsFixture } from "./fixtures/persona-threads.ts";
 
 function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart = 0) {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-receipt-"));
@@ -172,7 +173,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       }
     },
   };
-  let threads = new PersonaThreads(main as never, actAs);
+  let threads = personaThreadsFixture(main, actAs);
   actAs.delivery = threads;
   t.after(() => {
     threads.close();
@@ -209,7 +210,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     gateDispatch: (gate: () => Promise<void>) => (dispatchGate = gate),
     restart: () => {
       threads.close();
-      threads = new PersonaThreads(main as never, actAs);
+      threads = personaThreadsFixture(main, actAs);
       actAs.delivery = threads;
     },
   };

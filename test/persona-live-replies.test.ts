@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
-import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
+import { personaThreadsFixture } from "./fixtures/persona-threads.ts";
 
 test("a persona's reply is checked the moment its thread changes, not on the next poll", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -66,7 +66,7 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
     },
   );
   t.mock.method(T3ChatClient.prototype, "close", () => {});
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();

@@ -8,6 +8,7 @@ import { ActAs, actAsTools } from "../src/act-as.ts";
 import { StateFeed, StateProjector } from "../src/state-feed.ts";
 import { createPersonaCatalog } from "../web/src/lib/persona-catalog.ts";
 import { personaSetupMessages } from "../web/src/lib/persona-setup.ts";
+import { personaThreadsFixture } from "./fixtures/persona-threads.ts";
 
 const persona = { id: "fantasy", name: "Fantasy Manager", instructions: "Review the team." };
 
@@ -362,7 +363,6 @@ test("independent creations and unrelated later updates cannot collapse together
 });
 
 test("a persona's saved provider and project select its thread, its turns and its acting-for request", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const { actingFor } = await import("../src/acting-for.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-config-"));
   const store = new Store(directory);
@@ -395,7 +395,7 @@ test("a persona's saved provider and project select its thread, its turns and it
     rpc: { request: async () => ({ turnItems: [], runs: [] }) },
     command: async (command: Record<string, unknown>) => void commands.push(command),
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   actAs.delivery = threads;
   t.after(() => {
     threads.close();
@@ -428,7 +428,6 @@ test("a persona's saved provider and project select its thread, its turns and it
 });
 
 test("Tot and the user continue the same persona thread with separate request browser bindings", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-thread-"));
   const store = new Store(directory);
   const actAs = new ActAs(directory, store);
@@ -449,7 +448,7 @@ test("Tot and the user continue the same persona thread with separate request br
         items.push({ type: "user_message", text: String(command.text) });
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   actAs.delivery = threads;
   t.after(() => {
     threads.close();
@@ -513,7 +512,6 @@ test("persona settings stop loading on failure, retry, retain saved data and res
 });
 
 test("routine completion retains the exact outcome and retries chat delivery without reexecution", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-outcome-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -531,7 +529,7 @@ test("routine completion retains the exact outcome and retries chat delivery wit
   const main = {
     store,
     active: () => true,
-    session: () => ({}),
+    session: () => ({ id: "main", environmentId: "native" }),
     rpc: {
       request: async (_tag: string, { threadId }: { threadId: string }) => ({
         thread: { id: threadId },
@@ -550,7 +548,7 @@ test("routine completion retains the exact outcome and retries chat delivery wit
       dispatches++;
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();
@@ -582,7 +580,6 @@ test("routine completion retains the exact outcome and retries chat delivery wit
 });
 
 test("persona activity publishes before slow thread creation and clears a rejected dispatch", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-start-"));
   const store = new Store(directory);
   const actAs = new ActAs(directory, store);
@@ -597,7 +594,7 @@ test("persona activity publishes before slow thread creation and clears a reject
         reject = fail;
       }),
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();
@@ -618,7 +615,6 @@ test("persona activity publishes before slow thread creation and clears a reject
 });
 
 test("persona feed publishes preparation, reported start and completion without resetting the timer", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-timing-"));
   const store = new Store(directory);
   const actAs = new ActAs(directory, store);
@@ -642,7 +638,7 @@ test("persona feed publishes preparation, reported start and completion without 
     },
     recordFact: async () => ({ messageId: "reply" }),
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   const projector = new StateProjector({ store } as never);
   const feed = new StateFeed(
     { store, read: () => projector.read(["personas"]) } as never,
@@ -678,7 +674,6 @@ test("persona feed publishes preparation, reported start and completion without 
 });
 
 test("persona progress arrives during work and final delivery excludes the opening acknowledgement", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-progress-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -699,7 +694,7 @@ test("persona progress arrives during work and final delivery excludes the openi
     { id: "browser", type: "dynamic_tool", runId: "run", text: "", streaming: false },
   ];
   const facts: { messageId: string; text: string }[] = [];
-  const threads = new PersonaThreads(
+  const threads = personaThreadsFixture(
     {
       store,
       rpc: {
@@ -713,7 +708,7 @@ test("persona progress arrives during work and final delivery excludes the openi
         facts.push(fact);
         return fact;
       },
-    } as never,
+    },
     actAs,
   );
   t.after(() => {
@@ -742,7 +737,6 @@ test("persona progress arrives during work and final delivery excludes the openi
 });
 
 test("persona activity distinguishes a provider approval from active work", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-approval-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -752,7 +746,7 @@ test("persona activity distinguishes a provider approval from active work", asyn
     { threadId: "persona-thread", messageId: "input", at: "2026-11-06" },
   ]);
   let pending = true;
-  const threads = new PersonaThreads(
+  const threads = personaThreadsFixture(
     {
       store,
       rpc: {
@@ -773,7 +767,7 @@ test("persona activity distinguishes a provider approval from active work", asyn
             : [],
         }),
       },
-    } as never,
+    },
     actAs,
   );
   t.after(() => {
@@ -791,7 +785,6 @@ test("persona activity distinguishes a provider approval from active work", asyn
 });
 
 test("persona replies follow native update continuations without losing the original outcome owner", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-restart-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -812,7 +805,7 @@ test("persona replies follow native update continuations without losing the orig
   }[];
   const items: { id: string; type: string; runId: string; text: string; streaming: boolean }[] = [];
   const facts: unknown[] = [];
-  const threads = new PersonaThreads(
+  const threads = personaThreadsFixture(
     {
       store,
       rpc: {
@@ -824,7 +817,7 @@ test("persona replies follow native update continuations without losing the orig
         facts.push(fact);
         return fact;
       },
-    } as never,
+    },
     actAs,
   );
   t.after(() => {
@@ -860,7 +853,6 @@ test("persona replies follow native update continuations without losing the orig
 });
 
 test("persona dispatch retries keep the same identity and image attachments after an uncertain acknowledgement", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-image-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -868,7 +860,7 @@ test("persona dispatch retries keep the same identity and image attachments afte
   actAs.bindThread("fantasy", "persona-thread");
   store.set("act-as-skill:fantasy", actAs.get("fantasy").updatedAt);
   const commands: { messageId: string; attachments: unknown[]; text: string }[] = [];
-  const threads = new PersonaThreads(
+  const threads = personaThreadsFixture(
     {
       store,
       requireSession: () => ({ selection: {} }),
@@ -879,7 +871,7 @@ test("persona dispatch retries keep the same identity and image attachments afte
         commands.push(command);
         if (commands.length === 1) throw new Error("Connection lost after acceptance");
       },
-    } as never,
+    },
     actAs,
   );
   t.after(() => {
@@ -915,7 +907,6 @@ test("persona dispatch retries keep the same identity and image attachments afte
 });
 
 test("independent persona jobs retain registered roots, exact follow-ups and per-thread skill briefs", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-multiple-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -929,7 +920,7 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
       selection: { runtimeMode: "approval-required" },
     }),
     active: () => true,
-    session: () => ({}),
+    session: () => ({ id: "main", environmentId: "native" }),
     modelSelection: () => ({ instanceId: "provider", model: "model" }),
     nativeMcp: { bindPersonaBrowser() {} },
     rpc: {
@@ -940,7 +931,7 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
       commands.push(command);
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   actAs.delivery = threads;
   t.after(() => {
     threads.close();
@@ -1008,7 +999,6 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
 });
 
 test("persona routines use independent persistent threads without relaunching duplicate occurrences", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-routine-threads-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -1019,7 +1009,7 @@ test("persona routines use independent persistent threads without relaunching du
     store,
     requireSession: () => ({ projectId: "scratch", selection: {} }),
     active: () => true,
-    session: () => ({}),
+    session: () => ({ id: "main", environmentId: "native" }),
     modelSelection: () => ({ instanceId: "provider", model: "model" }),
     nativeMcp: { bindPersonaBrowser(...args: unknown[]) { browserBindings.push(args); } },
     rpc: { request: async () => ({ runs: [], turnItems: [] }) },
@@ -1027,7 +1017,7 @@ test("persona routines use independent persistent threads without relaunching du
       commands.push(command);
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();
@@ -1063,7 +1053,7 @@ test("persona routines use independent persistent threads without relaunching du
 });
 
 test("persona routines keep their receipt after restart and cannot start if cancelled during thread preparation", async (t) => {
-  const { PersonaThreads, personaMessageId } = await import("../src/chat/persona-threads.ts");
+  const { personaMessageId } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-routine-race-"));
   const store = new Store(directory);
   const actAs = new ActAs(directory, store);
@@ -1071,7 +1061,7 @@ test("persona routines keep their receipt after restart and cannot start if canc
   let current = true;
   const types: string[] = [];
   const session = { id: "main", epoch: "epoch", environmentId: "native", projectId: "scratch", selection: {} };
-  const threads = new PersonaThreads({
+  const threads = personaThreadsFixture({
     store, active: () => true, requireSession: () => session, session: () => session,
     modelSelection: () => ({ instanceId: "provider", model: "model" }),
     nativeMcp: { bindPersonaBrowser() {} },
@@ -1080,7 +1070,7 @@ test("persona routines keep their receipt after restart and cannot start if canc
       types.push(command.type);
       if (command.type === "thread.create") current = false;
     },
-  } as never, actAs);
+  }, actAs);
   t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   const run = {
     id: "r1", routineId: "schedule", actAs: "fantasy", title: "Review", prompt: "Review roster",
@@ -1097,7 +1087,6 @@ test("persona routines keep their receipt after restart and cannot start if canc
 });
 
 test("persona attention remains attached to each active root when another request is queued", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-root-attention-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -1141,7 +1130,7 @@ test("persona attention remains attached to each active root when another reques
       }),
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();
@@ -1159,7 +1148,6 @@ test("persona attention remains attached to each active root when another reques
 });
 
 test("concurrent duplicate independent persona delivery creates and dispatches only once", async (t) => {
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-concurrent-send-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -1175,7 +1163,7 @@ test("concurrent duplicate independent persona delivery creates and dispatches o
       commands.push(command);
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();
