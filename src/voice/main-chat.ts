@@ -3,10 +3,22 @@ import type { VoiceCallThreads, VoiceDeviceGrant } from "./call-thread.ts";
 import { actingFor } from "../acting-for.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
-import { safeMemoryText } from "../personal-memory.ts";
+import { inspectProjectFiles } from "../chat/project-files-tool.ts";
+import { readRegisteredProjectPullRequests } from "../chat/project-pull-requests.ts";
+import { readUsage } from "../chat/usage.ts";
+import { readMemory } from "../memory.ts";
+import { applyMemoryCandidates, rememberedOwnerName, safeMemoryText } from "../personal-memory.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import { projectIdentity } from "../chat/specialist-routing.ts";
-import { VoiceRequestBlocked, WORKING, type VoiceChat, type VoiceHandoff, type VoiceReply } from "./live-voice.ts";
+import { hostTimeZone } from "./clock.ts";
+import {
+  VoiceRequestBlocked,
+  WORKING,
+  type VoiceChat,
+  type VoiceHandoff,
+  type VoiceReply,
+  type VoiceToolResult,
+} from "./live-voice.ts";
 import { speechUnits } from "./speakable.ts";
 import { referencesCallTopic, spokenMainRequest, spokenProjectName, spokenProjectRequest } from "./project-request.ts";
 import { speakOpenTasks, TASKS_UNAVAILABLE, voiceContextText, voiceProjectContext } from "./session-context.ts";
@@ -260,12 +272,607 @@ export function mainVoiceChat(
       return { id: messageId };
     })();
   };
+  const resolveRegisteredProject = (
+    projectName?: string,
+  ): { ok: true; project: NonNullable<ReturnType<typeof registeredProjects>>[number] | null } | { ok: false; error: string } => {
+    const registered = registeredProjects();
+    if (!registered) return { ok: false, error: "I can’t see the registered projects on this host right now." };
+    if (!projectName?.trim()) return { ok: true, project: registeredProject ?? null };
+    const normalized = spokenProjectName(projectName);
+    const matches = registered.filter((row) => {
+      const identity = projectIdentity(row);
+      return [row.title, identity.name, identity.folder].some((name) => name && spokenProjectName(name) === normalized);
+    });
+    if (matches.length === 1) return { ok: true, project: matches[0]! };
+    if (matches.length > 1) {
+      const folders = [...new Set(matches.flatMap((row) => {
+        const folder = projectIdentity(row).folder;
+        return folder ? [folder] : [];
+      }))];
+      return {
+        ok: false,
+        error: folders.length === matches.length && folders.length <= 4
+          ? `I found more than one project with that name. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(folders)}?`
+          : "I found more than one project with that name. Which checkout did you mean?",
+      };
+    }
+    return { ok: false, error: "I couldn’t match that name to a registered project. What’s it called in Channels?" };
+  };
+
+  const resolveUserPersona = (
+    personaName: string,
+  ): { ok: true; persona: ReturnType<NonNullable<T3ChatCoordinator["actAs"]>["list"]>[number] } | { ok: false; error: string } => {
+    const actAs = chat.actAs;
+    if (!actAs) return { ok: false, error: "Act As personas aren’t available on this host right now." };
+    const cleaned = personaName.trim().replace(/^[/ @]+/u, "");
+    const lower = cleaned.toLowerCase();
+    const spoken = spokenProjectName(cleaned);
+    const matches = actAs.list().filter((item) =>
+      item.id.toLowerCase() === lower || spokenProjectName(item.name) === spoken,
+    );
+    if (matches.length === 1) return { ok: true, persona: matches[0]! };
+    if (matches.length > 1)
+      return { ok: false, error: `I found more than one matching persona: ${matches.map((item) => item.name).join(", ")}. Which one did you mean?` };
+    const botMatch = actAs.projectBots().some((bot) =>
+      bot.id.toLowerCase() === lower || spokenProjectName(bot.name) === spoken,
+    );
+    return {
+      ok: false,
+      error: botMatch
+        ? "That’s a project bot rather than a saved persona. Use send_to_project for software project bots."
+        : "I couldn’t match that name to a saved Act As persona.",
+    };
+  };
+
+  const recallMemory = async (input: { query?: string; project?: string }): Promise<VoiceToolResult> => {
+    assertCurrent();
+    let targetProjectId = "__workspace__";
+    if (input.project) {
+      const resolved = resolveRegisteredProject(input.project);
+      if (!resolved.ok) return { ok: false, error: resolved.error };
+      if (resolved.project) targetProjectId = resolved.project.id;
+    }
+    const page = readMemory(chat.store, {
+      projectId: targetProjectId,
+      query: input.query?.slice(0, 300) ?? "",
+      limit: 4,
+      includeMatchedHistory: true,
+      profileBudget: 1600,
+      compactRecall: true,
+    });
+    const facts = page.profile.facts
+      .filter((fact) => safeMemoryText(fact.value))
+      .slice(0, 6)
+      .map((fact) => ({
+        key: fact.key,
+        category: fact.category,
+        value: fact.value.slice(0, 240),
+        scope: fact.projectId === "__workspace__" ? "workspace" : fact.projectId,
+      }));
+    const notes = page.storedNotes
+      .filter((note) => safeMemoryText(note.text))
+      .slice(0, 2)
+      .map((note) => ({
+        scope: note.projectId === "__workspace__" ? "workspace" : note.projectId,
+        text: note.text.slice(0, 320),
+      }));
+    const historySource = page.matchedHistory.length ? page.matchedHistory : page.results;
+    const history = historySource
+      .filter((item) => safeMemoryText(item.text))
+      .slice(0, 3)
+      .map((item) => ({
+        role: item.role,
+        text: String(item.text).replace(/\s+/g, " ").trim().slice(0, 240),
+      }));
+    return {
+      ok: true,
+      result: JSON.stringify({
+        ownerName: rememberedOwnerName(chat.store),
+        facts,
+        ...(notes.length ? { notes } : {}),
+        ...(history.length ? { history } : {}),
+      }),
+    };
+  };
+
+  const rememberFactTool = async (
+    input: {
+      key: string;
+      category?: string;
+      value?: string;
+      evidence: string;
+      project?: string;
+      correction?: boolean;
+      forget?: boolean;
+    },
+    sourceId: string,
+    callerText: string,
+    mayDispatch: () => boolean,
+  ): Promise<VoiceToolResult> => {
+    try {
+      assertHandoffAllowed(mayDispatch);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "I couldn’t save that memory right now." };
+    }
+    if (!safeMemoryText(callerText) || !safeMemoryText(JSON.stringify(input)))
+      return { ok: false, error: "I won’t save text that may contain a credential." };
+    let scopeProjectId: string | undefined;
+    if (input.project) {
+      const resolved = resolveRegisteredProject(input.project);
+      if (!resolved.ok) return { ok: false, error: resolved.error };
+      scopeProjectId = resolved.project?.id;
+    }
+    const candidate = {
+      key: input.key,
+      ...(input.category ? { category: input.category } : {}),
+      ...(input.value !== undefined ? { value: input.value } : {}),
+      evidence: input.evidence,
+      ...(scopeProjectId ? { projectId: scopeProjectId } : {}),
+      ...(input.correction ? { correction: true } : {}),
+      ...(input.forget ? { forget: true } : {}),
+    };
+    const envelope = `<tot-facts>${JSON.stringify([candidate])}</tot-facts>`;
+    const applied = applyMemoryCandidates(
+      chat.store,
+      { id: sourceId, project_id: "__workspace__", request: callerText, run_id: sourceId },
+      envelope,
+      `voice:${sourceId}`,
+    );
+    const callerName = rememberedOwnerName(chat.store);
+    if (applied.saved > 0)
+      return { ok: true, result: `Saved memory ${input.key}.`, callerName };
+    if (applied.forgotten > 0)
+      return { ok: true, result: `Forgot memory ${input.key}.`, callerName };
+    if (applied.review)
+      return { ok: false, error: "That conflicts with an existing memory and needs review in Memory settings." };
+    if (applied.rejected > 0)
+      return {
+        ok: false,
+        error: "I couldn’t save that memory. It needs a non-secret durable fact and exact words from what the caller just said.",
+      };
+    return { ok: true, result: "That’s already remembered.", callerName };
+  };
+
+  const readProjectFileTool = async (input: {
+    action: "list" | "read";
+    project?: string;
+    path?: string;
+    offset?: number;
+  }): Promise<VoiceToolResult> => {
+    assertCurrent();
+    if (input.action !== "list" && input.action !== "read")
+      return { ok: false, error: "Live Voice only supports read-only project file inspection." };
+    const resolved = resolveRegisteredProject(input.project);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    if (!resolved.project)
+      return { ok: false, error: "Which registered project should I inspect?" };
+    try {
+      const result = await inspectProjectFiles(chat.store, resolved.project.id, {
+        action: input.action,
+        ...(input.path !== undefined ? { path: input.path } : {}),
+        ...(input.offset !== undefined ? { offset: input.offset } : {}),
+      });
+      assertCurrent();
+      if ("text" in result && typeof result.text === "string") {
+        if (!safeMemoryText(result.text))
+          return { ok: false, error: "That file appears to contain a credential or secret, so I won’t read it aloud." };
+        const snippet = result.text.slice(0, 3200);
+        return {
+          ok: true,
+          result: JSON.stringify({
+            project: resolved.project.title,
+            path: result.path,
+            text: snippet,
+            truncated: result.truncated || result.text.length > snippet.length,
+            ...("nextOffset" in result && result.nextOffset !== null ? { nextOffset: result.nextOffset } : {}),
+          }),
+        };
+      }
+      if ("entries" in result && Array.isArray(result.entries)) {
+        return {
+          ok: true,
+          result: JSON.stringify({
+            project: resolved.project.title,
+            path: result.path,
+            entries: result.entries.slice(0, 40),
+            truncated: result.truncated || result.entries.length > 40,
+          }),
+        };
+      }
+      return { ok: true, result: JSON.stringify(result).slice(0, 3200) };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message.length <= 200
+          ? error.message
+          : "I couldn’t read that project path.",
+      };
+    }
+  };
+
+  const listPullRequestsTool = async (input: {
+    project?: string;
+    state?: "open" | "merged" | "closed" | "all";
+    mergedSince?: string;
+  }): Promise<VoiceToolResult> => {
+    assertCurrent();
+    let projectIds: string[] | undefined;
+    if (input.project) {
+      const resolved = resolveRegisteredProject(input.project);
+      if (!resolved.ok) return { ok: false, error: resolved.error };
+      if (resolved.project) projectIds = [resolved.project.id];
+    }
+    try {
+      const page = await readRegisteredProjectPullRequests(
+        chat.rpc,
+        {
+          ...(projectIds ? { projectIds } : {}),
+          state: input.state ?? (input.mergedSince ? "merged" : "open"),
+          ...(input.mergedSince
+            ? { mergedBetween: { from: input.mergedSince, before: new Date().toISOString() } }
+            : {}),
+          limit: 8,
+        },
+        assertCurrent,
+      );
+      assertCurrent();
+      const entries = page.pullRequests.slice(0, 8).map((pr) => ({
+        project: pr.projectTitle,
+        number: pr.number,
+        title: safeMemoryText(pr.title) ? pr.title.slice(0, 140) : "(redacted title)",
+        state: pr.state,
+        isDraft: pr.isDraft,
+        headBranch: pr.headBranch,
+        baseBranch: pr.baseBranch,
+        ...(pr.mergedAt ? { mergedAt: pr.mergedAt } : {}),
+        updatedAt: pr.updatedAt,
+      }));
+      return {
+        ok: true,
+        result: JSON.stringify({
+          count: page.pullRequests.length,
+          entries,
+          complete: page.complete,
+          ...(page.coverageIssues.length ? { coverageIssues: page.coverageIssues.slice(0, 4) } : {}),
+          ...(page.errors.length ? { errors: page.errors.slice(0, 4) } : {}),
+        }),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message.length <= 200
+          ? error.message
+          : "I couldn’t read pull requests right now.",
+      };
+    }
+  };
+
+  const listRoutinesTool = async (input: {
+    id?: string;
+    includeHistory?: boolean;
+  }): Promise<VoiceToolResult> => {
+    assertCurrent();
+    const routines = chat.routines;
+    if (!routines) return { ok: false, error: "Tot routines are unavailable on this host." };
+    try {
+      if (input.includeHistory) {
+        const runs = routines.history(input.id).slice(0, 8).map((run) => ({
+          id: run.id,
+          routineId: run.routineId,
+          title: run.title,
+          status: run.status,
+          scheduledFor: run.scheduledFor,
+          ...(run.error ? { error: run.error.slice(0, 160) } : {}),
+        }));
+        return { ok: true, result: JSON.stringify({ runs }) };
+      }
+      const view = routines.view();
+      const filtered = input.id ? view.routines.filter((item) => item.id === input.id) : view.routines;
+      if (input.id && !filtered.length) return { ok: false, error: "Tot routine not found." };
+      return {
+        ok: true,
+        result: JSON.stringify({
+          total: filtered.length,
+          routines: filtered.slice(0, 10).map((item) => ({
+            id: item.id,
+            title: item.title,
+            enabled: item.enabled,
+            schedule: item.schedule,
+            timeZone: item.timeZone,
+            nextRunAt: item.nextRunAt,
+            lastRunStatus: item.lastRunStatus,
+            ...(item.actAs ? { actAs: item.actAs } : {}),
+            ...(item.projectId ? { projectId: item.projectId } : {}),
+          })),
+        }),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message.length <= 200
+          ? error.message
+          : "I couldn’t read Tot routines right now.",
+      };
+    }
+  };
+
+  const manageRoutineTool = async (
+    input: {
+      action: "create" | "pause" | "resume";
+      id?: string;
+      title?: string;
+      prompt?: string;
+      scheduleType?: "once" | "fixed_time" | "interval";
+      runAt?: string;
+      timeOfDay?: string;
+      weekdays?: number[];
+      everyMinutes?: number;
+      timeZone?: string;
+      persona?: string;
+      project?: string;
+      evidence: string;
+    },
+    sourceId: string,
+    callerText: string,
+    mayDispatch: () => boolean,
+  ): Promise<VoiceToolResult> => {
+    const routines = chat.routines;
+    if (!routines) return { ok: false, error: "Tot routines are unavailable on this host." };
+    try {
+      assertHandoffAllowed(mayDispatch);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "I couldn’t change routines right now." };
+    }
+    const evidence = input.evidence.trim();
+    if (!evidence || !callerText.includes(evidence))
+      return {
+        ok: false,
+        error: "Routine changes require a verbatim quote of the caller’s scheduling instruction from this turn.",
+      };
+    if (!safeMemoryText(callerText) || !safeMemoryText(evidence) ||
+        (input.title && !safeMemoryText(input.title)) || (input.prompt && !safeMemoryText(input.prompt)))
+      return { ok: false, error: "I won’t save a routine containing text that may be a credential." };
+
+    try {
+      if (input.action === "pause" || input.action === "resume") {
+        let routineId = input.id;
+        if (!routineId && input.title) {
+          const needle = input.title.trim().toLowerCase();
+          const matches = routines.list().filter((item) => item.title.trim().toLowerCase() === needle);
+          if (matches.length === 1) routineId = matches[0]!.id;
+          else if (matches.length > 1)
+            return { ok: false, error: "More than one routine has that title. Specify which routine ID to change." };
+          else return { ok: false, error: `I couldn’t find a routine named ${JSON.stringify(input.title)}.` };
+        }
+        if (!routineId) return { ok: false, error: "Specify which routine to pause or resume." };
+        const commit = await routines.prepareCommand(
+          { action: input.action, id: routineId, evidence },
+          sourceId,
+        );
+        assertHandoffAllowed(mayDispatch);
+        const updated = commit() as { id: string; title: string; enabled: boolean; nextRunAt: string | null };
+        return {
+          ok: true,
+          result: JSON.stringify({
+            action: input.action,
+            id: updated.id,
+            title: updated.title,
+            enabled: updated.enabled,
+            nextRunAt: updated.nextRunAt,
+          }),
+        };
+      }
+
+      if (input.persona && input.project)
+        return { ok: false, error: "A routine can belong to Tot, a persona, or a project, never both persona and project." };
+      let actAs: string | undefined;
+      if (input.persona) {
+        const resolved = resolveUserPersona(input.persona);
+        if (!resolved.ok) return { ok: false, error: resolved.error };
+        actAs = resolved.persona.id;
+      }
+      let targetProjectId: string | undefined;
+      if (input.project) {
+        const resolved = resolveRegisteredProject(input.project);
+        if (!resolved.ok) return { ok: false, error: resolved.error };
+        if (!resolved.project) return { ok: false, error: "Choose an existing registered project for a project routine." };
+        targetProjectId = resolved.project.id;
+      }
+      let schedule: Record<string, unknown>;
+      if (input.scheduleType === "once") {
+        if (!input.runAt) return { ok: false, error: "A one-time routine needs a future ISO timestamp with UTC offset." };
+        schedule = { type: "once", runAt: input.runAt };
+      } else if (input.scheduleType === "fixed_time") {
+        if (!input.timeOfDay) return { ok: false, error: "A fixed-time routine needs time_of_day in HH:MM format." };
+        schedule = {
+          type: "fixed_time",
+          timeOfDay: input.timeOfDay,
+          ...(input.weekdays?.length ? { weekdays: input.weekdays } : {}),
+        };
+      } else if (input.scheduleType === "interval") {
+        if (!input.everyMinutes || input.everyMinutes < 1)
+          return { ok: false, error: "An interval routine needs every_minutes of at least 1." };
+        schedule = { type: "interval", everyMs: input.everyMinutes * 60_000 };
+      } else {
+        return { ok: false, error: "Voice can create once, fixed_time, or interval routines; set up webhooks or file watches in Main chat." };
+      }
+      const commandArgs: Record<string, unknown> = {
+        action: "create",
+        clientRequestId: sourceId,
+        title: input.title,
+        prompt: input.prompt,
+        timeZone: input.timeZone || hostTimeZone(),
+        schedule,
+        evidence,
+        ...(actAs ? { actAs } : {}),
+        ...(targetProjectId ? { projectId: targetProjectId } : {}),
+      };
+      const commit = await routines.prepareCommand(commandArgs, sourceId);
+      assertHandoffAllowed(mayDispatch);
+      const created = commit() as { id: string; title: string; timeZone: string; nextRunAt: string | null; actAs?: string; projectId?: string };
+      return {
+        ok: true,
+        result: JSON.stringify({
+          action: "created",
+          id: created.id,
+          title: created.title,
+          owner: created.actAs ? `persona:${created.actAs}` : created.projectId ? `project:${created.projectId}` : "tot",
+          timeZone: created.timeZone,
+          nextRunAt: created.nextRunAt,
+        }),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message.length <= 200
+          ? error.message
+          : "I couldn’t update that routine.",
+      };
+    }
+  };
+
+  const listPersonasTool = async (input: { persona?: string }): Promise<VoiceToolResult> => {
+    assertCurrent();
+    const actAs = chat.actAs;
+    if (!actAs) return { ok: false, error: "Act As personas aren’t available on this host." };
+    if (!input.persona) {
+      const personas = actAs.list().slice(0, 12).map((item) => ({
+        id: item.id,
+        name: item.name,
+        description: item.description.slice(0, 160),
+        working: actAs.delivery?.working(item.id) ?? false,
+      }));
+      return { ok: true, result: JSON.stringify({ total: personas.length, personas }) };
+    }
+    const resolved = resolveUserPersona(input.persona);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    const persona = resolved.persona;
+    if (!actAs.delivery) {
+      return {
+        ok: true,
+        result: JSON.stringify({ id: persona.id, name: persona.name, description: persona.description, working: false }),
+      };
+    }
+    try {
+      const recent = await actAs.delivery.read(persona.id, 6);
+      assertCurrent();
+      const serialized = JSON.stringify(recent);
+      if (!safeMemoryText(serialized))
+        return { ok: false, error: "That persona’s recent thread contains credential-like text, so I won’t read it aloud." };
+      return {
+        ok: true,
+        result: JSON.stringify({
+          id: persona.id,
+          name: persona.name,
+          working: actAs.delivery.working(persona.id),
+          recent: serialized.slice(0, 2400),
+        }),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message.length <= 200
+          ? error.message
+          : `I couldn’t read ${persona.name}’s thread right now.`,
+      };
+    }
+  };
+
+  const delegatePersonaTool = async (
+    personaName: string,
+    callerText: string,
+    sourceId: string,
+    mayDispatch: () => boolean,
+  ): Promise<VoiceToolResult> => {
+    if (!safeMemoryText(callerText))
+      return { ok: false, error: "I won’t send a request that may contain a credential." };
+    const resolved = resolveUserPersona(personaName);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    const delivery = chat.actAs?.delivery;
+    if (!delivery) return { ok: false, error: "Persona threads aren’t available on this host right now." };
+    const assertAllowed = () => assertHandoffAllowed(mayDispatch);
+    try {
+      assertAllowed();
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "I couldn’t send that to the persona." };
+    }
+    const persona = resolved.persona;
+    const sourceMessageId = `voice-persona:${sourceId}:${persona.id}`;
+    try {
+      await delivery.send(persona.id, callerText, sourceMessageId, sourceId, [], {
+        fromTot: true,
+        mayDispatch: assertAllowed,
+      });
+      call.put({ id: sourceId, caller: callerText, status: `Sent to ${persona.name}. Reply appears in chat.` });
+      return {
+        ok: true,
+        result: `I sent that to ${persona.name}. Their reply will appear in chat.`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message.length <= 200
+          ? error.message
+          : `I couldn’t send that request to ${persona.name}.`,
+      };
+    }
+  };
+
+  const usageLimitsTool = async (input: { days?: number; providers?: string[] }): Promise<VoiceToolResult> => {
+    assertCurrent();
+    try {
+      const response = await readUsage(
+        chat,
+        {
+          show: false,
+          ...(input.days !== undefined ? { days: input.days } : {}),
+          ...(input.providers?.length ? { providers: input.providers } : {}),
+        },
+        assertCurrent,
+      );
+      assertCurrent();
+      const structured = response.structuredContent as {
+        limits?: unknown;
+        usage?: unknown;
+        refreshError?: string;
+        unmatchedProviders?: string[];
+        guidance?: string;
+      } | undefined;
+      return {
+        ok: true,
+        result: JSON.stringify({
+          limits: structured?.limits ?? [],
+          ...(structured?.usage ? { usage: structured.usage } : {}),
+          ...(structured?.refreshError ? { refreshError: structured.refreshError } : {}),
+          ...(structured?.unmatchedProviders?.length ? { unmatchedProviders: structured.unmatchedProviders } : {}),
+          guidance: structured?.guidance ?? "Missing or expired windows do not prove remaining quota.",
+        }).slice(0, 3200),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error && error.message.length <= 200
+          ? error.message
+          : "I couldn’t read provider usage limits right now.",
+      };
+    }
+  };
+
   return {
     context: {
       project,
       standingRules: voiceContextText(chat.store.get("preferences")?.customInstructions, 800),
       openTasks: openTasks(chat.projectWorkFeed?.view(environmentId)),
     },
+    recallMemory,
+    rememberFact: rememberFactTool,
+    readProjectFile: readProjectFileTool,
+    ...(chat.rpc ? { listPullRequests: listPullRequestsTool, usageLimits: usageLimitsTool } : {}),
+    ...(chat.routines ? { listRoutines: listRoutinesTool, manageRoutine: manageRoutineTool } : {}),
+    ...(chat.actAs ? {
+      listPersonas: listPersonasTool,
+      ...(chat.actAs.delivery ? { delegatePersona: delegatePersonaTool } : {}),
+    } : {}),
     async openTasks() {
       try {
         assertCurrent();
