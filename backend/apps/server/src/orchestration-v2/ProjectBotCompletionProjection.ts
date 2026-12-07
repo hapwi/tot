@@ -76,16 +76,18 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
     ...parentRunIds,
     ...deliveries.flatMap((message) => message.runId === null ? [] : [message.runId]),
   ])];
-  const crossProjectRoots = new Set(anchors.flatMap(message =>
-    message.runId && message.createdBy === "agent" && message.creationSource === "server" &&
-      message.senderThreadId?.startsWith("tot-project-bot:") ? [message.runId] : []));
-  const crossProjectRuns = new Set([
-    ...crossProjectRoots,
+  const scopedRoots = new Set(anchors.flatMap(message =>
+    message.runId && message.creationSource === "server" &&
+    (message.context?.totVoice === true ||
+      (message.createdBy === "agent" && message.senderThreadId?.startsWith("tot-project-bot:")))
+      ? [message.runId] : []));
+  const scopedRuns = new Set([
+    ...scopedRoots,
     ...deliveries.flatMap(message => message.runId && message.delegatedCompletion &&
-      crossProjectRoots.has(message.delegatedCompletion.parentRunId) ? [message.runId] : []),
+      scopedRoots.has(message.delegatedCompletion.parentRunId) ? [message.runId] : []),
   ]);
   const subagentIds = [...new Set(deliveries.flatMap((message) => message.delegatedCompletion?.taskIds ?? []))];
-  const [records, replies, crossProjectInputs] = yield* Effect.all([
+  const [records, replies, scopedInputs] = yield* Effect.all([
     readRecords(threadId, ["runs", "subagents", "contextTransfers"], {
       runIds, subagentIds,
       subagentResultTargetRunIds: [...new Set(deliveries.flatMap((message) =>
@@ -97,8 +99,8 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
       messageRunIds: runIds,
       messageLimit: 100,
     }),
-    // Even after a reconnect clips the transcript, a later steer must not be relayed to another project.
-    Effect.forEach(crossProjectRuns, (runId) => readRecords(threadId, ["messages"], {
+    // A bounded transcript can omit a steer that makes this run unsafe to relay.
+    Effect.forEach(scopedRuns, (runId) => readRecords(threadId, ["messages"], {
       messageRoles: ["user"], messageRunIds: [runId], messageLimit: 2,
     }), { concurrency: 2 }),
   ], { concurrency: 2 });
@@ -125,7 +127,7 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
     subagents: merge(bounded.subagents, [...reportTasks, ...records.subagents]),
     contextTransfers: merge(bounded.contextTransfers, records.contextTransfers),
     messages: merge(bounded.messages, [...anchors, ...inputs, ...recentDeliveries, ...deliveries,
-      ...crossProjectInputs.flatMap(({ messages }) => messages), ...latestReplies.values()])
+      ...scopedInputs.flatMap(({ messages }) => messages), ...latestReplies.values()])
       .sort(byTime),
   }, readRecords);
 });

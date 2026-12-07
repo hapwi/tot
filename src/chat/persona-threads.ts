@@ -5,6 +5,7 @@ import type { ProjectBotModel } from "../../web/src/lib/api.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
+import { projectThreadPointer, speechUnits } from "../voice/speakable.ts";
 import { ownedShellProjectActivity, rememberProjectActivity } from "../project-recency.ts";
 import type { Persona } from "../act-as.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -147,6 +148,13 @@ type ProjectBotPhase = {
 
 const awaitingProjectRunStart = (status: string) =>
   status === "queued" || status === "preparing" || status === "starting";
+
+function spokenProjectResult(text: string | undefined) {
+  if (!text || !safeMemoryText(text)) return "";
+  const units = speechUnits(text, true).filter((unit) =>
+    !projectThreadPointer(unit) && !/^(?:done|completed|finished|all set|let me check)[.!]?$/iu.test(unit));
+  return units.join(" ");
+}
 
 function projectReplyRoute(projection: ChatProjection, runId: string) {
   if (!projection.thread.id.startsWith("tot-project-bot:")) return undefined;
@@ -383,21 +391,48 @@ export class PersonaThreads {
         !owner || owner.route !== "persona" || owner.originId !== sourceWorkId || owner.projectId !== bot.projectId ||
         owner.stopped || store.get(key)) return;
     const anchor = projectBotOriginRun(projection, run.id);
-    const outcome = anchor && projectBotOutcomeRun(projection, anchor.id);
+    if (anchor?.userMessageId !== messageId) return;
+    const outcome = projectBotOutcomeRun(projection, anchor.id);
     if (!outcome) return;
-    const stopped = store.get(`stopped-run:${anchor.id}`) || store.get(`stopped-run:${outcome.id}`) ||
-      anchor.delegatedCompletion?.disposition === "stopped" || outcome.delegatedCompletion?.disposition === "stopped";
-    const mixed = anchor.userMessageId !== messageId || projection.messages.some((message) =>
-      message.runId === outcome.id && message.role === "user" && message.id !== outcome.userMessageId);
-    const text = !stopped && !mixed && outcome.status === "completed"
-      ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id).at(-1)?.text.trim()
-      : undefined;
+    const family = new Map(projectBotRuns(projection, anchor.id).map((member) => [member.id, member]));
+    const stopped = [...family.values()].some((member) =>
+      store.get(`stopped-run:${member.id}`) || member.delegatedCompletion?.disposition === "stopped");
+    const mixed = projection.messages.some((message) => {
+      const member = message.runId && family.get(message.runId);
+      return member && message.role === "user" && message.id !== member.userMessageId;
+    });
+    let text = "";
+    let workerRunId: string | undefined;
+    let taskId: string | undefined;
+    if (!stopped && !mixed && outcome.status === "completed") {
+      const reply = publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
+        .at(-1);
+      text = spokenProjectResult(reply?.text);
+      if (!text) {
+        const wake = projection.messages.find((message) =>
+          message.id === outcome.userMessageId && message.runId === outcome.id);
+        // A single worker with a consumed native transfer can supply the missing answer.
+        // Multiple reports still need the project bot to reconcile their outcomes.
+        const onlyTask = wake?.delegatedCompletion?.taskIds;
+        if (wake && onlyTask?.length === 1 && !store.get(`stop:${onlyTask[0]}`)) {
+          const detail = projectWorkerDetailContext(projection, wake, environmentId)?.records[0]?.payload;
+          if (detail?.status === "completed" && !store.get(`stopped-run:${detail.runId}`)) {
+            text = spokenProjectResult(detail.text);
+            if (text) {
+              workerRunId = detail.runId;
+              taskId = onlyTask[0];
+            }
+          }
+        }
+      }
+    }
     store.set(key, {
       anchorRunId: anchor.id,
       runId: outcome.id,
+      ...(workerRunId ? { workerRunId, taskId } : {}),
       text: stopped ? "The project request was stopped."
         : outcome.status !== "completed" ? `The project reply ended as ${outcome.status}. Check the project conversation.`
-        : text && safeMemoryText(text) ? text.slice(0, 2000) : "See the project conversation for the result.",
+        : text ? text.slice(0, 8000) : "I don’t have a project result I can read aloud.",
     });
   }
   working(id: string) {
@@ -1206,6 +1241,7 @@ export class PersonaThreads {
                 context: {
                   version: 1, records: options.context?.records ?? [],
                   totProjectContext: projectContext.slice(0, 64_000),
+                  ...(options.voiceReadback ? { totVoice: true } : {}),
                   ...(options.fromTot || queue ? {
                     totProjectHandoff: options.workerBriefEvidence
                       ? { userEvidence: options.workerBriefEvidence }

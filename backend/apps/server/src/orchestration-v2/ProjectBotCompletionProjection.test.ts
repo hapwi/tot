@@ -175,12 +175,14 @@ it("restores exact ancestor inputs when a live report follows an older report ou
   expect(recovered.subagents.map(row => row.id).sort()).toEqual(["first-task", "second-task"]);
 });
 
-it("recovers a steer on an exact cross-project assignment when the bounded history omits it", async () => {
+it.each(["cross-project", "voice"])("recovers a steer on an exact %s assignment outside bounded history", async (route) => {
   const threadId = "tot-project-bot:pete";
   const createdAt = DateTime.makeUnsafe("2026-12-04T20:00:00Z");
   const input = {
     id: "assignment", runId: "pete-run", role: "user", createdAt,
-    createdBy: "agent", creationSource: "server", senderThreadId: "tot-project-bot:tot",
+    creationSource: "server",
+    ...(route === "voice" ? { createdBy: "user", context: { totVoice: true } }
+      : { createdBy: "agent", senderThreadId: "tot-project-bot:tot" }),
   };
   const wake = {
     id: "wake", runId: "result-run", role: "user", createdAt,

@@ -1126,7 +1126,7 @@ test("without a saved name, the name question asks what to call the caller", asy
   assert.equal(spokenText(cue), "I don’t have your name saved yet. What should I call you?");
 });
 
-async function verifyProjectResultReadback(t: test.TestContext, desktop: boolean) {
+async function verifyProjectResultReadback(t: test.TestContext, desktop: boolean, interrupt = false) {
   const h = await harness();
   t.after(h.close);
   const { client, inbox, upstream, send } = await h.open();
@@ -1145,7 +1145,8 @@ async function verifyProjectResultReadback(t: test.TestContext, desktop: boolean
   say("ask", "What's the latest in NFL Pick'em?");
   const [, parent] = await inbox.until(() => h.chat.submits[0], "handoff request");
   const accepted = { id: "persona:handoff", bot: "nfl-pickem", result: null };
-  h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
+  h.chat.set(parent!, { status: "completed", messages: [{ text: "See the project thread for details.", done: true },
+    { text: "I sent that to nfl-pickem.", done: true }],
     handoffs: [accepted] });
   const ack = await upstream.inbox.event("response.create");
   assert.equal(JSON.parse(spokenText(ack)).update, "I sent that to nfl-pickem.");
@@ -1159,8 +1160,10 @@ async function verifyProjectResultReadback(t: test.TestContext, desktop: boolean
   assert.equal(JSON.parse(spokenText(build)).update, "Yes, the build is green.");
   send({ type: "response.created", response: { id: "build" } });
   // The verified result lands while Tot is still speaking; it waits for the next gap.
+  const outcome = "The Christmas theme is built locally and not shipped. Production is on 0.36.0.";
+  const update = desktop ? `The verification covered ${"the local schedule, ".repeat(65)}and found no blockers. ${outcome}` : outcome;
   h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
-    handoffs: [{ ...accepted, result: "I sent that to nfl-pickem. The Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
+    handoffs: [{ ...accepted, result: `I sent that to nfl-pickem. ${update}` }] });
   await settle();
   assert.equal(speeches(upstream).length, 2, "the result does not talk over the current reply");
   send({ type: "response.output_audio.delta", response_id: "build", delta: Buffer.alloc(960, 1).toString("base64") });
@@ -1170,16 +1173,28 @@ async function verifyProjectResultReadback(t: test.TestContext, desktop: boolean
   const context = JSON.parse(spokenText(result));
   assert.equal(context.from, "nfl-pickem");
   assert.equal(context.request, "What's the latest in NFL Pick'em?");
-  assert.equal(context.update, "The Christmas theme is built locally and not shipped. Production is on 0.36.0.");
+  assert.equal(context.update, update, "a long first line does not displace the actual result");
+  assert.match(result.response.instructions, desktop ? /Speak the result itself/ : /Read only the value of `update` aloud/);
   assert.equal(context.alreadySaid, "I sent that to nfl-pickem.", "the handoff is context, not repeated");
-  await play("result", context.update);
+  if (interrupt) {
+    send({ type: "response.created", response: { id: "result" } });
+    send({ type: "response.output_audio.delta", response_id: "result", delta: Buffer.alloc(960, 1).toString("base64") });
+    await inbox.until(() => inbox.items.filter(({ binary }) => binary)[2], "project result audio");
+    client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+    assert.equal((await upstream.inbox.event("response.cancel")).response_id, "result");
+    await inbox.event("flush");
+    send({ type: "response.output_audio.delta", response_id: "result", delta: Buffer.alloc(960, 2).toString("base64") });
+  } else {
+    await play("result", outcome);
+  }
   const audio = inbox.items.filter(({ binary }) => binary);
   assert.equal(audio.length, 3, "the acknowledgment, intervening reply and project result all reach the client");
   assert.deepEqual(audio[2]!.data, Buffer.alloc(960, 1));
   h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
-    handoffs: [{ ...accepted, result: "The Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
+    handoffs: [{ ...accepted, result: update }] });
   await settle();
-  assert.equal(speeches(upstream).length, 3, "the result is spoken once");
+  assert.equal(speeches(upstream).length, 3, "the result is not requested twice, even after interruption");
+  assert.equal(inbox.items.filter(({ binary }) => binary).length, 3, "late cancelled audio never reaches the client");
   assert.equal(h.chat.submits.length, 2, "the caller never re-asks and Main Tot is not woken");
 }
 
@@ -1187,11 +1202,14 @@ test("iPhone Realtime speaks an accepted project handoff result once after an in
   (t) => verifyProjectResultReadback(t, false));
 test("Rune Realtime speaks an accepted project handoff result once after an intervening answer",
   (t) => verifyProjectResultReadback(t, true));
+test("Rune Realtime can interrupt a project result without replaying or resubmitting it",
+  (t) => verifyProjectResultReadback(t, true, true));
 
 for (const [mode, outcome] of [
   ["played", "speaks a project result once"],
   ["failed", "keeps a failed announcement ready for Wake"],
   ["wake", "wakes on the announcement connection after playback"],
+  ["revoked", "does not announce a result that became unavailable while connecting"],
 ] as const) {
   test(`snoozed Realtime ${outcome}`, async (t) => {
     const h = await harness({ idleMs: 300, identity: { assistant: "Tot", caller: "Pete" } });
@@ -1228,6 +1246,15 @@ for (const [mode, outcome] of [
     await stateAfter(beforeResult, "announcing");
     const announcement = await inbox.until(() => h.upstreams[1], "announcement connection");
     await announcement.inbox.event("session.update");
+    if (mode === "revoked") {
+      const closed = once(announcement.socket, "close");
+      h.chat.set(parent!, { status: "completed", messages: [] });
+      event(announcement, { type: "session.updated" });
+      await closed;
+      assert.equal(speeches(announcement).length, 0, "the stale result never reaches the voice model");
+      assert.equal(h.chat.submits.length, 1);
+      return;
+    }
     event(announcement, { type: "session.updated" });
     const response = await announcement.inbox.event("response.create") as {
       response: { metadata: object; input: { content: { text: string }[] }[] };
