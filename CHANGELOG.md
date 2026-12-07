@@ -2,20 +2,9 @@
 
 ## Unreleased
 
-Candidate: 2.1.1
-
-### Chat
-
-- Tot uses its configured scratch storage when creating PDFs, so a full shared temp quota no longer blocks the export.
-
 ### Desktop
 
-- PDFs in chat open directly in Tot’s viewer when you click the attachment.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
-
-### Project work
-
-- Tot snoozes unfinished Antigravity work when the provider reports a quota reset and resumes it once it’s due, unless the work was stopped or is still on hold.
 
 ### Development and packaging
 
@@ -24,7 +13,6 @@ Candidate: 2.1.1
 
 ### iPhone development build
 
-- Open In flight from the card above the composer and Project Team from either the card or the project chat’s top-right icon, even when no workers are running. Project Team shows Settled as it opens and keeps your place when you return from a worker. In flight updates automatically without pull-to-refresh.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
@@ -32,8 +20,6 @@ Candidate: 2.1.1
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
-- Tap a file in chat to see its contents immediately. If your iPhone can’t preview it, you can still save or share it to open in another app.
-- Screenshot previews can open while chat is still syncing and reuse the image already loaded in chat. Failed previews show an error and a Try again button.
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Revisiting a project chat shows its recent messages while the latest page refreshes. Earlier activity remains available on request.
 - Reopening Tot chat catches up without replaying missed messages on screen. The latest messages stay in view unless you were reading earlier history.
 - If dictation needs a speech model, Tot asks before downloading it. The microphone stays off until you tap Dictate again.
@@ -51,7 +37,6 @@ Candidate: 2.1.1
 - The project count moves with the Channels sidebar and fades in when it loads late.
 - Personas uses the same inset cards as the other drawers. In flight opens at half height when there’s no activity.
 - Provider limits shows the reset credit balance beside a compact Use credit button.
-- Provider limits on iPhone picks up newly reported Antigravity quota while the drawer is open and keeps unknown quota distinct from zero remaining.
 - Swipe-to-reply is off. To reply to a message, touch and hold it and choose Reply.
 - Marking messages read clears the divider without shifting the conversation.
 - Provider limits uses the same drawer palette and inset provider cards as the rest of the app, without row dividers.
@@ -87,6 +72,32 @@ Candidate: 2.1.1
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 2.1.1 - 2026-12-07
+
+### Chat
+
+- Tot creates PDFs in its configured scratch storage so a full shared temp quota no longer blocks the export.
+
+### Desktop
+
+- PDFs in chat open directly in Tot’s viewer when you click the attachment.
+
+### Project work
+
+- Tot snoozes unfinished Antigravity work when the provider reports a quota reset. It resumes the work once at that reset unless it was stopped or remains on hold.
+
+### iPhone development build
+
+- Open Project Team from the top-right icon or the card above the composer, even when no workers are running. Project Team opens with Settled visible and keeps your place when you return from a worker. In flight updates automatically.
+- Chat attachments open on the first tap. Screenshot previews can open while chat syncs, and failed previews offer **Try again**.
+- Provider limits refreshes Antigravity quota and distinguishes unknown quota from zero remaining.
+
+The desktop installers do not update the separate iPhone development build.
+
+<!--
+Verified private Stable release 471695243, source 217c989b624e0925631ce3216cb3a93a3dc202b0, 12 assets.
+-->
 
 ## 2.1.0 - 2026-12-06
 
