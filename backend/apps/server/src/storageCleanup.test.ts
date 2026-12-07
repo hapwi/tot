@@ -228,6 +228,7 @@ const cleanupFixture = (
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
     let editBeforeRemoval: string | null = null;
+    let switchBeforeRemoval: string | null = null;
     let moveRefBeforeDeletion = false;
     let failBranchOnce = false;
     let openSessionCwd: string | null = null;
@@ -260,8 +261,12 @@ const cleanupFixture = (
         }),
         execute: (input) =>
           Effect.gen(function* () {
-            if (editBeforeRemoval && input.args[0] === "worktree" && input.args[1] === "move" && input.args[3] === worktree)
-              yield* fs.writeFileString(`${worktree}/${editBeforeRemoval}`, "late edit\n");
+            if (input.args[0] === "worktree" && input.args[1] === "move" && input.args[3] === worktree) {
+              if (editBeforeRemoval)
+                yield* fs.writeFileString(`${worktree}/${editBeforeRemoval}`, "late edit\n");
+              if (switchBeforeRemoval)
+                yield* command(worktree, ["switch", switchBeforeRemoval]);
+            }
             return yield* git.execute(input);
           }),
         statusDetailsLocal: (...args) => {
@@ -379,9 +384,11 @@ const cleanupFixture = (
         yield* fs.remove(`${admin}/tot-managed-owner.json`);
       }),
       repo,
+      thread: (id: ThreadId) => threads.find((thread) => thread.id === id),
       editBeforeRemoval: (file = "tracked.txt") => {
         editBeforeRemoval = file;
       },
+      switchBeforeRemoval: (branch: string) => { switchBeforeRemoval = branch; },
       moveRefBeforeDeletion: () => { moveRefBeforeDeletion = true;
       },
       failBranchOnce: () => {
@@ -1441,7 +1448,7 @@ it.effect.each([
   ),
 );
 
-it.effect.each(["owned", "unknown", "pending", "dirty", "ignored", "unmerged", "dependent", "staged", "operation", "hidden-index"] as const)(
+it.effect.each(["owned", "unknown", "pending", "dirty", "ignored", "unmerged", "dependent", "staged", "operation", "hidden-index", "rebase-head", "rebasing"] as const)(
   "deleted worker exact closeout (%s)", (scenario) => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -1467,13 +1474,46 @@ it.effect.each(["owned", "unknown", "pending", "dirty", "ignored", "unmerged", "
       const admin = (yield* f.command(f.worktree, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
       yield* f.fs.writeFileString(`${admin}/MERGE_HEAD`, target.expectedHead);
     }
+    if (scenario === "rebase-head" || scenario === "rebasing") {
+      const admin = (yield* f.command(f.worktree, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+      yield* f.fs.writeFileString(`${admin}/REBASE_HEAD`, target.expectedHead);
+      if (scenario === "rebasing") yield* f.fs.makeDirectory(`${admin}/rebase-merge`);
+    }
     f.deleteOwner(scenario === "pending");
     const result = yield* f.service.runWorktree(target);
-    expect(result.entries[0]?.outcome, result.entries[0]?.reason).toBe(scenario === "owned" ? "removed" : "kept");
-    expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "owned");
+    const removed = scenario === "owned" || scenario === "rebase-head";
+    expect(result.entries[0]?.outcome, result.entries[0]?.reason).toBe(removed ? "removed" : "kept");
+    expect(yield* f.fs.exists(f.worktree)).toBe(!removed);
     if (scenario === "pending") {
       f.deleteOwner(false);
       expect((yield* f.service.runWorktree(target)).entries[0]?.outcome).toBe("removed");
+    }
+  })),
+);
+
+it.effect.each(["delivered", "unmerged-current", "unmerged-assigned", "late-switch"] as const)(
+  "handles a managed checkout whose worker switched branches (%s)", (scenario) => runCleanupTest(Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const f = yield* cleanupFixture();
+    const target = yield* f.completedTarget;
+    if (scenario === "unmerged-assigned")
+      yield* f.command(f.worktree, ["commit", "--allow-empty", "-m", "undelivered assigned branch"]);
+    yield* f.command(f.worktree, ["switch", "-c", "follow-up", "main"]);
+    if (scenario === "unmerged-current") {
+      yield* f.command(f.worktree, ["commit", "--allow-empty", "-m", "undelivered current branch"]);
+      target.expectedHead = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
+    }
+    if (scenario === "late-switch") f.switchBeforeRemoval("feature");
+    const result = yield* f.service.runWorktree(target);
+    expect(result.entries[0]?.outcome, result.entries[0]?.reason).toBe(scenario === "delivered" ? "removed" : "kept");
+    expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "delivered");
+    expect((yield* f.command(f.repo, ["branch", "--show-current"])).stdout.trim()).toBe("main");
+    const branches = (yield* f.command(f.repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])).stdout.split("\n");
+    expect(branches).toEqual(expect.arrayContaining(["feature", "follow-up", "main"]));
+    if (scenario === "delivered") {
+      expect(f.thread(target.threadIds[0])).toMatchObject({ worktreePath: null, branch: null });
+      const retry = yield* f.service.runWorktree(target);
+      expect(retry.entries[0]?.outcome).toBe("removed");
     }
   })),
 );

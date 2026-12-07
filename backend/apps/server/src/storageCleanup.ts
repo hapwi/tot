@@ -424,16 +424,10 @@ const make = Effect.gen(function* () {
     }
   });
 
-  // Whether cwd stopped being a checkout of this branch. Two small Git reads,
-  // since every worktree in a sweep is asked; statusDetailsLocal also diffs and
-  // counts.
-  const branchChanged = Effect.fn("StorageCleanup.branchChanged")(function* (
-    cwd: string,
-    branch: string | null,
-  ) {
+  const checkedOutBranch = Effect.fn("StorageCleanup.checkedOutBranch")(function* (cwd: string) {
     const failure = (detail: string) =>
       new GitCommandError({
-        operation: "StorageCleanup.branchChanged",
+        operation: "StorageCleanup.checkedOutBranch",
         command: "git",
         cwd,
         detail,
@@ -443,7 +437,7 @@ const make = Effect.gen(function* () {
     const read = Effect.fnUntraced(function* (args: string[], allowedExitCode?: number) {
       const result = yield* git
         .execute({
-          operation: "StorageCleanup.branchChanged",
+          operation: "StorageCleanup.checkedOutBranch",
           cwd,
           args,
           env: { LC_ALL: "C" },
@@ -470,7 +464,7 @@ const make = Effect.gen(function* () {
       );
     });
     const index = yield* read(["rev-parse", "--git-path", "index"]);
-    if (index === null) return true;
+    if (index === null) return null;
     if (yield* fs.exists(`${path.resolve(cwd, index.stdout.trim())}.lock`))
       return yield* failure(
         "Git index is locked. Status will resume when the index lock is removed.",
@@ -478,10 +472,10 @@ const make = Effect.gen(function* () {
     // Exits 1 for a detached HEAD. Reads the full ref name, which is never
     // shortened to "heads/<branch>" when a tag shares the branch name.
     const head = yield* read(["symbolic-ref", "--quiet", "HEAD"], 1);
-    if (head === null) return true;
+    if (head === null) return null;
     const ref = head.exitCode === 0 ? head.stdout.trim() : "";
     const name = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length).trim() : null;
-    return (name?.startsWith("(") ? null : name) !== branch;
+    return name?.startsWith("(") ? null : name;
   });
 
   const localChangesReason = Effect.fn("StorageCleanup.localChangesReason")(function* (cwd: string) {
@@ -490,7 +484,8 @@ const make = Effect.gen(function* () {
       cwd,
       args: ["rev-parse", "--absolute-git-dir"],
     });
-    for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+    // Git can leave REBASE_HEAD after a successful rebase. The rebase directories track the operation.
+    for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
       "rebase-apply", "rebase-merge", "sequencer", "BISECT_START", "index.lock"]) {
       if (yield* fs.exists(path.join(state.stdout.trim(), name))) return "Git operation in progress";
     }
@@ -605,7 +600,11 @@ const make = Effect.gen(function* () {
         `${createHash("sha256").update(JSON.stringify(target)).digest("hex")}.json`,
       );
     type Journal = { target: ManagedWorktreeCleanup; workspaceRoot: string; commonDir: string;
-      proofVersion: 1; quarantinePath?: string; ownedRemoteRepository?: string; branchDeleted?: boolean };
+      proofVersion: 1; quarantinePath?: string; ownedRemoteRepository?: string; branchDeleted?: boolean;
+      retainedBranch?: string };
+    const removedReason = (saved: Journal) => saved.retainedBranch
+      ? "Delivered checkout closed out. Both branch refs and the project checkout were preserved."
+      : "Delivered checkout closed out. Project checkout left as is.";
     const saveJournal = (value: Journal) => Effect.gen(function* () {
       const temporary = `${journalPath}.next`;
       yield* fs.makeDirectory(path.dirname(journalPath!), { recursive: true });
@@ -631,6 +630,8 @@ const make = Effect.gen(function* () {
     });
     const finalize = Effect.fnUntraced(function* (workspaceRoot: string, commonDir: string) {
       if (!target) return "missing exact closeout target";
+      const saved = JSON.parse(yield* fs.readFileString(journalPath!)) as Journal;
+      if (saved.proofVersion !== 1) return "closeout has no verified ownership receipt";
       const repository = yield* git.execute({
         operation: "StorageCleanup.repository",
         cwd: workspaceRoot,
@@ -675,35 +676,36 @@ const make = Effect.gen(function* () {
           (shell) =>
             !targetThreadIds.has(shell.id) &&
             (shell.worktreePath === target.path ||
-              shell.branch === target.branch),
+              shell.branch === target.branch ||
+              (saved.retainedBranch !== undefined && shell.branch === saved.retainedBranch)),
         )
       )
         return "branch or worktree has another owner";
-      const inventory = yield* git.execute({
-        operation: "StorageCleanup.branchBindings",
-        cwd: workspaceRoot,
-        args: ["worktree", "list", "--porcelain", "-z"],
-      });
-      if (inventory.stdout.split("\0").includes(`branch refs/heads/${target.branch}`))
-        return "branch is checked out elsewhere";
-      const saved = JSON.parse(yield* fs.readFileString(journalPath!)) as Journal;
-      if (saved.proofVersion !== 1) return "closeout has no verified ownership receipt";
-      const ref = yield* git.execute({
-        operation: "StorageCleanup.branchTip",
-        cwd: workspaceRoot,
-        args: ["rev-parse", "--verify", "--quiet", `refs/heads/${target.branch}`],
-        allowNonZeroExit: true,
-      });
-      if (ref.exitCode === 0) {
-        if (saved.branchDeleted) return "branch was recreated after closeout";
-        if (ref.stdout.trim() !== target.expectedHead) return "branch tip changed";
-        yield* git.deleteLocalBranch({
+      if (!saved.retainedBranch) {
+        const inventory = yield* git.execute({
+          operation: "StorageCleanup.branchBindings",
           cwd: workspaceRoot,
-          refName: target.branch,
-          expectedHead: target.expectedHead,
+          args: ["worktree", "list", "--porcelain", "-z"],
         });
-      } else if (ref.exitCode !== 1) return "branch inventory unavailable";
-      yield* saveJournal({ ...saved, branchDeleted: true });
+        if (inventory.stdout.split("\0").includes(`branch refs/heads/${target.branch}`))
+          return "branch is checked out elsewhere";
+        const ref = yield* git.execute({
+          operation: "StorageCleanup.branchTip",
+          cwd: workspaceRoot,
+          args: ["rev-parse", "--verify", "--quiet", `refs/heads/${target.branch}`],
+          allowNonZeroExit: true,
+        });
+        if (ref.exitCode === 0) {
+          if (saved.branchDeleted) return "branch was recreated after closeout";
+          if (ref.stdout.trim() !== target.expectedHead) return "branch tip changed";
+          yield* git.deleteLocalBranch({
+            cwd: workspaceRoot,
+            refName: target.branch,
+            expectedHead: target.expectedHead,
+          });
+        } else if (ref.exitCode !== 1) return "branch inventory unavailable";
+        yield* saveJournal({ ...saved, branchDeleted: true });
+      }
       for (const id of target.deletedOwner ? [] : target.threadIds) {
         const owner = yield* projections.getThreadShell(id);
         if (owner?.worktreePath === null && owner.branch === null) continue;
@@ -766,7 +768,7 @@ const make = Effect.gen(function* () {
           entries.push({
             ...entry,
             outcome: reason ? "kept" : "removed",
-            reason: reason ?? "Delivered checkout closed out. Project checkout left as is.",
+            reason: reason ?? removedReason(saved),
             ...(!reason && saved.ownedRemoteRepository ? { ownedRemoteRepository: saved.ownedRemoteRepository } : {}),
           });
         }),
@@ -891,15 +893,26 @@ const make = Effect.gen(function* () {
         if (ownership?.projectId !== target.projectId ||
             ownership.threadId !== thread.id || ownership.branch !== target.branch)
           return keep("no native creation receipt owns this exact checkout and branch");
-        if (snapshot.threads.some(owner => !targetThreadIds!.has(owner.id) && owner.branch === target.branch))
-          return keep("another native thread refers to this branch");
+        const checkoutBranch = yield* checkedOutBranch(worktreePath);
+        if (!checkoutBranch || (target.discardLocalChanges && checkoutBranch !== target.branch))
+          return keep("repository or branch changed");
+        const retainedBranch = checkoutBranch === target.branch ? undefined : checkoutBranch;
+        const branches = retainedBranch ? [target.branch, retainedBranch] : [target.branch];
+        if (snapshot.threads.some(owner => !targetThreadIds!.has(owner.id) &&
+          owner.branch !== null && branches.includes(owner.branch)))
+          return keep("another native thread refers to a checkout branch");
         const remote = yield* git.resolvePrimaryRemoteName(project.workspaceRoot);
         const main = yield* git.resolveDefaultBranchName(project.workspaceRoot, remote);
         if (!main || target.branch === main) return keep("default branch is unavailable or protected");
-        const branchBlocked = yield* retiringBranchBlocked(project.workspaceRoot, remote, target.branch, main);
+        const branchBlock = Effect.fnUntraced(function* () {
+          for (const branch of branches) {
+            const blocked = yield* retiringBranchBlocked(project.workspaceRoot, remote, branch, main);
+            if (blocked) return blocked;
+          }
+          return null;
+        });
+        const branchBlocked = yield* branchBlock();
         if (branchBlocked) return keep(branchBlocked);
-        if (yield* branchChanged(worktreePath, thread.branch))
-          return keep("repository or branch changed");
         const changes = yield* localChangesReason(worktreePath);
         if (blocksRemoval(changes, target.discardLocalChanges)) return keep(changes);
         if (
@@ -924,21 +937,27 @@ const make = Effect.gen(function* () {
         const tip = yield* git.resolveCommit({ cwd: project.workspaceRoot, revision: `refs/remotes/${remote}/${main}` });
         if (!(yield* ancestry(target.deliveredCommit, tip.commitSha)))
           return keep("delivered commit is not on the default branch");
-        if (target.discardLocalChanges || !(yield* ancestry(head.commitSha, target.deliveredCommit))) {
+        const hasMergedDelivery = (commit: string, exact: boolean) => Effect.gen(function* () {
+          if (!exact && (yield* ancestry(commit, target.deliveredCommit))) return true;
           const proofs = yield* gitManager.mergedPullRequestsForCommit({
-            cwd: project.workspaceRoot, commitSha: head.commitSha,
+            cwd: project.workspaceRoot, commitSha: commit,
           });
-          let verified = false;
           for (const proof of proofs) {
             if (proof.baseRefName !== main || !(yield* ancestry(proof.mergeCommitSha, target.deliveredCommit)))
               continue;
-            if (proof.headSha === head.commitSha ||
-                (!target.discardLocalChanges && (yield* ancestry(head.commitSha, proof.headSha)))) {
-              verified = true;
-              break;
-            }
+            if (proof.headSha === commit || (!exact && (yield* ancestry(commit, proof.headSha))))
+              return true;
           }
-          if (!verified) return keep("no verified merged delivery contains this checkout tip");
+          return false;
+        });
+        if (!(yield* hasMergedDelivery(head.commitSha, Boolean(target.discardLocalChanges))))
+          return keep("no verified merged delivery contains this checkout tip");
+        if (retainedBranch) {
+          const assigned = yield* git.resolveCommit({
+            cwd: project.workspaceRoot, revision: `refs/heads/${target.branch}`,
+          });
+          if (!(yield* hasMergedDelivery(assigned.commitSha, false)))
+            return keep("no verified merged delivery contains the assigned branch tip");
         }
         if (target) {
           // Inactive turns can retain idle sessions. Release only these exact owners after
@@ -1032,14 +1051,14 @@ const make = Effect.gen(function* () {
         const blocked = yield* blockedSinceCheck();
         if (blocked !== null) return keep(blocked);
         const bytes = yield* measureWorktree(worktreePath);
-        const finalBranchBlocked = yield* retiringBranchBlocked(project.workspaceRoot, remote, target.branch, main);
+        const finalBranchBlocked = yield* branchBlock();
         if (finalBranchBlocked) return keep(finalBranchBlocked);
         const occupied = yield* blockedSinceCheck();
         if (occupied) return keep(occupied);
         if (ownership !== null && JSON.stringify(ownership) !== JSON.stringify(
             yield* readManagedWorktreeOwner((args) => readGit(worktreePath, args))))
           return keep("checkout creation receipt changed");
-        if (yield* branchChanged(worktreePath, target.branch)) return keep("checkout branch changed");
+        if ((yield* checkedOutBranch(worktreePath)) !== checkoutBranch) return keep("checkout branch changed");
         if ((yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" })).commitSha !== target.expectedHead)
           return keep("checkout tip changed");
         const latestFiles = yield* localChangesReason(worktreePath);
@@ -1050,7 +1069,8 @@ const make = Effect.gen(function* () {
         const quarantineDir = yield* fs.makeTempDirectory({ directory: realParent, prefix: ".tot-closeout-" });
         const quarantinePath = path.join(quarantineDir, "checkout");
         const journal: Journal = { target, workspaceRoot: project.workspaceRoot, commonDir, proofVersion: 1, quarantinePath,
-          ...(ownership.unpublishedOrigin ? { ownedRemoteRepository: ownership.unpublishedOrigin } : {}) };
+          ...(retainedBranch ? { retainedBranch }
+            : ownership.unpublishedOrigin ? { ownedRemoteRepository: ownership.unpublishedOrigin } : {}) };
         yield* saveJournal(journal);
         yield* cleanupGit(project.workspaceRoot,
           ["worktree", "move", "--", worktreePath, quarantinePath], "git worktree move"
@@ -1058,6 +1078,9 @@ const make = Effect.gen(function* () {
         const lateChange = yield* Effect.gen(function* () {
           const occupied = yield* blockedSinceCheck();
           if (occupied) return occupied;
+          if ((yield* checkedOutBranch(quarantinePath)) !== checkoutBranch ||
+            (yield* git.resolveCommit({ cwd: quarantinePath, revision: "HEAD" })).commitSha !== target.expectedHead)
+            return "checkout branch or tip changed";
           const changed = yield* localChangesReason(quarantinePath);
           if (blocksRemoval(changed, target.discardLocalChanges))
             return changed;
@@ -1078,7 +1101,7 @@ const make = Effect.gen(function* () {
         if (reason) return keep(`worktree removed; ${reason}`);
         entries.push({
           ...entry, outcome: "removed", bytes,
-          reason: target.discardLocalChanges ? "Delivered checkout and authorized files removed." : "Delivered checkout closed out. Project checkout left as is.",
+          reason: target.discardLocalChanges ? "Delivered checkout and authorized files removed." : removedReason(journal),
           ...(journal.ownedRemoteRepository ? { ownedRemoteRepository: journal.ownedRemoteRepository } : {}),
         });
         yield* gitManager.invalidateStatus(project.workspaceRoot);

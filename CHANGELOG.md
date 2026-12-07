@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Live Voice recognizes project names with numbers spoken digit by digit and keeps follow-up task and pull request lookups on the right project. It asks before sending to a name shared by a project and a persona, and checks GitHub for the latest published Tot release.
+- Tot can close a clean, finished worker checkout after a completed rebase or branch switch. After a switch it verifies both tips reached the default branch, preserves both branches, and returns the worker to the registered checkout without switching that checkout's branch.
 
 ## 2.5.1 - 2026-12-07
 
