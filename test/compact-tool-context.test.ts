@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { stripTypeScriptTypes } from "node:module";
 import { compactCatalog, backendCatalogArgs } from "../src/chat/compact-catalog.ts";
 import { coordinatorTool, projectTool } from "../src/chat/tool-routing.ts";
 import { isReadTool, nativeToolAllowed, projectToolAllowed } from "../src/tool-boundaries.ts";
@@ -155,18 +154,16 @@ test("private-child and project routing preserve input contracts and ownership r
   assert.match(followup.description!, /only the changed instruction/);
 });
 
-test("owned backend keeps bounded Tot instructions and native tool contracts", (t) => {
-  const source = readFileSync(
-    "backend/packages/provider-core/src/server/orchestrationInstructions.ts",
-    "utf8",
-  );
-  const evaluate = (text: string) =>
-    new Function(
-      "process",
-      stripTypeScriptTypes(text).replace(/^export /gm, "") +
-        "\nreturn T3_CODE_ORCHESTRATION_INSTRUCTIONS + T3_CODE_BROWSER_TOOL_INSTRUCTIONS;",
-    )({ env: { TOT_CHAT_GATEWAY_URL: "http://fixture" } });
-  const text = evaluate(source);
+test("owned backend keeps bounded Tot instructions and native tool contracts", async (t) => {
+  const previous = process.env.TOT_CHAT_GATEWAY_URL;
+  process.env.TOT_CHAT_GATEWAY_URL = "http://fixture";
+  t.after(() => {
+    if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+    else process.env.TOT_CHAT_GATEWAY_URL = previous;
+  });
+  const { T3_CODE_ORCHESTRATION_INSTRUCTIONS, T3_CODE_BROWSER_TOOL_INSTRUCTIONS } =
+    await import("../backend/packages/provider-core/src/server/orchestrationInstructions.ts");
+  const text = T3_CODE_ORCHESTRATION_INSTRUCTIONS + T3_CODE_BROWSER_TOOL_INSTRUCTIONS;
   assert.ok(text.length < 3000);
   assert.match(text, /discover capabilities only/i);
   assert.match(text, /Do not substitute spawn_agent/);

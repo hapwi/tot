@@ -177,6 +177,8 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_report",
       "tot_proof",
       "tot_routine",
+      "tot_project_board",
+      "tot_pr_read",
       "tot_terminal",
       "tot_skills",
       "tot_shadcn_skill",
@@ -298,10 +300,11 @@ test("project gateway preserves native tools and enforces signed environment, pr
   runtimeSession = "provider-session";
   queueCatalog = true;
   const queueList = await request("tools/list");
-  assert.ok(queueList.result.tools.some((tool: { name: string }) => tool.name === "t3_queue"));
+  assert.ok(queueList.result.tools.some((tool: { name: string }) => tool.name === "tot_queue"));
+  assert.ok(!queueList.result.tools.some((tool: { name: string }) => tool.name === "t3_queue"));
   await request(
     "tools/call",
-    "t3_queue",
+    "tot_queue",
     {},
     { action: "promote_to_steer", queuedRunId: "queued", targetRunId: "active" },
   );
@@ -360,6 +363,8 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_report",
       "tot_proof",
       "tot_routine",
+      "tot_project_board",
+      "tot_pr_read",
       "tot_terminal",
       "tot_skills",
       "tot_shadcn_skill",
