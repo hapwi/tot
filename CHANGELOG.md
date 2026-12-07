@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.6.0
+
 - iPhone shows separate server and hosting app versions and distinguishes the two install steps.
 - Send follow-ups from an authorized worker’s conversation on desktop and iPhone. Messages stay in that worker’s thread, and retries don’t send duplicates.
 - iPhone shows provider-published reasoning and concurrent work in the worker activity feed. Codex file-edit activity preserves all reported files and diffs.
