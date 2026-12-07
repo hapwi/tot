@@ -1867,8 +1867,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             NonNullable<CodexTurnStartParamsWithCollaborationMode["additionalContext"]>
           >(),
         );
-        // Codex drops client developer messages during compaction but only
-        // resends additionalContext when it changes.
+        // Codex 0.171+ keeps additionalContext after automatic/native compaction.
+        // Restore only for older runtimes to avoid adding a second copy each time.
+        let compactionKeepsAdditionalContext = false;
         const restoreAdditionalContext = (threadId: string) =>
           Effect.gen(function* () {
             const context = (yield* Ref.get(additionalContextByThread)).get(threadId);
@@ -1913,7 +1914,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
 
-            yield* client
+            const initializedResult = yield* client
               .request("initialize", {
                 clientInfo: buildCodexInitializeParams().clientInfo,
                 capabilities: CODEX_CLIENT_CAPABILITIES,
@@ -1928,6 +1929,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       : Effect.fail(error),
                 }),
               );
+            const version = initializedResult?.userAgent.match(/\/(\d+)\.(\d+)\.\d+/u);
+            compactionKeepsAdditionalContext = version != null &&
+              (Number(version[1]) > 0 || Number(version[2]) >= 171);
             yield* client.notify("initialized", undefined);
             yield* Ref.set(initialized, true);
           }),
@@ -5046,7 +5050,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("item/completed", (payload) =>
           Effect.gen(function* () {
-            if (payload.item.type === "contextCompaction")
+            if (payload.item.type === "contextCompaction" && !compactionKeepsAdditionalContext)
               // The notification callback runs on the input reader. Let it read
               // the injection response while the session-scoped request waits.
               yield* restoreAdditionalContext(payload.threadId).pipe(

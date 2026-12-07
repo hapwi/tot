@@ -1,5 +1,4 @@
 import type { McpTool } from "../shared/worker-mcp.ts";
-import { projectEvidencePractice } from "../project-evidence.ts";
 import { briefingGuidance } from "../../backend/packages/shared/src/totProjectGuidance.ts";
 
 const string = { type: "string" };
@@ -17,10 +16,10 @@ const clientRequestId = {
 };
 
 export const projectDelegateDescription =
-  `Start a worker owned by this project. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git writers default to separate worktrees from the last fetched origin default or the assigned local commit. Use worktreeBase to fetch an exact remote branch or select a local branch or commit. Shared is for work that must use that checkout, including required uncommitted source. Keep an existing owner in its workspace. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use a stable clientRequestId. Results return automatically.`;
+  `Start a worker owned by this project. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git writers default to separate worktrees from the last fetched origin default or the assigned local commit. Use worktreeBase to fetch an exact remote branch or select a local branch or commit. Shared is for work that must use that checkout, including required uncommitted source. Keep an existing owner in its workspace. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use a stable clientRequestId. Describe the outcome, relevant files and checks. Do not copy the parent conversation, routine workflow instructions or full tool output. Results return automatically.`;
 
 const projectWorkerDeliveryGuidance =
-  "Follow repository rules and the assigned scope. An investigation is read-only. For an explicitly authorized merge, verify the exact PR, required checks, approvals and holds. Opening or updating a PR does not authorize merging it. Source integration does not authorize release, deployment, installation or restart.";
+  "Stay in scope and follow repository rules. Investigations are read-only. An explicitly authorized merge needs the exact PR, required checks and cleared holds. Opening or updating a PR does not authorize merging it. Merging does not authorize release, deployment, install or restart.";
 
 export function projectWorkerBrief(
   task: string,
@@ -28,11 +27,11 @@ export function projectWorkerBrief(
   workflow: string | null,
   evidence = "",
 ) {
-  const reporting = `Report to ${thread.id} with t3_thread_send. Flag checkout mismatches before writing. Use projectUpdate "progress" for visible updates needing no reply, "report" for actionable results, decisions, blockers, failed or unknown outcomes, "coordination" for logistics the lead must act on, and "note" for activity-only logistics or verified recovery. Progress and notes do not wake the lead. Hand off findings and checks, plus the commit and PR if in scope.`;
+  const reporting = `Flag checkout mismatches before writing. Use t3_thread_send to report to ${thread.id} (projectUpdate): progress (visible), report (result, decision or blocker), coordination (actionable logistics), note (activity only). Progress and notes do not wake the lead. Hand off results, checks and any scoped commit or PR.`;
   const group = thread.projectId?.startsWith("tot-group:")
     ? "Follow each member repository's rules and report its changes, branch and commit separately."
     : null;
-  return [task.trim(), projectWorkerDeliveryGuidance, projectEvidencePractice, reporting, group, workflow, evidence].filter(Boolean).join("\n\n");
+  return [task.trim(), projectWorkerDeliveryGuidance, reporting, group, workflow, evidence].filter(Boolean).join("\n\n");
 }
 
 export const projectWorkerFollowupTool: McpTool = {

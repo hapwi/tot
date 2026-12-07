@@ -84,7 +84,10 @@ export function readPinnedWorkflow(workflow: WorkflowPin, path: unknown = "hap-m
   return readFileSync(file, "utf8");
 }
 
-export function workerHapmodeGuidance(workflow: WorkflowPin) {
+export function workerHapmodeGuidance(workflow: WorkflowPin, local = false) {
+  if (local && workflow.enabled) {
+    return `Hapstack is ON for engineering work. Use the pinned Hap Mode at ${workflow.bundle.entryPath} and its references/runtime.md. Read only the applicable playbook. In the handoff name the Hapmode playbook or skill you actually used and what it guided, or note if unavailable. User and repository rules still apply.`;
+  }
   const handoff = workflow.enabled
     ? " Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
     : "";

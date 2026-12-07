@@ -1721,6 +1721,7 @@ function codexReplayPreamble(input: {
   readonly nativeTurnId: string;
   readonly prompt: string;
   readonly sentPrompt?: string;
+  readonly userAgent?: string;
 }): Array<CodexReplay.CodexAppServerReplayEntry> {
   return [
     {
@@ -1747,7 +1748,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 1,
         result: {
-          userAgent: "T3 Code/0.156.1",
+          userAgent: input.userAgent ?? "T3 Code/0.156.1",
           codexHome: "/tmp/codex-home",
           platformFamily: "unix",
           platformOs: "macos",
@@ -3585,7 +3586,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("preserves T3 context on the wire and restores it after compaction", () =>
+  it.effect.each([false, true])("preserves app context after compaction (runtime retains it: %s)", (retained) =>
     Effect.scoped(
       Effect.gen(function* () {
         const nativeThreadId = "context-thread";
@@ -3601,7 +3602,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           params.additionalContext?.t3_code_orchestration?.value ?? "",
           "delegate_task",
         );
-        const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
+        const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work",
+          ...(retained ? { userAgent: "codex/0.171.0" } : {}),
+        });
         const transcript = makeCodexReplayTranscript({
           scenario: "restore-context",
           entries: [
@@ -3624,8 +3627,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 },
               },
             },
-            {
-              type: "expect_outbound",
+            ...(!retained ? [{
+              type: "expect_outbound" as const,
               label: "restore context",
               frame: {
                 id: 4,
@@ -3640,7 +3643,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 },
               },
             },
-            { type: "emit_inbound", label: "restored", frame: { id: 4, result: {} } },
+            { type: "emit_inbound" as const, label: "restored", frame: { id: 4, result: {} } }] : []),
             {
               type: "emit_inbound",
               label: "done",

@@ -14,6 +14,7 @@ export type VoiceRoute =
   | { kind: "open_tasks" }
   | { kind: "running_work"; projectName?: string }
   | { kind: "release_notes"; version: string }
+  | { kind: "shipped_update"; projectName?: string }
   | { kind: "project_inventory" }
   | { kind: "project_handoff"; name: string }
   | { kind: "share_to_main" }
@@ -24,6 +25,8 @@ export type VoiceToolCapabilities = {
   openTasks: boolean;
   runningWork: boolean;
   releaseNotes: boolean;
+  shippedUpdate?: boolean;
+  pullRequestDetail?: boolean;
   projects: boolean;
   searchWeb: boolean;
   shareToMain: boolean;
@@ -110,11 +113,29 @@ export function routeVoiceTurn(
     active: boolean;
     hasObserve: boolean;
     hasRecentProject?: boolean;
+    followingShippedUpdate?: boolean;
+    recognizesReleaseProject?(name: string): boolean;
   },
 ): VoiceRoute {
   const { directCue, context, wallNow, timeZone, capabilities, active, hasObserve } = options;
   const immediate = directCue ?? scopedVoiceAnswer(text, context) ?? clockVoiceAnswer(text, wallNow, timeZone);
   if (immediate) return { kind: "direct_reply", answer: immediate, cue: true };
+
+  if (capabilities.shippedUpdate) {
+    const question = normalized(text).replace(COMMAND_PREFACE, "").replace(/^no[, ]+/u, "").trim();
+    const request = question.split(/\bi (?:mean|meant)[, ]+/u).at(-1)!;
+    const named =
+      /^(?:what(?:'s| is| was) (?:the )?)?latest tot (?:release|update)$/iu.test(request) ? [request, "Tot"] :
+      /^(?:what(?:'s| is| was) (?:the )?)?latest (?:shipped )?(?:update|release)(?: (?:in|on|for|of) (.+))?$/iu.exec(request) ??
+      /^what(?:'s| is| was) (?:the )?latest (?:thing (?:that )?)?(?:(?:we |you |was )?shipped|(?:was )?released)(?: (?:in|on|for) (.+))?$/iu.exec(request) ??
+      /^what (?:actually )?(?:shipped|was shipped|got shipped)(?: (?:in|on|for) (.+))?$/iu.exec(request);
+    if (named) return { kind: "shipped_update", projectName: named[1] };
+    if (options.followingShippedUpdate) {
+      const project = /^(?:what about|how about) (?:(?:in|for) )?(.+)$/iu.exec(question)?.[1];
+      if (project && (options.recognizesReleaseProject?.(project) ?? true))
+        return { kind: "shipped_update", projectName: project };
+    }
+  }
 
   if (openTasksQuestion(text)) return options.hasRecentProject
     ? { kind: "voice_agent" }
@@ -295,7 +316,7 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
       type: "function",
       name: "get_running_work",
       description:
-        "Check currently running project threads and recent worker runs on the Tot host, optionally filtered to one named project.",
+        "Check work running right now. Never use for what's new, shipped, released, merged, or what changed in a completed update.",
       parameters: {
         type: "object",
         properties: {
@@ -308,6 +329,23 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
       },
     });
   }
+  if (capabilities.shippedUpdate) tools.push({
+    type: "function",
+    name: "get_shipped_update",
+    description: "Read the latest published release and what changed for a named registered project. If no publication can be verified, check the latest merged PR, clearly labeled as merged only. Do not ask for permission to perform either read.",
+    parameters: { type: "object", properties: {
+      project: { type: "string", description: "Use the project most recently named by the caller. Omit only for an unambiguous follow-up to the last release lookup or the active project." },
+    }, additionalProperties: false },
+  });
+  if (capabilities.pullRequestDetail) tools.push({
+    type: "function",
+    name: "read_pull_request",
+    description: "Read the description of a PR already found by list_pull_requests. Use it immediately when asked what changed. A merge is not a published release.",
+    parameters: { type: "object", properties: {
+      project: { type: "string", description: "Exact registered project from the matching list result." },
+      number: { type: "integer", minimum: 1, description: "PR number from that project's list result." },
+    }, required: ["project", "number"], additionalProperties: false },
+  });
   if (capabilities.pullRequests) {
     tools.push({
       type: "function",

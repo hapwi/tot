@@ -1438,7 +1438,7 @@ export class NativeMcp {
           if (prior) previousPin = workerWorkflowVersion(prior);
         }
       }
-      const workflow = pin && pinVersion !== previousPin ? workerHapmodeGuidance(pin) : null;
+      const workflow = pin && pinVersion !== previousPin ? workerHapmodeGuidance(pin, true) : null;
       const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
         ? savedProjectModel(this.chat.store, this.chat.composerCatalog()?.providers.filter(provider => provider.canRunChildTask) ?? [], projection.thread.projectId)

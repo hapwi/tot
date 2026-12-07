@@ -65,9 +65,9 @@ export interface CommandOutputHubShape {
   readonly append: (input: CommandOutputTarget & { readonly chunk: string }) => Effect.Effect<void>;
   /**
    * The command settled. Its tail is kept briefly for a settle that carries no
-   * output (an interrupt); otherwise the persisted output is what rows show.
+   * output (an interrupt). Return the bounded tail for those final activity rows.
    */
-  readonly finish: (input: CommandOutputTarget) => Effect.Effect<void>;
+  readonly finish: (input: CommandOutputTarget) => Effect.Effect<TerminalOutputState | undefined>;
   /** Frames for one row until its command settles; see `OrchestrationV2CommandOutputFrame`. */
   readonly subscribe: (
     input: CommandOutputTarget,
@@ -82,6 +82,15 @@ const isCommandOutputError = Schema.is(OrchestrationV2CommandOutputError);
 
 function commandKey(target: CommandOutputTarget): string {
   return `${target.threadId}\u0000${target.itemId}`;
+}
+
+/** Keep an available tail when the provider settles without a final snapshot. */
+export function commandOutputForSettlement(
+  item: Pick<Extract<OrchestrationV2TurnItem, { type: "command_execution" }>, "output" | "outputOmitted">,
+  tail: TerminalOutputState | undefined,
+) {
+  if (item.output !== undefined || item.outputOmitted || !tail?.text) return item.output;
+  return tail.truncated ? `[Earlier output omitted]\n${tail.text}` : tail.text;
 }
 
 /** Claude Bash rows stored before #15505 hold the raw `{ stdout, stderr, interrupted, ... }` result. */
@@ -183,6 +192,7 @@ export const make = Effect.gen(function* () {
       if (tail === undefined) return;
       tails.delete(key);
       setBounded(finished, key, tail, MAX_FINISHED_COMMANDS);
+      return tail;
     });
 
   const subscribe: CommandOutputHubShape["subscribe"] = (target) =>

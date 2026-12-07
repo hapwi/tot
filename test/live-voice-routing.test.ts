@@ -55,6 +55,7 @@ async function openFixture(options: {
   acknowledgeMs?: number;
   searchWeb?: VoiceChat["searchWeb"];
   releaseNotes?: VoiceChat["releaseNotes"];
+  shippedUpdate?: VoiceChat["shippedUpdate"];
   listProjects?: VoiceChat["listProjects"];
   projectRequest?: VoiceChat["projectRequest"];
   projectDelegate?: VoiceChat["projectDelegate"];
@@ -91,6 +92,7 @@ async function openFixture(options: {
     releaseNotes: options.releaseNotes ?? (async (version) =>
       version === "2.4.0" ? "Tot 2.4.0 switches Live Voice to OpenAI Realtime."
         : version === "latest" ? "Tot 2.5.1, from its published GitHub release notes. Live Voice keeps tool context." : null),
+    shippedUpdate: options.shippedUpdate,
     searchWeb: options.searchWeb,
     listProjects: options.listProjects,
     projectRequest: options.projectRequest,
@@ -215,6 +217,45 @@ test("natural date and time phrasings hit the direct host clock path without mat
   assert.equal(exactReleaseQuestion("What changed in Tot 2.4.0?"), "2.4.0");
   assert.equal(exactReleaseQuestion("Tell me the published release notes for v2.4.0."), "2.4.0");
   assert.equal(exactReleaseQuestion("What changed in this branch?"), null);
+});
+
+test("shipped-update corrections and project switches stay on one read path", async (t) => {
+  for (const desktop of [false, true]) {
+    const lookups: (string | undefined)[] = [];
+    let active: string | undefined;
+    const f = await openFixture({
+      desktop,
+      runningWork() { assert.fail("A release lookup must not ask what work is running."); },
+      async shippedUpdate(project) {
+        lookups.push(project);
+        active = project ?? active;
+        return { ok: true, result: `${active} published its update. ${active?.toLowerCase() === "tot" ? "Thread replay stays live." : "Admin V2 shows payment status."}` };
+      },
+    });
+    t.after(f.close);
+    const asks = [
+      ["What's the latest update in Tot?", "Tot", /Thread replay stays live/],
+      ["No, what was the latest thing that was shipped?", undefined, /Thread replay stays live/],
+      ["What about Nicolette?", "Nicolette", /Admin V2 shows payment status/],
+      ["What's the latest update for Tot?", "Tot", /Thread replay stays live/],
+    ] as const;
+    for (const [i, [question, project, expected]] of asks.entries()) {
+      const id = `shipped-${i}`;
+      f.say(id, question);
+      const response = await f.upstream.inbox.until(() => f.responses()[i], question);
+      const result = response.response.input[0].content[0].text;
+      assert.match(result, expected);
+      assert.equal(lookups[i]?.toLowerCase(), project?.toLowerCase());
+      const metadata = response.response.metadata;
+      f.send({ type: "response.created", response: { id, metadata } });
+      f.send({ type: "response.output_audio.delta", response_id: id, delta: Buffer.alloc(480, 1).toString("base64") });
+      f.send({ type: "response.output_audio_transcript.done", response_id: id, transcript: result });
+      f.send({ type: "response.done", response: { id, status: "completed", metadata } });
+      await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, id);
+    }
+    assert.equal(lookups.length, 4);
+    assert.deepEqual(f.submits, []);
+  }
 });
 
 test("ordinary conversation, follow-ups, direct clock, release notes and project inventory avoid Main chat and keep fresh session context", async (t) => {

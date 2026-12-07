@@ -1192,6 +1192,61 @@ test("explicit Live Voice sends use the registered project bot without starting 
   await assert.rejects(toolVoice.searchWeb!("current weather"), /no longer connected/);
 });
 
+test("Live Voice reads a named published release or exact PR details without asking for approval", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  const projects = [
+    { id: "project-tot", title: "Tot", workspaceRoot: join(f.directory, "tot"),
+      repositoryIdentity: { canonicalKey: "github.com/hapwi/tot" } },
+    { id: "project-other", title: "Nicolette-0002", workspaceRoot: join(f.directory, "nicolette"),
+      repositoryIdentity: { canonicalKey: "github.com/hapwi/nicolette" } },
+  ];
+  f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:4100" });
+  f.store.set("chat-t3-runtime", { environmentId: "native", workspace: join(f.directory, "workspace"), baseDir: f.directory });
+  f.store.set("discovery", { environmentId: "native", projects });
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => projects);
+  let hasPublishedRelease = true;
+  const reads: string[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: { projectIds?: string[]; projectId?: string; number?: number }) => {
+    reads.push(method);
+    const pr = { host: "github.com", repository: "hapwi/nicolette", projectId: "project-other",
+      projectTitle: "Nicolette-0002", number: 42, title: "Admin V2", body: "Shows payment status in the Admin dashboard.",
+      updatedAt: "2026-12-07T14:00:00Z", mergedAt: "2026-12-07T14:00:00Z", state: "merged",
+      isDraft: false, baseBranch: "main", headBranch: "admin",
+      url: "https://github.com/hapwi/nicolette/pull/42" };
+    if (method === "pullRequests.list") {
+      assert.deepEqual(input.projectIds, ["project-other"]);
+      return { entries: [pr], errors: [], providers: [], truncated: false, nextCursors: {} };
+    }
+    assert.equal(method, "pullRequests.detail");
+    assert.equal(input.projectId, "project-other");
+    assert.equal(input.number, 42);
+    return pr;
+  });
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => true, undefined, {
+    projectId: "project-tot",
+    async releaseNotes() { return "Tot published worker replay."; },
+    async projectRelease(locator) {
+      assert.equal(locator, "github.com/hapwi/nicolette");
+      return hasPublishedRelease ? { tag: "0.9.1", body: "Fixes payment retries." } : null;
+    },
+  })!;
+  assert.deepEqual(await voice.shippedUpdate!("Tot"), { ok: true, result: "Tot published worker replay." });
+  assert.deepEqual(await voice.shippedUpdate!("Nicolette"), {
+    ok: true, result: "Nicolette-0002 published 0.9.1. Fixes payment retries.",
+  });
+  assert.match(JSON.stringify(await voice.shippedUpdate!()), /Nicolette-0002 published 0.9.1/);
+  assert.deepEqual(reads, []);
+  assert.equal((await voice.shippedUpdate!("no matching project")).ok, false);
+  assert.equal((await voice.shippedUpdate!()).ok, false, "An unmatched correction doesn't reuse the old project.");
+  assert.equal((await voice.pullRequestDetail!("Nicolette", 42)).ok, false, "No authorized list receipt yet.");
+  hasPublishedRelease = false;
+  const result = await voice.shippedUpdate!("Nicolette");
+  assert.ok(result.ok);
+  assert.match(result.result, /couldn’t verify a published release for Nicolette-0002.*Admin V2.*Shows payment status/);
+  assert.deepEqual(reads, ["pullRequests.list", "pullRequests.detail"]);
+  assert.equal((await voice.pullRequestDetail!("Tot", 42)).ok, false, "Cannot reuse another project's receipt.");
+});
+
 test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, secrets, stops, approvals, and idempotency", async (t) => {
   const f = fixture(t, "tot-chat:session");
   const repoDir = join(f.directory, "cal-repo");
@@ -2851,8 +2906,8 @@ test("project worker dispatch keeps the exact PR, verification, authority and ho
     assert.match(prompt, /Hapstack is ON.*hap-mode\/SKILL\.md.*references\/runtime\.md/);
     assert.match(prompt, /explicitly authorized.*merge/i);
     assert.match(prompt, /Opening or updating a PR does not authorize merging it/);
-    assert.match(prompt, /"report" for actionable results, decisions, blockers, failed or unknown outcomes/);
-    assert.match(prompt, /"coordination" for logistics the lead must act on, and "note" for activity-only logistics or verified recovery/);
+    assert.match(prompt, /report \(result, decision or blocker\)/);
+    assert.match(prompt, /coordination \(actionable logistics\), note \(activity only\)/);
     assert.match(prompt, /Progress and notes do not wake the lead/);
     assert.equal(prompt.match(/Hapstack is ON/g)?.length, 1);
   }

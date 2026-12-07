@@ -48,6 +48,11 @@ type NativeMethods = ChatMethods & {
     }[];
     event: never;
   };
+  "pullRequests.detail": {
+    input: { projectId: string; host: string; repository: string; number: number };
+    output: { projectId: string; repository: string; number: number; title: string; body: string; url: string; state: string };
+    event: never;
+  };
   "pullRequests.list": {
     input: ProjectPullRequestListInput;
     output: ProjectPullRequestListPage;
