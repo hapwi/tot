@@ -238,6 +238,7 @@ const reads = new Set([
   "/api/project-icon",
   "/api/agents",
   "/api/agent",
+  "/api/worker-activity",
   "/api/memory",
 ]);
 const readablePath = (path: string) =>
