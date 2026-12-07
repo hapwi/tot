@@ -3268,7 +3268,19 @@ const server = createServer(async (req, res) => {
         baseRef: url.searchParams.get("baseRef"),
       };
       if (url.pathname === "/api/workbench/changelogs")
-        return json(res, 200, await projectChangelogs(store, projectId, options));
+        return json(
+          res,
+          200,
+          await projectChangelogs(store, projectId, {
+            ...options,
+            includeFile: url.searchParams.get("includeFile") === "1",
+            preferredPath: url.searchParams.get("preferredPath"),
+            ifNoneMatch:
+              typeof req.headers["if-none-match"] === "string"
+                ? req.headers["if-none-match"]
+                : null,
+          }),
+        );
       if (url.pathname === "/api/workbench/brief") return json(res, 200, projectBrief(store, projectId));
       if (url.pathname === "/api/workbench/github/pull-requests")
         return json(
@@ -3305,8 +3317,18 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await chatProvider.terminals.pages());
       if (url.pathname === "/api/workbench/files")
         return json(res, 200, await projectFiles(store, projectId, path, options));
-      if (url.pathname === "/api/workbench/file")
-        return json(res, 200, await projectFile(store, projectId, path, options));
+      if (url.pathname === "/api/workbench/file") {
+        const ifNoneMatch =
+          typeof req.headers["if-none-match"] === "string" ? req.headers["if-none-match"] : null;
+        const result = await projectFile(store, projectId, path, options, ifNoneMatch);
+        res.setHeader("etag", `"${result.revision}"`);
+        res.setHeader("cache-control", "private, no-cache");
+        if ("notModified" in result) {
+          res.writeHead(304);
+          return res.end();
+        }
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/workbench/changes" || url.pathname === "/api/workbench/diff")
         return json(
           res,

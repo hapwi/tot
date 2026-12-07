@@ -9,15 +9,26 @@ export type MarkdownSection = {
 };
 
 export const LARGE_MARKDOWN_THRESHOLD = 16_384;
-const FIRST_SECTION_TARGET_CHARS = 3_500;
+const FIRST_SECTION_TARGET_CHARS = 3_000;
 const SECTION_TARGET_CHARS = 8_000;
 const FALLBACK_SPLIT_CHARS = 12_000;
+const MAX_SPLIT_CACHE = 4;
+const splitCache = new Map<string, MarkdownSection[]>();
+
+function firstNonSpaceCode(line: string): number {
+  let i = 0;
+  const len = line.length;
+  while (i < len && i < 4 && line.charCodeAt(i) === 32) i++;
+  return i < len ? line.charCodeAt(i) : -1;
+}
 
 function normalizeRefLabel(label: string): string {
   return label.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 function parseFenceOpen(line: string): { char: string; length: number } | null {
+  const first = firstNonSpaceCode(line);
+  if (first !== 96 && first !== 126) return null; // '`' or '~'
   const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
   if (!match) return null;
   const marker = match[1]!;
@@ -27,6 +38,8 @@ function parseFenceOpen(line: string): { char: string; length: number } | null {
 }
 
 function isFenceClose(line: string, fence: { char: string; length: number }): boolean {
+  const first = firstNonSpaceCode(line);
+  if (first !== fence.char.charCodeAt(0)) return false;
   const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
   return Boolean(match && match[1]![0] === fence.char && match[1]!.length >= fence.length);
 }
@@ -45,11 +58,15 @@ function extractDefinitions(lines: readonly string[]): Map<string, string> {
       if (isFenceClose(line, fence)) fence = null;
       continue;
     }
-    const opened = parseFenceOpen(line);
-    if (opened) {
-      fence = opened;
-      continue;
+    const first = firstNonSpaceCode(line);
+    if (first === 96 || first === 126) {
+      const opened = parseFenceOpen(line);
+      if (opened) {
+        fence = opened;
+        continue;
+      }
     }
+    if (first !== 91 || !line.includes("]:")) continue; // '['
     const footnote = /^ {0,3}\[(\^[^\]\s]+)\]:(.*)$/.exec(line);
     if (footnote) {
       const key = normalizeRefLabel(footnote[1]!);
@@ -113,23 +130,24 @@ function estimateSectionHeight(lines: readonly string[], start: number, end: num
       }
       continue;
     }
-    const opened = parseFenceOpen(line);
-    if (opened) {
-      fence = opened;
-      inCode = true;
-      height += 40;
-      continue;
+    const first = firstNonSpaceCode(line);
+    if (first === 96 || first === 126) {
+      const opened = parseFenceOpen(line);
+      if (opened) {
+        fence = opened;
+        inCode = true;
+        height += 40;
+        continue;
+      }
     }
-    if (!line.trim()) {
+    if (line.length === 0 || (first === -1 && !line.trim())) {
       height += 10;
       continue;
     }
-    if (/^#{1,2} /.test(line)) {
-      height += 44;
-    } else if (/^#{3,6} /.test(line)) {
-      height += 32;
+    if (first === 35) {
+      // '#' heading
+      height += line.charCodeAt(2) === 35 ? 32 : 44;
     } else {
-      // Account for line wrapping on typical ~80-char reading width.
       height += Math.max(1, Math.ceil(line.length / 80)) * 24;
     }
   }
@@ -141,6 +159,8 @@ function estimateSectionHeight(lines: readonly string[], start: number, end: num
  * sections near the viewport while preserving full document height and reference-link semantics.
  */
 export function splitMarkdownSections(text: string): MarkdownSection[] {
+  const cached = splitCache.get(text);
+  if (cached) return cached;
   const lines = text.split("\n");
   const defs = extractDefinitions(lines);
   const sections: MarkdownSection[] = [];
@@ -173,21 +193,24 @@ export function splitMarkdownSections(text: string): MarkdownSection[] {
       chunkChars += line.length + 1;
       continue;
     }
-    const opened = parseFenceOpen(line);
-    if (opened) {
-      fence = opened;
-      chunkChars += line.length + 1;
-      continue;
+    const first = firstNonSpaceCode(line);
+    if (first === 96 || first === 126) {
+      const opened = parseFenceOpen(line);
+      if (opened) {
+        fence = opened;
+        chunkChars += line.length + 1;
+        continue;
+      }
     }
     const target = sections.length === 0 ? FIRST_SECTION_TARGET_CHARS : SECTION_TARGET_CHARS;
-    if (chunkChars >= target && i > chunkStart && /^ {0,3}#{1,2} /.test(line)) {
+    if (first === 35 && chunkChars >= target && i > chunkStart && /^ {0,3}#{1,2} /.test(line)) {
       flush(i);
     } else if (
       chunkChars >= FALLBACK_SPLIT_CHARS &&
       i > chunkStart &&
-      line.trim() === "" &&
+      line.length === 0 &&
       i + 1 < lines.length &&
-      lines[i + 1]!.trim() !== "" &&
+      lines[i + 1]!.length > 0 &&
       !/^(?:[ \t]|>|\||[-*+]\s|\d+[.)]\s)/.test(lines[i + 1]!)
     ) {
       flush(i + 1);
@@ -197,7 +220,14 @@ export function splitMarkdownSections(text: string): MarkdownSection[] {
   }
   flush(lines.length);
 
-  return sections.length > 0
-    ? sections
-    : [{ index: 0, source: text, renderText: text, estimatedHeight: 120 }];
+  const result =
+    sections.length > 0
+      ? sections
+      : [{ index: 0, source: text, renderText: text, estimatedHeight: 120 }];
+  if (splitCache.size >= MAX_SPLIT_CACHE) {
+    const oldest = splitCache.keys().next().value;
+    if (oldest !== undefined) splitCache.delete(oldest);
+  }
+  splitCache.set(text, result);
+  return result;
 }

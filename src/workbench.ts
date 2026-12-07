@@ -271,11 +271,19 @@ export async function projectFiles(
     truncated: entries.length > 500,
   };
 }
+function matchesRevision(ifNoneMatch: string | null | undefined, revision: string): boolean {
+  if (!ifNoneMatch) return false;
+  return ifNoneMatch
+    .split(",")
+    .some((tag) => tag.trim().replace(/^W\//, "").replace(/^"|"$/g, "") === revision);
+}
+
 async function fileBytes(
   store: WorkbenchStore,
   projectId: string | null,
   path: string,
   options: WorkspaceOptions,
+  ifNoneMatch?: string | null,
 ) {
   const location = await projectPath(store, projectId, path, options);
   const handle = await open(
@@ -292,6 +300,18 @@ async function fileBytes(
       fail("This file moved outside the project.", 403);
     const stat = await handle.stat();
     if (!stat.isFile()) fail("Choose a regular file.");
+    const revision = `${stat.mtimeMs}:${stat.size}`;
+    if (matchesRevision(ifNoneMatch, revision)) {
+      return {
+        ...location,
+        sizeBytes: stat.size,
+        revision,
+        mimeType: imageTypes[extname(location.path).toLowerCase()],
+        bytes: Buffer.alloc(0),
+        truncated: false,
+        notModified: true as const,
+      };
+    }
     const mimeType = imageTypes[extname(location.path).toLowerCase()];
     const limit = mimeType ? MAX_IMAGE : MAX_TEXT;
     if (mimeType && stat.size > limit) fail("This image exceeds the 16 MiB project preview limit.");
@@ -300,10 +320,11 @@ async function fileBytes(
     return {
       ...location,
       sizeBytes: stat.size,
-      revision: `${stat.mtimeMs}:${stat.size}`,
+      revision,
       mimeType,
       bytes: bytes.subarray(0, bytesRead),
       truncated: stat.size > bytesRead,
+      notModified: false as const,
     };
   } finally {
     await handle.close();
@@ -314,8 +335,15 @@ export async function projectFile(
   projectId: string | null,
   path: string,
   options: WorkspaceOptions = {},
+  ifNoneMatch?: string | null,
 ) {
-  const file = await fileBytes(store, projectId, path, options);
+  const file = await fileBytes(store, projectId, path, options, ifNoneMatch);
+  if (file.notModified) {
+    return {
+      notModified: true as const,
+      revision: file.revision,
+    };
+  }
   const base = {
     projectId,
     path: file.path,
@@ -823,7 +851,11 @@ function previewHtml(url: string | URL) {
 export async function projectChangelogs(
   store: WorkbenchStore,
   projectId: string | null,
-  options: WorkspaceOptions = {},
+  options: WorkspaceOptions & {
+    includeFile?: boolean;
+    preferredPath?: string | null;
+    ifNoneMatch?: string | null;
+  } = {},
 ) {
   const location = await projectPath(store, projectId, "", options);
   const conventional =
@@ -864,12 +896,42 @@ export async function projectChangelogs(
       a.split("/").length - b.split("/").length ||
       a.localeCompare(b),
   );
-  return {
+  const base = {
     projectId,
     files,
     truncated: truncated || Boolean(queue.length && !files.some((path) => !path.includes("/"))),
     workspace: location.workspace,
   };
+  if (!options.includeFile || !files.length) return base;
+  const selectedPath =
+    options.preferredPath && files.includes(options.preferredPath)
+      ? options.preferredPath
+      : files[0]!;
+  try {
+    const loaded = await projectFile(
+      store,
+      projectId,
+      selectedPath,
+      options,
+      options.preferredPath === selectedPath ? options.ifNoneMatch : null,
+    );
+    if ("notModified" in loaded) {
+      return {
+        ...base,
+        filePath: selectedPath,
+        fileUnchanged: true as const,
+        fileRevision: loaded.revision,
+      };
+    }
+    return {
+      ...base,
+      filePath: selectedPath,
+      file: loaded,
+    };
+  } catch {
+    // Let the client fall back to its normal /api/workbench/file error reporting path.
+    return base;
+  }
 }
 
 /** Projects whose id also appears on another computer or an ambiguous local checkout. */
