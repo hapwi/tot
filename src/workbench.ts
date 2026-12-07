@@ -44,6 +44,7 @@ import { open, realpath, readdir, readlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { resolve, relative, isAbsolute, sep, extname } from "node:path";
 import { execFile } from "node:child_process";
+import { availableParallelism } from "node:os";
 import { promisify } from "node:util";
 import { request } from "node:http";
 import { createHash } from "node:crypto";
@@ -863,15 +864,101 @@ export async function projectChangelogs(
   };
 }
 
+/** Projects whose id also appears on another computer or an ambiguous local checkout. */
+function remoteExcludedProjectIds(
+  store: WorkbenchStore,
+  connection: ReturnType<WorkbenchStore["get"]> & { owner?: string } | null,
+  projectsById: ReadonlyMap<string, { workspaceRoot?: string }>,
+) {
+  const excluded = new Set<string>();
+  const remotes = store.get("environment-registry")?.remotes ?? [];
+  for (const entry of remotes) {
+    const savedProjects = store.get(`discovery:${entry.slot}` as `discovery:env-${string}`)?.projects;
+    if (!savedProjects?.length) continue;
+    const localRemote =
+      connection?.owner === "tot" &&
+      !entry.enabled &&
+      localWorkerConnection(store.get(`connection:${entry.slot}`));
+    for (const saved of savedProjects) {
+      const current = projectsById.get(saved.id);
+      const importedLocal = localRemote && current?.workspaceRoot === saved.workspaceRoot;
+      if (!importedLocal) excluded.add(saved.id);
+    }
+  }
+  return excluded;
+}
+
+function summarizeWorkingTreeChanges(status: string, counts: string) {
+  const parts = status.split("\0").filter(Boolean);
+  const stats = numstat(counts);
+  let totalFiles = 0;
+  let additions = 0;
+  let deletions = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const xy = parts[i]!.slice(0, 2);
+    const file = parts[i]!.slice(3);
+    let previousPath: string | undefined;
+    if (/[RC]/.test(xy)) previousPath = parts[++i];
+    try {
+      relativePath(file);
+      if (previousPath) relativePath(previousPath);
+    } catch {
+      continue;
+    }
+    totalFiles++;
+    if (totalFiles <= 1000) {
+      const stat = stats.get(file);
+      if (stat) {
+        additions += stat.additions ?? 0;
+        deletions += stat.deletions ?? 0;
+      }
+    }
+  }
+  return { additions, deletions, truncated: totalFiles > 1000 };
+}
+
+async function inspectProjectWorkingTreeSummary(root: string) {
+  const { stdout: counts } = await git(root, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--numstat",
+    "-z",
+    "HEAD",
+  ]);
+  const stats = numstat(counts);
+  let hasTextualChanges = false;
+  for (const [file, stat] of stats) {
+    if (!(stat.additions || stat.deletions)) continue;
+    try {
+      relativePath(file);
+      hasTextualChanges = true;
+      break;
+    } catch {
+      continue;
+    }
+  }
+  if (!hasTextualChanges) return { additions: 0, deletions: 0, truncated: false };
+  const { stdout: status } = await git(root, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+  ]);
+  return summarizeWorkingTreeChanges(status, counts);
+}
+
 /** Bounded, read-only inventory of authorized project checkouts with textual changes. */
 export async function changedProjects(store: WorkbenchStore) {
   const connection = store.get("connection"),
     discovery = store.get("discovery");
   if (!connection || discovery?.environmentId !== connection.environmentId)
     fail("Refresh the T3 connection before browsing project changes.", 403);
-  const projects = discovery.projects
-      .filter((project) => !isScratchWorkspace(project.workspaceRoot))
-      .slice(0, 100),
+  const localConnection = localWorkerConnection(connection);
+  const eligible = discovery.projects.filter(
+    (project) => !isScratchWorkspace(project.workspaceRoot),
+  );
+  const projects = eligible.slice(0, 100),
     items: {
       projectId: string;
       title: string;
@@ -881,21 +968,40 @@ export async function changedProjects(store: WorkbenchStore) {
     }[] = [],
     unavailable: { projectId: string; title: string; error: string }[] = [],
     nonGit: { projectId: string; title: string }[] = [];
+  const projectsById = new Map(discovery.projects.map((project) => [project.id, project]));
+  const excludedIds = remoteExcludedProjectIds(store, connection, projectsById);
+  const concurrency = Math.min(projects.length, Math.max(4, Math.min(16, availableParallelism())));
   let index = 0;
   await Promise.all(
-    Array.from({ length: Math.min(4, projects.length) }, async () => {
+    Array.from({ length: concurrency }, async () => {
       while (index < projects.length) {
         const project = projects[index++];
         try {
-          const changes = await projectChanges(store, project.id);
-          const additions = changes.files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
-          const deletions = changes.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
-          if (additions || deletions)
+          if (excludedIds.has(project.id))
+            fail(
+              "This project is on another computer or has an ambiguous checkout. Its files, Git changes and changelog are not available in Tot.",
+              403,
+            );
+          if (!localConnection)
+            fail(
+              "Project files and Git views require T3 on the Tot host. Remote T3 filesystem paths are unavailable here.",
+              403,
+            );
+          if (!project.workspaceRoot || !isAbsolute(project.workspaceRoot))
+            fail("This project has no authorized local root.", 403);
+          let root: string;
+          try {
+            root = await realpath(project.workspaceRoot);
+          } catch {
+            fail("This project is not available on the Tot host.", 404);
+          }
+          const changes = await inspectProjectWorkingTreeSummary(root);
+          if (changes.additions || changes.deletions)
             items.push({
               projectId: project.id,
               title: project.title,
-              additions,
-              deletions,
+              additions: changes.additions,
+              deletions: changes.deletions,
               truncated: changes.truncated,
             });
         } catch (error) {
@@ -926,9 +1032,7 @@ export async function changedProjects(store: WorkbenchStore) {
     items: items.sort((a, b) => a.title.localeCompare(b.title)),
     unavailable,
     nonGit,
-    truncated:
-      discovery.projects.filter((project) => !isScratchWorkspace(project.workspaceRoot)).length >
-      100,
+    truncated: eligible.length > 100,
     scope: "working-tree",
   };
 }
