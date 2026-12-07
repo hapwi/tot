@@ -13,6 +13,7 @@ import type { BrowserSignInCard } from "./chat/browser-sign-in.ts";
 import { updateSendUnconfirmed } from "./chat/update-pause.ts";
 import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";
 import { workerEnvironmentIds } from "./shipment-closeout.ts";
+import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
 
 type ProjectionRead = ReadStore & { selections: ReturnType<typeof acceptedSelections> | null };
 type ProjectorOptions = {
@@ -292,6 +293,12 @@ export class StateProjector {
       : null;
     const input = request?.backend === "tot-t3" && row.work_id
       ? store.get(`provider-input:${row.work_id}`) : null;
+    const answerId = row.id === request?.messageId ? asyncAnswerRequestId(row.id) : undefined;
+    const answered = answerId ? store.get(`chat-request:${answerId}`) : null;
+    const questionAnswers = answered?.status === "resolved" && answered.kind === "user_input" &&
+      answered.responseCapability?.type === "message" && answered.threadId === request?.threadId &&
+      answered.sessionId === request?.sessionId
+      ? questionAnswerPairs(row.text, answered.questions, answered.answers) : undefined;
     const delivery = input?.recovery === "observe-only" && input.phase === "uncertain" &&
       input.messageId === row.id
       ? { phase: "unconfirmed" as const, error: updateSendUnconfirmed }
@@ -304,6 +311,7 @@ export class StateProjector {
         workerDetails: store.get(`message-worker-details:${row.id}`) ?? undefined,
       }),
       delivery,
+      ...(questionAnswers ? { questionAnswers } : {}),
       reply_to_message_id: store.get(`message-reply:${row.id}`),
       reply_to: store.get(`message-reply-target:${row.id}`),
       response_event_at: store.get(`message-final:${row.id}`)?.eventAt ?? null,

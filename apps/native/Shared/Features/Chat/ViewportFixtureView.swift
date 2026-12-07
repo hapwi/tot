@@ -1,5 +1,6 @@
 #if DEBUG
 import SwiftUI
+import os
 
 /// Isolated native layout fixture. It never reads credentials or contacts a host.
 struct ViewportFixtureView: View {
@@ -8,6 +9,7 @@ struct ViewportFixtureView: View {
     @State private var sent: ChatMessage?
     @State private var cards = false
     @State private var working = false
+    @State private var activityRefreshes = 0
     @State private var question = false
     @State private var result = ProcessInfo.processInfo.environment["TOT_UI_RESULT_FIXTURE"] == "1"
 
@@ -47,7 +49,19 @@ struct ViewportFixtureView: View {
 
     var body: some View {
         if let count = ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_COUNT"].flatMap(Int.init) {
-            RootView().onAppear { store.installViewportFixture(messages, activity: false, activityCount: count) }
+            RootView()
+                .onAppear { store.installViewportFixture(messages, activity: false, activityCount: count) }
+                .overlay(alignment: .top) {
+                    if ProcessInfo.processInfo.environment["TOT_UI_ACTIVITY_TRANSITION_FIXTURE"] == "1" {
+                        Button("Refresh fixture activity \(activityRefreshes)") {
+                            Task {
+                                await store.refreshPhoneActivity(forDrawer: true)
+                                activityRefreshes += 1
+                            }
+                        }
+                        .padding(.top, 65)
+                    }
+                }
         } else {
             viewport
         }
@@ -250,11 +264,13 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
     private nonisolated(unsafe) static var flightReads = 0
     private nonisolated(unsafe) static var lastFlightRead: TimeInterval?
     private nonisolated(unsafe) static var earlyFlightRead = false
+    private nonisolated(unsafe) static var stateReads = 0
+    private static let environment = ProcessInfo.processInfo.environment
 
     @MainActor static let client: BackendClient? = {
-        guard ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1",
-              ProcessInfo.processInfo.environment["TOT_UI_TEAM_HISTORY_DELAY"] != nil ||
-                ProcessInfo.processInfo.environment["TOT_UI_FLIGHT_LIVE_FIXTURE"] == "1" else { return nil }
+        guard environment["TOT_UI_VIEWPORT_FIXTURE"] == "1",
+              ["TOT_UI_TEAM_HISTORY_DELAY", "TOT_UI_FLIGHT_LIVE_FIXTURE", "TOT_UI_FLIGHT_CANCEL_FIXTURE",
+               "TOT_UI_ACTIVITY_TRANSITION_FIXTURE"].contains(where: { environment[$0] != nil }) else { return nil }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ActivityDrawerFixtureHost.self]
         let record = ConnectionRecord(endpoint: endpoint, instanceId: instance, origin: endpoint,
@@ -262,10 +278,20 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
         return BackendClient(record: record, configuration: config)
     }()
 
+    @MainActor static var stateClient: BackendClient? {
+        environment["TOT_UI_FLIGHT_CANCEL_FIXTURE"] == "1" ? client : nil
+    }
+
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "activity-drawer.fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if let url = request.url, url.path == "/api/state", Self.environment["TOT_UI_FLIGHT_CANCEL_FIXTURE"] == "1" {
+            let read = Self.lock.withLock { Self.stateReads += 1; return Self.stateReads }
+            if read == 1 { return }
+            reply(["error": "Fixture host could not load activity."], url: url, status: 503)
+            return
+        }
         guard let url = request.url, url.path == "/api/act-as" else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
@@ -279,6 +305,16 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
                 Self.lastFlightRead = now
                 Self.flightReads += 1
                 return (Self.flightReads, Self.earlyFlightRead)
+            }
+            if Self.environment["TOT_UI_ACTIVITY_TRANSITION_FIXTURE"] == "1" {
+                let project: [String: Any] = ["projectId": "fixture", "id": "fixture-bot", "name": "Calendar",
+                    "projectBot": true, "threadId": "fixture-project",
+                    "threads": [["threadId": "fixture-project", "title": "Calendar", "queued": read == 2]]]
+                let work = read == 2 ? [["id": "fixture-hold", "title": "Waiting for review",
+                    "status": "On hold", "reason": "Waiting for a fixture decision"]] : []
+                reply(["personas": [], "projectBots": [project], "unfinishedWork": work,
+                       "activityWorkers": [], "activityWorkersCurrent": read > 1], url: url)
+                return
             }
             let work = (1...28).map { index in
                 ["id": "flight-\(index)", "title": index == 1
@@ -302,8 +338,8 @@ final class ActivityDrawerFixtureHost: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private func reply(_ body: [String: Any], url: URL) {
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+    private func reply(_ body: [String: Any], url: URL, status: Int = 200) {
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
             headerFields: ["X-Tot-Instance": Self.instance])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
@@ -374,6 +410,57 @@ final class UsageLimitsFixtureHost: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
             headerFields: ["X-Tot-Instance": Self.record.instanceId])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+final class QuestionAnswerFixtureHost: URLProtocol, @unchecked Sendable {
+    static let key = "fixture-answer-\(UUID().uuidString)"
+    private static let sent = OSAllocatedUnfairLock(initialState: false)
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let instance = request.value(forHTTPHeaderField: "X-Tot-Instance") else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let pairs = [
+            ["question": "Which scope should the change cover?", "answer": "Narrow"],
+            ["question": "Anything else to keep in mind?", "answer": "Keep the preview intact."]
+        ]
+        var body: [String: Any] = [:]
+        var status = 200
+        switch (request.httpMethod, url.path) {
+        case ("POST", "/api/coordinator/answer"):
+            let data = request.httpBody ?? request.httpBodyStream.map { stream in
+                stream.open(); defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 2048)
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                return Data(bytes.prefix(max(0, count)))
+            }
+            let payload = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            let answers = payload?["answers"] as? [String: [String: [String]]]
+            if payload?["key"] as? String == Self.key, payload?["schemaHash"] as? String == "fixture-schema",
+               answers == ["scope": ["answers": ["Narrow"]], "notes": ["answers": ["Keep the preview intact."]]] {
+                Self.sent.withLock { $0 = true }
+            } else { status = 400; body = ["error": "Unexpected fixture question payload"] }
+        case ("GET", "/api/state"):
+            let text = pairs.map { ($0["question"] ?? "") + "\n" + ($0["answer"] ?? "") }.joined(separator: "\n\n")
+            let messages: [[String: Any]] = Self.sent.withLock { $0 } ? [
+                ["id": "async-answer:fixture", "role": "user", "text": text,
+                 "created_at": "2026-10-31T10:05:00Z", "questionAnswers": pairs]
+            ] : []
+            body = ["instanceId": instance, "preferences": [:], "messages": messages]
+        default: break
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": instance, "Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
         client?.urlProtocolDidFinishLoading(self)

@@ -43,6 +43,40 @@ fn item(v: Value, project: bool) -> Option<(String, String)> {
 }
 
 #[test]
+fn submitted_question_answer_renders_as_separate_fields() {
+    let question = "Which scope should the change cover?";
+    let answer = "Only the affected screen.\nKeep the preview intact.";
+    let text = format!("{question}\n{answer}");
+    for (width, structured) in [(1100., false), (1100., true), (390., true)] {
+        let mut s = state("http://127.0.0.1:1", width < 500.);
+        let mut row = json!({"role":"user","id":"async-answer:fixture","text":text});
+        if structured {
+            row["questionAnswers"] = json!([{"question":question,"answer":answer}]);
+        }
+        s.messages = vec![serde_json::from_value(row).unwrap()];
+        let mut rt = Runtime::new(s, view, (width, 720.), Env::new(true, 1.));
+        settle(&mut rt);
+        let elements = rt.elements();
+        let visible = |text| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(text));
+        if structured {
+            let prompt = visible(question).expect("Question is its own text");
+            let reply = visible(answer).expect("Multiline answer is its own text");
+            assert!(prompt.rect[1] < reply.rect[1]);
+            assert!(reply.rect[0] >= 0. && reply.rect[0] + reply.rect[2] <= width);
+        } else {
+            assert!(visible(&text).is_some(), "Older hosts without answer fields keep their original text");
+        }
+        if let Some(dir) = std::env::var_os("TOT_RUNE_QUESTION_EVIDENCE_DIR") {
+            let entry = elements.iter().find(|el| el.key.as_deref().is_some_and(|key| key.ends_with("/async-answer:fixture")))
+                .and_then(|el| el.key.as_deref()).unwrap();
+            let (w, h, rgba) = rt.capture_subtree_pixels(entry).unwrap().to_rgba().unwrap();
+            let png = rune::FramePixels { width: w, height: h, scale: 1., rgba: rgba.into() }.to_png().unwrap();
+            std::fs::write(std::path::PathBuf::from(dir).join(format!("rune-answer-{width}-{structured}.png")), png).unwrap();
+        }
+    }
+}
+
+#[test]
 fn messages_respect_sender_and_keep_human_text() {
     let guidance = "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\nlocal rules\n</INSTRUCTIONS><environment_context>\n<cwd>/work</cwd>\n</environment_context>";
     let from_server = |body: &str| json!({"type":"user_message","createdBy":"user","creationSource":"server","text":body});

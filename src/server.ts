@@ -149,6 +149,7 @@ import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections, readPendingInputCollection } from "./pending-input.ts";
+import type { PendingInputRecord } from "./shared/pending-input.ts";
 import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
@@ -157,6 +158,7 @@ import { isRetiredTotGroupThread } from "../backend/packages/shared/src/totGroup
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow, type ThreadWindowOptions } from "./thread-window.ts";
+import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
 import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
 import {
@@ -3660,6 +3662,7 @@ const server = createServer(async (req, res) => {
             },
           };
           const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
+          let answeredInputs: PendingInputRecord[] | undefined;
           const presentItem = (item: typeof data.items[number]) => {
             const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
             const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
@@ -3672,8 +3675,20 @@ const server = createServer(async (req, res) => {
             const previews = item.type === "user_message" && item.attachments?.length && clientRequestId
               ? photoPreviewIds(store, clientRequestId)
               : undefined;
+            const answerId = item.type === "user_message" && item.createdBy === "user" &&
+              item.creationSource === "server" && !item.textTruncated && item.text != null
+              ? asyncAnswerRequestId(item.messageId) : undefined;
+            const answered = answerId
+              ? (answeredInputs ??= store.get("pending-input-records", [])).find((input) =>
+                  input.environmentId === nativeEnvironment && input.threadId === item.sourceThreadId &&
+                  input.requestId === answerId)
+              : undefined;
+            const attempt = answered ? store.get(`pending-input-attempt:${answered.key}`) : null;
+            const questionAnswers = answered && attempt?.schemaHash === answered.schemaHash && item.text != null
+              ? questionAnswerPairs(item.text, answered.questions, attempt.answers) : undefined;
             return {
               ...visible,
+              ...(questionAnswers ? { questionAnswers } : {}),
               ...(item.attachments?.length ? {
                 photos: item.attachments.map((file) => ({
                   ...file, threadId, itemId: item.itemId,
