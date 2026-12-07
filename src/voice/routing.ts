@@ -56,11 +56,19 @@ export function exactReleaseQuestion(text: string): string | null {
 const WEATHER_WITHOUT_CITY =
   /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would) you )*(?:what(?:'s| is)|check|look up|tell me) (?:the )?(?:current |latest )?(?:weather|forecast)(?: today| tomorrow| right now| outside)?(?:,? please)?[.!?]*$/iu;
 
-const DIRECT_MAIN_WORK =
-  /\b(?:deploy|ship|publish|install|uninstall|restart|merge|rebase|commit|push|revert|delete|remove|approve|cancel|abort|stop)\b|\b(?:check|run|fix|debug|inspect|read|open|edit|update|change|review|verify|check on) (?:the |my |our )?(?:[\w'-]+ ){0,2}(?:build|tests?|logs?|pr|pull request|branch|repo|repository|diff|code|files?|browser|tab|simulator|deployment|release)\b|\b(?:did the build|how did the build|is the build|how long did the build|what(?:'s| is) the status|status|and the tests|what about the tests|and run the tests)\b/iu;
+const COMMAND_PREFACE =
+  /^(?:(?:okay|ok|hey|so|please|tot|wait|and|also|now)[, ]+|(?:can|could|would) you )+/iu;
+
+const DIRECT_MAIN_COMMAND =
+  /^(?:deploy|ship|publish|install|uninstall|restart|merge|rebase|commit|push|revert|delete|remove|approve|cancel|abort|stop)\b|^(?:check|run|fix|debug|inspect|read|open|edit|update|change|review|verify|check on) (?:the |my |our |this )?(?:[\w'-]+ ){0,2}(?:build|tests?|logs?|pr|pull request|branch|repo|repository|diff|code|files?|browser|tab|simulator|deployment|release)\b|^(?:did the build pass|how did the build go|is the build green|how long did the build take|what(?:'s| is) the status|status|the tests|what about the tests)\b/iu;
 
 const EXPLICIT_EXTERNAL_PROJECT =
   /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would) you )*(?:ask|tell|message|send a message to) .+|what(?:'s| is) the latest in /iu;
+
+function isDirectMainCommand(text: string) {
+  const command = normalized(text).replace(COMMAND_PREFACE, "").trim();
+  return Boolean(command) && DIRECT_MAIN_COMMAND.test(command);
+}
 
 /**
  * High-confidence host routing table. Ordinary conversation, reasoning, and follow-ups default to
@@ -113,7 +121,7 @@ export function routeVoiceTurn(
     return { kind: "voice_agent" };
   }
 
-  if (DIRECT_MAIN_WORK.test(normalized(text)) || (!capabilities.projects && EXPLICIT_EXTERNAL_PROJECT.test(text.trim()))) {
+  if (isDirectMainCommand(text) || (!capabilities.projects && EXPLICIT_EXTERNAL_PROJECT.test(text.trim()))) {
     return { kind: "main_chat", lookup: null };
   }
 
