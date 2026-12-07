@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.4.0
+## 2.4.0 - 2026-12-07
 
 - Live Voice on desktop and iPhone now uses OpenAI Realtime. Saved GPT-Live selections move to GPT-Realtime 2.1 without changing your OpenAI key.
 - Realtime Live Voice can speak a ready answer without waiting for a progress update that hasn't started. Interrupting before a reply starts stops that reply without cutting off the next one.
@@ -12,6 +12,10 @@ Candidate: 2.4.0
 - On desktop, Realtime Live Voice keeps listening for the end of your turn while it filters out its own playback.
 - The iPhone Live Voice waveform smoothly follows microphone and reply audio, and rests when both are quiet.
 - iPhone Live Voice indents your captions to distinguish them from Tot's. A soft fade shows when there's more to read above or below.
+
+<!--
+Verified private Stable release 472255497, source 77c2e55aa0f85ed5994e339c459764f8328de4d9, 12 assets.
+-->
 
 ## 2.3.1 - 2026-12-07
 
