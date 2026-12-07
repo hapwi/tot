@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { ThreadUpdates } from "../src/chat/thread-updates.ts";
+import { boundedRecentHistory } from "../src/chat/thread-history-delta.ts";
 import type { ChatThreadEvent } from "../src/chat/contracts.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { streamUserMessages, writeEvent } from "../src/event-stream.ts";
@@ -81,7 +82,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
   const rpc = new T3ChatClient(store);
   const feed = new ThreadUpdates(rpc);
   const sockets = new WebSocketServer({ noServer: true });
-  const rows = new Map<string, { id: string; role: string }[]>();
+  const rows = new Map<string, { id: string; role: string; text?: string }[]>();
   const blocked = Promise.withResolvers<void>();
   const loading = Promise.withResolvers<void>();
   let stallPeer = false;
@@ -236,15 +237,13 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       } else {
         const after = url.searchParams.get("afterPosition");
         const before = url.searchParams.get("beforePosition");
-        res.end(
-          JSON.stringify(
-            await readThreadWindow(t3 as never, threadId, {
-              recent: url.searchParams.has("window"),
-              ...(after === null ? {} : { afterPosition: Number(after) }),
-              ...(before === null ? {} : { beforePosition: Number(before) }),
-            }),
-          ),
-        );
+        const recent = url.searchParams.get("window") === "recent";
+        const page = await readThreadWindow(t3 as never, threadId, {
+          recent,
+          ...(after === null ? {} : { afterPosition: Number(after) }),
+          ...(before === null ? {} : { beforePosition: Number(before) }),
+        });
+        res.end(JSON.stringify((recent ? boundedRecentHistory(page) : null) ?? page));
       }
     } catch (error) {
       res.writeHead((error as { status?: number }).status ?? 500).end();
@@ -503,6 +502,30 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
   pairing.revoke("peer");
   blocked.resolve();
   await assert.rejects(revoked.next(), /terminated/);
+  for (let index = 0; index < 50; index++)
+    workerRows.push({ id: "long-" + index, role: "assistant", text: "界".repeat(2000) });
+  const wide = await subscribe(desktop(compactPath));
+  const wideBase = compactFrame(await wide.next());
+  assert.equal(wideBase.page.items.at(-1)?.itemId, "long-49");
+  assert.ok(wideBase.page.items.length < 50, "long histories open with a byte-bounded tail");
+  assert.equal(wideBase.page.historyBefore, wideBase.page.items[0].position);
+  assert.equal(wideBase.page.hasMore, true);
+  const widePrefetch = await (await desktop("/api/agent?threadId=worker&window=recent")).json();
+  assert.deepEqual(widePrefetch, wideBase.page, "initial HTTP prefetch and the live stream agree on the tail");
+  const wideOlder = await (await desktop("/api/agent?threadId=worker&beforePosition=" + wideBase.page.historyBefore)).json();
+  assert.equal(wideOlder.items.at(-1).position + 1, wideBase.page.historyBefore);
+  workerRows.push({ id: "new-wide-reply", role: "assistant", text: "The next reply." });
+  emit("worker", ++sequence);
+  const widePatch = compactFrame(await wide.next());
+  assert.equal(widePatch.base, wideBase.sequence);
+  assert.equal(widePatch.items.at(-1).itemId, "new-wide-reply");
+  assert.deepEqual(
+    [...wideBase.page.items.slice(widePatch.drop, widePatch.drop + widePatch.keep), ...widePatch.items]
+      .map(({ itemId }: { itemId: string }) => itemId),
+    workerRows.slice(-(widePatch.keep + widePatch.items.length)).map(({ id }) => id),
+  );
+  assert.equal(await healthy.next(), dirty, "the legacy stream retains its authorized fallback");
+  await wide.close();
   workerRows.push({ id: "x".repeat(130 * 1024), role: "assistant" });
   emit("worker", ++sequence);
   assert.equal(await healthy.next(), dirty, "oversized history falls back to the same authorized GET");

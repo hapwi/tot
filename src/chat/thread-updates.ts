@@ -2,11 +2,10 @@ import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { writeEvent } from "../event-stream.ts";
 import type { T3ChatClient } from "./t3-client.ts";
-import { scopedHistoryFrame, scopedHistoryPage } from "./thread-history-delta.ts";
+import { boundedRecentHistory, maxThreadHistoryFrameBytes, scopedHistoryFrame } from "./thread-history-delta.ts";
 
 const changed = "event: thread-changed\ndata: threads\n\n";
 const interval = 150;
-const maxContentBytes = 128 * 1024;
 
 type Reader = {
   response: ServerResponse;
@@ -113,8 +112,9 @@ export class ThreadUpdates {
           const page = await content.load();
           if (reader.response.destroyed || reader.response.writableEnded) break;
           if (!reader.authorized()) { this.revoke(reader); break; }
-          const data = page == null ? null : JSON.stringify(page);
-          if (!data || Buffer.byteLength(data) > maxContentBytes) {
+          const boundedPage = this.compactReaders.has(reader) ? boundedRecentHistory(page) : null;
+          const data = page == null ? null : JSON.stringify(boundedPage ?? page);
+          if (!data || Buffer.byteLength(data) > maxThreadHistoryFrameBytes) {
             content.digest = undefined;
             content.base = undefined;
             writeEvent(reader.response, changed);
@@ -123,18 +123,15 @@ export class ThreadUpdates {
           const digest = createHash("sha256").update(data).digest("hex");
           if (digest === content.digest) continue;
           content.digest = digest;
-          if (this.compactReaders.has(reader)) {
-            const validPage = scopedHistoryPage(page);
-            if (validPage) {
-              const payload = scopedHistoryFrame(content.base, id, validPage);
-              if (Buffer.byteLength(payload) <= maxContentBytes) {
-                if (writeEvent(reader.response, `id: ${id}\nevent: thread-history-v1\ndata: ${payload}\n\n`))
-                  content.base = { sequence: id, page: validPage };
-                continue;
-              }
+          if (boundedPage) {
+            const payload = scopedHistoryFrame(content.base, id, boundedPage);
+            if (Buffer.byteLength(payload) <= maxThreadHistoryFrameBytes) {
+              if (writeEvent(reader.response, `id: ${id}\nevent: thread-history-v1\ndata: ${payload}\n\n`))
+                content.base = { sequence: id, page: boundedPage };
+              continue;
             }
-            content.base = undefined;
           }
+          content.base = undefined;
           writeEvent(reader.response, `id: ${id}\nevent: thread-history\ndata: ${data}\n\n`);
         }
       } catch {

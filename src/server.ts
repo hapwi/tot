@@ -65,6 +65,7 @@ import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { streamUserMessages, writeEvent } from "./event-stream.ts";
 import { ThreadUpdates } from "./chat/thread-updates.ts";
+import { boundedRecentHistory } from "./chat/thread-history-delta.ts";
 import { T3ChatClient } from "./chat/t3-client.ts";
 import {
   strings,
@@ -3880,7 +3881,8 @@ const server = createServer(async (req, res) => {
         const trackedSend = personaThreads.trackedProjectSend(id, data);
         if (trackedSend) return json(res, 200, { ...data, trackedSend });
       }
-      return json(res, 200, data);
+      const bounded = nativeEnvironment && window.recent && !id ? boundedRecentHistory(data) : null;
+      return json(res, 200, bounded ?? data);
     }
     if (url.pathname === "/api/events") {
       if (url.searchParams.get("chatUpdates") === "1") {
