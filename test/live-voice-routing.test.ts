@@ -89,7 +89,8 @@ async function openFixture(options: {
     runningWork: options.runningWork ?? (async (project) =>
       project ? `One project thread is running in ${project}.` : "There’s no project work running right now."),
     releaseNotes: options.releaseNotes ?? (async (version) =>
-      version === "2.4.0" ? "Tot 2.4.0 switches Live Voice to OpenAI Realtime." : null),
+      version === "2.4.0" ? "Tot 2.4.0 switches Live Voice to OpenAI Realtime."
+        : version === "latest" ? "Tot 2.5.1, from its published GitHub release notes. Live Voice keeps tool context." : null),
     searchWeb: options.searchWeb,
     listProjects: options.listProjects,
     projectRequest: options.projectRequest,
@@ -271,6 +272,11 @@ test("ordinary conversation, follow-ups, direct clock, release notes and project
   assert.match(chat2.response.instructions, /9:00:00 AM/, "fresh host clock is preserved on follow-up responses");
   const payload2 = JSON.parse(chat2.response.input[0].content[0].text);
   assert.equal(payload2.recent.at(-1).tot, "How about PocketCache or QuickShelf?");
+  f.say("latest", "What's the latest Tot release?");
+  const release = "Tot 2.5.1, from its published GitHub release notes. Live Voice keeps tool context.";
+  const latest = await finishSpeech(5, release);
+  assert.equal(latest.response.tool_choice, "none");
+  assert.equal(latest.response.input[0].content[0].text, release);
   assert.deepEqual(f.submits, [], "none of these turns created a Main chat model turn");
   assert.ok(f.observed.some((entry) => entry.tot === "QuickShelf suggests fast, tidy short-term storage."));
 });
@@ -324,8 +330,9 @@ for (const desktop of [false, true]) {
     assert.deepEqual(searches, ["latest Node.js LTS release"], "duplicate tool item executes exactly once");
     assert.equal(spokenSearch.response.tool_choice, "auto");
     assert.deepEqual(spokenSearch.response.reasoning, { effort: "minimal" });
-    const toolPayload = JSON.parse(spokenSearch.response.input[0].content[0].text);
-    assert.equal(toolPayload.toolResults[0].result, "Node.js 24 is the current active LTS release.");
+    const output = spokenSearch.response.input.find((item: { type: string }) => item.type === "function_call_output");
+    assert.equal(output?.call_id, "call-search-1");
+    assert.equal(JSON.parse(output.output).result, "Node.js 24 is the current active LTS release.");
     f.send({ type: "response.created", response: { id: "r-speak-1", metadata: spokenSearch.response.metadata } });
     f.send({ type: "response.output_audio.delta", response_id: "r-speak-1", delta: Buffer.alloc(480, 2).toString("base64") });
     f.send({ type: "response.output_audio_transcript.done", response_id: "r-speak-1", transcript: "Node.js 24 is the current active LTS release." });
@@ -854,6 +861,9 @@ test("Realtime multi-turn tool and follow-up calls preserve context, avoid fille
           }),
         };
       },
+      openTasks: async (project) => project === "alpha-0002"
+        ? "Nothing else is open on alpha-0002."
+        : "One work item is open in Beta.",
     });
     t.after(f.close);
 
@@ -887,6 +897,13 @@ test("Realtime multi-turn tool and follow-up calls preserve context, avoid fille
     assert.match(String(r1.response.instructions), /caller'?s name/i, `${label} tool synthesis keeps no-repeated-name rule`);
     const synthPayload = JSON.parse(r1.response.input[0].content[0].text);
     assert.equal(synthPayload.standingRules, "Be direct and skip greetings.", `${label} tool synthesis retains standingRules`);
+    assert.deepEqual(r1.response.input[1], {
+      type: "function_call", name: "list_projects", call_id: "call-list-1", arguments: '{"query":"alpha"}',
+    });
+    assert.equal(r1.response.input[2].type, "function_call_output");
+    assert.equal(r1.response.input[2].call_id, "call-list-1");
+    assert.deepEqual(JSON.parse(JSON.parse(r1.response.input[2].output).result).projects,
+      [{ name: "alpha-0002", folder: "alpha-0002" }]);
 
     const fcListDup = { ...fcList1, id: "fc-list-2", call_id: "call-list-2" };
     f.send({ type: "response.created", response: { id: "resp-1", metadata: r1.response.metadata } });
@@ -942,12 +959,19 @@ test("Realtime multi-turn tool and follow-up calls preserve context, avoid fille
     await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${label} settled coalesced turn`);
     assert.equal(f.responses().length, 5, `${label} split utterance produces exactly one answer with no duplicate reply`);
 
-    f.say("t3", "Summarize what else is open.");
+    f.say("t3", "What's still open?");
     const r5 = await f.upstream.inbox.until(() => f.responses()[5], `${label} interruptible conversation turn`);
     f.send({ type: "response.created", response: { id: "resp-5", metadata: r5.response.metadata } });
-    f.send({ type: "response.output_audio.delta", response_id: "resp-5", delta: Buffer.alloc(48000, 4).toString("base64") });
-    f.send({ type: "response.output_audio_transcript.done", response_id: "resp-5", transcript: "Nothing else is open on alpha-0002." });
-    f.send({ type: "response.done", response: { id: "resp-5", status: "completed", metadata: r5.response.metadata } });
+    f.send({ type: "response.done", response: { id: "resp-5", status: "completed", metadata: r5.response.metadata, output: [{
+      id: "fc-tasks", type: "function_call", call_id: "call-tasks", name: "get_open_tasks",
+      arguments: JSON.stringify({ project: "alpha-0002" }),
+    }] } });
+    const r6 = await f.upstream.inbox.until(() => f.responses()[6], `${label} scoped task answer`);
+    assert.equal(JSON.parse(r6.response.input[2].output).result, "Nothing else is open on alpha-0002.");
+    f.send({ type: "response.created", response: { id: "resp-6", metadata: r6.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "resp-6", delta: Buffer.alloc(48000, 4).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "resp-6", transcript: "Nothing else is open on alpha-0002." });
+    f.send({ type: "response.done", response: { id: "resp-6", status: "completed", metadata: r6.response.metadata } });
     await f.inbox.until(() => f.inbox.items.some((item) => item.binary), `${label} playback audio sent`);
     if (desktop) {
       f.client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
@@ -959,8 +983,8 @@ test("Realtime multi-turn tool and follow-up calls preserve context, avoid fille
       f.send({ type: "input_audio_buffer.committed", item_id: "t4" });
       f.send({ type: "conversation.item.input_audio_transcription.completed", item_id: "t4", transcript: "Got it, what about beta?" });
     }
-    const r6 = await f.upstream.inbox.until(() => f.responses()[6], `${label} follow-up after interrupt`);
-    const payload6 = JSON.parse(r6.response.input[0].content[0].text);
+    const r7 = await f.upstream.inbox.until(() => f.responses()[7], `${label} follow-up after interrupt`);
+    const payload6 = JSON.parse(r7.response.input[0].content[0].text);
     assert.equal(payload6.recent.at(-1).tot, undefined, `${label} interrupted playback is not falsely marked spoken`);
     assert.equal(payload6.recent.at(-1).interrupted, true);
     assert.equal(payload6.recent.at(-1).unheard, "Nothing else is open on alpha-0002.", `${label} interrupted conversation retains unheard context`);

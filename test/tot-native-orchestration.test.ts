@@ -1479,10 +1479,10 @@ test("mainVoiceChat lists all authorized projects without scratch or Channels no
       workspaceRoot: `/fixtures/service-${String(i + 1).padStart(2, "0")}`,
       repositoryIdentity: { canonicalKey: `github.com/example/service-${String(i + 1).padStart(2, "0")}` },
     })),
-    { id: "proj-tot", title: "tot", workspaceRoot: "/fixtures/tot", repositoryIdentity: { canonicalKey: "github.com/example/tot" } },
+    { id: "proj-tot", title: "tot", workspaceRoot: "/fixtures/tot", repositoryIdentity: { canonicalKey: "github.com/hapwi/tot" } },
     ...Array.from({ length: 5 }, (_, i) => ({
       id: `proj-tail-${i + 1}`,
-      title: `tail-${i + 1}`,
+      title: i === 0 ? "Tot Releases" : `tail-${i + 1}`,
       workspaceRoot: `/fixtures/tail-${i + 1}`,
       repositoryIdentity: { canonicalKey: `github.com/example/tail-${i + 1}` },
     })),
@@ -1533,7 +1533,9 @@ test("mainVoiceChat lists all authorized projects without scratch or Channels no
   });
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: manyProjects,
-    threads: [],
+    threads: [nativeThread("atlas-task", {
+      projectId: "proj-atlas", title: "Fix the Atlas date picker", activeRunId: "atlas-run", status: "running",
+    })],
   }));
 
   const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => true)!;
@@ -1559,7 +1561,7 @@ test("mainVoiceChat lists all authorized projects without scratch or Channels no
     assert.equal(data.hasMore, true);
     assert.equal(data.nextOffset, 15);
   }
-  const filtered = await voice.listProjects!({ query: "the Tot project" });
+  const filtered = await voice.listProjects!({ query: "the main Tot app" });
   assert.equal(filtered.ok, true);
   if (filtered.ok) {
     const data = JSON.parse(filtered.result) as { matched: number; projects: { name: string }[] };
@@ -1571,7 +1573,7 @@ test("mainVoiceChat lists all authorized projects without scratch or Channels no
   assert.doesNotMatch(inventory.answer, /Channels|No project/);
   assert.match(inventory.answer, /26 registered projects/);
 
-  const totPrs = await voice.listPullRequests!({ project: "the Tot project", state: "merged" });
+  const totPrs = await voice.listPullRequests!({ project: "the main Tot app", state: "merged" });
   assert.equal(totPrs.ok, true, totPrs.ok ? "" : totPrs.error);
   if (totPrs.ok) {
     const data = JSON.parse(totPrs.result) as { project: string; entries: { project: string }[] };
@@ -1581,6 +1583,17 @@ test("mainVoiceChat lists all authorized projects without scratch or Channels no
   const compactPrs = await voice.listPullRequests!({ project: "swift build", state: "open" });
   assert.equal(compactPrs.ok, true, compactPrs.ok ? "" : compactPrs.error);
 
+  const spoken = await voice.listProjects!({ query: "Atlas zero zero zero two" });
+  assert.deepEqual(spoken.ok && JSON.parse(spoken.result).projects.map((row: { name: string }) => row.name), ["atlas-0002"]);
+  const spokenPrs = await voice.listPullRequests!({ project: "Atlas zero zero zero two", state: "merged" });
+  assert.equal(spokenPrs.ok && JSON.parse(spokenPrs.result).entries[0]?.project, "atlas-0002");
+  prRequests.length = 0;
+  assert.deepEqual(await voice.listPullRequests!({ state: "merged" }), {
+    ok: false,
+    error: "Which registered project should I check pull requests for?",
+  });
+  assert.equal(prRequests.length, 0);
+
   const partial = await voice.listPullRequests!({ project: "Atlas", state: "merged" });
   assert.equal(partial.ok, false, "partial name does not silently invent project identity");
   if (!partial.ok) {
@@ -1589,11 +1602,15 @@ test("mainVoiceChat lists all authorized projects without scratch or Channels no
   }
   const runningTot = await voice.runningWork!("the Tot project");
   assert.match(runningTot, /Nothing is running in tot/i);
+  assert.match(await voice.runningWork!("Atlas zero zero zero two"), /running in atlas-0002/i);
+  assert.equal(await voice.openTasks!("the Tot project"), "I found no open work in the host’s current task view in tot.");
+  assert.equal(await voice.openTasks!("Atlas zero zero zero two"),
+    "I found 1 open task in atlas-0002. Fix the Atlas date picker.");
   const runningMissing = await voice.runningWork!("NonexistentRepo");
   assert.doesNotMatch(runningMissing, /Channels/);
 
   prRequests.length = 0;
-  const allMerged = await voice.listPullRequests!({ state: "merged", limit: 5 });
+  const allMerged = await voice.listPullRequests!({ allProjects: true, state: "merged", limit: 5 });
   assert.equal(allMerged.ok, true, allMerged.ok ? "" : allMerged.error);
   if (allMerged.ok) {
     const data = JSON.parse(allMerged.result) as { count: number; entries: { project: string; mergedAt?: string }[]; complete: boolean };
@@ -1674,6 +1691,12 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   assert.ok("answer" in combinedProjects);
   assert.match(combinedProjects.answer, /both Calendar and Sol/i);
   assert.equal(dispatched.length, 0, "conflicting or combined requests never dispatch");
+
+  actAs.save({ id: "sol-persona", name: "Sol", description: "Planning", instructions: "Prioritize tasks." });
+  assert.deepEqual(await voice.projectRequest!("Ask Sol to review the plan.", "v-ambiguous", () => true), {
+    answer: "I found both a registered project and a persona named Sol. Did you mean the project or the persona?",
+  });
+  assert.equal(dispatched.length, 0, "disambiguation happens before either recipient gets a message");
 
   // 3. Authorized project delegation forwards verified userEvidence identically to text chat and is idempotent.
   const calText = "Ask Calendar to fix the timezone offset without deploying.";

@@ -226,17 +226,18 @@ export class DesktopReleases {
     };
   }
   async publishedNotes(version: string) {
-    if (!stableVersion(version)) return null;
-    const tag = `v${version}`;
-    const cached = Date.now() - this.checked < 60_000
+    const latest = version === "latest";
+    if (!latest && !stableVersion(version)) return null;
+    const tag = latest ? null : `v${version}`;
+    const cached = tag && Date.now() - this.checked < 60_000
       ? this.releases.find((release) => release.tag_name === tag)
       : undefined;
-    const release = publishedRelease([cached ?? await this.api(`releases/tags/${tag}`, false, {
+    const release = publishedRelease([cached ?? await this.api(tag ? `releases/tags/${tag}` : "releases/latest", false, {
       fetchMs: 2_000, ghMs: 5_000,
     })]);
-    if (release?.tag_name !== tag) return null;
+    if (!release || (tag && release.tag_name !== tag) || !stableVersion(release.tag_name.slice(1))) return null;
     // Source hashes and build attempts are provenance, not changes shipped to the user.
-    return release.body?.split(/^\s*(?:Source|Attempt):/m, 1)[0]?.trim() || null;
+    return { version: release.tag_name.slice(1), notes: release.body?.split(/^\s*(?:Source|Attempt):/m, 1)[0]?.trim() ?? "" };
   }
   async asset(tag: string, name: string) {
     if (!tag.startsWith("v") || !releaseVersion(tag.slice(1)))
