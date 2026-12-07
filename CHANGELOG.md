@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Live Voice checks what shipped in the project you named, reads the changes without asking again, and distinguishes published releases from merged PRs.
+- Worker activity keeps the last available command output when the provider finishes without a final output snapshot.
+- Project workers receive shorter Hap Mode dispatches. Recent Codex runtimes no longer receive a duplicate copy of the app instructions after context compaction.
+
 - Long project and worker conversations load a smaller recent window and keep receiving replies without repeatedly reloading history. Older messages remain available when you scroll back.
 
 ## 2.6.0 - 2026-12-07

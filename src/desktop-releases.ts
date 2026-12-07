@@ -146,6 +146,36 @@ async function githubReleaseToken() {
   throw new Error("GitHub could not authorize this download. Check GitHub access on the Tot host and retry.");
 }
 
+/** Called only for the GitHub locator of an authorized registered project. */
+export async function latestGitHubProjectRelease(locator: string) {
+  const repo = /^github\.com\/([a-z0-9_-]+\/[a-z0-9_.-]+)$/iu.exec(locator)?.[1];
+  if (!repo || repo.split("/").some((part) => part === "." || part === "..")) return null;
+  const path = `repos/${repo}/releases/latest`;
+  let release: Partial<DesktopRelease> & { html_url?: unknown };
+  try {
+    const response = await fetch(`https://api.github.com/${path}`, {
+      redirect: "error", signal: AbortSignal.timeout(2000),
+      headers: { accept: "application/vnd.github+json" },
+    });
+    if (!response.ok) throw new Error("Repository release isn’t publicly readable.");
+    release = await response.json();
+  } catch {
+    try {
+      const { stdout } = await exec("gh", ["api", "--hostname", "github.com", path], {
+        timeout: 4000, maxBuffer: 512 * 1024,
+      });
+      release = JSON.parse(stdout);
+    } catch {
+      return null;
+    }
+  }
+  if (release?.draft !== false || release.prerelease !== false || !release.published_at ||
+      typeof release.tag_name !== "string" || !release.tag_name.trim() ||
+      typeof release.html_url !== "string" ||
+      !release.html_url.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/releases/tag/`)) return null;
+  return { tag: release.tag_name, body: typeof release.body === "string" ? release.body : "" };
+}
+
 /** Private GitHub access stays on the host. Only published Tot release assets are exposed. */
 export class DesktopReleases {
   private checked = 0;

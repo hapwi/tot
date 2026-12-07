@@ -5,6 +5,7 @@ import { projectAuthorized } from "../connections.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
 import { inspectProjectFiles } from "../chat/project-files-tool.ts";
+import type { ProjectPullRequestListPage } from "../chat/project-pull-requests.ts";
 import { readRegisteredProjectPullRequests } from "../chat/project-pull-requests.ts";
 import { readUsage } from "../chat/usage.ts";
 import { readMemory } from "../memory.ts";
@@ -47,6 +48,7 @@ export function mainVoiceChat(
     ownerKnown?: boolean;
     projectId?: string;
     releaseNotes?: VoiceChat["releaseNotes"];
+    projectRelease?(locator: string): Promise<{ tag: string; body: string } | null>;
     searchWeb?: VoiceChat["searchWeb"];
   } = {},
 ): VoiceChat | null {
@@ -453,6 +455,7 @@ export function mainVoiceChat(
   };
   const resolveRegisteredProject = (
     projectName?: string,
+    allowNumberedReleaseAlias = false,
   ): { ok: true; project: NonNullable<ReturnType<typeof registeredProjects>>[number] | null } | { ok: false; error: string } => {
     const registered = registeredProjects();
     if (!registered) return { ok: false, error: "I can’t see the registered projects on this host right now." };
@@ -468,15 +471,21 @@ export function mainVoiceChat(
       activeProject,
       true,
     );
-    if (matched.exact.length === 1) return { ok: true, project: matched.exact[0]! };
-    if (matched.exact.length > 1) {
-      const folders = [...new Set(matched.exact.flatMap((row) => {
+    const shortName = stripProjectAffixes(projectName);
+    const exact = matched.exact.length || !allowNumberedReleaseAlias || !shortName
+      ? matched.exact : registered.filter((row) => {
+          const aliases = projectAliasList(projectIdentity(row), true).map(spokenProjectName);
+          return aliases.some((alias) => alias !== shortName && alias.replace(/ [0-9]+$/u, "") === shortName);
+        });
+    if (exact.length === 1) return { ok: true, project: exact[0]! };
+    if (exact.length > 1) {
+      const folders = [...new Set(exact.flatMap((row) => {
         const folder = projectIdentity(row).folder;
         return folder ? [folder] : [];
       }))];
       return {
         ok: false,
-        error: folders.length === matched.exact.length && folders.length <= 4
+        error: folders.length === exact.length && folders.length <= 4
           ? `I found more than one project with that name. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(folders)}?`
           : "I found more than one project with that name. Which checkout did you mean?",
       };
@@ -728,13 +737,38 @@ export function mainVoiceChat(
     }
   };
 
+  const prReceipts = new Map<string, ProjectPullRequestListPage["entries"][number]>();
+  const description = (body: string) => speechUnits(body.slice(0, 8000)
+    .replace(/^#{1,6}\s+.*$/gm, "").replace(/^\s*(?:Source|Attempt):.*$/gm, ""), true)
+    .filter((unit) => safeMemoryText(unit)).slice(0, 3).join(" ").slice(0, 560).trim();
+  const pullRequestDetail = async (projectName: string, number: number,
+    exactTarget?: NonNullable<ReturnType<typeof registeredProjects>>[number],
+  ): Promise<VoiceToolResult> => {
+    assertCurrent();
+    const resolved = exactTarget ? { ok: true as const, project: exactTarget } : resolveRegisteredProject(projectName, true);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    const receipt = resolved.project && prReceipts.get(`${resolved.project.id}:${number}`);
+    if (!receipt) return { ok: false, error: "Find that pull request in this project first." };
+    const { projectId, host, repository } = receipt;
+    const detail = await chat.rpc.request("pullRequests.detail", { projectId, host, repository, number });
+    assertCurrent();
+    if (detail.projectId !== projectId || detail.repository.toLowerCase() !== repository.toLowerCase() ||
+        detail.number !== number || !registeredProjects()?.some((row) => row.id === projectId))
+      return { ok: false, error: "I couldn’t verify which project those pull request details belong to." };
+    return { ok: true, result: JSON.stringify({
+      project: resolved.project!.title, number, state: detail.state,
+      title: safeMemoryText(detail.title) ? detail.title.slice(0, 140) : "(redacted title)",
+      summary: description(detail.body),
+    }) };
+  };
+
   const listPullRequestsTool = async (input: {
     project?: string;
     allProjects?: boolean;
     state?: "open" | "merged" | "closed" | "all";
     mergedSince?: string;
     limit?: number;
-  }): Promise<VoiceToolResult> => {
+  }, exactTarget?: NonNullable<ReturnType<typeof registeredProjects>>[number]): Promise<VoiceToolResult> => {
     assertCurrent();
     const maxResults = Math.min(20, Math.max(1, input.limit ?? 8));
     const effectiveState = input.state ?? (input.mergedSince ? "merged" : "open");
@@ -743,8 +777,8 @@ export function mainVoiceChat(
       : undefined;
     let resolvedTitle: string | undefined;
     let targetIds: string[];
-    if (input.project || !input.allProjects) {
-      const resolved = resolveRegisteredProject(input.project);
+    if (exactTarget || input.project || !input.allProjects) {
+      const resolved = exactTarget ? { ok: true as const, project: exactTarget } : resolveRegisteredProject(input.project);
       if (!resolved.ok) return { ok: false, error: resolved.error };
       if (!resolved.project)
         return { ok: false, error: "Which registered project should I check pull requests for?" };
@@ -826,22 +860,28 @@ export function mainVoiceChat(
       }
       const page = pages.length === 1 ? pages[0]! : mergePages(pages);
       assertCurrent();
-      const entries = page.pullRequests.slice(0, maxResults).map((pr) => ({
-        project: pr.projectTitle,
-        number: pr.number,
-        title: safeMemoryText(pr.title) ? pr.title.slice(0, 140) : "(redacted title)",
-        state: pr.state,
-        isDraft: pr.isDraft,
-        headBranch: pr.headBranch,
-        baseBranch: pr.baseBranch,
-        ...(pr.mergedAt ? { mergedAt: pr.mergedAt } : {}),
-        updatedAt: pr.updatedAt,
-      }));
+      const visible = new Set((registeredProjects() ?? []).map(({ id }) => id));
+      const scoped = page.pullRequests.filter((pr) => visible.has(pr.projectId) && targetIds.includes(pr.projectId));
+      const entries = scoped.slice(0, maxResults).map((pr) => {
+        prReceipts.set(`${pr.projectId}:${pr.number}`, pr);
+        if (prReceipts.size > 100) prReceipts.delete(prReceipts.keys().next().value!);
+        return {
+          project: pr.projectTitle,
+          number: pr.number,
+          title: safeMemoryText(pr.title) ? pr.title.slice(0, 140) : "(redacted title)",
+          state: pr.state,
+          isDraft: pr.isDraft,
+          headBranch: pr.headBranch,
+          baseBranch: pr.baseBranch,
+          ...(pr.mergedAt ? { mergedAt: pr.mergedAt } : {}),
+          updatedAt: pr.updatedAt,
+        };
+      });
       return {
         ok: true,
         result: JSON.stringify({
           ...(resolvedTitle ? { project: resolvedTitle } : { scannedProjects: targetIds.length }),
-          count: page.pullRequests.length,
+          count: scoped.length,
           entries,
           complete: page.complete,
           ...(page.coverageIssues.length ? { coverageIssues: page.coverageIssues.slice(0, 4) } : {}),
@@ -1175,17 +1215,81 @@ export function mainVoiceChat(
     }
   };
 
+  // Named corrections clear the previous target before looking anything up.
+  let lastReleaseProject: string | null | undefined;
+  const shippedUpdate = async (projectName?: string): Promise<VoiceToolResult> => {
+    assertCurrent();
+    const previous = lastReleaseProject;
+    if (projectName) lastReleaseProject = null;
+    const resolved = projectName ? resolveRegisteredProject(projectName, true)
+      : { ok: true as const, project: registeredProjects()?.find((row) => row.id ===
+        (previous === undefined ? projectId : previous)) ?? null };
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    const target = resolved.project;
+    if (!target) return { ok: false, error: "Which project's latest release should I check?" };
+    lastReleaseProject = target.id;
+    const repository = projectIdentity(target).repository;
+    const locator = repository && repository.startsWith("github.com/") ? repository : null;
+    if (locator === "github.com/hapwi/tot" && options.releaseNotes) {
+      const notes = await options.releaseNotes("latest").catch(() => null);
+      assertCurrent();
+      if (!registeredProjects()?.some((row) => row.id === target.id && projectIdentity(row).repository === locator))
+        return { ok: false, error: "That project's access changed during the lookup." };
+      if (notes) return { ok: true, result: notes };
+    } else if (locator && options.projectRelease) {
+      const release = await options.projectRelease(locator).catch(() => null);
+      assertCurrent();
+      if (!registeredProjects()?.some((row) => row.id === target.id && projectIdentity(row).repository === locator))
+        return { ok: false, error: "That project's access changed during the lookup." };
+      if (release && safeMemoryText(release.tag) && safeMemoryText(target.title)) {
+        const changes = description(release.body);
+        return { ok: true, result: `${target.title} published ${release.tag.slice(0, 70)}. ${changes || "The published release has no readable notes."}` };
+      }
+    }
+    const list = await listPullRequestsTool({ state: "merged", limit: 1 }, target);
+    if (!list.ok) return list;
+    const entry = (JSON.parse(list.result) as { entries: { project: string; number: number; title: string }[] }).entries[0];
+    if (!entry) return { ok: false, error: `I couldn’t verify a published release or a merged pull request for ${target.title}.` };
+    const details = await pullRequestDetail(target.title, entry.number, target).catch(() => null);
+    const changes = details?.ok ? (JSON.parse(details.result) as { summary: string }).summary : "";
+    return { ok: true, result: `I couldn’t verify a published release for ${target.title}. Its latest verified merge was ${entry.title}.${changes ? " " + changes : ""}` };
+  };
+
   return {
     context: {
       project,
       standingRules: voiceContextText(chat.store.get("preferences")?.customInstructions, 800),
       openTasks: openTasks(chat.projectWorkFeed?.view(environmentId)),
     },
+    recent() {
+      if (!current() || !chat.synchronized) return [];
+      return chat.store.all("messages", "project_id='__workspace__' AND role='user' AND work_id IS NOT NULL ORDER BY created_at DESC LIMIT 16")
+        .flatMap((row) => {
+          const work = row.work_id ? chat.work(row.work_id) : null;
+          if (!work || work.status !== "completed" || work.thread_id !== threadId || row.id !== work.id) return [];
+          const source = chat.store.get(`work-source:${work.id}`);
+          return source?.backend === "tot-t3" && !source.lane && source.sessionId === id && source.epoch === epoch &&
+            source.environmentId === environmentId && !chat.store.get(`work-kind:${work.id}`) &&
+            work.request.trim() && safeMemoryText(work.request) ? [work] : [];
+        })
+        .slice(0, 4).reverse().flatMap((work) => {
+          const reply = chat.store.all("messages", "work_id=? AND role='assistant' ORDER BY created_at DESC,rowid DESC LIMIT 1", work.id)[0];
+          if (!reply || !safeMemoryText(reply.text) || chat.store.get<{ streaming?: boolean }>(`message-source:${reply.id}`)?.streaming)
+            return [];
+          return [{ caller: work.request, tot: reply.text }];
+        });
+    },
     recallMemory,
     rememberFact: rememberFactTool,
     listProjects: listProjectsTool,
     readProjectFile: readProjectFileTool,
-    ...(chat.rpc ? { listPullRequests: listPullRequestsTool, usageLimits: usageLimitsTool } : {}),
+    ...(chat.rpc ? {
+      listPullRequests: listPullRequestsTool, pullRequestDetail, shippedUpdate, usageLimits: usageLimitsTool,
+      recognizesReleaseProject(name: string) {
+        const resolved = resolveRegisteredProject(name, true);
+        return resolved.ok && resolved.project !== null;
+      },
+    } : {}),
     ...(chat.routines ? { listRoutines: listRoutinesTool, manageRoutine: manageRoutineTool } : {}),
     ...(chat.actAs ? {
       listPersonas: listPersonasTool,

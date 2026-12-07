@@ -100,7 +100,7 @@ import { TotProjects, settingsProjects } from "./projects.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
-import { DesktopReleases, newerVersion } from "./desktop-releases.ts";
+import { DesktopReleases, newerVersion, latestGitHubProjectRelease } from "./desktop-releases.ts";
 import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, existsSync, createReadStream } from "node:fs";
@@ -1487,6 +1487,7 @@ const server = createServer(async (req, res) => {
             }, mayUseDevice, device && { deviceId: device.deviceId, tokenHash: device.tokenHash }, {
               ownerKnown: Boolean(identity.caller),
               projectId,
+              projectRelease: latestGitHubProjectRelease,
               async releaseNotes(version) {
                 const release = await desktopReleases.publishedNotes(version);
                 if (!release) return null;

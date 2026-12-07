@@ -445,8 +445,12 @@ layer("CommandOutputHub", (it) => {
         yield* TestClock.adjust("1 second");
         // Some providers stop a command without reporting its output. The session
         // manager releases the live tail before the settled item is persisted.
-        yield* hub.finish({ threadId, itemId: ITEM_ID });
-        yield* writeCommandItem(threadId, { status: "interrupted" });
+        const finalTail = yield* hub.finish({ threadId, itemId: ITEM_ID });
+        const output = CommandOutputHub.commandOutputForSettlement({}, finalTail);
+        assert.equal(output, "waiting for server\n");
+        assert.equal(CommandOutputHub.commandOutputForSettlement({ outputOmitted: true }, finalTail), undefined);
+        assert.equal(CommandOutputHub.commandOutputForSettlement({ output: "final snapshot" }, finalTail), "final snapshot");
+        yield* writeCommandItem(threadId, { status: "interrupted", ...(output === undefined ? {} : { output }) });
         const final = yield* takeFrame(frames);
         assert.deepEqual(final, {
           kind: "replace",

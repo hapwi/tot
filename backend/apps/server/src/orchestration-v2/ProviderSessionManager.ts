@@ -1980,7 +1980,7 @@ export const layerWithOptions = (
           Stream.runForEach((event) => {
             if (shutdownSignal.received) return Effect.void;
             // Live output skips run subscribers and ingestion entirely: it is
-            // never persisted, and a flood of it must not queue ahead of real events.
+            // not persisted as individual chunks and cannot queue ahead of real events.
             if (event.type === "command_output.delta") {
               return commandOutput.append(event);
             }
@@ -1996,16 +1996,6 @@ export const layerWithOptions = (
                 return next;
               });
             }
-            // A settled item carries its final output, so its live tail can go.
-            const releaseLiveOutput =
-              event.type === "turn_item.updated" &&
-              event.turnItem.type === "command_execution" &&
-              !isOrchestrationV2WorkActive(event.turnItem.status)
-                ? commandOutput.finish({
-                    threadId: event.turnItem.threadId,
-                    itemId: event.turnItem.id,
-                  })
-                : Effect.void;
             if (
               event.type === "provider_session.updated" &&
               event.providerSession.status === "stopped"
@@ -2060,8 +2050,15 @@ export const layerWithOptions = (
                     }).pipe(entry.requestEventPermit.withPermits(1));
                     return;
                   }
-                  yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
-                  yield* releaseLiveOutput;
+                  let published = event;
+                  if (event.type === "turn_item.updated" && event.turnItem.type === "command_execution" &&
+                      !isOrchestrationV2WorkActive(event.turnItem.status)) {
+                    const item = event.turnItem;
+                    const tail = yield* commandOutput.finish({ threadId: item.threadId, itemId: item.id });
+                    const output = CommandOutputHub.commandOutputForSettlement(item, tail);
+                    if (output !== undefined && output !== item.output) published = { ...event, turnItem: { ...item, output } };
+                  }
+                  yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event: published });
                 }),
               ),
             );

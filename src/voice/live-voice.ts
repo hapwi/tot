@@ -71,6 +71,7 @@ const VOICE_STYLE = [
   "Never re-introduce yourself (do not say 'Tot here', 'Hey <name>, Tot here', 'I'm Tot', or repeat your role) during an ongoing call unless the caller directly asks who you are.",
   "Talk like a friendly teammate on a call: use contractions, plain words, and one short thought at a time. Skip stock filler like 'Great question' or 'I'd be happy to help', don't echo the request, don't repeat the caller's name every turn, and don't mention 'Channels' when listing or asking for registered projects.",
   "When calling a tool, issue the tool call directly with no spoken preamble or filler ('Let me check', 'One moment', 'I'll pull...'). Never promise to look something up without issuing a tool call in the same response.",
+  "A project explicitly named in the latest utterance overrides any earlier project or active project. A correction replaces the earlier interpretation. For what's new or what shipped, read the published release and its changes now. Never substitute running work. Read the matching PR details yourself when the caller asks what changed. Do not request approval for these reads.",
   "Follow conversation and project context across turns: use the project or topic already established in `recent` (including any verified `projects` listed there) unless genuinely ambiguous. If the transcript looks like a cut-off or garbled fragment with no clear request, briefly ask what they meant instead of repeating an earlier answer or calling tools.",
 ].join("\n");
 
@@ -212,6 +213,9 @@ export type VoiceChat = {
   /** Reads live project activity, never a cached chat summary. */
   runningWork?(projectName?: string): Promise<string>;
   releaseNotes?(version: string): Promise<string | null>;
+  shippedUpdate?(project?: string): Promise<VoiceToolResult>;
+  recognizesReleaseProject?(name: string): boolean;
+  pullRequestDetail?(project: string, number: number): Promise<VoiceToolResult>;
   searchWeb?(query: string, signal?: AbortSignal): Promise<VoiceSearchResult>;
   recallMemory?(input: { query?: string; project?: string }): Promise<VoiceToolResult>;
   rememberFact?(
@@ -960,6 +964,8 @@ export class VoiceCall {
       openTasks: Boolean(this.chat.openTasks),
       runningWork: Boolean(this.chat.runningWork),
       releaseNotes: Boolean(this.chat.releaseNotes),
+      shippedUpdate: Boolean(this.chat.shippedUpdate),
+      pullRequestDetail: Boolean(this.chat.pullRequestDetail),
       projects: Boolean(this.chat.listProjects || this.chat.projectRequest || this.chat.projectDelegate),
       searchWeb: Boolean(this.chat.searchWeb),
       shareToMain: Boolean(this.chat.observe),
@@ -1068,6 +1074,8 @@ export class VoiceCall {
       active: this.active,
       hasObserve: Boolean(this.chat.observe),
       hasRecentProject: this.recentTurns.some((turn) => turn.verifiedProjects.size > 0),
+      followingShippedUpdate: this.recentTurns.at(-1)?.route.kind === "shipped_update",
+      recognizesReleaseProject: this.chat.recognizesReleaseProject,
     });
     const route = routeFor(text);
     const pending = this.turns.at(-1);
@@ -1203,6 +1211,12 @@ export class VoiceCall {
         "The host is reconnecting. I don’t have a current activity list yet.")
         ?? "The host is reconnecting. I don’t have a current activity list yet.";
       return this.recordLocalAnswer(turn, answer);
+    }
+    if (route.kind === "shipped_update" && this.chat.shippedUpdate) {
+      const outcome = await this.chat.shippedUpdate(route.projectName).catch(() => ({
+        ok: false as const, error: "I couldn’t verify the latest shipped update right now.",
+      }));
+      return this.recordLocalAnswer(turn, outcome.ok ? outcome.result : outcome.error);
     }
     if (route.kind === "release_notes") {
       const notes = await this.chat.releaseNotes?.(route.version).catch(() => null) ?? null;
@@ -1504,6 +1518,16 @@ export class VoiceCall {
       const result = await this.chat.runningWork(projectName).catch(() =>
         "The host is reconnecting. I don’t have a current activity list yet.");
       return { tool: name, ok: true, result };
+    }
+    if (name === "get_shipped_update" || name === "read_pull_request") {
+      const project = typeof args.project === "string" ? args.project.trim() : "";
+      const number = args.number;
+      const read = name === "get_shipped_update" ? this.chat.shippedUpdate?.(project || undefined)
+        : project && typeof number === "number" && Number.isSafeInteger(number) && number > 0
+          ? this.chat.pullRequestDetail?.(project, number) : undefined;
+      const outcome = await read?.catch(() => ({ ok: false as const, error: "I couldn’t verify those details right now." }));
+      return outcome?.ok ? { tool: name, ok: true, result: outcome.result }
+        : { tool: name, ok: false, error: outcome?.error ?? "Supply the exact registered project and, for a pull request, its number." };
     }
     if (name === "list_pull_requests") {
       if (!this.chat.listPullRequests)
@@ -1896,9 +1920,9 @@ export class VoiceCall {
     const end = Math.max(0, this.recentTurns.indexOf(turn));
     const call = this.recentTurns.slice(0, end).map((entry) => ({
       caller: entry.text.slice(-CALL_CONTEXT_CHARS),
-      tot: entry.said || undefined,
+      tot: entry.said?.slice(0, CALL_CONTEXT_CHARS) || undefined,
       interrupted: entry.interrupted,
-      unheard: entry.unheard,
+      unheard: entry.unheard?.slice(0, CALL_CONTEXT_CHARS),
       ...(entry.verifiedProjects.size ? { projects: [...entry.verifiedProjects] } : {}),
     }));
     return [...this.anchor, ...call].slice(-CALL_CONTEXT_TURNS);
