@@ -741,6 +741,7 @@ test("paired Settings and task reads use existing approval for bearer and cookie
         "/api/terminals?count=1",
         "/api/workbench/result-preview",
         "/api/work/task-id",
+        "/api/worker-activity?threadId=worker&itemId=activity",
       ])
         assert.equal(
           (await pairing.guard(req, res, new URL(path, endpoint)))?.device?.deviceId,
@@ -754,6 +755,10 @@ test("paired Settings and task reads use existing approval for bearer and cookie
       req.method = "POST";
       await assert.rejects(
         pairing.guard(req, res, new URL("/api/terminals/stop", endpoint)),
+        (error: unknown) => isRecord(error) && error.status === 403,
+      );
+      await assert.rejects(
+        pairing.guard(req, res, new URL("/api/worker-activity", endpoint)),
         (error: unknown) => isRecord(error) && error.status === 403,
       );
       await assert.rejects(
