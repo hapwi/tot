@@ -1331,7 +1331,7 @@ struct PhoneChannelView: View {
             sendMotion.cancel()
             outgoing.removeAll { $0.id == submission.id }
             restoreAttempt()
-            self.error = error.localizedDescription
+            self.error = error is URLError ? "Delivery unconfirmed. Your draft is ready to retry." : error.localizedDescription
         }
     }
 

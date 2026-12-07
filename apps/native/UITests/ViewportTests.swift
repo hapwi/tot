@@ -583,6 +583,7 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(bubbles.firstMatch.waitForNonExistence(timeout: 12))
         XCTAssertEqual(editor.value as? String, text)
         XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(app.staticTexts["Delivery unconfirmed. Your draft is ready to retry."].exists)
         capture("project-message-restored-offline")
     }
 
