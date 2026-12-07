@@ -7,7 +7,7 @@ import { imageGenerationState, activeImageGenerations } from "../src/shared/imag
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { publicChatActivity } from "../src/chat/activity.ts";
-import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import { personaThreadsFixture } from "./fixtures/persona-threads.ts";
 
 test("image progress recognizes native tool identity, never prose, titles or shell guesses", () => {
   for (const toolName of [
@@ -145,7 +145,7 @@ test("existing persona projection checks expose image activity then clear it on 
     command: async () => {},
     recordFact: async () => ({}),
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();
@@ -209,7 +209,7 @@ test("personas relay owned public image refs even without text and never duplica
       return {};
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();

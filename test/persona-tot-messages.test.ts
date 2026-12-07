@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
+import { personaThreadsFixture } from "./fixtures/persona-threads.ts";
 import {
   personaTotReplyTarget,
   PersonaTotMessages,
@@ -149,7 +150,6 @@ test("messages from a removed persona thread are not delivered", async (t) => {
 
 test("ordinary persona replies and routines are delivered without a wording-based wake", async (t) => {
   const { ActAs } = await import("../src/act-as.ts");
-  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const { T3ChatClient } = await import("../src/chat/t3-client.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-follow-"));
   const store = new Store(directory),
@@ -191,7 +191,7 @@ test("ordinary persona replies and routines are delivered without a wording-base
   };
   t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
   t.mock.method(T3ChatClient.prototype, "close", () => {});
-  const threads = new PersonaThreads(main as never, actAs);
+  const threads = personaThreadsFixture(main, actAs);
   t.after(() => {
     threads.close();
     store.close();
