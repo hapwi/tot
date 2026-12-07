@@ -2,14 +2,9 @@
 
 ## Unreleased
 
-Candidate: 2.1.2
-
 ### Desktop
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
-- Rune’s Send answer button is more compact, and chat separates submitted questions from your answers.
-- The Live Voice waveform stays visible during pauses. Retry audio appears with a missed-reply notice, not as a separate button in the call controls.
-- Ending Live Voice closes the call panel right away. Tot chat shows when the overview is being prepared and displays a phone icon and duration when it arrives.
 
 ### Development and packaging
 
@@ -18,12 +13,8 @@ Candidate: 2.1.2
 
 ### iPhone development build
 
-- Live Voice acknowledges slow lookups and handoffs before speaking verified updates. Ending a call leaves the overview in the background and shows its duration in Tot chat.
-
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
-- Idle Main and project chats no longer show an empty work card above the composer. Project Team stays available from the top-right icon.
-- Closing In flight while it loads no longer shows a red cancellation error in chat.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
 - Updates shows which project conversation is blocking a host update and lets you open it to review the decision.
 - Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
@@ -36,7 +27,7 @@ Candidate: 2.1.2
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
-- Question cards show the prompt first, with compact choices, room to type, and a smaller, centered Send answer button. Chat separates submitted questions from your answers.
+- Question cards show the prompt first, with compact choices and room to type.
 - Tot chat shows the transcript when it reaches the latest message instead of leaving it behind a loading spinner.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
@@ -81,6 +72,27 @@ Candidate: 2.1.2
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 2.1.2 - 2026-12-07
+
+### Desktop
+
+- Rune's Send answer button is more compact, and transcripts separate submitted questions from your answers.
+- Live Voice keeps the waveform visible through pauses and acknowledges slow lookups or handoffs before speaking verified updates. Retry audio appears only when a reply was missed.
+- Ending a call closes the panel immediately. Tot chat shows when the overview is being prepared, then displays a phone icon, duration, and summary.
+
+### iPhone development source
+
+- Idle Main and project chats no longer show an empty work card. Project Team is still available from the top-right icon.
+- Closing In flight during a refresh no longer shows a red cancellation error.
+- The Send answer button is centered, and transcripts show submitted questions and answers separately.
+- Live Voice acknowledges slow work and finishes the call overview in the background.
+
+The desktop installers do not update the separate iPhone development build.
+
+<!--
+Verified private Stable release 471731159, source 8f7c6d82611a23ea36ddbd77ad3ca75f3bd746ae, 12 assets.
+-->
 
 ## 2.1.1 - 2026-12-07
 
