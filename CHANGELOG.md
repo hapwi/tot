@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Chat
+
+- Tot uses its configured scratch storage when creating PDFs, so a full shared temp quota no longer blocks the export.
+
 ### Desktop
 
 - PDFs in chat open directly in Tot’s viewer when you click the attachment.
