@@ -1173,8 +1173,9 @@ export class PersonaThreads {
         if (!lead || lead.archivedAt || lead.deletedAt || this.main.session()?.threadId !== lead.id)
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
         observedRunId = thread.activeRunId ?? undefined;
-        const asksForActivity = /\b(?:status|progress|activity|active|running|queued|working|what happened)\b/iu.test(text) &&
-          /\b(?:worker|thread|worktree|workspace|task|bot)s?\b/iu.test(text);
+        const asksForActivity = /^how\s+(?:is\s+it|are\s+things)\s+going[?.!]*$/iu.test(text.trim()) ||
+          (/\b(?:status|progress|activity|active|running|queued|working|what happened)\b/iu.test(text) &&
+           /\b(?:worker|thread|worktree|workspace|task|bot)s?\b/iu.test(text));
         if (!previous?.dispatch && !options.continuation && asksForActivity) {
           const activity = projectActivity(
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
