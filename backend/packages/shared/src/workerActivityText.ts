@@ -1,4 +1,5 @@
-export const WORKER_DETAIL_LIMIT = 4096;
+export const WORKER_DETAIL_LIMIT = 8192;
+export const WORKER_INPUT_LIMIT = 4096;
 
 export function workerActivityText(value: string, limit = WORKER_DETAIL_LIMIT, tail = false) {
   const sourceLimit = 64 * 1024;
@@ -12,7 +13,9 @@ export function workerActivityText(value: string, limit = WORKER_DETAIL_LIMIT, t
     .replace(/\b(?:g[h]p_|gh[ousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-|ya29\.|AKIA|ASIA)[A-Za-z0-9_-]*/gu, "[redacted]")
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, "[redacted]")
     .replace(/\b(Bearer|Basic)[ \t]+[^\s,;'"]+/giu, "$1 [redacted]")
+    .replace(/\b((?:Set-)?Cookie:[ \t]*)[^\r\n]+/giu, "$1[redacted]")
     .replace(/(\b[\w-]{0,64}(?:token|secret|password|passwd|api[_-]?key|authorization|credential)[\w-]{0,32}["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/giu, "$1[redacted]")
+    .replace(/(^|[\s;|&])(--?(?:token|secret|password|passwd|api[-_]?key|auth[-_]?token|access[-_]?token|bearer|credential)[ \t]+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;|&]+)/giu, "$1$2[redacted]")
     .replace(/\bhttps?:\/\/[^\s<>"']+/giu, (source) => {
       try {
         const url = new URL(source);

@@ -149,7 +149,7 @@ fn worker_inline_activity_after_readable_text_and_at_its_causal_position() {
     press(&mut rt, "worker-step/check");
     settle(&mut rt);
     assert!(find(&rt, "worker-step-detail/check").is_some());
-    pump(&mut rt, "recorded command output", |s| s.worker_log.detail.as_ref()
+    pump(&mut rt, "recorded command output", |s| s.worker_log.detail("check")
         .and_then(|detail| detail.content.as_ref()).is_some());
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("error: assertion failed in worker fixture")));
     press(&mut rt, "worker-activity-before/19/action");
@@ -267,33 +267,34 @@ fn worker_activity_live_details_recover_and_settle_without_closing() {
     settle(&mut rt);
     press(&mut rt, GROUP);
     press(&mut rt, "worker-step/reason");
-    pump(&mut rt, "provider summary while running", |s| s.worker_log.detail.as_ref()
+    pump(&mut rt, "provider summary while running", |s| s.worker_log.detail("reason")
         .and_then(|detail| detail.content.as_ref())
         .is_some_and(|detail| detail.text.as_deref() == Some("Checking row order.")));
     assert!(find(&rt, "worker-step-detail/reason").is_some());
     press(&mut rt, "worker-step/check");
+    assert!(find(&rt, "worker-step-detail/reason").is_some(), "opening a second step must keep the first open");
     for (stage, expected) in [(0, ""), (1, "running 4 checks"), (2, "running 4 checks"),
         (3, "check 3 of 4"), (4, "error: expected transcript order")]
     {
         phase.store(stage, SeqCst);
         pump(&mut rt, &format!("activity stage {stage}"), |s|
-            s.worker_log.detail.as_ref().is_some_and(|row| row.failed == (stage == 2) &&
+            s.worker_log.detail("check").is_some_and(|row| row.failed == (stage == 2) &&
                 row.content.as_ref().and_then(|content| content.text.as_deref()) == Some(expected)));
         assert!(find(&rt, "worker-step-detail/check").is_some());
     }
-    pump(&mut rt, "settled activity", |s| s.worker_log.detail_is_active(&s.messages, &s.older_messages) == Some(false));
+    pump(&mut rt, "settled activity", |s| s.worker_log.detail_is_active("check", &s.messages, &s.older_messages) == Some(false));
     rt.invalidate();
     rt.frame(0.);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Output · Partial")));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Failed · Exit code 2")));
-    press(&mut rt, "worker-step/reason");
-    pump(&mut rt, "finished provider summary", |s| s.worker_log.detail.as_ref()
+    pump(&mut rt, "finished provider summary", |s| s.worker_log.detail("reason")
         .and_then(|detail| detail.content.as_ref())
         .is_some_and(|detail| detail.text.as_deref() == Some("Confirmed the item order.")));
     phase.store(6, SeqCst);
     press(&mut rt, "worker-step/check");
+    press(&mut rt, "worker-step/check");
     pump(&mut rt, "worker access revocation", |s| s.history_error.is_some());
-    assert!(rt.state.worker_log.detail.is_none());
+    assert!(rt.state.worker_log.details.is_empty());
     phase.store(7, SeqCst);
     server.join().unwrap();
 }
@@ -332,7 +333,8 @@ fn worker_inline_activity_native_snapshots() {
         s.worker_log.initialized = true;
         s.expanded_messages.insert(GROUP.into());
         s.worker_log.toggle_detail("terminal");
-        s.worker_log.detail.as_mut().unwrap().content = Some(serde_json::from_value(json!({
+        s.worker_log.detail_mut("terminal").unwrap().content = Some(serde_json::from_value(json!({
+            "inputLabel":"Command","input":"cargo test --locked",
             "label":"Output","state":"visible","text":"running 3 tests\ntest worker_activity::open_during_run ... ok\ntest worker_activity::load_earlier ... ok",
         })).unwrap());
         let spec = rune::AppSpec {
@@ -433,7 +435,7 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
     settle(&mut rt);
     press(&mut rt, GROUP);
     press(&mut rt, "worker-step/check");
-    pump(&mut rt, "open command output", |s| s.worker_log.detail.as_ref().is_some_and(|d| d.content.is_some()));
+    pump(&mut rt, "open command output", |s| s.worker_log.detail("check").is_some_and(|d| d.content.is_some()));
     rt.update(|_, tx| tx.scroll_to_instant("transcript", 0., 16.));
     settle(&mut rt);
     let read_position = |rt: &Runtime<State>| {
@@ -490,6 +492,97 @@ fn worker_activity_refresh_keeps_the_open_step_and_reading_position() {
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("New worker reply 83") && e.visible[3] > 0.));
     eprintln!("follow latest: new activity and reply stayed at the bottom");
     drop(send);
+    let _ = reqwest::blocking::get(format!("{endpoint}/stop"));
+    server.join().unwrap();
+}
+
+#[test]
+fn worker_activity_shows_expanded_command_tool_and_thinking_details_together() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let url = reqwest::Url::parse(&format!("http://fixture{}", request.split_whitespace().nth(1).unwrap())).unwrap();
+            loop {
+                request.clear();
+                if reader.read_line(&mut request).unwrap() == 0 || request == "\r\n" { break; }
+            }
+            if url.path() == "/stop" { break; }
+            let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+            let body = match (url.path(), query.get("itemId").map(String::as_str)) {
+                ("/api/agent", _) => json!({"items":[
+                    messages()[0],
+                    {"itemId":"think-1","workerOrder":15,"type":"reasoning","workerProgress":true,
+                     "title":"Thinking","status":"completed","runId":"run","sourceThreadId":"child",
+                     "workerContext":{"thought":"thinking","preview":"Compare desktop and iOS activity feeds."}},
+                    {"itemId":"tool-1","workerOrder":16,"type":"dynamic_tool","workerProgress":true,
+                     "title":"File read","status":"completed","runId":"run","sourceThreadId":"child",
+                     "workerContext":{"preview":"apps/rune/src/workspace_view/worker_activity.rs","detail":"Read"}},
+                    {"itemId":"cmd-1","workerOrder":17,"type":"command_execution","workerProgress":true,
+                     "title":"Git command","status":"completed","text":"Exit code 0","runId":"run","sourceThreadId":"child",
+                     "workerContext":{"preview":"git show 40ca853a6 --stat; git status -sb","command":true}},
+                    messages()[2],
+                ]}),
+                ("/api/worker-activity", Some("think-1")) => json!({"detail":{
+                    "label":"Thinking","state":"visible",
+                    "text":"Compare desktop and iOS activity feeds.\nVerify expanded tool and command content."
+                }}),
+                ("/api/worker-activity", Some("tool-1")) => json!({"detail":{
+                    "inputLabel":"Input","input":"{\n  \"path\": \"apps/rune/src/workspace_view/worker_activity.rs\"\n}",
+                    "label":"Output","state":"visible","text":"Showing lines 1-20 of worker_activity.rs"
+                }}),
+                ("/api/worker-activity", Some("cmd-1")) => json!({"detail":{
+                    "inputLabel":"Command","input":"git show 40ca853a6 --stat\ngit status -sb",
+                    "label":"Output","state":"visible","text":"commit 40ca853a6\n## main"
+                }}),
+                _ => json!({}),
+            }.to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+
+    let mut s = worker(&endpoint, false);
+    s.history_loaded = true;
+    s.catalog.project_bots[0].workers[0].run.status = "completed".into();
+    s.messages = vec![messages()[0].clone(), messages()[2].clone()].into_iter()
+        .map(|item| serde_json::from_value::<crate::transcript::ThreadItem>(item).unwrap().present(false).unwrap())
+        .collect();
+    let mut rt = Runtime::new(s, view, (920., 840.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    pump(&mut rt, "historical activity", |s| s.worker_log.initialized && !s.worker_log.segments.is_empty());
+    settle(&mut rt);
+
+    let group_key = "worker-details/entry/think-1";
+    press(&mut rt, group_key);
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("File read · Read")));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("apps/rune/src/workspace_view/worker_activity.rs")));
+
+    for step in ["worker-step/think-1", "worker-step/tool-1", "worker-step/cmd-1"] {
+        press(&mut rt, step);
+        settle(&mut rt);
+    }
+    pump(&mut rt, "all three expanded details", |s| {
+        ["think-1", "tool-1", "cmd-1"].iter().all(|id| s.worker_log.detail(id).and_then(|d| d.content.as_ref()).is_some())
+    });
+    settle(&mut rt);
+
+    for expected in [
+        "Compare desktop and iOS activity feeds.\nVerify expanded tool and command content.",
+        "{\n  \"path\": \"apps/rune/src/workspace_view/worker_activity.rs\"\n}",
+        "Showing lines 1-20 of worker_activity.rs",
+        "git show 40ca853a6 --stat\ngit status -sb",
+        "commit 40ca853a6\n## main",
+    ] {
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(expected)), "missing {expected}");
+    }
+    assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(), Some("Output hidden" | "Tool payload hidden"))));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Some command text hidden"))));
+
     let _ = reqwest::blocking::get(format!("{endpoint}/stop"));
     server.join().unwrap();
 }

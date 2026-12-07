@@ -62,18 +62,22 @@ pub(super) fn group(
     c: &Colors,
 ) -> El {
     let key = format!("{}{entry}", super::WORKER_ACTIVITY_DISCLOSURE_PREFIX);
-    let open = s.expanded_messages.contains(&key) || s.worker_log.detail.as_ref()
-        .is_some_and(|detail| steps.iter().any(|step| step.id == detail.id));
+    let ids: Vec<_> = steps.iter().map(|step| step.id.clone()).collect();
+    let open = s.expanded_messages.contains(&key) || s.worker_log.has_open_detail_in(&ids);
     let active = steps.iter().rev().find(|step| step.active);
     let failed = steps.iter().filter(|step| step.status == "Failed").count();
     let stopped = steps.iter().filter(|step| step.status == "Stopped").count();
     let cancelled = steps.iter().filter(|step| step.status == "Cancelled").count();
     let declined = steps.iter().filter(|step| step.status == "Declined").count();
     let summary = if let [step] = steps {
-        if step.kind == WorkerActivityKind::Thought && let Some(preview) = &step.context.preview {
-            format!("{} · {preview} · {}", step.title, step.status)
+        if let Some(preview) = &step.context.preview {
+            if step.kind == WorkerActivityKind::Command {
+                format!("{preview} · {}", step.status)
+            } else {
+                format!("{} · {preview} · {}", step.title, step.status)
+            }
         } else {
-            format!("{} · {}", step.context.preview.as_deref().unwrap_or(step.title), step.status)
+            format!("{} · {}", step.title, step.status)
         }
     } else {
         let mut counts = [0; 5];
@@ -90,7 +94,8 @@ pub(super) fn group(
             format!("{count} {}", if count == 1 { one } else { many }))
             .collect::<Vec<_>>().join(", ");
         if let Some(step) = active {
-            summary.push_str(&format!(" · {} {}", step.title, step.status.to_lowercase()));
+            let active_label = step.context.preview.as_deref().unwrap_or(step.title.as_str());
+            summary.push_str(&format!(" · {active_label} {}", step.status.to_lowercase()));
         }
         for (count, status) in [(failed, "failed"), (stopped, "stopped"), (cancelled, "cancelled"), (declined, "declined")] {
             if count != 0 { summary.push_str(&format!(" · {count} {status}")); }
@@ -105,14 +110,11 @@ pub(super) fn group(
     let decoration = if failed > 0 { &icons::STATUS_FAILED }
         else if steps.len() == 1 { step_icon(steps[0]) }
         else { &hugeicons::SOURCE_CODE };
-    let ids: Vec<_> = steps.iter().map(|step| step.id.clone()).collect();
     let header = disclosure(s, &key, open, &format!("{action}. {summary}"), c)
         .on_press(move |s: &mut State| {
             if open {
                 s.expanded_messages.remove(&key);
-                if s.worker_log.detail.as_ref().is_some_and(|detail| ids.contains(&detail.id)) {
-                    s.worker_log.close_detail();
-                }
+                s.worker_log.close_details_in(&ids);
             } else {
                 s.expanded_messages.insert(key.clone());
             }
@@ -151,13 +153,23 @@ fn step_icon(step: &WorkerActivity) -> &'static rune::Icon {
     }
 }
 
+fn detail_heading(base: &str, truncated: bool, redacted: bool) -> String {
+    let suffix = match (truncated, redacted) {
+        (true, true) => " · Partial · Redacted",
+        (true, false) => " · Partial",
+        (false, true) => " · Redacted",
+        (false, false) => "",
+    };
+    format!("{base}{suffix}")
+}
+
 fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
     let context = &step.context;
     let command = step.kind == WorkerActivityKind::Command;
     let preview = context.preview.as_deref().or_else(|| {
         (step.kind == WorkerActivityKind::Tool).then_some(context.detail.as_deref()).flatten()
     });
-    let title = preview.unwrap_or(step.title);
+    let title = preview.unwrap_or(step.title.as_str());
     let summary = match step.exit_code {
         Some(code) if code != 0 && step.status == "Failed" => format!("Failed · Exit code {code}"),
         _ => step.status.to_owned(),
@@ -170,50 +182,74 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
         _ => c.secondary,
     };
     let key = format!("worker-step/{}", step.id);
-    let selected = s.worker_log.detail.as_ref().filter(|detail| detail.id == step.id);
+    let selected = s.worker_log.detail(&step.id);
     let open = selected.is_some();
     let id = step.id.clone();
     let mut heading = col().grow(1.).shrink().min_w(0.);
-    if preview.is_some() && step.kind == WorkerActivityKind::Thought {
-        heading = heading.child(label(step.title, META, c.secondary));
+    if preview.is_some() && !command {
+        let eyebrow = match (step.kind, context.detail.as_deref()) {
+            (WorkerActivityKind::Tool, Some(detail)) if detail != title && detail != step.title => {
+                if step.title == "Tool call" { detail.to_owned() } else { format!("{} · {detail}", step.title) }
+            }
+            (WorkerActivityKind::File, Some(detail)) if detail != title => {
+                format!("{} · {detail}", step.title)
+            }
+            _ => step.title.clone(),
+        };
+        heading = heading.child(label(&eyebrow, META, c.secondary));
     }
     let header = disclosure(s, &key, open, &format!("{}: {title}. {summary}", step.title), c)
         .on_press(move |s: &mut State| s.worker_log.toggle_detail(&id))
         .child(glyph(step_icon(step), 15., color))
         .child(heading.child(label(title, if command && preview.is_some() { COMMAND } else { LABEL }, c.text)
-            .wrap_anywhere().max_lines(if narrow_failure { 2 } else { 1 })))
+            .wrap_anywhere().max_lines(if step.kind == WorkerActivityKind::Thought || narrow_failure { 2 } else { 1 })))
         .child(label(short_status, META, color).shrink().min_w(0.).wrap())
         .child(chevron(open, c));
     let mut entry = col().w_full().child(header);
     if let Some(selected) = selected {
-        let mut metadata = vec![step.title.to_owned()];
+        let mut metadata = vec![step.title.clone()];
         if let Some(detail) = &context.detail { metadata.push(detail.clone()); }
         if let Some(code) = step.exit_code { metadata.push(format!("Exit code {code}")); }
-        let input_hidden = context.input_hidden.unwrap_or_else(|| command &&
-            preview.is_none_or(|value| value.contains('…')));
+        let input_hidden = match &selected.content {
+            Some(content) => context.input_hidden.unwrap_or(false) || content.input_redacted,
+            None => context.input_hidden.unwrap_or_else(|| command && preview.is_none_or(|value| value.contains('…'))),
+        };
         if input_hidden { metadata.push("Some command text hidden".into()); }
         let mut body = col().key(format!("worker-step-detail/{}", step.id)).w_full()
             .padding(9.).gap(5.).radius(7.).fill(c.card)
             .child(label(&metadata.join(" · "), META, c.secondary).wrap_anywhere());
-        if command && let Some(text) = preview {
+        let has_detail_input = selected.content.as_ref()
+            .and_then(|content| content.input.as_deref())
+            .is_some_and(|value| !value.is_empty());
+        if command && !has_detail_input && let Some(text) = preview {
             body = body.child(label(text, COMMAND, c.text).wrap_anywhere().selectable(true));
         }
         if let Some(content) = &selected.content {
+            if let Some(input) = content.input.as_deref().filter(|value| !value.is_empty()) {
+                let heading = detail_heading(
+                    content.input_label.as_deref().unwrap_or(if command { "Command" } else { "Input" }),
+                    content.input_truncated,
+                    content.input_redacted,
+                );
+                body = body.child(label(&heading, META, c.secondary))
+                    .child(label(input, COMMAND, c.text).w_full().wrap_anywhere().selectable(true));
+            }
+            let mono_output = matches!(step.kind, WorkerActivityKind::Command | WorkerActivityKind::Tool | WorkerActivityKind::File);
             if let Some(text) = content.text.as_deref().filter(|value| !value.is_empty()) {
-                let heading = match (content.truncated, content.redacted) {
-                    (true, true) => " · Partial · Redacted",
-                    (true, false) => " · Partial",
-                    (false, true) => " · Redacted",
-                    (false, false) => "",
-                };
-                body = body.child(label(&format!("{}{heading}", content.label.as_deref().unwrap_or("Details")), META, c.secondary))
-                    .child(label(text, if command { COMMAND } else { LABEL }, c.prose)
+                let heading = detail_heading(
+                    content.label.as_deref().unwrap_or("Details"),
+                    content.truncated,
+                    content.redacted,
+                );
+                body = body.child(label(&heading, META, c.secondary))
+                    .child(label(text, if mono_output { COMMAND } else { LABEL }, c.prose)
                         .w_full().wrap_anywhere().selectable(true));
             } else {
                 let note = match content.state {
                     WorkerDetailState::Hidden => if command { "Output hidden" } else { "Tool payload hidden" },
                     WorkerDetailState::Empty => "No output",
                     WorkerDetailState::Waiting => "Waiting for output…",
+                    _ if has_detail_input => "No output recorded",
                     _ => "No additional detail recorded",
                 };
                 body = body.child(label(note, META, c.secondary));

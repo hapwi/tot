@@ -709,6 +709,10 @@ export interface T3Tools {
         workerDetail?: {
           label: string;
           state: "visible" | "hidden" | "empty" | "unavailable" | "waiting";
+          inputLabel?: string;
+          input?: string;
+          inputTruncated?: boolean;
+          inputRedacted?: boolean;
           text?: string;
           truncated?: boolean;
           redacted?: boolean;
