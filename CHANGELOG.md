@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.5.1
+
 - Live Voice keeps consistent call style across tool synthesis and conversation turns without repetitive self-introductions, filler preambles, duplicate split-turn replies, or irrelevant Channels wording. `list_projects` returns all authorized registered projects with query and pagination support (excluding internal scratch workspaces), project lookup resolves spoken aliases honestly with verified closest matches, multi-project pull request lookups chunk safely instead of failing with a page-size error and sort merged PRs by merge time, and follow-up turns preserve verified project context and interrupted speech.
 
 ## 2.5.0 - 2026-12-07
