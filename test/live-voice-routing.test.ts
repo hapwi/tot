@@ -14,7 +14,7 @@ import {
   type VoiceLatency,
   type VoiceReply,
 } from "../src/voice/live-voice.ts";
-import { exactReleaseQuestion } from "../src/voice/routing.ts";
+import { exactReleaseQuestion, routeVoiceTurn } from "../src/voice/routing.ts";
 import { openAIVoiceWebSearch, type VoiceSearchResult } from "../src/voice/web-search.ts";
 
 class Inbox {
@@ -489,4 +489,93 @@ test("Realtime preserves the marin voice preset, acknowledges slow Main requests
   assert.equal(recent[0]!.tot, "The build is green.", "settled answer preserves spoken update even without transcript.done");
   assert.match(recent[1]!.tot ?? "", /Monday, December 7, 2026/, "settled cue preserves host clock answer");
   assert.match(followUp.response.instructions, /friendly teammate|stock filler|Great question/i);
+});
+
+test("ordinary technical questions stay in Realtime instead of leaking to Main chat, while imperative commands still route directly", async (t) => {
+  const capabilities = {
+    openTasks: true,
+    runningWork: true,
+    releaseNotes: true,
+    projects: true,
+    searchWeb: true,
+    shareToMain: true,
+  };
+  const route = (text: string) => routeVoiceTurn(text, {
+    directCue: null,
+    context: null,
+    wallNow: () => Date.parse("2026-12-07T15:00:00Z"),
+    timeZone: "America/Phoenix",
+    capabilities,
+    active: true,
+    hasObserve: true,
+  });
+
+  for (const question of [
+    "How does git merge differ from git rebase?",
+    "What does HTTP 429 status mean?",
+    "How do push notifications work on iOS?",
+    "Should I install Postgres or SQLite for a prototype?",
+    "Why would a server restart clear in-memory state?",
+    "What is a commit hash in Git?",
+    "How do you check the logs in systemd?",
+    "Can you explain blue-green deploy versus canary?",
+    "When should you delete an index in Postgres?",
+  ]) {
+    assert.deepEqual(route(question), { kind: "voice_agent" }, `expected Realtime conversation for: ${question}`);
+  }
+
+  for (const command of [
+    "Deploy it",
+    "Ship it",
+    "Check the Calendar build.",
+    "Wait, check the logs before the next build.",
+    "and run the tests",
+    "Did the build pass?",
+    "What is the status?",
+  ]) {
+    assert.equal(route(command).kind, "main_chat", `expected direct Main route for: ${command}`);
+  }
+
+  // Tool latency records actual end-to-end tool execution time rather than 0 ms before the tool ran.
+  let clock = 1000;
+  const f = await openFixture({
+    searchWeb: async () => {
+      clock += 320;
+      return { ok: true, text: "Node.js 24 is Active LTS.", sources: [] };
+    },
+  });
+  t.after(f.close);
+  f.say("git-q", "How does git merge differ from git rebase?");
+  const direct = await f.upstream.inbox.until(() => f.responses()[0], "in-call technical answer");
+  assert.equal(direct.response.tool_choice, "auto");
+  assert.deepEqual(f.submits, [], "technical conceptual question creates zero Main chat turns");
+  f.send({ type: "response.created", response: { id: "r-git", metadata: direct.response.metadata } });
+  f.send({ type: "response.output_audio.delta", response_id: "r-git", delta: Buffer.alloc(480, 1).toString("base64") });
+  f.send({ type: "response.output_audio_transcript.done", response_id: "r-git", transcript: "Merge preserves branch history while rebase replays commits linearly." });
+  f.send({ type: "response.done", response: { id: "r-git", status: "completed", metadata: direct.response.metadata } });
+  await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, "settled git answer");
+  assert.equal(f.latencies[0]?.kind, "conversation");
+
+  // Also verify tool-call latency measures through tool completion (answerMs >= tool duration).
+  const beforeSearch = performance.now();
+  f.say("tool-lat", "What's the latest Node.js LTS release?");
+  const firstTurn = await f.upstream.inbox.until(() => f.responses()[1], "tool decision");
+  const fc = {
+    id: "fc-lat",
+    type: "function_call",
+    status: "completed",
+    call_id: "call-lat",
+    name: "search_web",
+    arguments: JSON.stringify({ query: "latest Node.js LTS" }),
+  };
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  f.send({ type: "response.created", response: { id: "r-fc", metadata: firstTurn.response.metadata } });
+  f.send({ type: "response.done", response: { id: "r-fc", status: "completed", metadata: firstTurn.response.metadata, output: [fc] } });
+  const spokenTool = await f.upstream.inbox.until(() => f.responses()[2], "tool synthesis");
+  f.send({ type: "response.created", response: { id: "r-spoken", metadata: spokenTool.response.metadata } });
+  f.send({ type: "response.output_audio.delta", response_id: "r-spoken", delta: Buffer.alloc(480, 2).toString("base64") });
+  f.send({ type: "response.done", response: { id: "r-spoken", status: "completed", metadata: spokenTool.response.metadata } });
+  await f.inbox.until(() => f.latencies.length >= 2 ? true : undefined, "tool latency recorded");
+  assert.equal(f.latencies[1]?.kind, "tool");
+  assert.ok(f.latencies[1]!.answerMs >= 35, `expected tool answerMs >= 35ms (elapsed ${Math.round(performance.now() - beforeSearch)}ms), got ${f.latencies[1]!.answerMs}`);
 });
