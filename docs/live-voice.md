@@ -1,6 +1,6 @@
 # Live Voice
 
-Live Voice opens a separate call above Tot on Rune desktop and iPhone. You can keep using Main while a call is open. The call shows live captions for each speaker separately from the settled transcript. When you end it, Tot shows **Summarizing…** and posts one call-ended item with the duration, takeaways, and open items. The item is not a transcript and does not start a Main reply. The host holds the OpenAI key and the GPT-Live connection.
+Live Voice opens a separate call above Tot on Rune desktop and iPhone. You can keep using Main while a call is open. The call shows live captions for each speaker separately from the settled transcript. **End** closes the call panel and stops the microphone. A status in chat shows that Tot is preparing an overview in the background. Tot posts one overview with a phone icon, the duration, takeaways, and open items. It is not a transcript and does not start a Main reply. The host holds the OpenAI key and the GPT-Live connection.
 
 On Rune desktop, open the sidebar and select the phone beside **Tot chat** to start Live Voice. The microphone in the composer is for dictation instead.
 
@@ -13,11 +13,11 @@ On Rune desktop, open the sidebar and select the phone beside **Tot chat** to st
 Live Voice uses OpenAI's GPT-Live 1.1 (`gpt-live-1.1`) with Marin, GPT-Live’s default voice. Realtime rollback keeps its own voice.
 
 - GPT-Live answers ordinary conversation, general explanations and follow-ups grounded in the call or recent context without starting a text-model turn. Your saved preferred name wins over a formal name. If Tot has no name for you, it asks what to call you.
-- Ask about a project, request a lookup, or tell Tot what you want it to do. You don't need to say “Ask Main.” Requests that need Main's tools use its regular intake and appear there with their results. Main can coordinate under its normal permissions, approvals, and stop rules. A feasibility question doesn't approve a change. The call reads back verified updates and keeps the rest of the conversation separate.
+- Ask about a project, request a lookup, or tell Tot what you want it to do. You don't need to say “Ask Main.” Requests that need Main's tools use its regular intake and appear there with their results. Main can coordinate under its normal permissions, approvals, and stop rules. A feasibility question doesn't approve a change. For slow work, Tot gives a short acknowledgement at a pause, then speaks meaningful verified updates and the result.
 - Ask which projects are registered to hear the host’s project list. A clear request like “Ask Calendar to fix the date picker” can go straight to that registered project bot. If the project name matches more than one checkout, Tot asks which one.
 - Plain questions about today's date or the time use Tot's host clock. Tot identifies the host's time zone unless you name a supported zone such as UTC. Live Voice does not receive the device's location or time zone. Name a city for a forecast if Tot does not know which one you mean.
 - Say “Put that in Main chat” to share a finished call-only answer without asking for it again. If the request already went through Main, its answer is already there and isn't posted twice.
-- GPT-Live is asked to listen without interjections and let you finish your thought. The model decides when to speak. The call says **Waiting for a reply** after it hears your words and before reply audio arrives. You can keep talking or interrupt to correct something.
+- GPT-Live is asked to listen without interjections and let you finish your thought. The model decides when to speak. A pause does not stop the waveform or mean a reply is coming. You can keep talking or interrupt to correct something.
 - Results are spoken like a person, not read from the chat. Tot leads with the outcome in a sentence or two and keeps facts that change the answer or what you do next: status, versions, numbers, risks, blockers, caveats or a decision you need to make. Project detail stays in its project conversation. If you ask for details, Tot explains more aloud.
 - A finished weather card is spoken as a short summary with any alert.
 - Tot never grants approvals or reads their controls aloud. Answer any permission request in the conversation where it was raised.
@@ -38,7 +38,7 @@ On desktop and iPhone, a GPT-Live call snoozes after about 2 minutes without you
 
 - Snoozed, the host closes its GPT-Live session and the app stops capturing your microphone. The card shows **Snoozed · Mic off**. A snoozed call isn't connected to OpenAI and isn't billed.
 - Results that arrive while snoozed stay with the call or project, and the card shows **Result ready**.
-- If Tot can’t confirm a readback, select **Try reading again** during the call or **Wake** after it snoozes. This asks Voice to speak the same verified reply without resending the task. A failed readback doesn’t start another paid session on its own.
+- If Tot can’t confirm it spoke a reply, select **Retry audio** in the notice, or select **Wake** after the call snoozes. This asks Voice to speak the same verified reply without resending the task. A failed readback doesn’t start another paid session on its own.
 - **Speak when ready:** when a request from this call finishes, Tot reconnects briefly with your microphone still off, speaks the result once, and snoozes again after the audio has played out. The card shows **Speaking a result · Mic off**. That short connection is billed. Progress updates, other chats and retries never reconnect. If the result can't be spoken, it stays ready for Wake. The end of playback is estimated from the audio sent; GPT-Live reports no playback timing.
 - **Wake** starts a fresh GPT-Live session with the call's last few exchanges and any requests still in progress. It doesn't send earlier requests again, and it speaks any ready result once. Selecting Wake while a result is being announced turns that connection into the call.
 - **End** while snoozed finishes the call without reopening the audio connection.

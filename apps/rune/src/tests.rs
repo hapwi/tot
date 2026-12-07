@@ -4978,15 +4978,15 @@ fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
 #[cfg(not(target_os = "ios"))]
 #[test]
 fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
-    for sidebar in [true, false] {
+    for (size, sidebar) in [((940., 734.), true), ((940., 734.), false), ((390., 680.), false)] {
         let mut s = state("http://127.0.0.1:1", false);
         s.sidebar = sidebar;
         let call = crate::voice::VoiceCall::connecting_fixture();
         let snapshot = call.snapshot();
         s.voice = Some((call, snapshot));
-        let mut rt = Runtime::new(s, view, (940., 734.), Env::new(true, 1.));
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
-        let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-mute", "voice-end"];
+        let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"];
         let connecting = keys.map(|key| find(&rt, key).unwrap());
         let elements = rt.elements();
         let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
@@ -5008,16 +5008,60 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         });
         settle(&mut rt);
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "waiting moves the call controls");
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Waiting for a reply")));
+        assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Waiting for a reply")),
+            "an older host's waiting state must not replace the waveform");
         rt.update(|s, _| s.voice.as_mut().unwrap().1.retry_reply = true);
         settle(&mut rt);
+        assert!(find(&rt, "voice-readback-retry").is_none(), "no recovery action without a failure notice");
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()));
+        rt.update(|s, _| s.voice.as_mut().unwrap().1.notice = Some("Voice couldn’t confirm it spoke the reply.".into()));
+        settle(&mut rt);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-readback-retry") &&
-            e.label.as_deref() == Some("Try reading the voice reply again")));
+            e.label.as_deref() == Some("Retry voice reply audio")));
+        assert_eq!(connecting[3][2..], find(&rt, "voice-transcript").unwrap()[2..]);
+        rt.update(|s, _| {
+            let shown = &mut s.voice.as_mut().unwrap().1;
+            shown.notice = None;
+            shown.retry_reply = false;
+            shown.transcript = (0..8).map(|i| crate::voice::CallTurn {
+                id: format!("call-turn-{i}"),
+                caller: format!("Settled caller transcript {i}"),
+                tot: Some(format!("Settled Tot transcript {i}")),
+            }).collect();
+            shown.captions = Some(vec![(false, "Live caller caption".into()), (true, "Live Tot caption".into())]);
+        });
+        settle(&mut rt);
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "captions and history must not resize the panel");
+        let visible = |rt: &Runtime<State>, text| rt.elements().iter()
+            .any(|e| e.text.as_deref() == Some(text) && e.visible[3] > 0.);
+        assert!(visible(&rt, "Live caller caption") && visible(&rt, "Live Tot caption"));
+        let [x, y, w, h] = connecting[3];
+        rt.wheel(x + w / 2., y + h / 2., 1200.);
+        settle(&mut rt);
+        assert!(visible(&rt, "Settled caller transcript 0"), "older call text is reachable by scrolling");
+
         press(&mut rt, "voice-end");
         settle(&mut rt);
-        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts before exit");
-        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Ending call")));
-
+        assert!(find(&rt, "voice-strip").is_none());
+        assert!(visible(&rt, "Preparing the call overview for Tot chat…"));
+        let event = if sidebar { json!({"type":"ended", "reason":"Tot couldn’t generate an overview."}) }
+            else { json!({"type":"ended", "reason":null}) };
+        rt.update(|s, tx| {
+            let Some(workspace_view::voice_strip::Overview::Finishing(call)) = &s.voice_overview else { panic!("ending dropped the call receipt") };
+            call.finish_fixture(json!({"type":"summarizing"}));
+            call.finish_fixture(event);
+            workspace_view::voice_strip::poll(s, tx);
+            s.messages.push(serde_json::from_value(json!({
+                "id":"voice-call-overview:fixture", "role":"assistant",
+                "text":"**Voice call overview** · Call ended · 1m 7s\n\nThe build finished."
+            })).unwrap());
+        });
+        settle(&mut rt);
+        assert!(find(&rt, "voice-strip").is_none());
+        assert_eq!(visible(&rt, "Tot couldn’t generate an overview."), sidebar);
+        assert!(visible(&rt, "1m 7s"));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("The build finished.")));
+        assert!(rt.elements().iter().all(|e| e.text.as_deref().is_none_or(|text| !text.contains("Call ended"))));
     }
 }
 

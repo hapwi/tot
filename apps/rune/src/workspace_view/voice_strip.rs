@@ -7,8 +7,14 @@ use rune::{Color, Cursor, Drag, El, Icon, Key, LoopSpec, ScrollSpec, Shadow, Tex
 const TIMER: TextStyle = TextStyle::new(12., 500.).lh(16.).mono();
 const CONTROL: TextStyle = TextStyle::new(12.5, 500.).lh(16.);
 const CONTROL_H: f32 = 34.;
+const NOTICE_RETRY_H: f32 = 26.;
 
 pub(crate) type Call = (VoiceCall, Snapshot);
+pub(crate) enum Overview {
+    Finishing(VoiceCall),
+    Pending,
+    Failed(String),
+}
 
 #[derive(Default)]
 pub(crate) struct OverlayPosition {
@@ -71,8 +77,7 @@ fn orb_color(hex: &str) -> Color {
     rune::color::hex(hex).unwrap_or(Color::WHITE)
 }
 
-/// What the call is doing, for assistive technology and the orb's tooltip. The panel itself
-/// shows only "Tot bot": the orb, waveform and controls carry the state visually.
+/// What the call is doing, for assistive technology and the orb's tooltip.
 fn call_state(shown: &Snapshot) -> &'static str {
     if shown.summarizing {
         return "Summarizing…";
@@ -150,6 +155,7 @@ pub(super) fn start(s: &mut State) {
 /// The sidebar's Tot chat row calls the main chat from any page, without opening it.
 pub(super) fn can_call_main(s: &State) -> bool {
     s.can_chat && s.voice.is_none() && s.dictation.phase().is_none()
+        && !matches!(s.voice_overview, Some(Overview::Finishing(_)))
 }
 
 fn call_main(s: &mut State) {
@@ -157,6 +163,7 @@ fn call_main(s: &mut State) {
         return;
     }
     s.voice_notice = None;
+    s.voice_overview = None;
     // Tests never open the microphone or the host's voice socket.
     #[cfg(not(test))]
     let call = VoiceCall::start(s.host.clone(), s.wake.clone());
@@ -185,6 +192,14 @@ pub(super) fn sidebar_call_button(s: &State, c: &Colors) -> Option<El> {
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
+    if let Some(Overview::Finishing(call)) = &s.voice_overview {
+        let snapshot = call.snapshot();
+        if let Some(reason) = snapshot.ended {
+            s.voice_overview = reason.map(Overview::Failed)
+                .or_else(|| snapshot.overview_pending.then_some(Overview::Pending));
+            return true;
+        }
+    }
     let Some((call, shown)) = &mut s.voice else { return false };
     let now = call.snapshot();
     if let Some(reason) = now.ended {
@@ -265,10 +280,29 @@ fn wake(s: &mut State) {
 }
 
 fn end(s: &mut State) {
-    if let Some((call, shown)) = &mut s.voice {
-        shown.phase = Phase::Closing;
+    if let Some((call, _)) = s.voice.take() {
         call.end();
+        s.voice_overview = Some(Overview::Finishing(call));
     }
+}
+
+pub(super) fn overview_status(s: &State, c: &Colors) -> Option<El> {
+    let (text, failed, working) = match s.voice_overview.as_ref()? {
+        Overview::Finishing(_) => ("Preparing the call overview for Tot chat…", false, true),
+        Overview::Pending => ("Tot is still preparing the overview. Check Tot chat for the result.", false, false),
+        Overview::Failed(reason) => (reason.as_str(), true, false),
+    };
+    let icon = if working { &icons::IN_FLIGHT } else { &icons::PHONE };
+    let (mut mark, color) = (glyph(icon, 14., c.secondary).a11y_hidden(), if failed { c.error } else { c.secondary });
+    if working { mark = mark.looping(LoopSpec::rotation(0.9)); }
+    Some(row().key("voice-overview-status").w_full().gap(8.).items_center().py(6.)
+        .role(if failed { "alert" } else { "status" }).label(text)
+        .child(mark)
+        .child(label(text, META, color).wrap_anywhere().grow(1.).min_w(0.))
+        .children((!working).then(|| el().key("voice-overview-dismiss").center().size(28., 28.)
+            .role("button").label("Dismiss call overview notice").focusable(true).cursor(Cursor::Pointer)
+            .child(label("×", LABEL, c.secondary))
+            .on_press(|s: &mut State| s.voice_overview = None))))
 }
 
 fn shell(c: &Colors, floating: bool) -> El {
@@ -300,7 +334,7 @@ fn timer(seconds: u64) -> String {
 /// The inset waveform starts at rest and responds to audio once connected.
 /// Tot's voice draws in the accent colour. Muting rests only the caller's bars.
 fn waveform(shown: &Snapshot, c: &Colors) -> El {
-    if shown.phase == Phase::Waiting || shown.summarizing {
+    if shown.summarizing {
         return inset(el().key("voice-waveform"), c, 10.).w_full().h(40.).center()
             .child(label(call_state(shown), META, c.text).single_line());
     }
@@ -368,7 +402,7 @@ fn transcript(shown: &Snapshot, c: &Colors) -> El {
 
 pub(super) fn docked(s: &State, c: &Colors) -> Option<El> {
     panel(s, c, None).map(|panel| col().key("voice-docked").w_full().pt(8.)
-        .transition(rune::Transition::opacity().hold_layout()).child(panel))
+        .transition(rune::Transition::opacity()).child(panel))
 }
 
 pub(super) fn overlay(
@@ -381,7 +415,7 @@ pub(super) fn overlay(
             base
                 + if shown.phase == Phase::NeedsInput || shown.phase.snoozed() { 30. } else { 0. }
                 + if shown.notice.is_some() { 54. } else { 0. }
-                + if shown.retry_reply && shown.phase != Phase::Closing { CONTROL_H + 10. } else { 0. }
+                + if shown.notice.is_some() && shown.retry_reply && shown.phase != Phase::Closing { NOTICE_RETRY_H } else { 0. }
         }
         None => 130.,
     };
@@ -486,19 +520,23 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         body = body.child(label(detail, META, c.muted).key("voice-snoozed").w_full().wrap_anywhere().max_lines(2));
     }
     if let Some(notice) = &shown.notice {
-        body = body.child(
+        let mut message = col().w_full().child(
             label(notice, META, c.waiting)
                 .role("alert")
                 .w_full()
                 .wrap_anywhere()
                 .max_lines(3),
         );
-    }
-    if shown.retry_reply && !closing {
-        body = body.child(control(c, "voice-readback-retry", Some("Try reading again"),
-            "Try reading the voice reply again", None, ControlTone::Plain, |s| {
-                if let Some((call, _)) = &s.voice { call.retry_reply(); }
-            }).w_full());
+        if shown.retry_reply && !closing {
+            message = message.child(row().key("voice-readback-retry").h(NOTICE_RETRY_H)
+                .items_center().role("button").label("Retry voice reply audio")
+                .focusable(true).cursor(Cursor::Pointer)
+                .child(label("Retry audio", CONTROL, c.accent))
+                .on_press(|s: &mut State| {
+                    if let Some((call, _)) = &s.voice { call.retry_reply(); }
+                }));
+        }
+        body = body.child(message);
     }
     {
         // Keep the controls in place throughout the call. Snoozed, Wake takes Mute's place.

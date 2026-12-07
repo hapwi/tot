@@ -7,8 +7,23 @@ struct PublishedMessageBody: View, Equatable {
     private enum Part { case text(String), media(Photo), linkedImage(Photo), card(TotResultCard) }
 
     /// Reply order is kept: prose, host media and native result cards interleave as written.
-    private var parts: [Part] {
-        ResultSegment.split(message.visibleText, streaming: message.streaming == true).flatMap { segment -> [Part] in
+    private var overview: (duration: String, interrupted: Bool, summary: String)? {
+        let text = message.visibleText
+        guard message.role == "assistant", message.sourceID.hasPrefix("voice-call-overview:"),
+              let separator = text.range(of: "\n\n") else { return nil }
+        let heading = text[..<separator.lowerBound]
+        let prefix = "**Voice call overview** · "
+        guard heading.hasPrefix(prefix) else { return nil }
+        let detail = heading.dropFirst(prefix.count)
+        let interrupted = "Call interrupted · "
+        let ended = "Call ended · "
+        let duration = detail.hasPrefix(interrupted) ? detail.dropFirst(interrupted.count)
+            : detail.hasPrefix(ended) ? detail.dropFirst(ended.count) : detail
+        return (String(duration), detail.hasPrefix(interrupted), String(text[separator.upperBound...]))
+    }
+
+    private func parts(_ text: String) -> [Part] {
+        ResultSegment.split(text, streaming: message.streaming == true).flatMap { segment -> [Part] in
             switch segment {
             case .markdown(let text): media(in: text)
             case .card(let card): [.card(card)]
@@ -64,7 +79,11 @@ struct PublishedMessageBody: View, Equatable {
     }
 
     var body: some View {
-        let content = parts
+        let overview = overview
+        let content = parts(overview?.summary ?? message.visibleText)
+        if let overview {
+            VoiceOverviewHeading(duration: overview.duration, interrupted: overview.interrupted)
+        }
         ForEach(content.indices, id: \.self) { index in
             switch content[index] {
             case .text(let text):
@@ -75,5 +94,31 @@ struct PublishedMessageBody: View, Equatable {
             case .card(let card): ResultCardView(card: card)
             }
         }
+    }
+
+}
+
+private struct VoiceOverviewHeading: View {
+    @Environment(\.conversationTheme) private var theme
+    let duration: String
+    let interrupted: Bool
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { title; detail }
+            VStack(alignment: .leading, spacing: 4) { title; detail }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tot.voice.overview")
+    }
+
+    private var title: some View {
+        Label("Voice call overview", totIcon: .call)
+            .font(.tot(.subheadline, weight: .semibold)).foregroundStyle(theme.foreground)
+    }
+
+    private var detail: some View {
+        Text(interrupted ? "\(duration) · Interrupted" : duration)
+            .font(.tot(.footnote)).monospacedDigit().foregroundStyle(theme.mutedForeground)
     }
 }
