@@ -1668,7 +1668,7 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
         .hover_fill(c.well_hover);
     let mut contents = row().h(28.).px(8.).gap(6.).items_center()
         .child(face.a11y_hidden())
-        .child(glyph(&icons::IN_FLIGHT, 14., c.secondary).a11y_hidden())
+        .child(glyph(&icons::PROJECT_TEAM, 14., c.secondary).a11y_hidden())
         .child(label("Team", NAV, c.text).a11y_hidden());
     if roster.running > 0 {
         contents = contents.child(team_live_count(roster, c).key("team-trigger-count").a11y_hidden());

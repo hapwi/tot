@@ -1054,7 +1054,7 @@ struct PhoneChannelView: View {
                         Label {
                             Text("Project team")
                         } icon: {
-                            TotIcon.inFlight.image(20).foregroundStyle(theme.foreground)
+                            TotIcon.threads.image(20).foregroundStyle(theme.foreground)
                         }
                         .labelStyle(.iconOnly)
                     }
