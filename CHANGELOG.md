@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Agent messages have their inset bubbles again and stay left-aligned with their sender in desktop and iPhone chats.
+
 ## 2.3.0 - 2026-12-07
 
 - Live Voice ignores more background sounds and speaker echoes without cutting off replies. Realtime waits for your words before starting the next reply.

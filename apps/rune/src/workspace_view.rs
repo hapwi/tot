@@ -2910,6 +2910,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             } else {
                 let overview = voice_overview_message(message, body);
+                let inset = handoff && overview.is_none();
                 let content = result_cards::markdown(overview.map_or(body, |(_, _, body)| body), &prose, &c, s, &entry, &palette.id, message);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
@@ -2949,10 +2950,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .children(interrupted.then(|| row().w_full().justify_center().child(label("Interrupted", META, c.waiting))))
                         .child(content.w_full());
                     item = item.child(well(card, &c, 14.));
+                } else if inset && (!body.is_empty() || !message.photos.is_empty()) {
+                    let mut bubble = col().key(format!("{entry}/agent-inset")).w(bubble_width).gap(8.);
+                    if !body.is_empty() {
+                        bubble = bubble.child(content.w_full());
+                    }
+                    if !message.photos.is_empty() {
+                        bubble = bubble.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width - 28., false, &c));
+                    }
+                    item = item.child(message_bubble(bubble, true, &c).corners([16., 16., 16., 6.]));
                 } else if !body.is_empty() {
                     item = item.child(content.w_full());
                 }
-                if !message.photos.is_empty() {
+                if !inset && !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
                 }
             }
@@ -3526,6 +3536,16 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     Some(cards.child(card).children(bot))
 }
 
+fn message_bubble(node: El, handoff: bool, c: &Colors) -> El {
+    node.px(14.)
+        .py(9.)
+        .corners([16., 16., 6., 16.])
+        .continuous_corners()
+        .fill(if handoff { c.well } else { c.raised })
+        .border_gradient(1., if handoff { c.well_top } else { c.shine },
+            if handoff { c.well_rim } else { c.raised })
+}
+
 fn user_text_bubble(
     s: &State, body: &str, ident: &str, entry: &str, handoff: bool, bubble_width: f32, c: &Colors,
     answers: Option<&[crate::transcript::QuestionAnswer]>,
@@ -3549,16 +3569,9 @@ fn user_text_bubble(
     } else {
         copy(body, BUBBLE_BODY, c.text, if handoff { 1 } else { 4 })
     };
-    let mut bubble = col()
+    let mut bubble = message_bubble(col(), handoff, c)
         .max_w(bubble_width)
         .shrink()
-        .px(14.)
-        .py(9.)
-        .corners([16., 16., 6., 16.])
-        .continuous_corners()
-        .fill(if handoff { c.well } else { c.raised })
-        .border_gradient(1., if handoff { c.well_top } else { c.shine },
-            if handoff { c.well_rim } else { c.raised })
         .items_start()
         .child(content);
     if foldable {

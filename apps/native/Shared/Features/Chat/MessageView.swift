@@ -557,13 +557,15 @@ struct AgentHandoffView: View {
         let text = message.visibleText
         VStack(alignment: .leading, spacing: 8) {
             MessageSenderHeader(sender: sender, identifier: "tot.sender.\(message.id)")
-            MessageAttachments(photos: message.photos ?? [], published: true)
-            ForEach(message.artifacts ?? []) { artifact in
-                InlineHTMLVisual(reference: artifact.visual, storedArtifact: true)
-            }
-            if !text.isEmpty {
-                PublishedMessageBody(message: message).equatable()
-                    .foregroundStyle(theme.foreground.opacity(0.9))
+            AgentMessageInset(id: message.id) {
+                MessageAttachments(photos: message.photos ?? [], published: true)
+                ForEach(message.artifacts ?? []) { artifact in
+                    InlineHTMLVisual(reference: artifact.visual, storedArtifact: true)
+                }
+                if !text.isEmpty {
+                    PublishedMessageBody(message: message).equatable()
+                        .foregroundStyle(theme.foreground.opacity(0.9))
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -571,6 +573,22 @@ struct AgentHandoffView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(sender.accessibilityLabel)
         .accessibilityIdentifier("tot.message.\(message.id)")
+    }
+}
+
+struct AgentMessageInset<Content: View>: View {
+    @Environment(\.conversationTheme) private var theme
+    let id: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(theme.transcriptBubble, in: .rect(cornerRadius: 12))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("tot.agent-bubble.\(id)")
+            .padding(.trailing, 48)
     }
 }
 

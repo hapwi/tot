@@ -2663,9 +2663,10 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
         let worker = "Checked the assigned workspace and will send the handoff when the panel is ready.";
         let rows = [
             json!({"id":"own","role":"user","createdBy":"user","text":"Move the spinner to the top right."}),
-            json!({"id":"reply","role":"assistant","text":"I’ll move it."}),
+            json!({"id":"reply","role":"assistant","createdBy":"agent","text":"I’ll move it."}),
             json!({"id":"status","role":"user","createdBy":"agent","text":worker,
                 "senderIdentity":{"kind":"worker","name":"Panel layout worker"}}),
+            json!({"id":"followup","role":"assistant","createdBy":"agent","text":"The panel is ready for review."}),
             json!({"id":"unknown","role":"user","createdBy":"agent","text":"A second check is in progress."}),
             json!({"id":"legacy","role":"user","senderLabel":"Earlier sender","text":"An older handoff."}),
         ];
@@ -2693,6 +2694,10 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
         let text_rect = |text| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(text)).unwrap().rect;
         let [left, _, width, _] = find(&rt, "entry/status").unwrap();
         assert!((text_rect("I’ll move it.")[0] - left).abs() <= 1., "{page:?} reply should be leading");
+        assert!((text_rect("The panel is ready for review.")[0] - left).abs() <= 1., "{page:?} follow-up should be leading");
+        for id in ["own", "reply", "followup"] {
+            assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
+        }
         assert!(text_rect("Move the spinner to the top right.")[0] > left + width / 2., "{page:?} own message should be trailing");
         for (id, name, body) in [
             ("status", "Panel layout worker", worker),
@@ -2703,7 +2708,10 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
             let heading = elements.iter().find(|el| el.key.as_deref() == Some(&key)).unwrap();
             assert_eq!(heading.label.as_deref(), Some(format!("Message from {name}").as_str()));
             assert!((heading.rect[0] - left).abs() <= 1., "{page:?} {id} sender should be leading, got {} instead of {left}", heading.rect[0]);
-            assert!((text_rect(body)[0] - left).abs() <= 1., "{page:?} {id} body should be leading");
+            let key = format!("entry/{id}/agent-inset");
+            let inset = elements.iter().find(|el| el.key.as_deref() == Some(&key)).expect("agent body has an inset");
+            assert!((inset.rect[0] - left).abs() <= 1. && inset.rect[2] < width, "{page:?} {id} inset should be leading");
+            assert!(text_rect(body)[0] > left, "{page:?} {id} body should be padded inside the inset");
         }
         assert!(find(&rt, "entry/own/sender-heading").is_none());
     }
