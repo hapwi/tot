@@ -1,5 +1,9 @@
 import Foundation
 
+struct QuestionAnswer: Codable, Equatable, Sendable {
+    let question, answer: String
+}
+
 struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let role: String
@@ -34,6 +38,7 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// A user-facing tool result occupies its own row in the native turn order.
     var visual: ConversationVisual? = nil
     var personaSetup: PersonaSetup? = nil
+    var questionAnswers: [QuestionAnswer]? = nil
 
     struct Recipient: Codable, Equatable, Sendable { let id, name: String }
     var pendingRecipient: Recipient? = nil
@@ -85,6 +90,7 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     }
 
     mutating func preserveUserContent(from previous: ChatMessage) {
+        questionAnswers = questionAnswers ?? previous.questionAnswers
         if presentationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             text = previous.text
         }

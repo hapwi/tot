@@ -458,7 +458,8 @@ struct WorkerThreadView: View {
         if item.isUser, !item.isTaskUpdate, item.nextTextOffset == nil {
             let body = text.isEmpty ? echo?.text ?? "" : text
             if !body.isEmpty || !displayedPhotos.isEmpty {
-                ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos, motion: sendMotion)
+                ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos,
+                                     motion: sendMotion, questionAnswers: item.questionAnswers)
             }
         } else if item.isUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
@@ -1211,14 +1212,21 @@ private struct ChannelMessageBubble: View {
     let photos: [Photo]
     let motion: MessageSendTransitionCoordinator?
     var sending = false
+    var questionAnswers: [QuestionAnswer]? = nil
 
     var body: some View {
         let flight = motion.flatMap { $0.isFlying(id: id) ? $0 : nil }
         VStack(alignment: .trailing, spacing: 6) {
             MessageAttachments(photos: photos, trailingImages: true)
             if !text.isEmpty {
-                SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
-                                         sendDestination: flight.map { ($0, id) })
+                Group {
+                    if let questionAnswers, !questionAnswers.isEmpty {
+                        QuestionAnswerContent(answers: questionAnswers)
+                    } else {
+                        SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
+                                                 sendDestination: flight.map { ($0, id) })
+                    }
+                }
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background {
                         if let flight { SentBubbleSurface(fill: theme.transcriptBubble, motion: flight, messageID: id) }

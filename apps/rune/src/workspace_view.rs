@@ -2838,7 +2838,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 if !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
-                    item = item.child(user_text_bubble(s, body, ident, &entry, handoff, bubble_width, &c));
+                    item = item.child(user_text_bubble(s, body, ident, &entry, handoff, bubble_width, &c,
+                        message.question_answers.as_deref().filter(|answers| !answers.is_empty())));
                 }
                 if !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
@@ -3462,6 +3463,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
 
 fn user_text_bubble(
     s: &State, body: &str, ident: &str, entry: &str, handoff: bool, bubble_width: f32, c: &Colors,
+    answers: Option<&[crate::transcript::QuestionAnswer]>,
 ) -> El {
     let foldable = if handoff {
         body.chars().count() > 96 || body.lines().count() > 1
@@ -3469,13 +3471,19 @@ fn user_text_bubble(
         body.chars().count() > 460 || body.lines().count() > 7
     };
     let folded = foldable && !s.expanded_messages.contains(ident);
-    let mut copy = label(body, BUBBLE_BODY, c.text)
-        .wrap_anywhere()
-        .max_w(bubble_width - 28.)
-        .selectable(true);
-    if folded {
-        copy = copy.max_lines(if handoff { 1 } else { 4 });
-    }
+    let copy = |text: &str, style, color, limit| {
+        let line = label(text, style, color).wrap_anywhere().max_w(bubble_width - 28.).selectable(true);
+        if folded { line.max_lines(limit) } else { line }
+    };
+    let content = if let Some(answers) = answers {
+        col().gap(9.).items_start().role("group").label("Answered questions")
+            .child(label("Answered", META, c.muted))
+            .children(answers.iter().map(|pair| col().gap(3.).items_start()
+                .child(copy(&pair.question, LABEL, c.secondary, 2))
+                .child(copy(&pair.answer, BUBBLE_BODY, c.text, 4))))
+    } else {
+        copy(body, BUBBLE_BODY, c.text, if handoff { 1 } else { 4 })
+    };
     let mut bubble = col()
         .max_w(bubble_width)
         .shrink()
@@ -3489,7 +3497,7 @@ fn user_text_bubble(
         .border_gradient(1., if handoff { c.well_top } else { c.shine },
             if handoff { c.well_rim } else { c.raised })
         .items_start()
-        .child(copy);
+        .child(content);
     if foldable {
         // A quiet disclosure under the text. The same keyed control stays focused as it
         // flips, and the bubble's top holds still on screen while the text opens or
@@ -3566,7 +3574,7 @@ fn outgoing_bubble(
     }
     // A message of files alone has no text bubble, only its files.
     if !entry.text.is_empty() {
-        item = item.child(dim(user_text_bubble(s, &entry.text, &entry.id, &key, false, bubble_width, c)));
+        item = item.child(dim(user_text_bubble(s, &entry.text, &entry.id, &key, false, bubble_width, c, None)));
     }
     if !entry.attachments.is_empty() {
         item = item.child(dim(composer_files::sent_files(s, &key, &entry.attachments, bubble_width, true, c)));
