@@ -49,6 +49,13 @@ import { promisify } from "node:util";
 import { request } from "node:http";
 import { createHash } from "node:crypto";
 import { localWorkerConnection } from "./provider/host-source.ts";
+import {
+  captureRepoSnapshot,
+  commitRepoSummary,
+  readValidatedRepoSummary,
+  scanWorkingTreeDirectories,
+  type WorkingTreeSummary,
+} from "./git-working-tree-cache.ts";
 import type { Store } from "./store.ts";
 import { URL } from "node:url";
 const exec = promisify(execFile);
@@ -917,7 +924,39 @@ function summarizeWorkingTreeChanges(status: string, counts: string) {
   return { additions, deletions, truncated: totalFiles > 1000 };
 }
 
-async function inspectProjectWorkingTreeSummary(root: string) {
+function numstatAllowedTotals(text: string) {
+  const parts = text.split("\0");
+  let entries = 0;
+  let additions = 0;
+  let deletions = 0;
+  for (let i = 0; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(parts[i]!);
+    if (!match) continue;
+    let file = match[3]!;
+    let previousPath: string | undefined;
+    if (!file) {
+      previousPath = parts[++i];
+      file = parts[++i] ?? "";
+    }
+    try {
+      relativePath(file);
+      if (previousPath) relativePath(previousPath);
+    } catch {
+      continue;
+    }
+    entries++;
+    if (match[1] !== "-") additions += Number(match[1]);
+    if (match[2] !== "-") deletions += Number(match[2]);
+  }
+  return { entries, additions, deletions };
+}
+
+async function inspectProjectWorkingTreeSummary(root: string): Promise<WorkingTreeSummary> {
+  const cached = await readValidatedRepoSummary(root);
+  if (cached) return cached;
+
+  const snapshot = await captureRepoSnapshot(root);
   const { stdout: counts } = await git(root, [
     "diff",
     "--no-ext-diff",
@@ -926,19 +965,29 @@ async function inspectProjectWorkingTreeSummary(root: string) {
     "-z",
     "HEAD",
   ]);
-  const stats = numstat(counts);
-  let hasTextualChanges = false;
-  for (const [file, stat] of stats) {
-    if (!(stat.additions || stat.deletions)) continue;
-    try {
-      relativePath(file);
-      hasTextualChanges = true;
-      break;
-    } catch {
-      continue;
-    }
+  const totals = numstatAllowedTotals(counts);
+  if (!(totals.additions || totals.deletions)) {
+    const clean: WorkingTreeSummary = { additions: 0, deletions: 0, truncated: false };
+    await commitRepoSummary(root, snapshot, clean, null);
+    return clean;
   }
-  if (!hasTextualChanges) return { additions: 0, deletions: 0, truncated: false };
+
+  // If the entire non-denied working tree plus diff entries cannot exceed 1,000 files,
+  // truncation is impossible and git status --untracked-files=all is unnecessary.
+  const dirScan =
+    totals.entries <= 1000
+      ? scanWorkingTreeDirectories(root, denied, 1000 - totals.entries)
+      : null;
+  if (dirScan) {
+    const summary: WorkingTreeSummary = {
+      additions: totals.additions,
+      deletions: totals.deletions,
+      truncated: false,
+    };
+    await commitRepoSummary(root, snapshot, summary, dirScan.directories);
+    return summary;
+  }
+
   const { stdout: status } = await git(root, [
     "status",
     "--porcelain=v1",
