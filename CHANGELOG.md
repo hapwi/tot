@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- Worker threads now show readable command text, tool names and targets, and expanded command input, tool payloads, diffs, search results, and provider-exposed thinking summaries across multiple open rows while keeping secret redaction, private-reasoning protection, and fast messages-first loading.
 - Usage refreshes provider limits automatically while open and keeps an inset manual refresh icon. Last-known readings are marked, and a passed reset no longer shows the old allowance.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
 
@@ -15,6 +16,7 @@
 
 ### iPhone development build
 
+- Worker activity rows align with desktop to show action labels, structured command/tool input and output sections, and live detail refreshes while running.
 - Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
 - Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
 - Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.

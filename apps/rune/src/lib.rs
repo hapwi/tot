@@ -2516,11 +2516,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut live_activity = false;
     if activity_visible && let Page::Worker { thread, .. } = &s.page {
         let running = matches!(s.worker_response_status(), Some("Working" | "Starting" | "Waiting"));
-        let active_detail = s.worker_log.detail_is_active(&s.messages, &s.older_messages);
-        if let Some(active) = active_detail {
-            s.worker_log.update_detail(&s.host, thread, active, now, s.wake.clone());
-        }
-        live_activity = running || s.worker_log.running || active_detail == Some(true);
+        let active_detail = s.worker_log.update_details(&s.host, thread, &s.messages, &s.older_messages, now, s.wake.clone());
+        live_activity = running || s.worker_log.running || active_detail;
         if live_activity && s.worker_log.initialized && !s.worker_log.pending()
             && (s.worker_log.before.is_none() || s.worker_log.error.is_none())
             && now >= s.worker_log.next_refresh

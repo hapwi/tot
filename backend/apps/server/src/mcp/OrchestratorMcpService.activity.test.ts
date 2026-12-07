@@ -606,7 +606,7 @@ it("readThread and sendToThread reach threads in other projects", async () => {
                     type: "command_execution" as const, id: TurnItemId.make("command-1"), threadId,
                     runId: null, ordinal: 1, status: "failed" as const, nodeId: null, nativeItemRef: null,
                     providerThreadId: null, providerTurnId: null, parentItemId: null,
-                    title: "SECRET_TITLE", input: "node --test test/worker.test.ts SECRET_INPUT",
+                    title: "SECRET_TITLE", input: "cat .env --token SECRET_INPUT",
                     output: "SECRET_OUTPUT", exitCode: 1,
                     startedAt: now, completedAt: now, updatedAt: now,
                   },
@@ -682,8 +682,8 @@ it("readThread and sendToThread reach threads in other projects", async () => {
     const progress = yield* service.readThread(makeScope(), { threadId: foreignThreadId, view: "worker-progress" });
     expect(progress.items.map((item) => item.text)).toEqual(["Foreign thread said hello", "Exit code 1", "Exit code 101"]);
     expect(progress.items[1]).toMatchObject({
-      title: "Run script", workerProgress: true, status: "failed",
-      workerContext: { preview: "node --test test/worker.test.ts …" },
+      title: "File read", workerProgress: true, status: "failed",
+      workerContext: { preview: "cat .env --token [redacted]", inputHidden: true },
     });
     expect(JSON.stringify(progress)).not.toContain("SECRET_");
     expect(foreign.items.every((item) => item.workerContext === undefined)).toBe(true);
@@ -698,10 +698,14 @@ it("readThread and sendToThread reach threads in other projects", async () => {
     const exact = yield* service.readThread(client, detail);
     expect(exact.items).toHaveLength(1);
     expect(exact.items[0]?.workerDetail).toEqual({
+      inputLabel: "Command", input: "cargo test --locked",
       label: "Output", state: "visible", text: "tests failed\nAPI_TOKEN=[redacted]", truncated: false, redacted: true,
     });
     const hidden = yield* service.readThread(client, { ...detail, itemId: TurnItemId.make("command-1") });
-    expect(hidden.items[0]?.workerDetail).toEqual({ label: "Output", state: "hidden" });
+    expect(hidden.items[0]?.workerDetail).toEqual({
+      inputLabel: "Command", input: "cat .env --token [redacted]", inputRedacted: true,
+      label: "Output", state: "hidden",
+    });
     const conversation = yield* service.readThread(makeScope(), {
       threadId: projectBotId, view: "worker-progress",
     }).pipe(Effect.flip);

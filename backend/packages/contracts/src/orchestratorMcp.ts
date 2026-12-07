@@ -463,7 +463,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   workerOrder: Schema.optional(NonNegativeInt),
   workerContext: Schema.optional(Schema.Struct({
     preview: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
-    detail: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+    detail: Schema.optional(Schema.String.check(Schema.isMaxLength(120))),
     outcome: Schema.optional(Schema.Literals(["no_matches", "recovered", "declined"])),
     inputHidden: Schema.optional(Schema.Literal(true)),
     command: Schema.optional(Schema.Literal(true)),
@@ -472,7 +472,11 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   workerDetail: Schema.optional(Schema.Struct({
     label: Schema.String,
     state: Schema.Literals(["visible", "hidden", "empty", "unavailable", "waiting"]),
-    text: Schema.optional(Schema.String.check(Schema.isMaxLength(4096))),
+    inputLabel: Schema.optional(Schema.String),
+    input: Schema.optional(Schema.String.check(Schema.isMaxLength(8192))),
+    inputTruncated: Schema.optional(Schema.Boolean),
+    inputRedacted: Schema.optional(Schema.Boolean),
+    text: Schema.optional(Schema.String.check(Schema.isMaxLength(16384))),
     truncated: Schema.optional(Schema.Boolean),
     redacted: Schema.optional(Schema.Boolean),
     live: Schema.optional(Schema.Literal(true)),

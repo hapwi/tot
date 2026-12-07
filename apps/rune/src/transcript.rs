@@ -144,7 +144,7 @@ pub fn size_label(bytes: u64) -> String {
 #[derive(PartialEq, Eq)]
 pub(crate) struct WorkerActivity {
     pub id: String,
-    pub title: &'static str,
+    pub title: String,
     pub kind: WorkerActivityKind,
     pub status: &'static str,
     pub active: bool,
@@ -191,10 +191,17 @@ pub(crate) enum WorkerDetailState {
 }
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct WorkerDetail {
     pub label: Option<String>,
     #[serde(default)]
     pub state: WorkerDetailState,
+    pub input_label: Option<String>,
+    pub input: Option<String>,
+    #[serde(default)]
+    pub input_truncated: bool,
+    #[serde(default)]
+    pub input_redacted: bool,
     pub text: Option<String>,
     #[serde(default)]
     pub truncated: bool,
@@ -206,51 +213,38 @@ impl WorkerActivity {
     fn from_item(item: &ThreadItem) -> Option<Self> {
         if !item.worker_progress { return None; }
         let context = item.worker_context.clone().unwrap_or_default();
-        let kind = match item.kind.as_deref()? {
+        let raw_kind = item.kind.as_deref()?;
+        let raw_title = item.title.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        let title: String = match (raw_kind, raw_title) {
+            ("reasoning", Some("Reasoning summary")) if context.thought == Some(WorkerThought::Summary) => "Reasoning summary".into(),
+            ("reasoning", Some("Thinking")) if context.thought == Some(WorkerThought::Thinking) => "Thinking".into(),
+            ("reasoning", _) => return None,
+            ("approval_request", _) => "Approval request".into(),
+            ("user_input_request", _) => "Question".into(),
+            ("checkpoint", _) => "Checkpoint".into(),
+            ("run_interrupt_request", _) => "Stop requested".into(),
+            ("run_interrupt_result", _) => "Stop result".into(),
+            ("system_notice", _) => "System notice".into(),
+            ("notification", _) => "Notification".into(),
+            ("compaction", _) => "Context compacted".into(),
+            ("handoff", _) => "Handoff".into(),
+            ("fork", _) => "Thread forked".into(),
+            ("thread_created", _) => "Thread created".into(),
+            ("secret_request", _) => "Secret requested".into(),
+            (_, Some(title)) => title.chars().take(120).collect(),
+            _ => return None,
+        };
+        let kind = match raw_kind {
             "command_execution" => WorkerActivityKind::Command,
             "dynamic_tool" if context.command == Some(true) => WorkerActivityKind::Command,
+            "dynamic_tool" if matches!(title.as_str(), "File read" | "File edit" | "File search") => WorkerActivityKind::File,
+            "dynamic_tool" if matches!(title.as_str(), "Web search" | "Fetch web page" | "Open browser" | "Use browser" | "Inspect browser" | "Capture browser") => WorkerActivityKind::Web,
             "dynamic_tool" => WorkerActivityKind::Tool,
             "web_search" => WorkerActivityKind::Web,
             "file_search" | "file_change" => WorkerActivityKind::File,
             "reasoning" => WorkerActivityKind::Thought,
             "error" => WorkerActivityKind::Error,
             _ => WorkerActivityKind::Event,
-        };
-        let title = match (item.kind.as_deref()?, item.title.as_deref()?) {
-            ("command_execution" | "dynamic_tool", "Command") => "Command",
-            ("command_execution" | "dynamic_tool", "Git command") => "Git command",
-            ("command_execution" | "dynamic_tool", "Run checks") => "Run checks",
-            ("command_execution" | "dynamic_tool", "Run script") => "Run script",
-            ("command_execution" | "dynamic_tool", "File read") => "File read",
-            ("file_search" | "command_execution" | "dynamic_tool", "File search") => "File search",
-            ("file_change" | "dynamic_tool", "File edit") => "File edit",
-            ("web_search" | "dynamic_tool", "Web search") => "Web search",
-            ("dynamic_tool", "Tool call") => "Tool call",
-            ("dynamic_tool", "Run tools") => "Run tools",
-            ("dynamic_tool", "Fetch web page") => "Fetch web page",
-            ("dynamic_tool", "Open browser") => "Open browser",
-            ("dynamic_tool", "Use browser") => "Use browser",
-            ("dynamic_tool", "Inspect browser") => "Inspect browser",
-            ("dynamic_tool", "Capture browser") => "Capture browser",
-            ("error", "Provider retry") => "Provider retry",
-            ("error", "Provider error") => "Provider error",
-            ("subagent", "Subagent") => "Subagent",
-            ("todo_list" | "proposed_plan", "Plan update") => "Plan update",
-            ("reasoning", "Reasoning summary") if context.thought == Some(WorkerThought::Summary) => "Reasoning summary",
-            ("reasoning", "Thinking") if context.thought == Some(WorkerThought::Thinking) => "Thinking",
-            ("approval_request", _) => "Approval request",
-            ("user_input_request", _) => "Question",
-            ("checkpoint", _) => "Checkpoint",
-            ("run_interrupt_request", _) => "Stop requested",
-            ("run_interrupt_result", _) => "Stop result",
-            ("system_notice", _) => "System notice",
-            ("notification", _) => "Notification",
-            ("compaction", _) => "Context compacted",
-            ("handoff", _) => "Handoff",
-            ("fork", _) => "Thread forked",
-            ("thread_created", _) => "Thread created",
-            ("secret_request", _) => "Secret requested",
-            _ => return None,
         };
         let (status, active) = match (item.status.as_deref(), &context.outcome) {
             (Some("running"), _) => ("Running", true),
@@ -265,7 +259,7 @@ impl WorkerActivity {
             (Some("interrupted"), _) => ("Stopped", false),
             _ => ("No status", false),
         };
-        let exit_code = (matches!(item.kind.as_deref(), Some("command_execution" | "dynamic_tool"))).then(|| {
+        let exit_code = (matches!(raw_kind, "command_execution" | "dynamic_tool")).then(|| {
             item.text.as_deref()?.strip_prefix("Exit code ")?.parse().ok()
         }).flatten();
         let id = item.item_id.as_ref().and_then(Value::as_str).unwrap_or_default().into();

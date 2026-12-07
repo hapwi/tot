@@ -48,10 +48,22 @@ enum WorkerTranscript {
     struct WorkerDetail: Codable, Equatable, Sendable {
         let label: String?
         let state: String?
+        let inputLabel: String?
+        let input: String?
+        let inputTruncated: Bool?
+        let inputRedacted: Bool?
         let text: String?
         let truncated: Bool?
         let redacted: Bool?
         let live: Bool?
+
+        init(label: String? = nil, state: String? = nil, inputLabel: String? = nil, input: String? = nil,
+             inputTruncated: Bool? = nil, inputRedacted: Bool? = nil, text: String? = nil,
+             truncated: Bool? = nil, redacted: Bool? = nil, live: Bool? = nil) {
+            self.label = label; self.state = state; self.inputLabel = inputLabel; self.input = input
+            self.inputTruncated = inputTruncated; self.inputRedacted = inputRedacted
+            self.text = text; self.truncated = truncated; self.redacted = redacted; self.live = live
+        }
     }
 
     struct Item: Codable, Identifiable, Equatable, Sendable {
@@ -468,14 +480,18 @@ enum WorkerTranscript {
     /// Web `activityLabel`.
     static func label(_ item: Item) -> String {
         if item.workerProgress == true {
+            let isCommand = item.type == "command_execution" || item.workerContext?.command == true
             if let preview = item.workerContext?.preview, !preview.isEmpty {
-                return item.workerContext?.thought != nil && item.title != nil
-                    ? "\(item.title!) · \(preview)"
-                    : preview
+                if isCommand { return preview }
+                if let title = item.title, !title.isEmpty {
+                    let prefix = title == "Tool call" ? (item.workerContext?.detail ?? title) : title
+                    return "\(prefix) · \(preview)"
+                }
+                return preview
             }
             if let title = item.title, !title.isEmpty {
                 if let detail = item.workerContext?.detail, !detail.isEmpty {
-                    return "\(title) · \(detail)"
+                    return title == "Tool call" ? detail : "\(title) · \(detail)"
                 }
                 return title
             }
