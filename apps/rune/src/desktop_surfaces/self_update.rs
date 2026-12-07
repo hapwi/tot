@@ -1034,7 +1034,11 @@ pub enum DownloadStage {
     Verifying,
     Unpacking,
     Preparing,
+    WaitingForProviderSession,
 }
+
+pub(super) const WAITING_FOR_PROVIDER_SESSION: &str =
+    "Waiting for active work to save a resumable provider session.";
 
 impl DownloadStage {
     pub fn label(self) -> &'static str {
@@ -1044,6 +1048,7 @@ impl DownloadStage {
             Self::Verifying => "verifying",
             Self::Unpacking => "unpacking",
             Self::Preparing => "preparing",
+            Self::WaitingForProviderSession => WAITING_FOR_PROVIDER_SESSION,
         }
     }
 
@@ -1054,6 +1059,7 @@ impl DownloadStage {
             Self::Verifying => 2,
             Self::Unpacking => 3,
             Self::Preparing => 4,
+            Self::WaitingForProviderSession => 5,
         }
     }
 
@@ -1063,6 +1069,7 @@ impl DownloadStage {
             1 => Self::Downloading,
             2 => Self::Verifying,
             3 => Self::Unpacking,
+            5 => Self::WaitingForProviderSession,
             _ => Self::Preparing,
         }
     }

@@ -1,5 +1,6 @@
 //! The selected local host's desktop executes version-specific update requests from its devices.
 use super::{DesktopClient, models::HostUpdateView, self_update::*, snapshot_updates::UpdateChannel};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +13,30 @@ use std::{
     time::Duration,
 };
 
-type HostInstall<'a> = dyn Fn(&Path, &str, bool, Option<&dyn Fn() -> Result<(), String>>) -> Result<(), String>
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum HostUpdateInstallError {
+    Failed(String),
+    WaitingForWork { reason: String },
+}
+
+impl From<String> for HostUpdateInstallError {
+    fn from(reason: String) -> Self { Self::Failed(reason) }
+}
+
+impl From<&str> for HostUpdateInstallError {
+    fn from(reason: &str) -> Self { reason.to_owned().into() }
+}
+
+impl From<HostUpdateInstallError> for String {
+    fn from(error: HostUpdateInstallError) -> Self {
+        match error {
+            HostUpdateInstallError::Failed(reason) | HostUpdateInstallError::WaitingForWork { reason } => reason,
+        }
+    }
+}
+
+type HostInstall<'a> = dyn Fn(&Path, &str, bool, Option<&dyn Fn() -> Result<(), String>>) -> Result<(), HostUpdateInstallError>
     + Send + Sync + 'a;
 
 static ON_RELAUNCH: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
@@ -119,6 +143,23 @@ impl Controller {
         }
         Ok(())
     }
+    fn activate_when_ready(
+        &self,
+        progress: &DownloadProgressTracker,
+        mut activate: impl FnMut() -> Result<(), HostUpdateInstallError>,
+    ) -> Result<(), String> {
+        loop {
+            progress.check_cancelled()?;
+            match activate() {
+                Ok(()) => return Ok(()),
+                Err(HostUpdateInstallError::Failed(reason)) => return Err(reason),
+                Err(HostUpdateInstallError::WaitingForWork { .. }) => {
+                    progress.set(0, DownloadStage::WaitingForProviderSession);
+                    thread::sleep(Duration::from_secs(5));
+                }
+            }
+        }
+    }
     fn apply(
         &self,
         id: &str,
@@ -129,15 +170,17 @@ impl Controller {
     ) -> Result<(), String> {
         self.phase(id, version, "downloading")?;
         if self.env.app_version == version {
-            self.phase(id, version, "installing")?;
-            return install(bundle, version, false, None);
+            return self.activate_when_ready(progress, || {
+                self.phase(id, version, "installing")?;
+                install(bundle, version, false, None)
+            });
         }
         let offer = check_client_update(&self.client, &self.env.app_version, false)?;
         if !offer.is_some_and(|offer| offer.version == version) {
             return Err("The requested Tot release is no longer offered.".into());
         }
         let staged = stage_client_update(&self.client, &self.env, version, progress)?;
-        let result = self.activate(id, &staged, install);
+        let result = self.activate(id, &staged, progress, install);
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&staged.stage_dir);
         }
@@ -147,10 +190,11 @@ impl Controller {
         &self,
         id: &str,
         staged: &StagedUpdate,
+        progress: &DownloadProgressTracker,
         install: &HostInstall<'_>,
     ) -> Result<(), String> {
         let bundle = self.bundled_host(staged)?;
-        self.activate_bundle(id, staged, &bundle, install)
+        self.activate_when_ready(progress, || self.activate_bundle(id, staged, &bundle, install))
     }
 
     fn prepare(
@@ -230,7 +274,7 @@ impl Controller {
         staged: &StagedUpdate,
         new_bundle: &Path,
         install: &HostInstall<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostUpdateInstallError> {
         let _handoff = APP_HANDOFF.try_lock().map_err(|_| "Tot is already updating or checking whether it can quit.")?;
         let version = &staged.version;
         if !staged.staged_payload.exists() || !new_bundle.is_dir() {
@@ -260,7 +304,7 @@ pub fn start_host_update_controller(
     endpoint: String,
     instance: String,
     bundle: PathBuf,
-    install: impl Fn(&Path, &str, bool, Option<&dyn Fn() -> Result<(), String>>) -> Result<(), String> + Send + Sync + 'static,
+    install: impl Fn(&Path, &str, bool, Option<&dyn Fn() -> Result<(), String>>) -> Result<(), HostUpdateInstallError> + Send + Sync + 'static,
 ) {
     let env = ClientUpdateEnvironment::detect();
     if env.manual_reason.is_some()
@@ -340,10 +384,12 @@ pub fn start_host_update_controller(
                         {
                             Some("prepared") => prepared = Some((id, stage)),
                             Some("committing") => {
-                                active = Some((id.clone(), DownloadProgressTracker::default()));
+                                let progress = DownloadProgressTracker::default();
+                                active = Some((id.clone(), progress.clone()));
                                 let (owner, install, done) = (controller.clone(), install.clone(), done.clone());
                                 thread::spawn(move || {
-                                    let result = owner.activate_bundle(&id, &stage.staged, &stage.bundle, &*install);
+                                    let result = owner.activate_when_ready(&progress, ||
+                                        owner.activate_bundle(&id, &stage.staged, &stage.bundle, &*install));
                                     if result.is_err() {
                                         let _ = std::fs::remove_dir_all(&stage.staged.stage_dir);
                                     }
@@ -378,10 +424,10 @@ pub fn start_host_update_controller(
                                 Err("The prepared files are no longer available. Prepare the update again.".into())
                             } else if request.phase == "installing" {
                                 // A verified desktop reopened before its matching backend finished.
-                                owner
-                                    .phase(&request.id, &request.version, "installing")
-                                    .and_then(|()| install(&bundle, &request.version, false, None))
-                                    .map(|()| None)
+                                owner.activate_when_ready(&progress, || {
+                                    owner.phase(&request.id, &request.version, "installing")?;
+                                    install(&bundle, &request.version, false, None)
+                                }).map(|()| None)
                             } else {
                                 owner.apply(
                                     &request.id,
@@ -434,11 +480,12 @@ pub fn start_host_update_controller(
                     });
                 match claimed {
                     Ok(request) => {
-                        active = Some((request.id.clone(), DownloadProgressTracker::default()));
+                        let progress = DownloadProgressTracker::default();
+                        active = Some((request.id.clone(), progress.clone()));
                         let (owner, install, done) =
                             (controller.clone(), install.clone(), done.clone());
                         thread::spawn(move || {
-                            let result = owner.activate(&request.id, &local.staged, &*install);
+                            let result = owner.activate(&request.id, &local.staged, &progress, &*install);
                             let _ = done.send(result.clone().map(|()| None));
                             let _ = local.reply.send(result);
                         });
@@ -493,17 +540,23 @@ mod tests {
         };
         owner.env.app_version = "0.81.0".into();
         let bundle = Path::new("/fixture/host");
+        let progress = DownloadProgressTracker::default();
+        let deferred = AtomicBool::new(false);
         owner
             .apply(
                 "phone-request",
                 "0.81.0",
                 bundle,
-                &Default::default(),
+                &progress,
                 &|path, version, stable_return, relaunch| {
                     assert!(!stable_return);
                     assert!(relaunch.is_none());
                     assert_eq!(path, bundle);
                     assert_eq!(version, "0.81.0");
+                    if !deferred.swap(true, Ordering::SeqCst) {
+                        return Err(HostUpdateInstallError::WaitingForWork { reason: WAITING_FOR_PROVIDER_SESSION.into() });
+                    }
+                    assert_eq!(progress.snapshot().1.label(), WAITING_FOR_PROVIDER_SESSION);
                     operations.lock().unwrap().push("install host".into());
                     Ok(())
                 },
@@ -523,7 +576,7 @@ mod tests {
         );
         assert_eq!(
             *operations.lock().unwrap(),
-            ["downloading", "installing", "install host"]
+            ["downloading", "installing", "installing", "install host"]
         );
         reqwest::blocking::get(format!("{url}/__shutdown")).unwrap();
         server.join().unwrap();

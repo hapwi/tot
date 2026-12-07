@@ -18,6 +18,7 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+use tot_rune::HostUpdateInstallError;
 
 pub const ARG: &str = "--host-supervisor";
 const ORDER: &[&str] = &["tot-local.service", "tot-chat.service"];
@@ -96,7 +97,7 @@ impl HostSession {
         };
         match session.reply() {
             Ok(Ok(())) => Ok(session),
-            Ok(Err(error)) if error == "owned" => Err(ListenError::Owned),
+            Ok(Err(HostUpdateInstallError::Failed(error))) if error == "owned" => Err(ListenError::Owned),
             _ => Err(ListenError::Failed(
                 "Could not open the Tot host supervisor.",
             )),
@@ -136,13 +137,17 @@ impl HostSession {
     }
 
     pub fn request(&mut self, operation: Operation) -> Result<(), String> {
+        self.request_outcome(operation).map_err(String::from)
+    }
+
+    pub fn request_outcome(&mut self, operation: Operation) -> Result<(), HostUpdateInstallError> {
         let input = self.connection.get_mut();
         serde_json::to_writer(&mut *input, &operation).map_err(|_| stopped())?;
         input.write_all(b"\n").map_err(|_| stopped())?;
         self.reply()?
     }
 
-    fn reply(&mut self) -> Result<Result<(), String>, String> {
+    fn reply(&mut self) -> Result<Result<(), HostUpdateInstallError>, String> {
         read_reply(&mut self.connection)
     }
 }
@@ -165,13 +170,13 @@ fn stopped() -> &'static str {
     "The Tot host supervisor stopped. Reopen Tot to try again."
 }
 
-fn read_reply(reader: &mut impl BufRead) -> Result<Result<(), String>, String> {
+fn read_reply(reader: &mut impl BufRead) -> Result<Result<(), HostUpdateInstallError>, String> {
     let mut line = String::new();
     reader.read_line(&mut line).map_err(|_| stopped())?;
     serde_json::from_str(&line).map_err(|_| stopped().into())
 }
 
-fn write_reply(mut out: impl Write, result: Result<(), String>) -> std::io::Result<()> {
+fn write_reply(mut out: impl Write, result: Result<(), HostUpdateInstallError>) -> std::io::Result<()> {
     serde_json::to_writer(&mut out, &result)?;
     out.write_all(b"\n")?;
     out.flush()
@@ -311,7 +316,7 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
                 std::io::stdout(),
                 Err(match &error {
                     ListenError::Owned => "owned".into(),
-                    error => error.to_string(),
+                    error => error.to_string().into(),
                 }),
             );
             return Err(error.to_string());
@@ -331,11 +336,12 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
                         local_host::run_installer(&bundle, &directory, &diagnostic, stable_return)
                     }
                     Ok(Operation::PrepareQuit { bundle, instance }) => {
-                        local_host::prepare_quit(&bundle, &directory, &instance)
+                        local_host::prepare_quit(&bundle, &directory, &instance).map_err(Into::into)
                     }
                     Ok(Operation::PrepareRelaunch(target)) if relaunch.is_none() => {
                         Relaunch::prepare(&directory, target)
                             .map(|prepared| relaunch = Some(prepared))
+                            .map_err(Into::into)
                     }
                     Ok(Operation::CancelRelaunch) => {
                         relaunch = None;

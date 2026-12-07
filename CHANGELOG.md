@@ -4,6 +4,7 @@
 
 ### Desktop
 
+- A host update waits for active work to save its provider session and retries the same update when safe. It no longer reports this wait as a failed install.
 - Worker threads now show readable command text, tool names and targets, and expanded command input, tool payloads, diffs, search results, and provider-exposed thinking summaries across multiple open rows while keeping secret redaction, private-reasoning protection, and fast messages-first loading.
 - Usage refreshes provider limits automatically while open and keeps an inset manual refresh icon. Last-known readings are marked, and a passed reset no longer shows the old allowance.
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.

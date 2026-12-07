@@ -1224,6 +1224,7 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
                 DownloadStage::Verifying => "Verifying update",
                 DownloadStage::Unpacking => "Unpacking update",
                 DownloadStage::Preparing => "Preparing to install",
+                DownloadStage::WaitingForProviderSession => "Waiting for active work",
             },
             format!("{}. Keep Tot open until the download is ready.", label(offer)),
             c.secondary,
@@ -1233,6 +1234,17 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
             "Ready to install",
             format!("{}. {}", label(offer), staged.verified_summary),
             c.working,
+            None,
+        ),
+        ClientUpdatePhase::Installing { .. } if s.installing_offer.as_ref().is_some_and(|offer| {
+            s.updates_data.as_ref().and_then(|data| data.host_update.as_ref())
+                .and_then(|host| host.request.as_ref())
+                .is_some_and(|request| request.version == offer.version && request.phase == "installing"
+                    && request.detail.as_deref() == Some(super::self_update::WAITING_FOR_PROVIDER_SESSION))
+        }) => (
+            "Update waiting for active work",
+            super::self_update::WAITING_FOR_PROVIDER_SESSION.into(),
+            c.secondary,
             None,
         ),
         ClientUpdatePhase::Installing { version } => (
@@ -1757,6 +1769,8 @@ pub fn settings_updates_body<S: 'static>(
                     "queued" => "Queued",
                     "downloading" => "Downloading",
                     "committing" => "Waiting to install verified files",
+                    "installing" if r.detail.as_deref() == Some(super::self_update::WAITING_FOR_PROVIDER_SESSION) =>
+                        super::self_update::WAITING_FOR_PROVIDER_SESSION,
                     "installing" => "Installing and restarting",
                     _ => "Updating",
                 };

@@ -12,6 +12,7 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
     nativeState = "active",
     stops = 0,
     reads = 0,
+    unreadTurns = 0,
     interrupted = false;
   const session = {
     id: "main",
@@ -54,6 +55,8 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
     providerTurns: [{ runAttemptId: "attempt", providerThreadId: "native", status: "running" }],
     runtimeRequests: [] as object[],
   };
+  const activeRun = projection.runs[0];
+  let completeAfterFirstRead = false;
   class Client {
     async provisionAuthorization() {}
     async config() {
@@ -69,6 +72,16 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
       assert.equal(method, "orchestration.getThreadProjection");
       assert.equal(input.threadId, "thread");
       reads++;
+      if (unreadTurns > 0) {
+        unreadTurns--;
+        return { ...projection, providerTurns: [] };
+      }
+      if (completeAfterFirstRead) {
+        completeAfterFirstRead = false;
+        const finishing = structuredClone(projection);
+        projection.runs[0].status = "completed";
+        return finishing;
+      }
       return projection;
     }
     close() {}
@@ -128,6 +141,7 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
     /did not confirm its update pause/,
   );
   interrupted = true;
+  unreadTurns = 1;
   const receipt = (await runtime.updateBoundary(saved, { pauseActive: true })) as {
     phase?: string;
     runs?: unknown;
@@ -135,6 +149,7 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   assert.equal(receipt.phase, "paused");
   assert.equal(stops, 2);
   assert.deepEqual(receipt.runs, [{ threadId: "thread", runId: "run" }]);
+  assert.equal(unreadTurns, 0);
   const before = reads;
   store.close();
   store = new Store(directory);
@@ -186,4 +201,16 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   assert.equal(idleOrphanReceipt?.phase, "paused");
   assert.equal(stops, 4);
   assert.deepEqual(store.get("provider-input:routine"), retainedRoutine);
+
+  store.set("chat-update-pause", null);
+  nativeState = "active";
+  projection.runs = [activeRun];
+  projection.providerTurns[0].status = "completed";
+  await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /resumable provider session/);
+  assert.equal(stops, 4, "do not shut down while a completed provider turn is still being finalized");
+  assert.equal(store.get("chat-update-pause"), null);
+  completeAfterFirstRead = true;
+  const finishedReceipt = await runtime.updateBoundary(saved, { pauseActive: true });
+  assert.deepEqual(finishedReceipt?.runs, [], "do not continue a run that completed before shutdown");
+  assert.equal(stops, 5);
 });
