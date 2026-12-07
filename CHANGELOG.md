@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.1.2
+
 ### Desktop
 
 - The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
