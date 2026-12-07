@@ -668,7 +668,12 @@ test("VoiceCall supports bounded multi-round tools, live caller memory updates, 
       },
       delegatePersona: async (persona, callerText, id) => {
         personaDelegations.push({ persona, text: callerText, id });
-        return { ok: true, result: `I sent that to ${persona}. Their reply will appear in chat.` };
+        f.setReply(`persona-${id}`, {
+          status: "waiting_for_workers",
+          messages: [],
+          handoffs: [{ id: `persona-msg-${id}`, bot: persona, result: null }],
+        });
+        return { id: `persona-${id}` };
       },
       listPullRequests: async () => ({ ok: true, result: JSON.stringify({ count: 1, entries: [{ number: 1797, title: "Voice routing" }] }) }),
       readProjectFile: async () => ({ ok: true, result: JSON.stringify({ path: "README.md", text: "# Tot" }) }),
@@ -753,7 +758,8 @@ test("VoiceCall supports bounded multi-round tools, live caller memory updates, 
     f.send({ type: "response.done", response: { id: "r-n2", status: "completed", metadata: nameSpoken.response.metadata } });
     await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${platform} settled name`);
 
-    // Routine mutation enforces at most one routine change per spoken turn; persona delegation forwards verbatim speech once.
+    // Routine mutation enforces at most one routine change per spoken turn; persona delegation forwards verbatim speech once,
+    // keeps the call free for ordinary conversation, and speaks the actual settled persona result back once.
     f.say("act-1", "Pause Morning briefing and ask Coach for today's plan.");
     const actReq = await f.upstream.inbox.until(() => f.responses()[5], `${platform} routine and persona turn`);
     const calls = [
@@ -768,11 +774,42 @@ test("VoiceCall supports bounded multi-round tools, live caller memory updates, 
     ];
     f.send({ type: "response.created", response: { id: "r-a1", metadata: actReq.response.metadata } });
     f.send({ type: "response.done", response: { id: "r-a1", status: "completed", metadata: actReq.response.metadata, output: calls } });
-    const actSpoken = await f.upstream.inbox.until(() => f.responses()[6], `${platform} routine/persona synthesis`);
+    const personaAck = await f.upstream.inbox.until(() => f.responses()[6], `${platform} persona pending ack`);
     assert.equal(routineCalls.length, 1, "at most one routine mutation runs per spoken turn");
     assert.equal(personaDelegations.length, 1, "at most one persona delegation runs per spoken turn");
     assert.equal(personaDelegations[0]!.text, "Pause Morning briefing and ask Coach for today's plan.", "forwards verbatim caller text");
-    assert.equal(actSpoken.response.tools, undefined, "delegated turn omits tools on final confirmation");
-    assert.deepEqual(f.submits, [], `${platform} completed all supported voice tools with zero Main chat turns`);
+    assert.match(JSON.stringify(personaAck.response.input), /I sent that to Coach/);
+    f.send({ type: "response.created", response: { id: "r-ack", metadata: personaAck.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "r-ack", delta: Buffer.alloc(480, 3).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "r-ack", transcript: "I sent that to Coach. Its result is still pending." });
+    f.send({ type: "response.done", response: { id: "r-ack", status: "completed", metadata: personaAck.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${platform} listening after persona ack`);
+
+    // While Coach works, ordinary conversation stays in the call without blocking.
+    f.say("chat-mid", "Quick check, what is 12 times 8?");
+    const midChat = await f.upstream.inbox.until(() => f.responses()[7], `${platform} in-call chat while persona works`);
+    assert.equal(midChat.response.tool_choice, "auto");
+    f.send({ type: "response.created", response: { id: "r-mid", metadata: midChat.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "r-mid", delta: Buffer.alloc(480, 4).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "r-mid", transcript: "Ninety-six." });
+    f.send({ type: "response.done", response: { id: "r-mid", status: "completed", metadata: midChat.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${platform} settled mid-call chat`);
+
+    // Coach settles and Live Voice speaks Coach's actual reply back once.
+    const personaTurnId = personaDelegations[0]!.id;
+    f.setReply(`persona-${personaTurnId}`, {
+      status: "waiting_for_workers",
+      messages: [],
+      handoffs: [{ id: `persona-msg-${personaTurnId}`, bot: "Coach", result: "Ship the auth fix first, then review PR 42." }],
+    });
+    const personaResult = await f.upstream.inbox.until(() => f.responses()[8], `${platform} spoken persona result`);
+    assert.match(JSON.stringify(personaResult.response.input), /Ship the auth fix first, then review PR 42/);
+    f.send({ type: "response.created", response: { id: "r-pres", metadata: personaResult.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "r-pres", delta: Buffer.alloc(480, 5).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "r-pres", transcript: "Coach says ship the auth fix first, then review PR 42." });
+    f.send({ type: "response.done", response: { id: "r-pres", status: "completed", metadata: personaResult.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${platform} settled persona readback`);
+    assert.equal(f.responses().length, 9, `${platform} speaks persona result exactly once`);
+    assert.deepEqual(f.submits, [], `${platform} completed all supported voice tools and persona readback with zero Main chat turns`);
   }
 });

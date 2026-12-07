@@ -219,6 +219,9 @@ export interface PersonaDelivery {
       mayDispatch?: (projection?: ChatProjection) => boolean;
       projectConversation?: boolean;
       voiceReadback?: boolean;
+      acknowledgeInMain?: boolean;
+      workerControlEvidence?: string;
+      workerBriefEvidence?: string | readonly string[];
     },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;
