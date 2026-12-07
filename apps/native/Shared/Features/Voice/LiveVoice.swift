@@ -51,11 +51,20 @@ final class LiveVoice {
         let text: String
     }
 
-    private(set) var transcriptLines: [Line]?
-    private(set) var transcript: [Turn] = []
+    private var transcriptLines: [Line]?
+    private var transcript: [Turn] = []
     private(set) var active = false
     private(set) var phase = Phase.connecting
-    private(set) var captions: [Caption] = []
+    private var captions: [Caption] = []
+    var visibleLines: [Line] {
+        if let transcriptLines { return transcriptLines }
+        return transcript.flatMap { turn in
+            [Line(id: "turn:\(turn.id):you", speaker: .you, text: turn.caller)] +
+                (turn.tot.map { [Line(id: "turn:\(turn.id):tot", speaker: .tot, text: $0)] } ?? [])
+        } + captions.map { caption in
+            Line(id: "caption:\(caption.fromTot)", speaker: caption.fromTot ? .tot : .you, text: caption.text)
+        }
+    }
     private(set) var notice: String?
     private(set) var muted = false
     private(set) var resultReady = false
@@ -216,15 +225,7 @@ final class LiveVoice {
                         connectionFeedback()
                     }
                 }
-                let rows = (event["captions"] as? [[String: Any]]) ?? (event["caption"] as? [String: Any]).map { [$0] } ?? []
-                var next: [Caption] = []
-                for row in rows.prefix(2) {
-                    guard let speaker = row["speaker"] as? String, speaker == "you" || speaker == "tot",
-                          let words = row["text"] as? String, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                    let fromTot = speaker == "tot"
-                    if !next.contains(where: { $0.fromTot == fromTot }) { next.append(Caption(fromTot: fromTot, text: words)) }
-                }
-                if captions != next { captions = next }
+                if transcriptLines == nil { updateLegacyCaptions(event) }
                 notice = event["notice"] as? String
                 resultReady = event["ready"] as? Bool == true
                 retryReplyAvailable = event["retryReply"] as? Bool == true
@@ -247,14 +248,9 @@ final class LiveVoice {
                     stopAudio()
                 }
             case "transcript-lines":
-                guard !phase.ending,
-                      let raw = event["lines"] as? [[String: Any]], raw.count <= 40,
-                      let data = try? JSONSerialization.data(withJSONObject: raw),
-                      let lines = try? JSONDecoder().decode([Line].self, from: data),
-                      lines.count == Set(lines.map(\.id)).count else { return }
-                if transcriptLines != lines { transcriptLines = lines }
+                if !phase.ending { updateTranscriptLines(event["lines"]) }
             case "transcript":
-                upsertTranscript(event["turns"])
+                if transcriptLines == nil { upsertTranscript(event["turns"]) }
             case "flush":
                 audio?.flush()
             case "summarizing":
@@ -283,6 +279,26 @@ final class LiveVoice {
         captions = []
         notice = nil
         stopAudio()
+    }
+
+    private func updateTranscriptLines(_ raw: Any?) {
+        guard let rows = raw as? [[String: Any]], rows.count <= 40,
+              let data = try? JSONSerialization.data(withJSONObject: rows),
+              let lines = try? JSONDecoder().decode([Line].self, from: data),
+              lines.count == Set(lines.map(\.id)).count, transcriptLines != lines else { return }
+        transcriptLines = lines
+    }
+
+    private func updateLegacyCaptions(_ event: [String: Any]) {
+        let rows = (event["captions"] as? [[String: Any]]) ?? (event["caption"] as? [String: Any]).map { [$0] } ?? []
+        var next: [Caption] = []
+        for row in rows.prefix(2) {
+            guard let speaker = row["speaker"] as? String, speaker == "you" || speaker == "tot",
+                  let words = row["text"] as? String, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let fromTot = speaker == "tot"
+            if !next.contains(where: { $0.fromTot == fromTot }) { next.append(Caption(fromTot: fromTot, text: words)) }
+        }
+        if captions != next { captions = next }
     }
 
     private func upsertTranscript(_ raw: Any?) {
@@ -394,14 +410,20 @@ final class LiveVoice {
 
     #if DEBUG
     /// A fixed call for UI tests and screenshots, with no audio or network.
-    func showFixture() {
+    func showFixture(long: Bool = false) {
         active = true
         connected = true
         phase = .speaking
-        transcriptLines = [
-            Line(id: "1:0", speaker: .tot, text: "Two pull requests merged. The release notes are ready, and the location investigation is still waiting for an update from Main."),
-            Line(id: "1:1", speaker: .you, text: "I have one more question about the location request. Wait, I'm still asking about the Phoenix forecast."),
-        ]
+        let answer = "Two pull requests merged. The release notes are ready, and the location investigation is still waiting for an update from Main."
+        let question = "I have one more question about the location request. Wait, I'm still asking about the Phoenix forecast."
+        upsertTranscript([["id": "saved-turn", "caller": question, "tot": answer]])
+        updateLegacyCaptions(["captions": [["speaker": "tot", "text": answer], ["speaker": "you", "text": question]]])
+        let longAnswer = "Early call note. " + String(repeating: "The build passed, and the release notes are ready to review. ", count: 10)
+        let earlier: [[String: String]] = long ? [["id": "1:old", "speaker": "tot", "text": longAnswer]] : []
+        updateTranscriptLines(earlier + [
+            ["id": "1:0", "speaker": "tot", "text": answer],
+            ["id": "1:1", "speaker": "you", "text": question],
+        ])
     }
 
     func finishFixtureOverview(failed: Bool) {

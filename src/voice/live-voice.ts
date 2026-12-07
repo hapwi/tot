@@ -121,6 +121,8 @@ export type VoiceState = {
   ready?: boolean;
   retryReply?: boolean;
 };
+export type SpokenLine = { id: string; speaker: "you" | "tot"; text: string };
+export const MAX_TRANSCRIPT_LINES = 40;
 /**
  * A question or permission request that holds this exact turn. `voice` is true when the caller can
  * answer by speaking, which sends the answer as the next chat message.
@@ -228,10 +230,14 @@ export class InputTurns {
   get unfinished() {
     return this.pending.size > 0;
   }
+  finished(id: string) {
+    return this.seen.has(id) && this.pending.get(id) !== null;
+  }
   commit(id: string) {
-    if (this.seen.has(id)) return;
+    if (this.seen.has(id)) return false;
     this.seen.add(id);
     this.pending.set(id, null);
+    return true;
   }
   finish(id: string, transcript: string): { id: string; text: string }[] {
     this.commit(id);
@@ -280,6 +286,7 @@ type Speech = {
   update?: string;
   audio: boolean;
   transcript: string;
+  transcriptFinal: boolean;
   answer: boolean;
   requestedAt: number;
 };
@@ -363,6 +370,10 @@ export class VoiceCall {
   // Rune can interrupt early using its local speaker and microphone signals.
   private desktopBarge = false;
   private caption: VoiceState["caption"] = null;
+  private readonly captionLines = new Map<string, SpokenLine>();
+  private readonly captionEvents = new Set<string>();
+  private linesChanged = true;
+  private sentLines: string | undefined;
   private notice: string | null = null;
   private early: Buffer[] = [];
   private earlyBytes = 0;
@@ -506,7 +517,8 @@ export class VoiceCall {
         this.resetIdle();
         break;
       case "input_audio_buffer.speech_started":
-        if (this.phase !== "open") break;
+        if (this.phase !== "open" || (itemId && this.input.finished(itemId)) ||
+            this.repeatedCaptionEvent(event.event_id)) break;
         this.hearing = true;
         this.awaitingCommit = true;
         if (!this.speaking) this.caption = { speaker: "you", text: "" };
@@ -516,42 +528,50 @@ export class VoiceCall {
           const reply = this.speech ?? this.playbackSpeech;
           if (reply) this.overlappingInput.set(itemId, { reply, delta: "" });
         }
+        if (itemId) this.reserveLine(`you:${itemId}`, "you");
         this.resetIdle();
         break;
       case "input_audio_buffer.speech_stopped":
+        if (this.repeatedCaptionEvent(event.event_id)) break;
         this.hearing = false;
         this.speechStoppedAt = this.timing.now();
         this.queueAdvance();
         break;
       case "input_audio_buffer.committed":
-        if (!itemId) break;
+        if (!itemId || !this.input.commit(itemId)) break;
         this.awaitingCommit = false;
+        this.reserveLine(`you:${itemId}`, "you");
         if (!this.heard.has(itemId)) this.heard.set(itemId, this.speechStoppedAt ?? this.timing.now());
         this.speechStoppedAt = null;
-        this.input.commit(itemId);
         this.queueAdvance();
         break;
       case "conversation.item.input_audio_transcription.delta": {
-        if (typeof event.delta !== "string") break;
+        if (!itemId || typeof event.delta !== "string" || this.input.finished(itemId) ||
+            this.repeatedCaptionEvent(event.event_id)) break;
+        const line = this.reserveLine(`you:${itemId}`, "you");
         const overlap = this.overlappingInput.get(itemId);
         if (overlap) {
           overlap.delta = (overlap.delta + event.delta).slice(-400);
           const words = this.overlapWords(overlap.reply, overlap.delta, false);
-          if (words && !this.speaking) this.caption = { speaker: "you", text: words };
-        } else if (this.caption?.speaker === "you") {
-          this.caption = { speaker: "you", text: (this.caption.text + event.delta).slice(-400) };
+          if (words && !this.speaking) this.updateLine(line, words);
+        } else {
+          this.updateLine(line, (line.text + event.delta).slice(-1600));
         }
+        if (line.text && !this.speaking) this.caption = { speaker: "you", text: line.text.slice(-400) };
         break;
       }
       case "conversation.item.input_audio_transcription.completed":
       case "conversation.item.input_audio_transcription.failed": {
-        if (!itemId) break;
+        if (!itemId || this.input.finished(itemId) || this.repeatedCaptionEvent(event.event_id)) break;
         if (event.type === "conversation.item.input_audio_transcription.completed")
           this.usage.record("transcription", itemId, event.usage);
         const raw = typeof event.transcript === "string" ? event.transcript.trim() : "";
         const overlap = this.overlappingInput.get(itemId);
         this.overlappingInput.delete(itemId);
         const transcript = overlap ? this.overlapWords(overlap.reply, raw, true) : spokenInput(raw).trim();
+        const line = this.reserveLine(`you:${itemId}`, "you");
+        this.updateLine(line, transcript.slice(-1600));
+        if (!line.text) this.captionLines.delete(line.id);
         this.deleteItem(itemId);
         if (!transcript) this.heard.delete(itemId);
         if (!raw && !overlap) this.notice = "I didn’t catch that. Try saying it again.";
@@ -579,17 +599,24 @@ export class VoiceCall {
         ) {
           if (!this.speech.audio) this.firstAudio(this.speech);
           this.speech.audio = true;
+          this.reserveLine(this.speech.request, "tot");
           this.playbackSpeech = this.speech;
           this.play(Buffer.from(event.delta, "base64"));
         }
         break;
       case "response.output_audio_transcript.delta":
-        if (this.speech && this.speech.id !== null && event.response_id === this.speech.id
-            && typeof event.delta === "string") {
-          this.speech.transcript = (this.speech.transcript + event.delta).slice(-400);
-          this.caption = { speaker: "tot", text: this.speech.transcript };
-        }
+      case "response.output_audio_transcript.done": {
+        const speech = this.speech;
+        if (!speech || speech.id === null || event.response_id !== speech.id || speech.transcriptFinal) break;
+        const final = event.type === "response.output_audio_transcript.done";
+        const text = final ? event.transcript : event.delta;
+        if (typeof text !== "string" || this.repeatedCaptionEvent(event.event_id)) break;
+        speech.transcriptFinal = final;
+        speech.transcript = (final ? text : speech.transcript + text).slice(-2000);
+        this.updateLine(this.reserveLine(speech.request, "tot"), speech.transcript);
+        this.caption = { speaker: "tot", text: speech.transcript.slice(-400) };
         break;
+      }
       case "response.done": {
         const response = event.response as { id?: unknown; status?: unknown; usage?: unknown; metadata?: { tot_request?: unknown } } | undefined;
         this.usage.record("readback", response?.id, response?.usage);
@@ -626,7 +653,7 @@ export class VoiceCall {
   private overlapWords(reply: Speech, text: string, finished: boolean) {
     const spoken = spokenInput(text).trim();
     const words = normalized(spoken);
-    if (!words || backchannel(words) || (reply.audio && matchesPlayback(words, reply.transcript || reply.update || "")))
+    if (!words || backchannel(words) || (reply.audio && matchesPlayback(words, reply.transcript.slice(-400) || reply.update || "")))
       return "";
     if (!this.desktopBarge && (this.speech ?? this.playbackSpeech) === reply && (finished || bargeWords(words)))
       this.interrupt(true);
@@ -929,7 +956,7 @@ export class VoiceCall {
     const request = `voice-${randomUUID()}`;
     const requestedAt = this.timing.now();
     if (answer && turn && turn.answeredAt === null) turn.answeredAt = requestedAt;
-    this.speech = { request, turn, id: null, audio: false, update, transcript: "", answer, requestedAt };
+    this.speech = { request, turn, id: null, audio: false, update, transcript: "", transcriptFinal: false, answer, requestedAt };
     this.resetIdle();
     this.upstreamSend({
       type: "response.create",
@@ -950,6 +977,8 @@ export class VoiceCall {
   }
 
   private clearSpeech() {
+    if (this.speech && !this.captionLines.get(this.speech.request)?.text)
+      this.captionLines.delete(this.speech.request);
     this.speech = null;
   }
 
@@ -1062,8 +1091,40 @@ export class VoiceCall {
     return { type: "state", phase, caption: this.caption, notice: this.notice };
   }
 
+  private reserveLine(id: string, speaker: SpokenLine["speaker"]): SpokenLine {
+    const existing = this.captionLines.get(id);
+    if (existing) return existing;
+    // Reserve the row when speech begins so a late final keeps its original position.
+    const line = { id, speaker, text: "" };
+    this.captionLines.set(id, line);
+    return line;
+  }
+
+  private repeatedCaptionEvent(id: unknown) {
+    if (typeof id !== "string" || !id) return false;
+    if (this.captionEvents.has(id)) return true;
+    this.captionEvents.add(id);
+    return false;
+  }
+
+  private updateLine(line: SpokenLine, text: string) {
+    if (line.text === text) return;
+    line.text = text;
+    this.linesChanged = true;
+  }
+
   private emit() {
     if (this.phase === "closed") return;
+    if (this.linesChanged) {
+      this.linesChanged = false;
+      const lines = [...this.captionLines.values()].filter(({ text }) => text.trim());
+      for (const { id } of lines.slice(0, -MAX_TRANSCRIPT_LINES)) this.captionLines.delete(id);
+      const snapshot = JSON.stringify({ type: "transcript-lines", lines: lines.slice(-MAX_TRANSCRIPT_LINES) });
+      if (snapshot !== this.sentLines) {
+        this.sentLines = snapshot;
+        this.clientSend(snapshot);
+      }
+    }
     const next = JSON.stringify(this.state());
     if (next === this.sent) return;
     this.sent = next;

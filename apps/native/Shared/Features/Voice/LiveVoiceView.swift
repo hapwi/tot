@@ -196,11 +196,11 @@ struct LiveVoiceCallScreen: View {
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityIdentifier("tot.voice.minimize")
             }
-            Spacer(minLength: 8)
             VStack(spacing: 16) {
                 CallMotionOrb(phase: voice.phase, size: 124, motion: motion)
                 Text(store.nickname).font(.tot(.title, weight: .semibold))
             }
+            .padding(.top, 8)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("tot.voice.identity")
             LiveVoiceStatus(voice: voice, compact: false)
@@ -231,9 +231,10 @@ struct LiveVoiceCallScreen: View {
                 } else if voice.isSnoozed && voice.resultReady {
                     Text("Result ready").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 }
-                if let lines = voice.transcriptLines, !lines.isEmpty {
+                let lines = voice.visibleLines
+                if !lines.isEmpty {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(spacing: 12) {
                             ForEach(lines) { line in
                                 let name = line.speaker == .tot ? store.nickname : "You"
                                 transcriptLine(name, line.text)
@@ -242,55 +243,22 @@ struct LiveVoiceCallScreen: View {
                                     .accessibilityIdentifier(line.speaker == .tot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
                     }
+                    .frame(maxHeight: .infinity)
                     .scrollBounceBehavior(.basedOnSize)
                     .defaultScrollAnchor(.bottom)
+                    .defaultScrollAnchor(.center, for: .alignment)
                     .accessibilityIdentifier("tot.voice.caption")
-                } else if voice.transcriptLines == nil && (!voice.transcript.isEmpty || !voice.captions.isEmpty) {
-                    if !voice.transcript.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 10) {
-                                ForEach(voice.transcript) { turn in
-                                    transcriptLine("You", turn.caller)
-                                    if let response = turn.tot { transcriptLine(store.nickname, response) }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .defaultScrollAnchor(.bottom)
-                        .accessibilityIdentifier("tot.voice.caption")
-                    }
-                    ForEach(voice.captions) { caption in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(caption.fromTot ? store.nickname : "You")
-                                .font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
-                            ScrollView {
-                                Text(caption.text).font(.tot(.callout)).foregroundStyle(theme.foreground)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .scrollBounceBehavior(.basedOnSize)
-                            .defaultScrollAnchor(.bottom)
-                        }
-                        .frame(maxHeight: 94)
-                        .layoutPriority(1)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel(caption.fromTot ? store.nickname : "You")
-                        .accessibilityValue(caption.text)
-                        .accessibilityIdentifier(caption.fromTot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
-                    }
                 } else if !voice.phase.ending {
                     Text("This call stays separate. A summary goes to Main when you end it.")
                         .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                         .multilineTextAlignment(.center)
                 }
             }
-            .frame(maxWidth: 440)
-            .frame(height: 208)
+            .frame(maxWidth: 440, maxHeight: .infinity)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
-            Spacer(minLength: 8)
             HStack(spacing: 34) {
                 if voice.isSnoozed {
                     callControl("Wake", icon: .call, id: "tot.voice.wake") { voice.wake() }
@@ -319,9 +287,10 @@ struct LiveVoiceCallScreen: View {
     }
 
     private func transcriptLine(_ speaker: String, _ words: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(spacing: 3) {
             Text(speaker).font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
             Text(words).font(.tot(.callout)).foregroundStyle(theme.foreground)
+                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
@@ -380,7 +349,7 @@ struct LiveVoiceFixtureScreen: View {
             }
         }
         .frame(width: CGFloat(width), height: 680)
-        .task { voice.showFixture() }
+        .task { voice.showFixture(long: ProcessInfo.processInfo.environment["TOT_UI_VOICE_LONG"] == "1") }
     }
 }
 #endif

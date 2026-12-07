@@ -16,7 +16,16 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertTrue(tot.exists)
             XCTAssertTrue((you.value as? String ?? "").contains("Phoenix forecast"))
             XCTAssertTrue((tot.value as? String ?? "").contains("waiting for an update from Main"))
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "tot.voice.caption.you").count, 1)
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "tot.voice.caption.tot").count, 1)
+            let captions = app.scrollViews["tot.voice.caption"]
+            XCTAssertGreaterThanOrEqual(tot.frame.minY + 2, captions.frame.minY)
+            XCTAssertLessThanOrEqual(you.frame.maxY - 2, captions.frame.maxY)
+            XCTAssertEqual(you.frame.midX, captions.frame.midX, accuracy: 2)
+            XCTAssertEqual(tot.frame.midX, captions.frame.midX, accuracy: 2)
+            XCTAssertEqual((tot.frame.minY + you.frame.maxY) / 2, captions.frame.midY, accuracy: 12)
             XCTAssertLessThan(tot.frame.midY, you.frame.midY, "The earlier speaker belongs above the reply at \(width) points")
+            XCTAssertLessThan(you.frame.minY - tot.frame.maxY, 20)
             XCTAssertLessThanOrEqual(you.frame.width, CGFloat(width))
             XCTAssertLessThanOrEqual(tot.frame.width, CGFloat(width))
             capture("voice-two-speakers-\(width)")
@@ -51,6 +60,28 @@ final class ReviewBuildTests: XCTestCase {
             }
             app.terminate()
         }
+    }
+
+    func testOfflineLongVoiceTranscriptScrollsWithoutMovingTheControls() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VOICE_CAPTIONS_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_UI_VOICE_LONG"] = "1"
+        app.launchEnvironment["TOT_UI_VOICE_WIDTH"] = "320"
+        app.launch()
+        let you = app.descendants(matching: .any)["tot.voice.caption.you"].firstMatch
+        XCTAssertTrue(you.waitForExistence(timeout: 5))
+        XCTAssertTrue(you.isHittable)
+        let end = app.buttons["tot.voice.end"]
+        let controls = end.frame
+        let captions = app.scrollViews["tot.voice.caption"]
+        XCTAssertLessThanOrEqual(captions.frame.maxY, controls.minY)
+        let earlier = app.descendants(matching: .any).matching(identifier: "tot.voice.caption.tot")
+            .matching(NSPredicate(format: "value BEGINSWITH %@", "Early call note.")).firstMatch
+        captions.swipeDown()
+        XCTAssertTrue(earlier.isHittable)
+        XCTAssertEqual(end.frame, controls)
+        capture("voice-long-transcript-320")
     }
 
     func testMinimizedCallEndsBackInChat() throws {
