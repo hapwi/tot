@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
+import { VoiceKey } from "../src/voice/voice-key.ts";
 import { stopIsolatedHost } from "./fixtures/stop-isolated-host.ts";
 import {
   toolInput,
@@ -137,6 +138,9 @@ test("isolated HTTP actions reject malformed input and conversation creation wit
       TOT_PUBLIC_ORIGIN: endpoint,
       TOT_ALLOWED_ORIGINS: "",
       TOT_T3_PUBLIC_ENDPOINT: "",
+      TOT_OPENAI_VOICE_API_KEY: "",
+      TOT_OPENAI_VOICE_ENGINE: "realtime",
+      TOT_OPENAI_VOICE_MODEL: "gpt-realtime-1.5",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -163,6 +167,40 @@ test("isolated HTTP actions reject malformed input and conversation creation wit
         resolve();
       }
     });
+  });
+  await t.test("Live Voice settings persist a choice and restore the untouched host default", async () => {
+    const keys = new VoiceKey(directory, {});
+    const fixtureKey = "sk-fixture-voice-settings-000000";
+    keys.save(fixtureKey);
+    const path = endpoint + "/api/voice/settings";
+    const save = (model: unknown) => fetch(path, {
+      method: "POST",
+      headers: { origin: endpoint, "content-type": "application/json", "x-tot-request": "1" },
+      body: JSON.stringify({ model }),
+    });
+    const status = async () => {
+      const response = await fetch(path);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const body = await response.text();
+      assert.ok(!body.includes(fixtureKey));
+      return JSON.parse(body);
+    };
+    const initial = await status();
+    assert.equal(initial.selection, null);
+    assert.equal(initial.effectiveLabel, "Host-configured Realtime model");
+    assert.deepEqual(initial.models.map(({ id }: { id: string }) => id), ["gpt-live-1.1", "gpt-realtime-2.1"]);
+    assert.equal((await save("gpt-live-1.1")).status, 200);
+    assert.equal((await status()).selection, "gpt-live-1.1");
+    const persisted = new Store(directory, { readOnly: true });
+    try { assert.equal(persisted.get("live-voice-model"), "gpt-live-1.1"); } finally { persisted.close(); }
+
+    assert.equal((await save("gpt-live-unknown")).status, 400);
+    assert.equal((await save(undefined)).status, 400);
+    assert.equal((await status()).selection, "gpt-live-1.1");
+    assert.equal((await save(null)).status, 200);
+    assert.deepEqual(await status(), initial);
+    assert.equal(keys.read()?.key, fixtureKey);
   });
   const stream = await fetch(endpoint + "/api/events?chatUpdates=1", {signal: AbortSignal.timeout(3000)});
   assert.equal(stream.headers.get("content-type"), "text/event-stream");

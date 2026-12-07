@@ -1576,6 +1576,65 @@ fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
     assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Voice key saved on this Tot host."));
 }
 
+#[test]
+fn live_voice_model_picker_saves_on_the_host() {
+    let models = serde_json::json!([
+        { "id": "gpt-live-1.1", "label": "GPT-Live 1.1" },
+        { "id": "gpt-realtime-2.1", "label": "GPT-Realtime 2.1" }
+    ]);
+    let initial = serde_json::json!({ "selection": null, "effectiveLabel": "GPT-Live 1.1", "models": models });
+    let (origin, handle) = spawn_disposable_http(move |method, path, body| {
+        if path == "/__shutdown" { return (200, "{}".into()); }
+        if (method, path) != ("POST", "/api/voice/settings") { return (404, "{}".into()); }
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), serde_json::json!({ "model": "gpt-realtime-2.1" }));
+        (200, serde_json::json!({ "selection": "gpt-realtime-2.1", "effectiveLabel": "GPT-Realtime 2.1", "models": models }).to_string())
+    });
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let mut surfaces = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::Providers;
+    surfaces.voice_settings = Some(serde_json::from_value(initial).unwrap());
+    surfaces.voice_key = Some(VoiceKeyStatus { configured: true, source: Some("settings".into()) });
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            rune::col().w_full().h_full().fill(c.panel)
+                .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.))
+        },
+        (900., 900.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+    let items = rt.elements();
+    for (key, label) in [("default", "Use host default"), ("gpt-live-1.1", "GPT-Live 1.1"), ("gpt-realtime-2.1", "GPT-Realtime 2.1")] {
+        let key = format!("voice-model-{key}");
+        assert!(items.iter().any(|el| el.key.as_deref() == Some(&key) && el.label.as_deref() == Some(label)));
+    }
+    click_key(&mut rt, "voice-model-gpt-realtime-2.1");
+    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Saving voice model…"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while rt.state.surfaces.settings_notice.as_deref() == Some("Saving voice model…") {
+        assert!(std::time::Instant::now() < deadline, "voice model save never settled");
+        rt.state.surfaces.poll(0.);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(rt.state.surfaces.settings_error.is_none(), "{:?}", rt.state.surfaces.settings_error);
+    assert_eq!(rt.state.surfaces.voice_settings.as_ref().unwrap().selection.as_deref(), Some("gpt-realtime-2.1"));
+    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Voice model saved for the next call."));
+    if let Some(path) = std::env::var_os("TOT_VOICE_MODEL_CAPTURE") {
+        let gpu = rune::render::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, 900, 900);
+        rt.invalidate();
+        for _ in 0..20 { rt.frame(1. / 60.); }
+        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        rune::render::write_png(&std::path::PathBuf::from(path), 900, 900, &target.read(&gpu.device)).unwrap();
+    }
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    handle.join().unwrap();
+}
+
 #[cfg(not(target_os = "ios"))]
 #[test]
 fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {

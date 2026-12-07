@@ -65,6 +65,7 @@ pub(crate) enum MutationOutcome {
     },
     Providers(ProvidersSnapshot, String),
     VoiceKey(VoiceKeyStatus, String),
+    VoiceSettings(VoiceSettings),
     LeadModelSelected(String, Option<LeadModelSelection>),
     ModelPreferencesUpdated,
     PairingCreated(ActivePairingCode),
@@ -176,6 +177,7 @@ pub struct DesktopSurfacesState {
     // Providers & Lead model
     pub(crate) providers_data: Option<ProvidersSnapshot>,
     pub(crate) voice_key: Option<VoiceKeyStatus>,
+    pub(crate) voice_settings: Option<VoiceSettings>,
     /// The key being typed. Cleared as soon as it is sent to the host.
     pub(crate) voice_key_input: TextEdit,
     pub(crate) lead_model_data: Option<LeadModelSnapshot>,
@@ -275,6 +277,7 @@ pub struct DesktopSurfacesState {
     pub(crate) routines_load: Latest<Result<RoutinesSnapshot, String>>,
     pub(crate) providers_load: Latest<Result<ProvidersSnapshot, String>>,
     pub(crate) voice_key_load: Latest<Result<VoiceKeyStatus, String>>,
+    voice_settings_load: Latest<Result<VoiceSettings, String>>,
     pub(crate) lead_model_load: Latest<Result<LeadModelSnapshot, String>>,
     pub(crate) plugins_load: Latest<Result<PluginManagerView, String>>,
     pub(crate) apps_load: Latest<Result<AppConnectionsView, String>>,
@@ -412,6 +415,7 @@ impl DesktopSurfacesState {
             routine_confirm_delete_id: None,
             providers_data: None,
             voice_key: None,
+            voice_settings: None,
             voice_key_input: TextEdit::new("").secure(),
             lead_model_data: None,
             lead_model_picker_open: false,
@@ -496,6 +500,7 @@ impl DesktopSurfacesState {
             routines_load: Latest::default(),
             providers_load: Latest::default(),
             voice_key_load: Latest::default(),
+            voice_settings_load: Latest::default(),
             lead_model_load: Latest::default(),
             plugins_load: Latest::default(),
             apps_load: Latest::default(),
@@ -532,6 +537,7 @@ impl DesktopSurfacesState {
         self.routines_load.set_waker(waker.clone());
         self.providers_load.set_waker(waker.clone());
         self.voice_key_load.set_waker(waker.clone());
+        self.voice_settings_load.set_waker(waker.clone());
         self.favorite_save.set_waker(waker.clone());
         self.lead_model_load.set_waker(waker.clone());
         self.plugins_load.set_waker(waker.clone());
@@ -672,6 +678,8 @@ impl DesktopSurfacesState {
                 self.request_providers_load();
                 self.request_lead_model_load();
                 self.request_voice_key_load();
+                let client = self.client.clone();
+                self.voice_settings_load.request((), move |_| client.fetch_voice_settings());
             }
             SettingsTab::Apps => self.request_apps_load(),
             SettingsTab::Browser => {}
@@ -876,8 +884,11 @@ impl DesktopSurfacesState {
         }
 
         if let Some(result) = self.voice_key_load.take() {
-            // A device without settings access just doesn't see the section.
             self.voice_key = result.ok();
+            changed = true;
+        }
+        if let Some(result) = self.voice_settings_load.take() {
+            self.voice_settings = result.ok();
             changed = true;
         }
 
@@ -1226,6 +1237,11 @@ impl DesktopSurfacesState {
                 Ok(MutationOutcome::VoiceKey(status, msg)) => {
                     self.voice_key = Some(status);
                     self.settings_notice = Some(msg);
+                    self.settings_error = None;
+                }
+                Ok(MutationOutcome::VoiceSettings(settings)) => {
+                    self.voice_settings = Some(settings);
+                    self.settings_notice = Some("Voice model saved for the next call.".into());
                     self.settings_error = None;
                 }
                 Ok(MutationOutcome::ModelPreferencesUpdated) => {
@@ -2181,6 +2197,21 @@ impl DesktopSurfacesState {
         self.mutation.request((), move |_| {
             let status = client.voice_key("clear", None)?;
             Ok(MutationOutcome::VoiceKey(status, "Voice key removed.".into()))
+        });
+    }
+
+    pub(crate) fn save_voice_model(&mut self, model: Option<String>) {
+        if self.mutation.is_pending()
+            || !self.client.scopes().can_write_settings
+            || self.voice_settings.as_ref().is_none_or(|settings| settings.selection == model)
+        {
+            return;
+        }
+        self.settings_error = None;
+        self.settings_notice = Some("Saving voice model…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            Ok(MutationOutcome::VoiceSettings(client.save_voice_model(model.as_deref())?))
         });
     }
 

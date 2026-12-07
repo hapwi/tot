@@ -37,23 +37,15 @@ import { DesktopBrowsers } from "./desktop-browser.ts";
 import { supervisorDirectory } from "./host-service.ts";
 import { watchServiceLease } from "./service-lease.ts";
 import {
-  openAIVoiceUpstream,
-  VoiceCall,
   VoiceSockets,
   VOICE_PROTOCOL,
   VOICE_SOCKET_PATH,
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
+import { isVoiceModelSelection, VoiceSettings, type VoiceCallConfig } from "./voice/settings.ts";
+import { startVoiceCall } from "./voice/session.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
 import { sameVoiceCallBinding, VoiceCallThreads, type VoiceDeviceGrant } from "./voice/call-thread.ts";
-import {
-  gptLiveModel,
-  gptLiveUpstream,
-  LiveVoiceCall,
-  safetyIdentifier,
-  voiceEngine,
-  type VoiceEngine,
-} from "./voice/gpt-live.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import {
@@ -556,6 +548,7 @@ const voiceThreads = new VoiceCallThreads(
   permitsVoice,
 );
 const voiceKey = new VoiceKey(dataDir);
+const voiceSettings = new VoiceSettings(store);
 function registerWorkWindow(input: Record<string, unknown>, access: Parameters<WorkArea["register"]>[1]) {
   const id = input.browserClientId;
   if (id === undefined) return workArea.register(input, access);
@@ -1466,11 +1459,9 @@ const server = createServer(async (req, res) => {
         const binding = voiceBinding();
         if (!binding?.threadId.startsWith("tot-chat:"))
           return json(res, 409, { error: "Connect to the main Tot chat before starting voice." });
-        let engine: VoiceEngine;
-        let liveModel = "";
+        let config: VoiceCallConfig;
         try {
-          engine = voiceEngine();
-          if (engine === "gpt-live") liveModel = gptLiveModel();
+          config = voiceSettings.callConfig();
         } catch (error) {
           return json(res, 409, { error: (error as Error).message });
         }
@@ -1504,23 +1495,11 @@ const server = createServer(async (req, res) => {
             queueMicrotask(closed);
             return { end: () => client.close() };
           }
-          // Exactly one provider session per call: GPT-Live by default, Realtime only by explicit rollback.
-          const call = engine === "gpt-live"
-            ? new LiveVoiceCall(client, () => {
-                // Read for each session, so Wake uses the current key and a removed key stops it.
-                const current = voiceKey.read()?.key;
-                if (!current) throw new Error("Voice needs an OpenAI API key on the Tot host.");
-                return gptLiveUpstream(current);
-              }, voiceChat, {
-                onClose: closed,
-                identity,
-                model: liveModel,
-                safetyIdentifier: safetyIdentifier(pairing.instanceId),
-              })
-            : new VoiceCall(client, openAIVoiceUpstream(key, pairing.instanceId), voiceChat, {
-                onClose: closed,
-                identity,
-              });
+          const call = startVoiceCall(client, voiceChat, config, {
+            key,
+            readKey: () => voiceKey.read()?.key,
+            instanceId: pairing.instanceId,
+          }, { onClose: closed, identity });
           if (device)
             pairing.stream(device, {
               end: () => call.end("This device’s access to Tot changed. Pair again to use voice."),
@@ -1552,6 +1531,13 @@ const server = createServer(async (req, res) => {
             error: invalid ? error.message : "Tot couldn’t save the voice key on this host.",
           });
         }
+      }
+      if (url.pathname === "/api/voice/settings") {
+        res.setHeader("Cache-Control", "no-store");
+        const { model } = await body(req, 4096);
+        if (!isVoiceModelSelection(model))
+          return json(res, 400, { error: "Choose GPT-Live 1.1, GPT-Realtime 2.1 or the host default." });
+        return json(res, 200, voiceSettings.save(model));
       }
       if (url.pathname === "/api/browser-sign-in/answer") {
         res.setHeader("Cache-Control", "no-store");
@@ -3147,6 +3133,10 @@ const server = createServer(async (req, res) => {
       );
     }
     if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
+    if (url.pathname === "/api/voice/settings") {
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, voiceSettings.status());
+    }
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
     if (url.pathname === "/api/projects") {
       const environment = t3.connection()?.environmentId;
