@@ -1151,7 +1151,10 @@ test("explicit Live Voice sends use the registered project bot without starting 
   assert.equal(commands.length, 3, "stop and End during preparation do not dispatch");
 });
 
-test("a voice project result is readable before its ordered Main relay", async (t) => {
+async function verifyVoiceProjectResult(
+  t: test.TestContext,
+  mode: "bot reply" | "worker result" | "unavailable worker result" | "mixed request",
+) {
   const f = fixture(t, "tot-chat:session");
   const threadId = "tot-project-bot:calendar";
   f.store.set("connection", { environmentId: "native", owner: "tot" });
@@ -1205,6 +1208,14 @@ test("a voice project result is readable before its ordered Main relay", async (
   worker.status = "completed";
   worker.completionDelivery = { ...worker.completionDelivery!, state: "delivered" };
   const result = "Calendar verified build 7426 locally. Nothing was deployed.";
+  const completedAt = "2026-10-20T12:00:00.000Z";
+  Object.assign(worker, { result, completedAt });
+  if (mode !== "bot reply") project.contextTransfers!.push({
+    id: "calendar-worker-transfer", type: "subagent_result", status: "consumed",
+    sourceThreadId: mode === "unavailable worker result" ? "unrelated-worker" : "calendar-worker",
+    targetThreadId: threadId, targetRunId: "project-start",
+    sourcePoint: { runId: "calendar-worker-run" }, createdAt: completedAt,
+  } as NonNullable<ChatProjection["contextTransfers"]>[number]);
   const outcome = nativeRun("project-wake", threadId, "running", { ordinal: 2, userMessageId: "worker-wake" });
   project.runs.push(outcome);
   project.messages.push(
@@ -1216,14 +1227,29 @@ test("a voice project result is readable before its ordered Main relay", async (
   assert.equal(voice.reply(workId)?.handoffs?.[0]?.result, null, "worker completion and bot progress are not the bot result");
 
   outcome.status = "completed";
-  project.messages.push(nativeMessage("verified-answer", { threadId, runId: outcome.id, role: "assistant", text: result }));
+  const posted = mode === "bot reply" ? result : "See the project conversation for the result.";
+  if (mode === "mixed request") project.messages.push(nativeMessage("separate-project-request", {
+    threadId, runId: "project-start", text: "Look up something separate from the call.",
+  }));
+  project.messages.push(nativeMessage("verified-answer", { threadId, runId: outcome.id, role: "assistant", text: posted }));
   await check();
   assert.deepEqual(relays, [], "a newer Main turn still owns Main's posting order");
-  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Calendar", result }],
+  const readback = mode === "bot reply" || mode === "worker result"
+    ? result : "I don’t have a project result I can read aloud.";
+  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Calendar", result: readback }],
     "the active call can speak the exact completed project reply without waiting for Main");
   f.store.set("stopped-run:project-wake", { requestedAt: new Date().toISOString() });
   assert.equal(voice.reply(workId)?.handoffs?.[0]?.result, "The project request was stopped.");
   f.store.delete("stopped-run:project-wake");
+  if (mode === "worker result") {
+    f.store.set("stopped-run:calendar-worker-run", { requestedAt: new Date().toISOString() });
+    assert.equal(voice.reply(workId)?.handoffs?.[0]?.result, "The project request was stopped.");
+    f.store.delete("stopped-run:calendar-worker-run");
+  }
+  const discovery = f.store.get("discovery")!;
+  f.store.set("discovery", { ...discovery, projects: [] });
+  assert.equal(voice.reply(workId)?.handoffs, undefined, "a removed project cannot supply a cached result");
+  f.store.set("discovery", discovery);
   assert.equal(voiceFixture(f.chat)!.reply(workId), null, "a different call cannot borrow the receipt");
   deviceAllowed = false;
   assert.equal(voice.reply(workId), null, "a revoked device cannot read the result");
@@ -1232,9 +1258,13 @@ test("a voice project result is readable before its ordered Main relay", async (
   await check();
   await check();
   await send();
-  assert.deepEqual(relays, [`[[act-as:${bot.id}]]\n\n${result}`]);
+  assert.deepEqual(relays, [`[[act-as:${bot.id}]]\n\n${posted}`]);
   assert.equal(dispatches.filter((command) => command.type === "message.dispatch" && command.threadId === threadId).length, 1);
-});
+}
+
+for (const mode of ["bot reply", "worker result", "unavailable worker result", "mixed request"] as const)
+  test(`a voice project result is readable before its ordered Main relay (${mode})`,
+    (t) => verifyVoiceProjectResult(t, mode));
 
 test("voice exchanges stay local until End and only one passive overview survives a lost receipt", async (t) => {
   const f = fixture(t, "tot-chat:session");

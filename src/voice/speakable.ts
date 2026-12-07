@@ -41,6 +41,11 @@ function sentences(text: string, complete: boolean) {
   return done.filter((part) => /[\p{L}\p{N}]/u.test(part));
 }
 
+export function projectThreadPointer(unit: string) {
+  return /^(?:please )?(?:see|check|open|look (?:in|at)|refer to) (?:the )?project (?:thread|conversation|chat)(?: (?:for|to (?:see|review|read)) (?:the )?(?:full )?(?:result|answer|details?|update|report|summary|outcome)s?)?[.!]?$/iu.test(unit) ||
+    /^(?:the )?(?:earlier |full )?(?:response|reply|result|answer|details?|update|report|summary|outcome)s? (?:is|are) (?:available )?in (?:the )?project (?:bot['’]s )?(?:thread|conversation|chat)[.!]?$/iu.test(unit);
+}
+
 const sentence = (text: string) => {
   const spoken = clean(text).replace(/[.!?…]+$/u, "");
   return spoken ? `${spoken}.` : "";

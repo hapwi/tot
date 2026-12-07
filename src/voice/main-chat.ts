@@ -1,5 +1,6 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
 import type { VoiceCallThreads, VoiceDeviceGrant } from "./call-thread.ts";
+import { actingFor } from "../acting-for.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
 import { safeMemoryText } from "../personal-memory.ts";
@@ -104,10 +105,17 @@ export function mainVoiceChat(
             messageId !== personaMessageId(botId, `project-bot:${workId}:${botId}`)) return [];
         const owner = chat.actAs?.threadOwner(threadId);
         if (owner?.id !== botId || !registeredProjects()?.some((project) => project.id === owner.projectId)) return [];
-        const result = chat.store.get<{ text: string; runId: string; anchorRunId: string }>(`act-as-voice-result:${messageId}`);
-        const stopped = chat.store.get(`stop:${workId}`) ||
+        const binding = actingFor(chat.store, { environmentId, threadId, messageId });
+        if (binding?.route !== "persona" || binding.originId !== workId || binding.projectId !== owner.projectId)
+          return [];
+        const result = chat.store.get<{
+          text: string; runId: string; anchorRunId: string; workerRunId?: string; taskId?: string;
+        }>(`act-as-voice-result:${messageId}`);
+        const stopped = binding.stopped ||
           (sourceRunId && chat.store.get(`stopped-run:${sourceRunId}`)) || (result && (
-          chat.store.get(`stopped-run:${result.anchorRunId}`) || chat.store.get(`stopped-run:${result.runId}`)));
+          chat.store.get(`stopped-run:${result.anchorRunId}`) || chat.store.get(`stopped-run:${result.runId}`) ||
+          (result.workerRunId && chat.store.get(`stopped-run:${result.workerRunId}`)) ||
+          (result.taskId && chat.store.get(`stop:${result.taskId}`))));
         return [{
           id: messageId,
           bot: typeof persona === "string" ? persona : "",

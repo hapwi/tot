@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live Voice reads back available results from the project work you asked for, even when the project bot’s reply only points you to the thread.
+
 ## 2.4.0 - 2026-12-07
 
 - Live Voice on desktop and iPhone now uses OpenAI Realtime. Saved GPT-Live selections move to GPT-Realtime 2.1 without changing your OpenAI key.
