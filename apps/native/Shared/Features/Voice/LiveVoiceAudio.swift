@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVFAudio
+import Darwin
 import Dispatch
 import Synchronization
 
@@ -27,39 +28,53 @@ final class LiveVoiceAudio: @unchecked Sendable {
     private struct Shared {
         var muted = false
         var send: (@Sendable (Data) -> Void)?
-        var inputMeter: Meter?
-        var outputMeter: Meter?
+        var inputMeter = Meter()
+        var outputMeter = Meter()
+        var outputNotBefore: UInt64 = 0
     }
 
     private struct Meter {
-        let level: Double
-        let at = ContinuousClock.now
+        private var previous = 0.0
+        private var target = 0.0
+        private var updatedAt = ContinuousClock.now
 
-        var recent: Double { at.duration(to: .now) < .milliseconds(330) ? level : 0 }
-
-        init(output buffer: AVAudioPCMBuffer) {
-            guard let samples = buffer.floatChannelData?[0] else { level = 0; return }
-            var squares = 0.0
-            var count = 0
-            for index in stride(from: 0, to: Int(buffer.frameLength), by: 16) {
-                let sample = Double(samples[index])
-                squares += sample * sample
-                count += 1
-            }
-            level = min(1, sqrt(squares / Double(max(1, count))) * 6)
+        func level(at now: ContinuousClock.Instant = .now) -> Double {
+            let age = updatedAt.duration(to: now)
+            let ramp = min(1, age / .milliseconds(target > previous ? 40 : 70))
+            let freshness = 1 - min(1, max(0, (age - .milliseconds(120)) / .milliseconds(70)))
+            return (previous + (target - previous) * ramp) * freshness
         }
 
-        init(_ pcm: Data) {
-            level = pcm.withUnsafeBytes { bytes in
-                var squares = 0.0
-                var count = 0
-                for index in stride(from: 0, to: bytes.count / 2, by: 16) {
-                    let sample = Double(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
-                    squares += sample * sample
-                    count += 1
+        mutating func update(_ target: Double) {
+            let now = ContinuousClock.now
+            previous = level(at: now)
+            self.target = target
+            updatedAt = now
+        }
+
+        static func measure(_ pcm: Data) -> Double {
+            pcm.withUnsafeBytes { bytes in
+                measure(count: bytes.count / 2) { index in
+                    Double(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
                 }
-                return min(1, sqrt(squares / Double(max(1, count))) * 6)
             }
+        }
+
+        static func measure(_ buffer: AVAudioPCMBuffer) -> Double {
+            guard let samples = buffer.floatChannelData?[0] else { return 0 }
+            return measure(count: Int(buffer.frameLength)) { Double(samples[$0]) }
+        }
+
+        private static func measure(count: Int, sampleAt: (Int) -> Double) -> Double {
+            var squares = 0.0
+            var samples = 0
+            for index in stride(from: 0, to: count, by: 4) {
+                let sample = sampleAt(index)
+                squares += sample * sample
+                samples += 1
+            }
+            let rms = sqrt(squares / Double(max(1, samples)))
+            return min(1, sqrt(max(0, rms - 0.003) / 0.25))
         }
     }
 
@@ -103,9 +118,12 @@ final class LiveVoiceAudio: @unchecked Sendable {
             engine.connect(player, to: engine.mainMixerNode, format: playFormat)
             // Observe rendered audio, not network arrival. A burst can be queued long
             // before the caller hears it, and audio queued during an interruption may never play.
-            player.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
-                let meter = Meter(output: buffer)
-                self?.shared.withLock { $0.outputMeter = meter }
+            player.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, when in
+                let renderedAt = when.isHostTimeValid ? when.hostTime : mach_absolute_time()
+                let level = Meter.measure(buffer)
+                self?.shared.withLock {
+                    if renderedAt >= $0.outputNotBefore { $0.outputMeter.update(level) }
+                }
             }
             outputTapped = true
             engine.prepare()
@@ -136,8 +154,8 @@ final class LiveVoiceAudio: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 2_048, format: format) { [weak self] buffer, _ in
             guard let self, let send = self.shared.withLock({ $0.muted ? nil : $0.send }),
                   let frame = capture.convert(buffer) else { return }
-            let meter = Meter(frame)
-            self.shared.withLock { if !$0.muted { $0.inputMeter = meter } }
+            let level = Meter.measure(frame)
+            self.shared.withLock { if !$0.muted { $0.inputMeter.update(level) } }
             send(frame)
         }
     }
@@ -150,13 +168,13 @@ final class LiveVoiceAudio: @unchecked Sendable {
     func setMuted(_ muted: Bool) {
         shared.withLock {
             $0.muted = muted
-            if muted { $0.inputMeter = nil }
+            if muted { $0.inputMeter = Meter() }
         }
     }
 
     /// The UI samples only the level. Voice frames never leave the existing audio path.
     func signalLevel(input: Bool) -> Double {
-        shared.withLock { (input ? $0.inputMeter : $0.outputMeter)?.recent ?? 0 }
+        shared.withLock { (input ? $0.inputMeter : $0.outputMeter).level() }
     }
 
     func play(_ pcm: Data) {
@@ -186,14 +204,18 @@ final class LiveVoiceAudio: @unchecked Sendable {
 
     /// Drops Tot's queued speech, for an interruption.
     func flush() {
-        shared.withLock { $0.outputMeter = nil }
         player.stop()
+        shared.withLock {
+            // A tap can deliver frames rendered before the interruption after stop returns.
+            $0.outputNotBefore = mach_absolute_time()
+            $0.outputMeter = Meter()
+        }
         queuedUntil = .now
         player.play()
     }
 
     func stop() {
-        shared.withLock { $0 = Shared(muted: true, send: nil) }
+        shared.withLock { $0 = Shared(muted: true, outputNotBefore: .max) }
         Self.lifecycle.async { [self] in
             if capturesMicrophone { engine.inputNode.removeTap(onBus: 0) }
             player.removeTap(onBus: 0)
