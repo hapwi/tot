@@ -17,6 +17,7 @@ export function mainVoiceChat(
   emit: Parameters<VoiceCallThreads["open"]>[1],
   mayUseDevice: () => boolean,
   device?: VoiceDeviceGrant,
+  options: { ownerKnown?: boolean; releaseNotes?: VoiceChat["releaseNotes"] } = {},
 ): VoiceChat | null {
   const session = chat.session();
   if (!chat.active() || !session?.threadId.startsWith("tot-chat:") || !mayUseDevice()) return null;
@@ -30,7 +31,7 @@ export function mainVoiceChat(
   const assertCurrent = () => {
     if (ended || !current()) throw new VoiceRequestBlocked("The call is no longer connected to Tot.");
   };
-  const call = threads.open({ id, epoch, environmentId, threadId }, emit, Date.now, device);
+  const call = threads.open({ id, epoch, environmentId, threadId }, emit, Date.now, device, options.ownerKnown);
   const main = new Map<string, { text: string; input: string }>();
   const displays = new Map<string, { request: string; content?: string; reply: VoiceReply }>();
   const assertHandoffAllowed = (mayDispatch: () => boolean, ending = false) => {
@@ -154,6 +155,14 @@ export function mainVoiceChat(
     return { id: messageId };
   };
   return {
+    ...(options.releaseNotes ? {
+      async releaseNotes(version: string) {
+        assertCurrent();
+        const notes = await options.releaseNotes!(version);
+        assertCurrent();
+        return notes;
+      },
+    } : {}),
     observe(entry) { if (current()) call.put(entry); },
     async record(exchange) { assertCurrent(); call.put(exchange); },
     end(interrupted) {

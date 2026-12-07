@@ -5023,18 +5023,19 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
             let shown = &mut s.voice.as_mut().unwrap().1;
             shown.notice = None;
             shown.retry_reply = false;
-            shown.transcript = (0..8).map(|i| crate::voice::CallTurn {
-                id: format!("call-turn-{i}"),
-                caller: format!("Settled caller transcript {i}"),
-                tot: Some(format!("Settled Tot transcript {i}")),
-            }).collect();
-            shown.captions = Some(vec![(false, "Live caller caption".into()), (true, "Live Tot caption".into())]);
+            shown.transcript_lines = Some((0..9).flat_map(|i| [
+                crate::voice::SpokenLine { id: format!("{i}/t"), speaker: crate::voice::Speaker::Tot,
+                    text: if i == 8 { "Live Tot caption".into() } else { format!("Settled Tot transcript {i}") } },
+                crate::voice::SpokenLine { id: format!("{i}/u"), speaker: crate::voice::Speaker::You,
+                    text: if i == 8 { "Live caller caption".into() } else { format!("Settled caller transcript {i}") } },
+            ]).collect());
         });
         settle(&mut rt);
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "captions and history must not resize the panel");
         let visible = |rt: &Runtime<State>, text| rt.elements().iter()
             .any(|e| e.text.as_deref() == Some(text) && e.visible[3] > 0.);
         assert!(visible(&rt, "Live caller caption") && visible(&rt, "Live Tot caption"));
+        assert!(find(&rt, "8/t").unwrap()[1] < find(&rt, "8/u").unwrap()[1]);
         let [x, y, w, h] = connecting[3];
         rt.wheel(x + w / 2., y + h / 2., 1200.);
         settle(&mut rt);
@@ -5060,7 +5061,14 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         assert!(find(&rt, "voice-strip").is_none());
         assert_eq!(visible(&rt, "Tot couldn’t generate an overview."), sidebar);
         assert!(visible(&rt, "1m 7s"));
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("The build finished.")));
+        let key = "entry/voice-call-overview:fixture";
+        let card = find(&rt, &format!("{key}/voice-overview-card")).unwrap();
+        let heading = find(&rt, &format!("{key}/voice-overview")).unwrap();
+        let elements = rt.elements();
+        let summary = elements.iter().find(|e| e.text.as_deref() == Some("The build finished.")).unwrap();
+        assert!(find(&rt, &format!("{key}/sender")).is_none(), "the overview has no Tot sender header");
+        assert!((heading[0] + heading[2] / 2. - card[0] - card[2] / 2.).abs() < 1.);
+        assert!(summary.rect[1] > heading[1] && summary.rect[1] + summary.rect[3] <= card[1] + card[3]);
         assert!(rt.elements().iter().all(|e| e.text.as_deref().is_none_or(|text| !text.contains("Call ended"))));
     }
 }

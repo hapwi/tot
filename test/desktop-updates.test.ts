@@ -600,3 +600,23 @@ test("stable releases supersede the historical alpha series without permitting s
     assert.equal(f.updater.installed, false);
   }
 });
+
+test("exact published release notes do not include drafts, mismatched tags or build metadata", async (t) => {
+  const requests: string[] = [];
+  const release = {
+    id: 1, tag_name: "v2.1.3", draft: false, prerelease: false,
+    published_at: "2026-12-07", assets: [],
+    body: "### Desktop\n\n- Faster history.\n\nSource: build hash\nAttempt: local run",
+  };
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url);
+    return Response.json(release);
+  });
+  const releases = new DesktopReleases("/unused/voice-notes");
+  assert.equal(await releases.publishedNotes("2.1.3"), "### Desktop\n\n- Faster history.");
+  assert.equal(await releases.publishedNotes("2.1.4"), null);
+  release.draft = true;
+  assert.equal(await releases.publishedNotes("2.1.3"), null);
+  assert.equal(await releases.publishedNotes("../latest"), null);
+  assert.deepEqual(requests.map((url) => new URL(url).pathname.split("/").at(-1)), ["v2.1.3", "v2.1.4", "v2.1.3"]);
+});

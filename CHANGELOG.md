@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live Voice keeps desktop and iPhone captions in spoken order and keeps non-speech cues out of requests. Exact Tot version questions use published release notes directly, and post-call overviews have their own centered card in Main.
+
 ### Desktop
 
 - Workers waiting for a shared checkout stay under Snoozed and continue in the same thread after a verified handback.

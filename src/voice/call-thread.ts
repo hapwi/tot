@@ -129,7 +129,7 @@ export class VoiceCallThreads {
   }
 
   open(binding: VoiceCallBinding, emit: (turns: CallTurn[]) => void,
-    now = Date.now, device?: VoiceDeviceGrant) {
+    now = Date.now, device?: VoiceDeviceGrant, ownerKnown = false) {
     const id = `tot-voice-call:${randomUUID()}`;
     const turns = new Map<string, Entry>();
     let startedAt = now();
@@ -148,7 +148,7 @@ export class VoiceCallThreads {
       try {
         assertGrant();
         if (this.synthesize && source.some(({ caller, tot }) => caller !== "[Omitted]" || tot)) {
-          const result = await this.synthesize(id, binding, JSON.stringify({ interrupted, turns: source }), assertGrant);
+          const result = await this.synthesize(id, binding, JSON.stringify({ interrupted, ownerKnown, turns: source }), assertGrant);
           receipt = { ...call, state: "ready", failed: false, text: generatedOverview(call, source, result) };
         }
       } catch {

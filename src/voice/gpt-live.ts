@@ -215,15 +215,19 @@ export function backchannel(text: string) {
 
 /** Transcript timings are approximate; an answer can start this much before the caller's end. */
 const OVERLAP_TOLERANCE_MS = 100;
-const nonSpeech = /(?:\[|\()(?:coughs?|coughing|background noise|noise|music|laughs?|laughter|inaudible|silence)(?:\]|\))/giu;
+const nonSpeech = /(?:\[|\()(?:sigh(?:s|ing)?|coughs?|coughing|background noise|noise|music|laughs?|laughter|inaudible|silence)(?:\]|\))/giu;
 const joinFragments = (fragments: Fragment[]) =>
-  fragments.map((fragment) => fragment.text).join("").replace(nonSpeech, "").replace(/\s+/g, " ").trim();
+  fragments.map((fragment) => fragment.text).join("").replace(nonSpeech, " ").replace(/\s+/g, " ").trim();
 // Acknowledging a lookup does not answer the question or finish the caller's turn.
 const lookupPreamble = (text: string) =>
   /^(?:sure |okay )?(?:i'll (?:take a look|check|look into (?:it|that))|let me (?:check|take a look)|one moment|checking)$/u.test(normalized(text));
 const isThoughtContinuation = (text: string) =>
   /^\s*(?:[?,.;:]|like\b|i mean\b|as in\b)/iu.test(text);
 const byTimeline = (a: Fragment, b: Fragment) => a.start - b.start || a.order - b.order;
+
+type SpokenLine = { id: string; speaker: "you" | "tot"; text: string };
+type SpokenFragment = Fragment & Pick<SpokenLine, "speaker">;
+const MAX_TRANSCRIPT_LINES = 40;
 
 /**
  * Groups GPT-Live transcript fragments into saved messages. A delta is a fragment on the
@@ -234,6 +238,23 @@ const byTimeline = (a: Fragment, b: Fragment) => a.start - b.start || a.order - 
  * that bubble settles. Caller and Tot transcripts are kept apart.
  */
 export class LiveTranscript {
+  private readonly spoken: SpokenFragment[] = [];
+  private lines: SpokenLine[] | undefined;
+
+  get spokenLines(): SpokenLine[] {
+    if (this.lines) return this.lines;
+    const rows: SpokenFragment[][] = [];
+    for (const fragment of this.spoken.toSorted(byTimeline)) {
+      const last = rows.at(-1);
+      if (last?.[0]?.speaker === fragment.speaker) last.push(fragment);
+      else rows.push([fragment]);
+    }
+    return this.lines = rows.slice(-MAX_TRANSCRIPT_LINES).flatMap((row) => {
+      const text = joinFragments(row).slice(-2_000);
+      return text ? [{ id: String(Math.min(...row.map(({ order }) => order))), speaker: row[0]!.speaker, text }] : [];
+    });
+  }
+
   private readonly seen = new Set<string>();
   private caller: Fragment[] = [];
   private tot: Fragment[] = [];
@@ -254,14 +275,17 @@ export class LiveTranscript {
     if (!text || (eventId && this.seen.has(`id|${eventId}`)) || this.seen.has(key)) return null;
     if (eventId) this.seen.add(`id|${eventId}`);
     this.seen.add(key);
-    return { text, start, end, arrived: now, order: this.order++ };
+    const fragment = { text, start, end, arrived: now, order: this.order++ };
+    this.spoken.push({ ...fragment, speaker: kind === "tot" ? "tot" : "you" });
+    if (this.spoken.length > 1_200) this.spoken.shift();
+    this.lines = undefined;
+    return fragment;
   }
 
   addCaller(text: string, start: number, end: number, eventId: string | undefined, now: number) {
-    // A very late fragment from a sealed turn must not join the next request.
-    if (end <= this.floor) return false;
     const fragment = this.fragment("caller", text, start, end, eventId, now);
-    if (!fragment) return false;
+    // A late caption still belongs in the transcript, but must not join the next request.
+    if (!fragment || end <= this.floor) return false;
     this.caller.push(fragment);
     this.caller.sort(byTimeline);
     this.lastCallerArrival = now;
@@ -334,6 +358,10 @@ export class LiveTranscript {
 
   get openReply() {
     return joinFragments(this.tot);
+  }
+
+  get callerFirst() {
+    return (this.caller[0]?.start ?? Infinity) <= (this.tot[0]?.start ?? Infinity);
   }
 
   get delegationPending() {
@@ -482,6 +510,17 @@ const defaultTiming: LiveTiming = {
   tickMs: 100,
 };
 
+function exactReleaseQuestion(text: string) {
+  const words = text.toLowerCase().replace(/’/g, "'")
+    .replace(/(?<=\b(?:does|did|is))(?=v?\d)/g, " ")
+    .replace(/[,!?]+|\.$/g, " ").replace(/\s+/g, " ").trim()
+    .replace(/^(?:(?:hey tot|all right|alright|okay|ok|well|so) )+/, "");
+  const version = "(?:the )?(?:tot )?(?:(?:version|release|update) )?v?(\\d+\\.\\d+\\.\\d+)";
+  const before = new RegExp(`^(?:what(?:'s| is) (?:(?:new|different) in )?|what changed in |tell me about )${version}$`);
+  const after = new RegExp(`^what (?:did|does) ${version} (?:do|fix|change|add|include)$`);
+  return before.exec(words)?.[1] ?? after.exec(words)?.[1];
+}
+
 function upstreamFailure(status: number | undefined) {
   if (status === 401 || status === 403 || status === 404)
     return "The Tot host’s OpenAI key can’t use GPT-Live voice. Check the key and its model access.";
@@ -498,6 +537,8 @@ export class LiveVoiceCall {
   private phase: "connecting" | "open" | "snoozed" | "closing" | "closed" = "connecting";
   private readonly timing: LiveTiming;
   private transcript: LiveTranscript;
+  private previousLines: SpokenLine[] = [];
+  private sentLines: SpokenLine[] | undefined;
   private readonly usage = new LiveVoiceUsage();
   private readonly callKey = randomUUID();
   private readonly dispatches: Dispatch[] = [];
@@ -620,12 +661,14 @@ export class LiveVoiceCall {
     const announced = mode === "announce"
       ? this.outbox.filter((item) => item.kind === "result" && !this.unannounceable.has(item)).slice(0, 1)
       : null;
+    this.previousLines = this.displayLines();
     const up: Upstream = {
       socket, generation: ++this.generation, mode, wake, started: false, closing: false,
       id: null, usage: null, startedAt: 0, announced, heardOutput: false, silenceTimer: null, timer: null,
     };
     this.upstream = up;
     this.transcript = new LiveTranscript(this.timing);
+    this.sentLines = undefined;
     this.muteOutput = false;
     this.hostReadAwaited = null;
     this.suppressedHostAudioAt = -Infinity;
@@ -816,16 +859,16 @@ export class LiveVoiceCall {
       }
       case "session.input_transcript.delta": {
         if (typeof event.delta !== "string" || up.mode !== "full") break;
-        const start = typeof event.start_ms === "number" ? event.start_ms : now;
+        const start = typeof event.start_ms === "number" ? event.start_ms : now - up.startedAt;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
-        const spoken = event.delta.replace(nonSpeech, "");
+        const spoken = event.delta.replace(nonSpeech, " ");
         if (!spoken.trim()) break;
         const heard = normalized(spoken);
         const overlapping = now < this.playbackUntil;
         const echoed = heard.split(" ").length >= 3 &&
           ` ${normalized(this.recentTot)} `.includes(` ${heard} `);
         if (overlapping && echoed) break;
-        if (!this.transcript.addCaller(spoken, start, end, eventId, now)) break;
+        if (!this.transcript.addCaller(event.delta, start, end, eventId, now)) break;
         if (heard) this.lastMeaningful = now;
         this.notice = null;
         this.captionSpeaker = "you";
@@ -838,7 +881,7 @@ export class LiveVoiceCall {
       }
       case "session.output_transcript.delta": {
         if (typeof event.delta !== "string" || (up.mode === "full" && this.hostReadAwaited)) break;
-        const start = typeof event.start_ms === "number" ? event.start_ms : now;
+        const start = typeof event.start_ms === "number" ? event.start_ms : now - up.startedAt;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
         if (!this.transcript.addTot(event.delta, start, end, eventId, now)) break;
         this.lastMeaningful = now;
@@ -998,8 +1041,21 @@ export class LiveVoiceCall {
       dispatch, kind: "ack", summary: "", notBefore: this.now() + SLOW_ACKNOWLEDGEMENT_MS,
       content: 'Tell the caller once: "Let me take a look." This is not a result or confirmation of delivery.',
     });
+    const version = this.chat.releaseNotes && exactReleaseQuestion(text);
+    if (version) {
+      void this.deliverRelease(dispatch, version);
+      return;
+    }
     // One chain keeps saved bubbles and dispatches in spoken order; retries reuse the same ID.
     this.submissions = this.submissions.then(() => this.deliver(dispatch));
+  }
+
+  private async deliverRelease(dispatch: Dispatch, version: string) {
+    const notes = await this.chat.releaseNotes?.(version).catch(() => null);
+    if (this.phase === "closed" || this.phase === "closing") return;
+    await this.localAnswer(dispatch, notes
+      ? `Tot ${version}. ${notes}`
+      : `I couldn’t verify the published notes for Tot ${version}.`);
   }
 
   private async deliver(dispatch: Dispatch) {
@@ -1081,6 +1137,7 @@ export class LiveVoiceCall {
   private isHostRead(text: string) {
     return Boolean(clockQuestion(text, this.timeZone) ||
       /^what(?:['’]s| is) my (?:saved |default )?weather (?:location|city)[.?!]?$/iu.test(text.trim()) ||
+      (this.chat.releaseNotes && exactReleaseQuestion(text)) ||
       (this.chat.runningWork && isWorkStatusQuestion(text)) ||
       (this.chat.projectRequest && isProjectInventoryQuestion(text)));
   }
@@ -1502,6 +1559,7 @@ export class LiveVoiceCall {
       { speaker: "tot", text: this.transcript.openReply.slice(0, 2000) },
     ];
     const active = captions.filter(({ text }) => text.trim());
+    if (!this.transcript.callerFirst) active.reverse();
     const caption = active.find(({ speaker }) => speaker === this.captionSpeaker) ?? active.at(-1) ?? null;
     const readback = this.notice !== null && typeof this.notice !== "string";
     return { type: "state", phase, caption, captions: active,
@@ -1509,8 +1567,19 @@ export class LiveVoiceCall {
       ...(ready ? { ready } : {}), ...(this.live && readback ? { retryReply: true } : {}) };
   }
 
+  private displayLines() {
+    return [...this.previousLines, ...this.transcript.spokenLines.map((line) => ({
+      ...line, id: `${this.upstream?.generation ?? this.generation}:${line.id}`,
+    }))].slice(-MAX_TRANSCRIPT_LINES);
+  }
+
   private emit() {
     if (this.phase === "closed") return;
+    const lines = this.transcript.spokenLines;
+    if (lines !== this.sentLines) {
+      this.sentLines = lines;
+      this.clientSend({ type: "transcript-lines", lines: this.displayLines() });
+    }
     const next = JSON.stringify(this.state());
     if (next === this.sent) return;
     this.sent = next;

@@ -44,6 +44,14 @@ final class LiveVoice {
         let tot: String?
     }
 
+    struct Line: Decodable, Equatable, Identifiable {
+        enum Speaker: String, Decodable { case you, tot }
+        let id: String
+        let speaker: Speaker
+        let text: String
+    }
+
+    private(set) var transcriptLines: [Line]?
     private(set) var transcript: [Turn] = []
     private(set) var active = false
     private(set) var phase = Phase.connecting
@@ -83,6 +91,7 @@ final class LiveVoice {
         retryReplyAvailable = false
         captions = []
         transcript = []
+        transcriptLines = nil
         notice = nil
         muted = false
         resultReady = false
@@ -236,6 +245,13 @@ final class LiveVoice {
                 } else {
                     stopAudio()
                 }
+            case "transcript-lines":
+                guard !phase.ending,
+                      let raw = event["lines"] as? [[String: Any]], raw.count <= 40,
+                      let data = try? JSONSerialization.data(withJSONObject: raw),
+                      let lines = try? JSONDecoder().decode([Line].self, from: data),
+                      lines.count == Set(lines.map(\.id)).count else { return }
+                if transcriptLines != lines { transcriptLines = lines }
             case "transcript":
                 upsertTranscript(event["turns"])
             case "flush":
@@ -322,6 +338,7 @@ final class LiveVoice {
         active = false
         captions = []
         transcript = []
+        transcriptLines = nil
         notice = nil
         if overviewWorking {
             if let reason { overviewNotice = reason }
@@ -380,8 +397,10 @@ final class LiveVoice {
         active = true
         connected = true
         phase = .speaking
-        captions = [Caption(fromTot: false, text: "I have one more question about the location request. Wait, I'm still asking about the Phoenix forecast."),
-                    Caption(fromTot: true, text: "Two pull requests merged. The release notes are ready, and the location investigation is still waiting for an update from Main.")]
+        transcriptLines = [
+            Line(id: "1:0", speaker: .tot, text: "Two pull requests merged. The release notes are ready, and the location investigation is still waiting for an update from Main."),
+            Line(id: "1:1", speaker: .you, text: "I have one more question about the location request. Wait, I'm still asking about the Phoenix forecast."),
+        ]
     }
 
     func finishFixtureOverview(failed: Bool) {
