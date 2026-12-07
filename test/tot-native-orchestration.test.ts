@@ -1405,13 +1405,14 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
   if (personaRead.ok) assert.match(personaRead.result, /Focus on the PR first/);
 
   const delegated = await voice.delegatePersona!("Coach", "Ask Coach for my top priority.", "voice-p-1", () => true);
-  assert.equal(delegated.ok, true);
+  assert.deepEqual(delegated, { id: "voice-p-1" });
   assert.equal(personaSends.length, 1);
   assert.equal(personaSends[0]?.id, "coach");
   assert.equal(personaSends[0]?.sourceMessageId, "voice-persona:voice-p-1:coach");
 
   const wrongTarget = await voice.delegatePersona!("Calendar", "Ask Calendar to fix it.", "voice-p-2", () => true);
-  assert.equal(wrongTarget.ok, false, "project bot is rejected by send_to_persona");
+  assert.ok("answer" in wrongTarget, "project bot is rejected by send_to_persona");
+  assert.match(wrongTarget.answer, /send_to_project/i);
 
   // 6. Provider usage limits read.
   const usage = await voice.usageLimits!({});
@@ -1455,8 +1456,162 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
   // Revoked device blocks further calls.
   deviceAllowed = false;
   const revokedDelegation = await voice.delegatePersona!("Coach", "Ask Coach again.", "voice-p-3", () => true);
-  assert.equal(revokedDelegation.ok, false);
+  assert.ok("answer" in revokedDelegation);
+  assert.match(revokedDelegation.answer, /no longer connected/i);
   await assert.rejects(voice.recallMemory!({ query: "weather.location" }), /no longer connected/);
+});
+
+test("Live Voice delegation matches text chat project ownership, routing conflict, evidence, approval, and persona readback rules without duplicates", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:4100" });
+  f.store.set("chat-t3-runtime", { environmentId: "native", workspace: join(f.directory, "workspace"), baseDir: f.directory });
+  f.store.set("discovery", {
+    environmentId: "native",
+    projects: [
+      { id: "proj-cal", title: "Calendar", workspaceRoot: "/fixtures/calendar", repositoryIdentity: { canonicalKey: "github.com/hapwi/calendar" } },
+      { id: "proj-sol", title: "Sol", workspaceRoot: "/fixtures/sol", repositoryIdentity: { canonicalKey: "github.com/hapwi/sol" } },
+      { id: "proj-tot", title: "Tot", workspaceRoot: "/fixtures/tot", repositoryIdentity: { canonicalKey: "github.com/hapwi/tot" } },
+      { id: "proj-t3c", title: "t3 tot checker", workspaceRoot: "/fixtures/t3-tot-checker", repositoryIdentity: { canonicalKey: "github.com/hapwi/t3-tot-checker" } },
+    ],
+  });
+  f.store.set("project-bot-relay-started-at", 0);
+
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({
+    id: "coach",
+    name: "Coach",
+    description: "Daily planning coach.",
+    instructions: "Help the user prioritize their day.",
+  });
+  const calBot = actAs.recipient("project:proj-cal");
+  const calThreadId = "tot-project-bot:proj-cal";
+  const coachThreadId = "tot-persona:coach";
+  const calProjection = nativeProjection({ thread: nativeThread(calThreadId, { projectId: "proj-cal", creationSource: "server" }) });
+  const coachProjection = nativeProjection({ thread: nativeThread(coachThreadId, { creationSource: "server" }) });
+  f.projections.set(calThreadId, calProjection);
+  f.projections.set(coachThreadId, coachProjection);
+  actAs.bindThread(calBot.id, calThreadId);
+  f.store.set(`act-as-thread-project:${calThreadId}`, "proj-cal");
+  f.store.set(`act-as-project-thread:${calBot.id}:proj-cal`, calThreadId);
+  actAs.bindThread("coach", coachThreadId);
+
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    threads: [f.parent.thread, calProjection.thread, coachProjection.thread],
+  }));
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  const delivery = actAs.delivery = new PersonaThreads(f.chat, actAs);
+  t.after(() => delivery.close());
+  const check = () => (delivery as unknown as { check(): Promise<void> }).check();
+
+  const dispatched: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    dispatched.push(command);
+    return { sequence: dispatched.length };
+  });
+  t.mock.method(f.chat, "recordFact", async () => ({ messageId: "fact-1", sequence: 1 }));
+
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => true)!;
+
+  // 1. Self-source app-control guard matches text chat: never route Tot routine/quota requests to hapwi/tot source bot.
+  const selfAppControl = await voice.projectDelegate!("Tot", "Ask Tot to pause my daily routine.", "v-self-1", () => true);
+  assert.ok("answer" in selfAppControl);
+  assert.match(selfAppControl.answer, /handle Tot routines, usage limits/i);
+  assert.equal(dispatched.length, 0);
+
+  // 2. Named-project conflict and near-name guards match text chat's projectHandoffConflict.
+  const wrongRepo = await voice.projectDelegate!("Calendar", "Ask Calendar to fix github.com/hapwi/other.", "v-conflict-1", () => true);
+  assert.ok("answer" in wrongRepo);
+  assert.match(wrongRepo.answer, /No handoff was sent/i);
+
+  const nearNameConflict = await voice.projectDelegate!("t3 tot checker", "Ask yogi tot checker to inspect the renderer.", "v-conflict-2", () => true);
+  assert.ok("answer" in nearNameConflict);
+  assert.match(nearNameConflict.answer, /No handoff was sent/i);
+
+  const combinedProjects = await voice.projectDelegate!("Calendar", "Ask Calendar to check the build and ask Sol to review the PR.", "v-conflict-3", () => true);
+  assert.ok("answer" in combinedProjects);
+  assert.match(combinedProjects.answer, /both Calendar and Sol/i);
+  assert.equal(dispatched.length, 0, "conflicting or combined requests never dispatch");
+
+  // 3. Authorized project delegation forwards verified userEvidence identically to text chat and is idempotent.
+  const calText = "Ask Calendar to fix the timezone offset without deploying.";
+  const calSent = await voice.projectDelegate!("Calendar", calText, "v-cal-1", () => true);
+  assert.deepEqual(calSent, { id: "v-cal-1" });
+  assert.equal(dispatched.length, 1);
+  const calCmd = dispatched[0] as unknown as {
+    type: string;
+    threadId: string;
+    text: string;
+    context?: { totVoice?: boolean; totProjectHandoff?: { userEvidence?: string } };
+  };
+  assert.equal(calCmd.type, "message.dispatch");
+  assert.equal(calCmd.threadId, calThreadId);
+  assert.equal(calCmd.text, calText);
+  assert.equal(calCmd.context?.totVoice, true);
+  assert.equal(calCmd.context?.totProjectHandoff?.userEvidence, calText);
+  // Idempotent replay does not dispatch a second command.
+  assert.deepEqual(await voice.projectDelegate!("Calendar", calText, "v-cal-1", () => true), { id: "v-cal-1" });
+  assert.equal(dispatched.length, 1);
+
+  // 4. Authorized Act As persona delegation runs through real PersonaThreads, binds actingFor, and speaks settled reply back.
+  const coachText = "Ask Coach to prioritize my day.";
+  const coachSent = await voice.projectRequest!(coachText, "v-coach-1", () => true);
+  assert.deepEqual(coachSent, { id: "v-coach-1" });
+  assert.equal(dispatched.length, 2);
+  // Idempotent replay does not dispatch again.
+  assert.deepEqual(await voice.delegatePersona!("Coach", coachText, "v-coach-1", () => true), { id: "v-coach-1" });
+  assert.equal(dispatched.length, 2);
+
+  const pendingReply = voice.reply("v-coach-1");
+  assert.equal(pendingReply?.status, "waiting_for_workers");
+  assert.equal(pendingReply?.handoffs?.length, 1);
+  assert.equal(pendingReply?.handoffs?.[0]?.bot, "Coach");
+  assert.equal(pendingReply?.handoffs?.[0]?.result, null);
+
+  // Settle Coach's run inside real PersonaThreads and verify correlated readback.
+  const coachCmd = dispatched[1] as unknown as { messageId: string };
+  coachProjection.runs = [{
+    id: "run-coach-1",
+    ordinal: 1,
+    status: "completed",
+    userMessageId: coachCmd.messageId,
+    createdAt: "2026-12-07T15:00:00Z",
+    startedAt: "2026-12-07T15:00:01Z",
+    completedAt: "2026-12-07T15:00:05Z",
+  } as unknown as ChatProjection["runs"][number]];
+  coachProjection.messages = [
+    { id: coachCmd.messageId, role: "user", text: coachText, runId: "run-coach-1", threadId: coachThreadId, createdAt: "2026-12-07T15:00:00Z" } as ChatProjection["messages"][number],
+    { id: "coach-reply-1", role: "assistant", text: "Ship the auth fix first, then review PR 42.", runId: "run-coach-1", threadId: coachThreadId, createdAt: "2026-12-07T15:00:04Z" } as ChatProjection["messages"][number],
+  ];
+  await check();
+
+  const settledReply = voice.reply("v-coach-1");
+  assert.equal(settledReply?.handoffs?.[0]?.result, "Ship the auth fix first, then review PR 42.");
+
+  // Stopped persona run reports stopped instead of leaking output.
+  f.store.set("stopped-run:run-coach-1", true);
+  assert.equal(voice.reply("v-coach-1")?.handoffs?.[0]?.result, "The request to Coach was stopped.");
+  f.store.set("stopped-run:run-coach-1", null);
+
+  // Credential-bearing persona reply is never spoken aloud.
+  f.store.set(`act-as-result:${coachCmd.messageId}`, {
+    text: "Use token sk-proj-1234567890abcdefghijklmnop",
+    runId: "run-coach-1",
+    messageId: "act-as-reply:run-coach-1",
+    delivered: true,
+  });
+  assert.match(voice.reply("v-coach-1")?.handoffs?.[0]?.result ?? "", /credential/i);
+
+  // 5. Ambiguity between a project bot and a persona sharing the same name asks instead of guessing.
+  actAs.save({
+    id: "calendar-persona",
+    name: "Calendar",
+    description: "Personal calendar planner.",
+    instructions: "Help schedule personal events.",
+  });
+  const ambiguous = await voice.projectRequest!("Ask Calendar to plan Friday.", "v-ambig-1", () => true);
+  assert.ok(ambiguous && "answer" in ambiguous);
+  assert.match(ambiguous.answer, /both a registered project and a persona/i);
+  assert.equal(dispatched.length, 2, "ambiguous project/persona name never dispatches");
 });
 
 async function verifyVoiceProjectResult(

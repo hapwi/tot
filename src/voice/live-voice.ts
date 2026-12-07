@@ -254,7 +254,7 @@ export type VoiceChat = {
     callerText: string,
     id: string,
     mayDispatch: () => boolean,
-  ): Promise<VoiceToolResult>;
+  ): Promise<{ id: string } | { answer: string; saved?: true }>;
   usageLimits?(input: { days?: number; providers?: string[] }): Promise<VoiceToolResult>;
   started?(at: number): void;
   projectRequest?(text: string, id: string, mayDispatch: () => boolean):
@@ -1175,18 +1175,22 @@ export class VoiceCall {
           if (turn.delegated) continue;
           turn.delegated = true;
           const persona = typeof args.persona === "string" ? args.persona.trim() : "";
-          const outcome = !persona
-            ? { ok: false as const, error: "Which saved Act As persona did you want me to send that to?" }
+          const result = !persona
+            ? { answer: "Which saved Act As persona did you want me to send that to?" }
             : !safeMemoryText(turn.text)
-              ? { ok: false as const, error: "I won’t send a request that may contain a credential." }
+              ? { answer: "I won’t send a request that may contain a credential." }
               : this.chat.delegatePersona
                 ? await this.chat.delegatePersona(persona, turn.text, turn.id, mayDispatch).catch((error) =>
-                    ({ ok: false as const, error: error instanceof Error && error.message.length <= 200 ? error.message : "I couldn’t send that to the persona right now." }))
-                : { ok: false as const, error: "Act As persona delegation is unavailable on this host right now." };
-          readOutcomes.push(outcome.ok
-            ? { tool: call.name, ok: true, result: outcome.result }
-            : { tool: call.name, ok: false, error: outcome.error });
-          continue;
+                    ({ answer: error instanceof Error && error.message.length <= 200 ? error.message : "I couldn’t send that to the persona right now." }))
+                : { answer: "Act As persona delegation is unavailable on this host right now." };
+          if ("answer" in result) {
+            await this.recordLocalAnswer(turn, result.answer);
+          } else {
+            turn.delivery = { type: "sent", workId: result.id };
+            this.queueAdvance();
+            this.emit();
+          }
+          return;
         }
         if (call.name === "remember_fact") {
           const outcome = await this.runRememberFact(turn, args, mayDispatch);

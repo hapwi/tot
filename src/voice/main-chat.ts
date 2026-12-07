@@ -1,6 +1,7 @@
 import type { T3ChatCoordinator } from "../chat/coordinator.ts";
 import type { VoiceCallThreads, VoiceDeviceGrant } from "./call-thread.ts";
 import { actingFor } from "../acting-for.ts";
+import { projectAuthorized } from "../connections.ts";
 import { personaMessageId } from "../chat/persona-threads.ts";
 import { activeProjectWork, recentProjectRuns } from "../chat/project-bots.ts";
 import { inspectProjectFiles } from "../chat/project-files-tool.ts";
@@ -9,7 +10,7 @@ import { readUsage } from "../chat/usage.ts";
 import { readMemory } from "../memory.ts";
 import { applyMemoryCandidates, rememberedOwnerName, safeMemoryText } from "../personal-memory.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
-import { projectIdentity } from "../chat/specialist-routing.ts";
+import { appControlTools, projectHandoffConflict, projectIdentity } from "../chat/specialist-routing.ts";
 import { hostTimeZone } from "./clock.ts";
 import {
   VoiceRequestBlocked,
@@ -101,14 +102,14 @@ export function mainVoiceChat(
     "SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY rowid",
   );
   const handoffs = (workId: string, sourceRunId?: string | null): VoiceHandoff[] => {
-    const prefix = `act-as-delivered:project-bot:${workId}:`;
+    const projectPrefix = `act-as-delivered:project-bot:${workId}:`;
     // ':' and ';' are consecutive in SQLite's binary key order. This bounds
     // the query to the exact prefix and uses the settings primary-key index.
-    const end = `act-as-delivered:project-bot:${workId};`;
-    return voiceReceipts
-      .all(prefix, end)
+    const projectEnd = `act-as-delivered:project-bot:${workId};`;
+    const projectHandoffs = voiceReceipts
+      .all(projectPrefix, projectEnd)
       .flatMap((row) => {
-        const botId = String(row.key).slice(prefix.length);
+        const botId = String(row.key).slice(projectPrefix.length);
         let receipt: unknown;
         try {
           receipt = JSON.parse(String(row.value));
@@ -139,6 +140,50 @@ export function mainVoiceChat(
           result: stopped ? "The project request was stopped." : result?.text ?? null,
         }];
       });
+
+    const personaPrefix = `act-as-delivered:voice-persona:${workId}:`;
+    const personaEnd = `act-as-delivered:voice-persona:${workId};`;
+    const personaHandoffs = voiceReceipts
+      .all(personaPrefix, personaEnd)
+      .flatMap((row) => {
+        const personaId = String(row.key).slice(personaPrefix.length);
+        let receipt: unknown;
+        try {
+          receipt = JSON.parse(String(row.value));
+        } catch {
+          return [];
+        }
+        const { messageId, persona, threadId } = (receipt ?? {}) as {
+          messageId?: unknown; persona?: unknown; threadId?: unknown;
+        };
+        if (!personaId || typeof threadId !== "string" || !threadId ||
+            messageId !== personaMessageId(personaId, `voice-persona:${workId}:${personaId}`)) return [];
+        const owner = chat.actAs?.threadOwner(threadId);
+        if (!owner || owner.id !== personaId || owner.projectBot) return [];
+        const binding = actingFor(chat.store, { environmentId, threadId, messageId });
+        if (binding?.route !== "persona" || binding.originId !== workId) return [];
+        const result = chat.store.get<{ text?: string; runId?: string }>(`act-as-result:${messageId}`);
+        const outcome = chat.store.get<string>(`act-as-outcome:${messageId}`);
+        const stopped = binding.stopped ||
+          (sourceRunId && chat.store.get(`stopped-run:${sourceRunId}`)) ||
+          (result?.runId && chat.store.get(`stopped-run:${result.runId}`));
+        const name = typeof persona === "string" && persona ? persona : owner.name;
+        const settledText = stopped
+          ? `The request to ${name} was stopped.`
+          : typeof result?.text === "string"
+            ? (safeMemoryText(result.text)
+              ? (speechUnits(result.text, true).join(" ") || `${name} replied in chat.`)
+              : `${name}’s reply may contain a credential. Check chat instead.`)
+            : outcome
+              ? `${name} finished without a spoken reply. Check chat for details.`
+              : null;
+        return [{
+          id: messageId,
+          bot: name,
+          result: settledText,
+        }];
+      });
+    return [...projectHandoffs, ...personaHandoffs];
   };
   const updateProject = (workId: string, project: { text: string; error?: string }): VoiceReply => {
     const accepted = handoffs(workId);
@@ -223,10 +268,20 @@ export function mainVoiceChat(
     const registry = chat.store.get("connection");
     const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
       chat.store.get("chat-t3-runtime")?.environmentId === environmentId && Boolean(chat.store.get("discovery"));
-    const bots = available ? chat.actAs?.projectBots() : undefined;
-    const find = (normalized: string) => bots?.filter((bot) => [bot.name, bot.projectIdentity?.folder]
+    const bots = available
+      ? chat.actAs?.projectBots().filter((bot) => Boolean(bot.projectId && projectAuthorized(chat.store, bot.projectId, environmentId)))
+      : undefined;
+    const botNames = (bot: NonNullable<typeof bots>[number]) => {
+      const repo = bot.projectIdentity?.repository;
+      const repoParts = repo?.split("/").filter(Boolean) ?? [];
+      return [bot.name, bot.projectIdentity?.folder, repoParts.at(-1), repoParts.slice(-2).join(" ")];
+    };
+    const find = (normalized: string) => bots?.filter((bot) => botNames(bot)
       .some((name) => name && spokenProjectName(name) === normalized)) ?? [];
-    const normalized = spokenProjectName(projectName);
+    const requestedName = /^(?:this|the current|current|active) project$/iu.test(projectName.trim()) && registeredProject
+      ? registeredProject.title
+      : projectName;
+    const normalized = spokenProjectName(requestedName);
     const hasProjectSuffix = normalized.endsWith(" project");
     let matches = find(normalized);
     if (!matches.length && hasProjectSuffix)
@@ -244,6 +299,41 @@ export function mainVoiceChat(
         : "I can’t see the registered projects on this host right now." })
       : null;
     if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
+    // Enforce the same self-source app-control and named-project conflict rules as text chat's tot_act_as.
+    if (bot.selfSource && appControlTools(text)) {
+      return Promise.resolve({
+        answer: "I can handle Tot routines, usage limits, memory, and settings directly without sending that to the Tot source project.",
+      });
+    }
+    const allProjectNames = (bots ?? []).map((item) => ({ ...item, ...item.projectIdentity }));
+    const conflict = projectHandoffConflict(text, { ...bot, ...bot.projectIdentity }, allProjectNames);
+    if (conflict) {
+      return Promise.resolve({
+        answer: conflict.split(". No handoff was sent.")[0] + ". No handoff was sent.",
+      });
+    }
+    const repoUrls = [...text.matchAll(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?\s)"'`]|$)/giu)]
+      .map((match) => `github.com/${match[1]}/${match[2]}`.toLowerCase());
+    if (bot.projectIdentity?.repository && repoUrls.length &&
+        !repoUrls.includes(bot.projectIdentity.repository.toLowerCase())) {
+      return Promise.resolve({
+        answer: `This request references ${repoUrls.join(", ")}, not ${bot.name}. No handoff was sent.`,
+      });
+    }
+    // Mirror text chat's multi-recipient guard: never forward a combined instruction addressed to another project bot.
+    const myAliases = new Set(botNames(bot).flatMap((alias) => (alias ? [spokenProjectName(alias)] : [])));
+    const spokenText = spokenProjectName(text);
+    const secondBot = (bots ?? []).find((other) => other.id !== bot.id && botNames(other).some((alias) => {
+      const candidate = alias ? spokenProjectName(alias) : "";
+      if (!candidate || candidate.length < 2 || myAliases.has(candidate)) return false;
+      return ["ask", "tell", "have", "message"].some((verb) =>
+        spokenText.includes(` ${verb} ${candidate} to `) || spokenText.includes(` ${verb} the ${candidate} to `));
+    }));
+    if (secondBot) {
+      return Promise.resolve({
+        answer: `That mentions both ${bot.name} and ${secondBot.name}. Send one project request at a time, or use Main chat for multi-project coordination.`,
+      });
+    }
     return (async () => {
       const assertAllowed = () => assertHandoffAllowed(mayDispatch);
       try {
@@ -257,7 +347,12 @@ export function mainVoiceChat(
       call.put({ id: messageId, caller: text, status: "Project delivery not yet confirmed." });
       try {
         await delivery.send(bot.id, text, sourceMessageId, messageId, [], {
-          fromTot: true, projectConversation: true, voiceReadback: true, mayDispatch: assertAllowed,
+          fromTot: true,
+          projectConversation: true,
+          voiceReadback: true,
+          workerControlEvidence: text,
+          workerBriefEvidence: text.slice(0, 4_000),
+          mayDispatch: assertAllowed,
         });
         if (!handoffs(messageId).length) entry.error = `I couldn’t confirm that ${bot.name} got the request.`;
       } catch (error) {
@@ -778,44 +873,50 @@ export function mainVoiceChat(
     }
   };
 
-  const delegatePersonaTool = async (
+  const delegatePersonaTool = (
     personaName: string,
     callerText: string,
     sourceId: string,
     mayDispatch: () => boolean,
-  ): Promise<VoiceToolResult> => {
+  ): Promise<{ id: string } | { answer: string; saved?: true }> => {
     if (!safeMemoryText(callerText))
-      return { ok: false, error: "I won’t send a request that may contain a credential." };
+      return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
+    if (direct.has(sourceId)) return Promise.resolve({ id: sourceId });
     const resolved = resolveUserPersona(personaName);
-    if (!resolved.ok) return { ok: false, error: resolved.error };
+    if (!resolved.ok) return Promise.resolve({ answer: resolved.error });
     const delivery = chat.actAs?.delivery;
-    if (!delivery) return { ok: false, error: "Persona threads aren’t available on this host right now." };
-    const assertAllowed = () => assertHandoffAllowed(mayDispatch);
-    try {
-      assertAllowed();
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : "I couldn’t send that to the persona." };
-    }
+    if (!delivery) return Promise.resolve({ answer: "Persona threads aren’t available on this host right now." });
     const persona = resolved.persona;
-    const sourceMessageId = `voice-persona:${sourceId}:${persona.id}`;
-    try {
-      await delivery.send(persona.id, callerText, sourceMessageId, sourceId, [], {
-        fromTot: true,
-        mayDispatch: assertAllowed,
-      });
-      call.put({ id: sourceId, caller: callerText, status: `Sent to ${persona.name}. Reply appears in chat.` });
-      return {
-        ok: true,
-        result: `I sent that to ${persona.name}. Their reply will appear in chat.`,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error && error.message.length <= 200
-          ? error.message
-          : `I couldn’t send that request to ${persona.name}.`,
-      };
-    }
+    return (async () => {
+      const assertAllowed = () => assertHandoffAllowed(mayDispatch);
+      try {
+        assertAllowed();
+      } catch (error) {
+        return { answer: error instanceof Error ? error.message : "I couldn’t send that to the persona." };
+      }
+      const sourceMessageId = `voice-persona:${sourceId}:${persona.id}`;
+      const entry: { text: string; error?: string } = { text: callerText };
+      direct.set(sourceId, entry);
+      call.put({ id: sourceId, caller: callerText, status: "Persona delivery not yet confirmed." });
+      try {
+        await delivery.send(persona.id, callerText, sourceMessageId, sourceId, [], {
+          fromTot: true,
+          voiceReadback: true,
+          mayDispatch: assertAllowed,
+        });
+        if (!handoffs(sourceId).length)
+          entry.error = `I couldn’t confirm that ${persona.name} got the request.`;
+      } catch (error) {
+        const pending = chat.store.get<{ sourceMessageId?: string }[]>(`act-as-pending:${persona.id}`) ?? [];
+        const message = error instanceof Error ? error.message.slice(0, 200) : "";
+        const rejected = error instanceof Error && "publicTag" in error && error.publicTag === "OrchestrationV2DispatchCommandError";
+        entry.error = !rejected && pending.some((item) => item.sourceMessageId === sourceMessageId)
+          ? `I couldn’t confirm that ${persona.name} got the request. Check chat before trying again.`
+          : message || `I couldn’t send that request to ${persona.name}.`;
+      }
+      if (!ended && current()) updateProject(sourceId, entry);
+      return { id: sourceId };
+    })();
   };
 
   const usageLimitsTool = async (input: { days?: number; providers?: string[] }): Promise<VoiceToolResult> => {
@@ -926,7 +1027,17 @@ export function mainVoiceChat(
             : `The registered projects are ${new Intl.ListFormat("en").format(names)}.`;
         return Promise.resolve({ answer });
       }
-      return dispatchProjectHandoff(request.name, text, messageId, mayDispatch, false);
+      const projectAttempt = dispatchProjectHandoff(request.name, text, messageId, mayDispatch, false);
+      const personaMatch = chat.actAs?.delivery && !spokenProjectName(request.name).endsWith(" project")
+        ? resolveUserPersona(request.name) : null;
+      if (projectAttempt && personaMatch?.ok) {
+        return Promise.resolve({
+          answer: `I found both a registered project and a persona named ${personaMatch.persona.name}. Did you mean the project or the persona?`,
+        });
+      }
+      if (projectAttempt) return projectAttempt;
+      if (personaMatch?.ok) return delegatePersonaTool(personaMatch.persona.id, text, messageId, mayDispatch);
+      return null;
     },
     projectDelegate(projectName, text, messageId, mayDispatch) {
       return dispatchProjectHandoff(projectName, text, messageId, mayDispatch, true)!;
@@ -1004,6 +1115,8 @@ export function mainVoiceChat(
     subscribe(listener) {
       return chat.store.subscribe((_table, key) => {
         if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-voice-result:") ||
+            key?.startsWith("act-as-delivered:voice-persona:") || key?.startsWith("act-as-result:") ||
+            key?.startsWith("act-as-outcome:") ||
             key?.startsWith("stop:") || key?.startsWith("stopped-run:") ||
             (main.size && (key?.startsWith("message-source:") || key?.startsWith("chat-request:") ||
               _table === "work" || _table === "messages")))
