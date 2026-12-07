@@ -216,8 +216,8 @@ export async function readProjectPullRequests(
   }
   const pullRequests = [...entries.values()].toSorted(
     (a, b) =>
-      Date.parse((mergedBetween && b.mergedAt) || b.updatedAt) -
-      Date.parse((mergedBetween && a.mergedAt) || a.updatedAt),
+      Date.parse(((state === "merged" || mergedBetween) && b.mergedAt) || b.updatedAt) -
+      Date.parse(((state === "merged" || mergedBetween) && a.mergedAt) || a.updatedAt),
   );
   return {
     state,

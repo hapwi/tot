@@ -49,11 +49,13 @@ class Inbox {
 async function openFixture(options: {
   desktop?: boolean;
   identity?: { assistant: string; caller: string | null };
+  context?: VoiceChat["context"];
   wallNow?: () => number;
   timeZone?: string;
   acknowledgeMs?: number;
   searchWeb?: VoiceChat["searchWeb"];
   releaseNotes?: VoiceChat["releaseNotes"];
+  listProjects?: VoiceChat["listProjects"];
   projectRequest?: VoiceChat["projectRequest"];
   projectDelegate?: VoiceChat["projectDelegate"];
   runningWork?: VoiceChat["runningWork"];
@@ -78,7 +80,7 @@ async function openFixture(options: {
     for (const listener of listeners) listener();
   };
   const chat: VoiceChat = {
-    context: {
+    context: options.context ?? {
       project: { name: "Calendar", repositoryPath: "/fixtures/calendar" },
       standingRules: "Keep voice answers brief.",
       openTasks: { observedAt: "2026-12-07T12:00:00Z", titles: ["Fix date picker"], total: 1 },
@@ -89,6 +91,7 @@ async function openFixture(options: {
     releaseNotes: options.releaseNotes ?? (async (version) =>
       version === "2.4.0" ? "Tot 2.4.0 switches Live Voice to OpenAI Realtime." : null),
     searchWeb: options.searchWeb,
+    listProjects: options.listProjects,
     projectRequest: options.projectRequest,
     projectDelegate: options.projectDelegate,
     recallMemory: options.recallMemory,
@@ -811,5 +814,155 @@ test("VoiceCall supports bounded multi-round tools, live caller memory updates, 
     await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${platform} settled persona readback`);
     assert.equal(f.responses().length, 9, `${platform} speaks persona result exactly once`);
     assert.deepEqual(f.submits, [], `${platform} completed all supported voice tools and persona readback with zero Main chat turns`);
+  }
+});
+
+test("Realtime multi-turn tool and follow-up calls preserve context, avoid filler/re-intro loops, and coalesce split turns on desktop and iPhone", async (t) => {
+  for (const desktop of [false, true]) {
+    const label = desktop ? "Rune desktop" : "iPhone";
+    const listProjectCalls: { query?: string; offset?: number; limit?: number }[] = [];
+    const prCalls: { project?: string; state?: string; limit?: number }[] = [];
+    const f = await openFixture({
+      desktop,
+      acknowledgeMs: 40,
+      identity: { assistant: "Tot", caller: "Alex" },
+      context: { project: null, standingRules: "Be direct and skip greetings.", openTasks: null },
+      listProjects: async (input) => {
+        listProjectCalls.push(input);
+        await new Promise((resolve) => setTimeout(resolve, 70));
+        return {
+          ok: true,
+          result: JSON.stringify({
+            total: 26,
+            matched: 1,
+            offset: input.offset ?? 0,
+            returned: 1,
+            hasMore: false,
+            projects: [{ name: "alpha-0002", folder: "alpha-0002" }],
+          }),
+        };
+      },
+      listPullRequests: async (input) => {
+        prCalls.push(input);
+        return {
+          ok: true,
+          result: JSON.stringify({
+            project: input.project ?? "alpha-0002",
+            count: 1,
+            entries: [{ project: "alpha-0002", number: 96, title: "Admin v2", state: "merged", mergedAt: "2026-12-01T18:00:00Z" }],
+            complete: true,
+          }),
+        };
+      },
+    });
+    t.after(f.close);
+
+    f.say("t1", "Do you see the Alpha project?");
+    const r0 = await f.upstream.inbox.until(() => f.responses()[0], `${label} turn 1 converse`);
+    assert.doesNotMatch(String(r0.response.instructions), /Active project and repository path are unknown/i);
+    assert.match(String(r0.response.instructions), /re-?introduce|never introduce/i);
+    assert.match(String(r0.response.instructions), /without.*preamble|no spoken preamble|tool call directly/i);
+    const listProjectsTool = (r0.response.tools as { name: string; parameters: { properties: Record<string, unknown> } }[])
+      .find((tool) => tool.name === "list_projects");
+    assert.ok(listProjectsTool?.parameters.properties.query, `${label} list_projects exposes query filter`);
+    assert.ok(listProjectsTool?.parameters.properties.offset, `${label} list_projects exposes pagination offset`);
+
+    const fcList1 = {
+      id: "fc-list-1",
+      type: "function_call",
+      status: "completed",
+      call_id: "call-list-1",
+      name: "list_projects",
+      arguments: JSON.stringify({ query: "alpha" }),
+    };
+    f.send({ type: "response.created", response: { id: "resp-0", metadata: r0.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "resp-0", delta: Buffer.alloc(480, 1).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "resp-0", transcript: "Let me check the registry." });
+    f.send({ type: "response.done", response: { id: "resp-0", status: "completed", metadata: r0.response.metadata, output: [fcList1] } });
+
+    const r1 = await f.upstream.inbox.until(() => f.responses()[1], `${label} turn 1 tool synthesis`);
+    assert.equal(f.responses().length, 2, `${label} emits no duplicate host filler after model tool preamble`);
+    assert.deepEqual(listProjectCalls, [{ query: "alpha", offset: undefined, limit: undefined }]);
+    assert.match(String(r1.response.instructions), /re-?introduce|never introduce/i, `${label} tool synthesis keeps no-reintro rule`);
+    assert.match(String(r1.response.instructions), /caller'?s name/i, `${label} tool synthesis keeps no-repeated-name rule`);
+    const synthPayload = JSON.parse(r1.response.input[0].content[0].text);
+    assert.equal(synthPayload.standingRules, "Be direct and skip greetings.", `${label} tool synthesis retains standingRules`);
+
+    const fcListDup = { ...fcList1, id: "fc-list-2", call_id: "call-list-2" };
+    f.send({ type: "response.created", response: { id: "resp-1", metadata: r1.response.metadata } });
+    f.send({ type: "response.done", response: { id: "resp-1", status: "completed", metadata: r1.response.metadata, output: [fcListDup] } });
+
+    const r2 = await f.upstream.inbox.until(() => f.responses()[2], `${label} forced final synthesis after duplicate tool call`);
+    assert.equal(listProjectCalls.length, 1, `${label} duplicate identical read-only tool call is not re-executed`);
+    assert.equal(r2.response.tool_choice, "none", `${label} forces spoken answer instead of looping`);
+    f.send({ type: "response.created", response: { id: "resp-2", metadata: r2.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "resp-2", delta: Buffer.alloc(480, 2).toString("base64") });
+    f.send({
+      type: "response.done",
+      response: {
+        id: "resp-2",
+        status: "completed",
+        metadata: r2.response.metadata,
+        output: [{ type: "message", content: [{ type: "output_audio", transcript: "Yes, alpha-0002 is registered." }] }],
+      },
+    });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${label} settled turn 1`);
+
+    f.send({ type: "input_audio_buffer.speech_started", item_id: "split-1" });
+    f.send({ type: "input_audio_buffer.speech_stopped", item_id: "split-1" });
+    f.send({ type: "input_audio_buffer.committed", item_id: "split-1" });
+    f.send({ type: "input_audio_buffer.speech_started", item_id: "split-2" });
+    f.send({ type: "conversation.item.input_audio_transcription.completed", item_id: "split-1", transcript: "What was the latest merged on alpha" });
+    f.send({ type: "input_audio_buffer.speech_stopped", item_id: "split-2" });
+    f.send({ type: "input_audio_buffer.committed", item_id: "split-2" });
+    f.send({ type: "conversation.item.input_audio_transcription.completed", item_id: "split-2", transcript: "zero zero zero two?" });
+
+    const r3 = await f.upstream.inbox.until(() => f.responses()[3], `${label} coalesced split turn`);
+    const payload3 = JSON.parse(r3.response.input[0].content[0].text);
+    assert.equal(payload3.request, "What was the latest merged on alpha zero zero zero two?");
+    assert.equal(payload3.recent.at(-1).tot, "Yes, alpha-0002 is registered.", `${label} preamble never polluted recent.tot`);
+    assert.deepEqual(payload3.recent.at(-1).projects, ["alpha-0002"], `${label} verified project survives in recent context`);
+
+    const fcPr = {
+      id: "fc-pr-1",
+      type: "function_call",
+      status: "completed",
+      call_id: "call-pr-1",
+      name: "list_pull_requests",
+      arguments: JSON.stringify({ project: "alpha-0002", state: "merged", limit: 5 }),
+    };
+    f.send({ type: "response.created", response: { id: "resp-3", metadata: r3.response.metadata } });
+    f.send({ type: "response.done", response: { id: "resp-3", status: "completed", metadata: r3.response.metadata, output: [fcPr] } });
+    const r4 = await f.upstream.inbox.until(() => f.responses()[4], `${label} coalesced PR answer`);
+    assert.deepEqual(prCalls, [{ project: "alpha-0002", state: "merged", mergedSince: undefined, limit: 5 }]);
+    f.send({ type: "response.created", response: { id: "resp-4", metadata: r4.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "resp-4", delta: Buffer.alloc(480, 3).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "resp-4", transcript: "PR 96, Admin v2, merged December 1." });
+    f.send({ type: "response.done", response: { id: "resp-4", status: "completed", metadata: r4.response.metadata } });
+    await f.inbox.until(() => f.inbox.json().filter((e) => e.type === "state").at(-1)?.phase === "listening" ? true : undefined, `${label} settled coalesced turn`);
+    assert.equal(f.responses().length, 5, `${label} split utterance produces exactly one answer with no duplicate reply`);
+
+    f.say("t3", "Summarize what else is open.");
+    const r5 = await f.upstream.inbox.until(() => f.responses()[5], `${label} interruptible conversation turn`);
+    f.send({ type: "response.created", response: { id: "resp-5", metadata: r5.response.metadata } });
+    f.send({ type: "response.output_audio.delta", response_id: "resp-5", delta: Buffer.alloc(48000, 4).toString("base64") });
+    f.send({ type: "response.output_audio_transcript.done", response_id: "resp-5", transcript: "Nothing else is open on alpha-0002." });
+    f.send({ type: "response.done", response: { id: "resp-5", status: "completed", metadata: r5.response.metadata } });
+    await f.inbox.until(() => f.inbox.items.some((item) => item.binary), `${label} playback audio sent`);
+    if (desktop) {
+      f.client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+      await f.inbox.event("flush");
+      f.say("t4", "Got it, what about beta?");
+    } else {
+      f.send({ type: "input_audio_buffer.speech_started", item_id: "t4" });
+      f.send({ type: "input_audio_buffer.speech_stopped", item_id: "t4" });
+      f.send({ type: "input_audio_buffer.committed", item_id: "t4" });
+      f.send({ type: "conversation.item.input_audio_transcription.completed", item_id: "t4", transcript: "Got it, what about beta?" });
+    }
+    const r6 = await f.upstream.inbox.until(() => f.responses()[6], `${label} follow-up after interrupt`);
+    const payload6 = JSON.parse(r6.response.input[0].content[0].text);
+    assert.equal(payload6.recent.at(-1).tot, undefined, `${label} interrupted playback is not falsely marked spoken`);
+    assert.equal(payload6.recent.at(-1).interrupted, true);
+    assert.equal(payload6.recent.at(-1).unheard, "Nothing else is open on alpha-0002.", `${label} interrupted conversation retains unheard context`);
   }
 });

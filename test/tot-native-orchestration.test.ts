@@ -1056,7 +1056,7 @@ test("Live Voice distinguishes a named project's completed run from active work 
   assert.match(result, /Nothing is running in NFL Pick'em/);
   assert.match(result, /“Mark the current week,” completed/);
   assert.doesNotMatch(result, /other work|shipped|deployed/i);
-  assert.match(await voice.runningWork!("unknown"), /couldn’t identify/);
+  assert.match(await voice.runningWork!("unknown"), /couldn’t match/);
 });
 
 test("explicit Live Voice sends use the registered project bot without starting or steering Main Tot", async (t) => {
@@ -1111,7 +1111,7 @@ test("explicit Live Voice sends use the registered project bot without starting 
   assert.equal(request("If I ask Calendar Web to fix it, what would it do?", "hypothetical"), null);
   assert.equal(request("Ask Scope to fix the date picker.", "unregistered-bot-or-persona"), null);
   assert.deepEqual(await request("Ask the Scope project to fix the date picker.", "unregistered-project"),
-    { answer: "I couldn’t match that name to a registered project. What’s it called in Channels?" });
+    { answer: "I couldn’t match that name to a registered project. What’s the registered project name?" });
   assert.equal(request("Ask Calendar Web to do that again.", "contextual-request"), null);
   assert.equal(request("Ask Calendar Web to fix login and tell Calendar iOS to fix logout.", "two-requests"), null);
   assert.equal(saved.length + commands.length, 0);
@@ -1169,7 +1169,7 @@ test("explicit Live Voice sends use the registered project bot without starting 
   );
   assert.deepEqual(
     await toolVoice.projectDelegate!("Scope", "Have Scope check the build.", "tool-unknown", () => true),
-    { answer: "I couldn’t match that name to a registered project. What’s it called in Channels?" },
+    { answer: "I couldn’t match that name to a registered project. What’s the registered project name?" },
   );
   assert.deepEqual(
     await toolVoice.projectDelegate!("calendar-web", "Have Calendar Web fix the date picker.", "tool-delegated", () => true),
@@ -1459,6 +1459,149 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
   assert.ok("answer" in revokedDelegation);
   assert.match(revokedDelegation.answer, /no longer connected/i);
   await assert.rejects(voice.recallMemory!({ query: "weather.location" }), /no longer connected/);
+});
+
+test("mainVoiceChat lists all authorized projects without scratch or Channels noise, resolves aliases honestly, and chunks large PR queries", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:4100" });
+  f.store.set("chat-t3-runtime", {
+    environmentId: "native",
+    workspace: join(f.directory, "workspace"),
+    baseDir: f.directory,
+  });
+  const manyProjects = [
+    { id: "proj-scratch", title: "No project", workspaceRoot: join(f.directory, "scratch") },
+    { id: "proj-atlas", title: "atlas-0002", workspaceRoot: "/fixtures/atlas-0002", repositoryIdentity: { canonicalKey: "github.com/example/atlas-0002" } },
+    { id: "proj-swift", title: "swiftbuild", workspaceRoot: "/fixtures/swiftbuild", repositoryIdentity: { canonicalKey: "github.com/example/swiftbuild" } },
+    ...Array.from({ length: 18 }, (_, i) => ({
+      id: `proj-extra-${i + 1}`,
+      title: `service-${String(i + 1).padStart(2, "0")}`,
+      workspaceRoot: `/fixtures/service-${String(i + 1).padStart(2, "0")}`,
+      repositoryIdentity: { canonicalKey: `github.com/example/service-${String(i + 1).padStart(2, "0")}` },
+    })),
+    { id: "proj-tot", title: "tot", workspaceRoot: "/fixtures/tot", repositoryIdentity: { canonicalKey: "github.com/example/tot" } },
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `proj-tail-${i + 1}`,
+      title: `tail-${i + 1}`,
+      workspaceRoot: `/fixtures/tail-${i + 1}`,
+      repositoryIdentity: { canonicalKey: `github.com/example/tail-${i + 1}` },
+    })),
+  ];
+  f.store.set("discovery", { environmentId: "native", projects: manyProjects });
+  f.chat.actAs = new ActAs(f.directory, f.store);
+
+  const prRequests: { projectIds?: string[]; limit?: number; state?: string }[] = [];
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () =>
+    manyProjects.map((project) => ({ ...project, deletedAt: null })),
+  );
+  t.mock.method(f.chat.rpc, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === "pullRequests.list") {
+      const ids = (params.projectIds as string[] | undefined) ?? [];
+      const limit = Number(params.limit ?? 15);
+      prRequests.push({ projectIds: ids, limit, state: String(params.state ?? "open") });
+      const entries = ids.flatMap((id) => {
+        const proj = manyProjects.find((p) => p.id === id)!;
+        return Array.from({ length: limit }, (_, idx) => ({
+          host: "github.com",
+          repository: `example/${proj.title}`,
+          projectId: id,
+          projectTitle: proj.title,
+          number: 100 + idx,
+          title: `${proj.title} PR ${100 + idx} with descriptive release summary text`,
+          url: `https://github.com/example/${proj.title}/pull/${100 + idx}`,
+          state: String(params.state ?? "open"),
+          isDraft: false,
+          baseBranch: "main",
+          headBranch: `feat/${proj.title}-${idx}`,
+          updatedAt: id === "proj-atlas" && idx === 0 ? "2026-12-07T01:00:00Z" : `2026-12-01T0${idx}:00:00Z`,
+          mergedAt: id === "proj-tot" && idx === 0
+            ? "2026-12-07T06:00:00Z"
+            : id === "proj-atlas" && idx === 0
+              ? "2026-12-01T18:00:00Z"
+              : `2026-11-${String(20 + idx).padStart(2, "0")}T12:00:00Z`,
+        }));
+      });
+      return {
+        entries,
+        errors: [],
+        providers: [{ host: "github.com", configured: true, detail: null, projectCount: ids.length }],
+        truncated: false,
+        nextCursors: {},
+      };
+    }
+    return {};
+  });
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: manyProjects,
+    threads: [],
+  }));
+
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => true)!;
+
+  const listed = await voice.listProjects!({});
+  assert.equal(listed.ok, true);
+  if (listed.ok) {
+    assert.doesNotMatch(listed.result, /Channels|No project/);
+    const data = JSON.parse(listed.result) as { total: number; returned: number; hasMore: boolean; projects: { name: string }[] };
+    assert.equal(data.total, 26);
+    assert.equal(data.returned, 26);
+    assert.equal(data.hasMore, false);
+    assert.ok(data.projects.some((p) => p.name === "tot"), "project past index 8 is visible in list_projects");
+    assert.ok(data.projects.some((p) => p.name === "atlas-0002"));
+  }
+  const paged = await voice.listProjects!({ offset: 10, limit: 5 });
+  assert.equal(paged.ok, true);
+  if (paged.ok) {
+    const data = JSON.parse(paged.result) as { total: number; offset: number; returned: number; hasMore: boolean; nextOffset?: number };
+    assert.equal(data.total, 26);
+    assert.equal(data.offset, 10);
+    assert.equal(data.returned, 5);
+    assert.equal(data.hasMore, true);
+    assert.equal(data.nextOffset, 15);
+  }
+  const filtered = await voice.listProjects!({ query: "the Tot project" });
+  assert.equal(filtered.ok, true);
+  if (filtered.ok) {
+    const data = JSON.parse(filtered.result) as { matched: number; projects: { name: string }[] };
+    assert.equal(data.matched, 1);
+    assert.equal(data.projects[0]?.name, "tot");
+  }
+  const inventory = await voice.projectRequest!("Which projects are registered?", "inv-26", () => true);
+  assert.ok(inventory && "answer" in inventory);
+  assert.doesNotMatch(inventory.answer, /Channels|No project/);
+  assert.match(inventory.answer, /26 registered projects/);
+
+  const totPrs = await voice.listPullRequests!({ project: "the Tot project", state: "merged" });
+  assert.equal(totPrs.ok, true, totPrs.ok ? "" : totPrs.error);
+  if (totPrs.ok) {
+    const data = JSON.parse(totPrs.result) as { project: string; entries: { project: string }[] };
+    assert.equal(data.project, "tot");
+    assert.equal(data.entries[0]?.project, "tot");
+  }
+  const compactPrs = await voice.listPullRequests!({ project: "swift build", state: "open" });
+  assert.equal(compactPrs.ok, true, compactPrs.ok ? "" : compactPrs.error);
+
+  const partial = await voice.listPullRequests!({ project: "Atlas", state: "merged" });
+  assert.equal(partial.ok, false, "partial name does not silently invent project identity");
+  if (!partial.ok) {
+    assert.match(partial.error, /atlas-0002/, "unmatched partial lookup reports verified closest registered match");
+    assert.doesNotMatch(partial.error, /Channels/);
+  }
+  const runningTot = await voice.runningWork!("the Tot project");
+  assert.match(runningTot, /Nothing is running in tot/i);
+  const runningMissing = await voice.runningWork!("NonexistentRepo");
+  assert.doesNotMatch(runningMissing, /Channels/);
+
+  prRequests.length = 0;
+  const allMerged = await voice.listPullRequests!({ state: "merged", limit: 5 });
+  assert.equal(allMerged.ok, true, allMerged.ok ? "" : allMerged.error);
+  if (allMerged.ok) {
+    const data = JSON.parse(allMerged.result) as { count: number; entries: { project: string; mergedAt?: string }[]; complete: boolean };
+    assert.equal(data.entries.length, 5);
+    assert.equal(data.entries[0]?.project, "tot", "latest merged PR sorts by mergedAt (Dec 7 06:00), not stale updatedAt");
+    assert.equal(data.complete, true);
+    assert.ok(prRequests.length >= 2, "multi-project PR lookup batches across chunks to avoid 23 KB page overflow");
+  }
 });
 
 test("Live Voice delegation matches text chat project ownership, routing conflict, evidence, approval, and persona readback rules without duplicates", async (t) => {
