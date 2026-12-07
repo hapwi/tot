@@ -30,9 +30,13 @@ struct DroppedAttachment: Transferable, Sendable {
     }
 
     func preparedForUpload(imageName: String) throws -> ImagePreparation.Attachment {
-        if let data { return try ImagePreparation.attachment(data, name: imageName) }
+        try stagedForUpload(imageName: imageName).prepare()
+    }
+
+    func stagedForUpload(imageName: String) throws -> ImagePreparation.StagedInput {
+        if let data { return ImagePreparation.stagedImage(data, name: imageName) }
         guard let file else { throw TotError.message("Choose a local file to attach.") }
-        return try ImagePreparation.attachment(fileAt: file)
+        return try ImagePreparation.stagedFile(at: file)
     }
 
     func discardCopy() {

@@ -4,20 +4,27 @@ import PhotosUI
 struct ComposerAttachmentStrip: View {
     @Environment(\.conversationTheme) private var theme
     let photos: [Photo]
+    var pending: [ComposerPendingAttachment] = []
     let uploading: Bool
     let canRemove: Bool
     let remove: (Photo) -> Void
+    var retryPending: ((String) -> Void)? = nil
+    var removePending: ((String) -> Void)? = nil
     @State private var preview: Photo?
 
     var body: some View {
-        if !photos.isEmpty || uploading {
+        if !photos.isEmpty || !pending.isEmpty || uploading {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(photos) { photo in
                         if photo.isFile { fileChip(photo) }
                         else { thumbnail(photo) }
                     }
-                    if uploading {
+                    ForEach(pending) { item in
+                        if item.isFile { pendingFileChip(item) }
+                        else { pendingThumbnail(item) }
+                    }
+                    if uploading && pending.isEmpty {
                         ProgressView()
                             .controlSize(.small)
                             .frame(width: 60, height: 60)
@@ -48,7 +55,56 @@ struct ComposerAttachmentStrip: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Preview \(photo.name)")
 
-            removeButton(photo, onImage: true).padding(4)
+            removeButton(name: photo.name, onImage: true, enabled: canRemove) { remove(photo) }.padding(4)
+        }
+    }
+
+    private func pendingThumbnail(_ item: ComposerPendingAttachment) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Button {
+                if item.failureMessage != nil, item.retryable { retryPending?(item.id) }
+            } label: {
+                ZStack {
+                    if let thumbnail = item.thumbnail {
+                        Image(decorative: thumbnail, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else {
+                        theme.muted
+                    }
+                    if item.isInFlight {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(.white)
+                            .padding(5)
+                            .background(Color.black.opacity(0.55), in: .circle)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                            .padding(5)
+                    } else if item.failureMessage != nil {
+                        Image(systemName: item.retryable ? "arrow.clockwise" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(6)
+                            .background(theme.destructive.opacity(0.9), in: .circle)
+                    }
+                }
+                .frame(width: 68, height: 60)
+                .background(theme.muted)
+                .clipShape(.rect(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(item.failureMessage != nil ? theme.destructive : theme.border)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(item.failureMessage == nil || !item.retryable)
+            .accessibilityLabel(pendingAccessibilityLabel(item))
+
+            removeButton(name: item.name, onImage: true, enabled: removePending != nil) {
+                removePending?(item.id)
+            }
+            .padding(4)
         }
     }
 
@@ -64,16 +120,59 @@ struct ComposerAttachmentStrip: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Preview \(photo.name)")
 
-            removeButton(photo, onImage: false)
+            removeButton(name: photo.name, onImage: false, enabled: canRemove) { remove(photo) }
                 .padding(.trailing, 8)
         }
         .background(theme.muted, in: .rect(cornerRadius: 12))
     }
 
-    private func removeButton(_ photo: Photo, onImage: Bool) -> some View {
-        Button {
-            remove(photo)
-        } label: {
+    private func pendingFileChip(_ item: ComposerPendingAttachment) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                if item.failureMessage != nil, item.retryable { retryPending?(item.id) }
+            } label: {
+                HStack(spacing: 6) {
+                    if item.isInFlight {
+                        ProgressView().controlSize(.mini)
+                    } else if item.failureMessage != nil {
+                        Image(systemName: item.retryable ? "arrow.clockwise" : "exclamationmark.triangle.fill")
+                            .font(.tot(.caption))
+                            .foregroundStyle(theme.destructive)
+                    } else {
+                        Image(systemName: "doc").font(.tot(.caption))
+                    }
+                    Text(item.name).font(.tot(.caption)).lineLimit(1).truncationMode(.middle)
+                }
+                .frame(maxWidth: 120, minHeight: 44, alignment: .leading)
+                .padding(.leading, 10)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(item.failureMessage == nil || !item.retryable)
+            .accessibilityLabel(pendingAccessibilityLabel(item))
+
+            removeButton(name: item.name, onImage: false, enabled: removePending != nil) {
+                removePending?(item.id)
+            }
+            .padding(.trailing, 8)
+        }
+        .background(theme.muted, in: .rect(cornerRadius: 12))
+        .overlay {
+            if item.failureMessage != nil {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(theme.destructive)
+            }
+        }
+    }
+
+    private func pendingAccessibilityLabel(_ item: ComposerPendingAttachment) -> String {
+        if let failure = item.failureMessage {
+            return item.retryable ? "Retry \(item.name): \(failure)" : "\(item.name) failed: \(failure)"
+        }
+        return "Uploading \(item.name)"
+    }
+
+    private func removeButton(name: String, onImage: Bool, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Image(systemName: "xmark")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(onImage ? Color.white : theme.foreground)
@@ -82,8 +181,8 @@ struct ComposerAttachmentStrip: View {
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .disabled(!canRemove)
-        .accessibilityLabel("Remove \(photo.name)")
+        .disabled(!enabled)
+        .accessibilityLabel("Remove \(name)")
     }
 }
 
