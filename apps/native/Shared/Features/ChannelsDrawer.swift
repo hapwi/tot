@@ -11,7 +11,6 @@ struct ChannelsDrawer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let close: () -> Void
     let main: () -> Void
-    let inFlight: () -> Void
     let usage: () -> Void
     let terminals: () -> Void
     let personas: () -> Void
@@ -56,15 +55,6 @@ struct ChannelsDrawer: View {
                         Text("Tot chat")
                     }
                 }
-                drawerRow(id: "tot.channels.in-flight", action: inFlight) {
-                    Label {
-                        Text("In flight")
-                    } icon: {
-                        TotIcon.inFlight.image(20)
-                            .foregroundStyle(store.phoneFlightIsRunning ? Color.green : theme.mutedForeground)
-                    }
-                }
-                .accessibilityValue(store.phoneFlightIsRunning ? "Work running" : "")
                 drawerRow("Personas", icon: .threads, id: "tot.channels.personas", action: personas)
             }
             HStack(spacing: 8) {

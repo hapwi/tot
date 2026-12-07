@@ -66,7 +66,6 @@ struct RootView: View {
                     ChannelsDrawer(
                         close: { closeChannels() },
                         main: { navigateFromChannels { phoneChannel = nil } },
-                        inFlight: { navigateFromChannels(openInFlight) },
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
@@ -339,7 +338,9 @@ struct RootView: View {
     }
 
     @ViewBuilder private var callDock: some View {
-        if let api = store.api, callMinimized || callDockClosing || voice.endedReason != nil {
+        if !callMinimized && !callDockClosing && (voice.overviewWorking || voice.overviewNotice != nil) {
+            LiveVoiceOverviewStatus(voice: voice)
+        } else if let api = store.api, callMinimized || callDockClosing || voice.endedReason != nil {
             LiveVoiceBar(voice: voice, motion: callMotion, compact: callMinimized || callDockClosing,
                          dismissing: callDockClosing, retry: { startVoice(api) }, end: endCall, expand: expandCall)
                 .padding(.horizontal, 12)

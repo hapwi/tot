@@ -485,7 +485,8 @@ struct WorkerThreadView: View {
         if item.isUser, !item.isTaskUpdate, item.nextTextOffset == nil {
             let body = text.isEmpty ? echo?.text ?? "" : text
             if !body.isEmpty || !displayedPhotos.isEmpty {
-                ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos, motion: sendMotion)
+                ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos,
+                                     motion: sendMotion, questionAnswers: item.questionAnswers)
             }
         } else if item.isUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
@@ -862,8 +863,8 @@ struct PhoneChannelView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if channel.projectId != nil {
+            if channel.projectId != nil {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { openTeam(channel) } label: {
                         Label {
                             Text("Project team")
@@ -896,6 +897,9 @@ struct PhoneChannelView: View {
         .measureComposerViewport(dockViewport)
         .background { theme.background.ignoresSafeArea() }
         .modifier(ComposerDictationLifecycle(dictation: dictation))
+        .task(id: store.phoneTeamKey(for: channel)) {
+            if let key = store.phoneTeamKey(for: channel) { store.warmPhoneTeam(key) }
+        }
         .onDisappear { sendMotion.cancel() }
         .onAppear { if !sending { restoreAttempt() } }
         .onChange(of: scene) { _, phase in
@@ -1122,11 +1126,12 @@ struct PhoneChannelView: View {
 
     private func observeMessages(_ items: [WorkerTranscript.Item]) {
         guard let api = store.api, let thread = reference else { return }
+        let conversation = thread.environmentId.map { ConversationTarget(environmentId: $0, threadId: thread.threadId) }
         let received = Dictionary(items.compactMap { item in item.clientRequestId.map { ($0, item) } },
                                   uniquingKeysWith: { _, next in next })
         outgoing.removeAll { echo in
             guard let item = received[echo.id], echo.isAcknowledged(by: item) else { return false }
-            AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api)
+            AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api, conversation: conversation)
             return true
         }
         guard let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
@@ -1234,14 +1239,21 @@ private struct ChannelMessageBubble: View {
     let photos: [Photo]
     let motion: MessageSendTransitionCoordinator?
     var sending = false
+    var questionAnswers: [QuestionAnswer]? = nil
 
     var body: some View {
         let flight = motion.flatMap { $0.isFlying(id: id) ? $0 : nil }
         VStack(alignment: .trailing, spacing: 6) {
             MessageAttachments(photos: photos, trailingImages: true)
             if !text.isEmpty {
-                SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
-                                         sendDestination: flight.map { ($0, id) })
+                Group {
+                    if let questionAnswers, !questionAnswers.isEmpty {
+                        QuestionAnswerContent(answers: questionAnswers)
+                    } else {
+                        SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
+                                                 sendDestination: flight.map { ($0, id) })
+                    }
+                }
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background {
                         if let flight { SentBubbleSurface(fill: theme.transcriptBubble, motion: flight, messageID: id) }

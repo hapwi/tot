@@ -55,6 +55,11 @@ fn attachment(s: &State, viewer: &Viewer) -> Option<Attachment> {
     })
 }
 
+pub(super) fn open_sent(s: &mut State) {
+    load_text(s);
+    if !s.embedded { open(s, false); }
+}
+
 pub(super) fn load_text(s: &mut State) {
     let Some(viewer) = &s.media.viewer else { return; };
     if !matches!(viewer.document, Some(Document::Text(TextState::Waiting))) { return; }
@@ -227,7 +232,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten().take(3) {
+            for mut stream in listener.incoming().flatten().take(4) {
                 stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut request = String::new();
@@ -241,7 +246,8 @@ mod tests {
                 let (mime, data) = if request.starts_with("GET /api/media?messageId=generated&attachmentId=csv ") {
                     ("application/octet-stream", CSV.to_vec())
                 } else {
-                    assert!(request.starts_with("GET /api/photo?id=pdf "), "{request}");
+                    assert!(request.starts_with("GET /api/photo?id=pdf ") ||
+                        request.starts_with("GET /api/media?messageId=generated&attachmentId=pdf "), "{request}");
                     assert!(headers.contains("x-tot-document-preview: 1"));
                     assert!(headers.contains("x-tot-request: 1"));
                     ("application/json", format!(r#"{{"token":"{}"}}"#, &TOKEN[..43]).into_bytes())
@@ -264,18 +270,39 @@ mod tests {
     }
 
     #[test]
-    fn document_preview_loads_generated_text_and_opens_draft_pdf_at_both_widths() {
+    fn document_preview_opens_generated_text_and_pdf_on_first_click_at_both_widths() {
         for size in [(390., 640.), (1160., 780.)] {
             let endpoint = serve();
             let mut s = fixture(&endpoint);
-            let csv = file("csv", "Milestones.csv", "text/csv", CSV.len(), "/api/media?messageId=generated&attachmentId=csv");
-            super::super::chat_media::open_sent(&mut s, &csv);
+            s.messages = vec![serde_json::from_value(serde_json::json!({
+                "id": "generated", "role": "assistant", "text": "Files from the agent.", "createdAt": "2026-12-06T17:00:00Z",
+                "photos": [
+                    {"id": "csv", "type": "file", "name": "Milestones.csv", "mimeType": "text/csv", "url": "/api/media?messageId=generated&attachmentId=csv"},
+                    {"id": "pdf", "type": "file", "name": "Field Notes.pdf", "mimeType": "application/pdf", "url": "/api/media?messageId=generated&attachmentId=pdf"},
+                    {"id": "bin", "type": "file", "name": "Export.bin", "mimeType": "application/octet-stream", "url": "/api/media?messageId=generated&attachmentId=bin"}
+                ]
+            })).unwrap()];
             let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+            settle(&mut rt);
+            press(&mut rt, "entry/generated/file/0");
             wait(&mut rt, |s| matches!(s.media.viewer.as_ref().and_then(|v| v.document.as_ref()), Some(Document::Text(TextState::Ready(_)))));
             assert!(find(&rt, "document-text").is_some());
             assert!(find(&rt, "save-document").is_some());
+            rt.update(|s, _| close_viewer(s));
+            settle(&mut rt);
+            press(&mut rt, "entry/generated/file/2");
+            settle(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Save this file to open it in a compatible app.")));
+            assert!(find(&rt, "save-document").is_some());
+            rt.update(|s, _| close_viewer(s));
+            settle(&mut rt);
+            press(&mut rt, "entry/generated/file/1");
+            wait(&mut rt, |s| s.media.viewer.is_none());
+            assert!(rt.state.work_area);
+            assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(format!("{endpoint}/?pdf-preview#{}", &TOKEN[..43]).as_str()));
             let pdf = file("pdf", "Field Notes.pdf", "application/pdf", PDF.len(), "/api/photo?id=pdf");
             rt.update(move |s, _| {
+                s.close_work_area();
                 s.attachments.restore(s.page.clone(), vec![pdf]);
                 let id = s.attachments.entries(&s.page)[0].id.clone();
                 super::super::chat_media::open_draft(s, &id);

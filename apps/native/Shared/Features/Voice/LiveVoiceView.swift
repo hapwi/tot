@@ -19,6 +19,29 @@ struct LiveVoiceButton: View {
     }
 }
 
+struct LiveVoiceOverviewStatus: View {
+    @Environment(\.conversationTheme) private var theme
+    let voice: LiveVoice
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if voice.overviewWorking { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            Text(voice.overviewWorking ? "Preparing the call overview for Tot chat…" : voice.overviewNotice ?? "")
+                .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                .accessibilityIdentifier("tot.voice.overview.status")
+            if !voice.overviewWorking {
+                Button { voice.overviewNotice = nil } label: {
+                    Label("Dismiss call overview notice", totIcon: .close).labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 34)
+    }
+}
+
 /// The call while it runs, or why it ended. Tot's replies and approvals stay in the chat.
 struct LiveVoiceBar: View {
     @Environment(\.conversationTheme) private var theme
@@ -194,14 +217,12 @@ struct LiveVoiceCallScreen: View {
                 .opacity(voice.phase == .connecting ? 0 : 1)
                 .accessibilityHidden(voice.phase == .connecting)
             VStack(spacing: 8) {
-                if voice.notice != nil || voice.retryReplyAvailable {
+                if let notice = voice.notice {
                     VStack(spacing: 4) {
-                        if let notice = voice.notice {
-                            Text(notice).font(.tot(.footnote)).foregroundStyle(.orange)
-                                .multilineTextAlignment(.center).lineLimit(4)
-                        }
+                        Text(notice).font(.tot(.footnote)).foregroundStyle(.orange)
+                            .multilineTextAlignment(.center).lineLimit(4)
                         if voice.retryReplyAvailable && !voice.phase.ending {
-                            Button("Try reading again") { voice.retryReply() }
+                            Button("Retry audio") { voice.retryReply() }
                                 .font(.tot(.footnote, weight: .semibold))
                                 .frame(minHeight: 44)
                                 .accessibilityIdentifier("tot.voice.retry-reply")
@@ -313,14 +334,36 @@ struct LiveVoiceCallScreen: View {
 #if DEBUG
 struct LiveVoiceFixtureScreen: View {
     @State private var voice = LiveVoice()
+    @State private var showOverview = false
     @Namespace private var motion
 
     var body: some View {
         let width = ProcessInfo.processInfo.environment["TOT_UI_VOICE_WIDTH"].flatMap { Double($0) } ?? 390
-        LiveVoiceCallScreen(voice: voice, startedAt: .now.addingTimeInterval(-75), motion: motion,
-                            minimize: {}, end: voice.showFixtureSummary)
-            .frame(width: CGFloat(width), height: 680)
-            .task { voice.showFixture() }
+        Group {
+            if !voice.overviewWorking && voice.active {
+                LiveVoiceCallScreen(voice: voice, startedAt: .now.addingTimeInterval(-75), motion: motion,
+                                    minimize: {}, end: voice.end)
+            } else {
+                VStack(alignment: .leading) {
+                    if voice.overviewWorking || voice.overviewNotice != nil { LiveVoiceOverviewStatus(voice: voice) }
+                    if voice.overviewWorking {
+                        Button("Deliver fixture overview") {
+                            voice.finishFixtureOverview(failed: false)
+                            showOverview = true
+                        }
+                        Button("Fail fixture overview") { voice.finishFixtureOverview(failed: true) }
+                    }
+                    if showOverview {
+                        PublishedMessageBody(message: ChatMessage(id: "voice-call-overview:fixture", role: "assistant",
+                            text: "**Voice call overview** · Call ended · 1m 7s\n\nThe build finished.",
+                            work_id: nil, run_id: nil, created_at: ""))
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .frame(width: CGFloat(width), height: 680)
+        .task { voice.showFixture() }
     }
 }
 #endif
@@ -349,7 +392,7 @@ private struct LiveVoiceStatus: View {
         switch voice.phase {
         case .snoozed: voice.resultReady ? "Result ready" : "Snoozed · Mic off"
         case .needsInput: compact ? "Check chat" : voice.phase.label(muted: voice.muted)
-        case .waiting, .summarizing: voice.phase.label(muted: voice.muted)
+        case .summarizing: voice.phase.label(muted: voice.muted)
         default: nil
         }
     }

@@ -293,6 +293,7 @@ struct State {
     window_actions: work_window::WindowActions,
     /// The Live Voice call with the main chat and the state last drawn for it.
     voice: Option<workspace_view::voice_strip::Call>,
+    voice_overview: Option<workspace_view::voice_strip::Overview>,
     #[cfg(not(target_os = "ios"))]
     dictation: dictation::Dictation,
     /// Why the last voice call ended on its own, shown until dismissed or a new call starts.
@@ -2893,6 +2894,7 @@ impl State {
             #[cfg(not(target_os = "ios"))]
             dictation: Default::default(),
             voice_notice: None,
+            voice_overview: None,
             voice_overlay: Default::default(),
         }
     }

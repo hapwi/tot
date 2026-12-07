@@ -9,6 +9,7 @@ pub struct Message {
     pub streaming: bool,
     pub role: String,
     pub text: String,
+    pub(crate) question_answers: Option<Vec<QuestionAnswer>>,
     pub queue_status: Option<QueueStatus>,
     pub(crate) delivery: Option<MessageDelivery>,
     #[serde(skip)]
@@ -36,6 +37,12 @@ pub struct Message {
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+pub(crate) struct QuestionAnswer {
+    pub(crate) question: String,
+    pub(crate) answer: String,
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -287,6 +294,7 @@ pub struct ThreadItem {
     #[serde(default)]
     photos: Vec<Attachment>,
     text: Option<String>,
+    question_answers: Option<Vec<QuestionAnswer>>,
     created_by: Option<String>,
     creation_source: Option<String>,
     sender_thread_id: Option<String>,
@@ -355,6 +363,7 @@ impl ThreadItem {
             streaming: self.streaming,
             role: role.into(),
             text: if worker_activity.is_some() { String::new() } else { text.into() },
+            question_answers: self.question_answers,
             worker_activity,
             queue_status: self.queue_status,
             delivery: None,

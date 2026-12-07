@@ -168,6 +168,7 @@ export function finishVoiceClient(
   reason: string | null,
   overview: Promise<OverviewDelivery> | undefined,
   onClose?: () => void,
+  backgroundOverview = false,
 ) {
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -176,18 +177,19 @@ export function finishVoiceClient(
     settled = true;
     if (timer) clearTimeout(timer);
     if (client.readyState === WebSocket.OPEN) {
-      const detail = status === "queued" ? "Tot will retry posting the overview to Main."
-        : status === "pending" ? "Tot is still finishing the overview. Check Main for the result."
+      const pending = status === "queued" || status === "pending";
+      const detail = status === "queued" && !backgroundOverview ? "Tot will retry posting the overview to Main."
+        : status === "pending" && !backgroundOverview ? "Tot is still finishing the overview. Check Main for the result."
         : status === "failed" ? "Tot couldn’t generate an overview." : null;
-      client.send(JSON.stringify({ type: "ended", reason: [reason, detail].filter(Boolean).join(" ") || null }));
+      client.send(JSON.stringify({ type: "ended", reason: [reason, detail].filter(Boolean).join(" ") || null,
+        ...(backgroundOverview && pending ? { overviewPending: true } : {}) }));
       client.close(1000);
     } else if (client.readyState === WebSocket.CONNECTING) client.terminate();
     onClose?.();
   };
   if (!overview) return complete("none");
-  // Audio has stopped already. Give the passive fact a chance to land before Main is shown.
   if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "summarizing" }));
-  timer = setTimeout(() => complete("pending"), 2_000);
+  timer = setTimeout(() => complete("pending"), backgroundOverview ? 60_000 : 2_000);
   timer.unref();
   void overview.then(complete, () => complete("failed"));
 }
@@ -372,6 +374,7 @@ export class VoiceCall {
   /** When each committed input item's speech ended, on the measurement clock. */
   private readonly heard = new Map<string, number>();
   private speechStoppedAt: number | null = null;
+  private backgroundOverview = false;
 
   constructor(
     client: WebSocket,
@@ -441,14 +444,17 @@ export class VoiceCall {
       return;
     }
     if (bytes.length > 1024) return;
-    let command: { type?: unknown; interrupted?: unknown } | null;
+    let command: { type?: unknown; interrupted?: unknown; backgroundOverview?: unknown } | null;
     try {
       command = JSON.parse(bytes.toString("utf8"));
     } catch {
       return;
     }
     const type = command?.type;
-    if (type === "end") this.finish(command?.interrupted === true);
+    if (type === "end") {
+      this.backgroundOverview = command?.backgroundOverview === true;
+      this.finish(command?.interrupted === true);
+    }
     else if (type === "desktop-barge") this.desktopBarge = true;
     else if (type === "interrupt") {
       // The desktop app stops Tot when it hears the caller talk over it. The caller's words
@@ -951,7 +957,7 @@ export class VoiceCall {
     const overview = this.chat.end?.(this.interrupted || reason !== null);
     if (this.upstream.readyState === WebSocket.OPEN) this.upstream.close(1000);
     else this.upstream.terminate();
-    finishVoiceClient(this.client, reason, overview, this.onClose);
+    finishVoiceClient(this.client, reason, overview, this.onClose, this.backgroundOverview);
   }
 
   private resetIdle() {

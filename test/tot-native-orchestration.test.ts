@@ -7059,7 +7059,7 @@ test("resolved native async answers preserve the live tool source and original b
     responseCapability: { type: "message" },
     createdAt: "2026-10-20T00:00:00Z",
     resolvedAt: "2026-10-20T00:00:01Z",
-    answers: { detail: "The requested detail" },
+    answers: { detail: "The requested detail\n\nOn a separate line.", scope: "Only this screen" },
   } as ChatProjection["runtimeRequests"][number];
   f.store.set("work-client:input", {
     clientId: "web",
@@ -7093,12 +7093,16 @@ test("resolved native async answers preserve the live tool source and original b
     runId: "run",
     nodeId: "question-node",
     threadId: "thread",
-    questions: [{ id: "detail", question: "What detail?" }],
+    questions: [
+      { id: "detail", question: "What detail?" },
+      { id: "scope", question: "Which screen?" },
+      { id: "optional", question: "Anything else?", required: false },
+    ],
   } as unknown as ChatProjection["turnItems"][number]);
   f.parent.messages.push(
     nativeMessage(id, {
       id,
-      text: "What detail?\nThe requested detail",
+      text: "What detail?\nThe requested detail\n\nOn a separate line.\n\nWhich screen?\nOnly this screen",
       role: "user",
       createdBy: "user",
       creationSource: "server",
@@ -7118,6 +7122,17 @@ test("resolved native async answers preserve the live tool source and original b
     nativePreview: true,
   });
   assert.equal(f.store.get(`chat-request-focus:${id}`)?.workId, "input");
+  const row = f.store.all("messages", "id=?", id)[0]!;
+  const projector = new StateProjector({ store: f.store } as never);
+  assert.equal(
+    projector.message(row).text,
+    "What detail?\nThe requested detail\n\nOn a separate line.\n\nWhich screen?\nOnly this screen",
+  );
+  assert.deepEqual(projector.message(row).questionAnswers, [
+    { question: "What detail?", answer: "The requested detail\n\nOn a separate line." },
+    { question: "Which screen?", answer: "Only this screen" },
+  ]);
+  assert.equal(projector.message({ ...row, text: "Unrelated text" }).questionAnswers, undefined);
   assert.equal(
     (f.chat as any).nativeAnswerRequest(
       nativeMessage("Other instructions", {

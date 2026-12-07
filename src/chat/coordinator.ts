@@ -2768,9 +2768,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const run = this.store.get(`chat-run:${session.id}:${message.runId}`);
     const primaryWorkId =
       run && this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`);
-    const candidates = this.store
-      .all("work", "run_id=?", message.runId)
-      .filter((work) => this.owns(work) && work.created_at <= message.createdAt);
+    const runWork = this.store.all("work", "run_id=?", message.runId).filter((work) => this.owns(work));
+    const candidates = runWork.filter((work) => work.created_at <= message.createdAt);
     const work = primaryWorkId
       ? this.work(primaryWorkId)
       : saved
@@ -2811,10 +2810,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     rememberMedia(this.store, id, text);
     if (!message.streaming) acknowledgeTaskReports(this.store, id);
     if (!message.streaming) this.update(work.id, { result: text });
-    // The reply's own <tot-facts> block is checked against the user's words and saved once.
+    // A streamed reply can begin before a steering message that supplies a fact in its final text.
     if (!message.streaming && text !== message.text && !this.store.get(`memory-applied:${id}`)) {
       this.store.set(`memory-applied:${id}`, true);
-      applyMemoryCandidates(this.store, work, message.text, message.id);
+      const steering = runWork.filter((input) => {
+        if (input.id === work.id || input.thread_id !== session.threadId ||
+            input.created_at > (message.updatedAt ?? message.createdAt)) return false;
+        const delivery = this.store.get(`provider-input:${input.id}`);
+        return delivery?.delivery === "steer" && delivery.runId === message.runId;
+      });
+      applyMemoryCandidates(this.store, work, message.text, message.id, steering);
     }
   }
   receiveActivity(value: ChatTurnItem, sequence: number) {

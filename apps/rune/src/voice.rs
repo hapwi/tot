@@ -126,6 +126,7 @@ pub struct Snapshot {
     pub ready: bool,
     pub retry_reply: bool,
     pub summarizing: bool,
+    pub overview_pending: bool,
 }
 
 impl Snapshot {
@@ -146,6 +147,7 @@ impl Snapshot {
             ready: false,
             retry_reply: false,
             summarizing: false,
+            overview_pending: false,
         }
     }
 
@@ -389,6 +391,12 @@ impl VoiceCall {
 
     pub fn retry_reply(&self) {
         let _ = self.commands.send(Command::RetryReply);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_fixture(&self, event: Value) {
+        let mut snapshot = self.shared.lock().unwrap();
+        snapshot.ended = apply(&mut snapshot, &event, Instant::now());
     }
 
     pub fn end(&self) {
@@ -897,7 +905,13 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
             snapshot.live = event["owner"] == "live";
             None
         }
-        Some("ended") => Some(event["reason"].as_str().map(str::to_owned)),
+        Some("ended") => {
+            let reason = event["reason"].as_str();
+            let legacy_pending = snapshot.summarizing
+                && reason == Some("Tot is still finishing the overview. Check Main for the result.");
+            snapshot.overview_pending = event["overviewPending"] == true || legacy_pending;
+            Some(reason.filter(|_| !legacy_pending).map(str::to_owned))
+        }
         Some("summarizing") => {
             snapshot.phase = Phase::Closing;
             snapshot.summarizing = true;
@@ -936,16 +950,17 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                         ending = Some(Instant::now());
                         audio.muted.store(true, Ordering::Relaxed);
                         audio.flush();
-                        socket.send(Message::text(json!({"type": "end"}).to_string())).map_err(|_| lost())?;
+                        audio.capture(false)?;
+                        socket.send(Message::text(json!({"type": "end", "backgroundOverview": true}).to_string())).map_err(|_| lost())?;
                     }
                     break;
                 }
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if ending.is_some_and(|at| at.elapsed() > Duration::from_secs(7)) {
+        if ending.is_some_and(|at| at.elapsed() > Duration::from_secs(68)) {
             let _ = socket.close(None);
-            return Ok(());
+            return Err("Couldn’t confirm the overview. Check Main for the result.".into());
         }
         let now = Instant::now();
         if now >= next_meter {
@@ -956,8 +971,8 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                 notify();
             }
         }
-        if let Some(reason) = audio.failed.lock().ok().and_then(|mut slot| slot.take()) {
-            let _ = socket.send(Message::text(json!({"type": "end"}).to_string()));
+        if ending.is_none() && let Some(reason) = audio.failed.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = socket.send(Message::text(json!({"type": "end", "interrupted": true}).to_string()));
             let _ = socket.close(None);
             return Err(reason);
         }
@@ -985,6 +1000,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
             socket.send(Message::binary(bytes)).map_err(|_| lost())?;
         }
         match socket.read() {
+            Ok(Message::Binary(_)) if ending.is_some() => {}
             // With Realtime, Tot's audio already in flight when the caller cut in is dropped.
             Ok(Message::Binary(_)) if barged_at.is_some() && stops_tot_locally(live_turns) => {}
             Ok(Message::Binary(pcm)) => audio.play(&pcm),
@@ -995,7 +1011,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                     audio.live_turns.store(live_turns, Ordering::Relaxed);
                 }
                 if event["type"] == "mic" {
-                    audio.capture(event["on"] != false)?;
+                    if ending.is_none() { audio.capture(event["on"] != false)?; }
                     continue;
                 }
                 if event["type"] == "flush" {
@@ -1022,11 +1038,11 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                 }
             }
             Ok(Message::Close(_)) | Err(Error::ConnectionClosed | Error::AlreadyClosed) => {
-                return if ending.is_some() { Ok(()) } else { Err(lost()) };
+                return Err(lost());
             }
             Ok(_) => {}
             Err(Error::Io(e)) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
-            Err(_) => return if ending.is_some() { Ok(()) } else { Err(lost()) },
+            Err(_) => return Err(lost()),
         }
     }
 }
