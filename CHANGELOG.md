@@ -8,6 +8,7 @@ Candidate: 2.2.0
 
 ### Desktop
 
+- The project bot icon, sidebar toggle, Team, and Pull requests stay aligned in narrow desktop windows.
 - Project Team opens with Snoozed collapsed and shows its count. Working rows put the spinner beside the title and keep stop and delete in the worker thread.
 - Thread photos show a ready thumbnail while the detailed preview loads. Reopening a recent preview can show it without another download.
 - Workers waiting for a shared checkout stay under Snoozed and continue in the same thread after a verified handback.
