@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -86,12 +87,19 @@ const CONNECTION_ENV = new Set([
 ]);
 
 export const readAntigravityCliQuota = Effect.fn("readAntigravityCliQuota")(
-  function* (executablePath: string, environment: NodeJS.ProcessEnv) {
+  function* (executablePath: string, environment: NodeJS.ProcessEnv, tokenPath?: string) {
     const fs = yield* FileSystem.FileSystem;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    // Both commands can use the OS keyring. An empty home keeps the CLI from
-    // picking up a different login or auth method from its own default profile.
     const home = yield* fs.makeTempDirectoryScoped({ prefix: "tot-antigravity-quota-" });
+    if (tokenPath) {
+      // The CLI and ACP use different directories for the same OAuth token.
+      const path = yield* Path.Path;
+      const directory = path.join(home, ".gemini", "antigravity-cli");
+      const token = path.join(directory, "antigravity-oauth-token");
+      yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+      yield* fs.copyFile(tokenPath, token);
+      yield* fs.chmod(token, 0o600);
+    }
     const child = yield* spawner.spawn(
       ChildProcess.make(executablePath, ["usage", "--json"], {
         cwd: home,
@@ -102,6 +110,11 @@ export const readAntigravityCliQuota = Effect.fn("readAntigravityCliQuota")(
           HOME: home,
           USERPROFILE: home,
           XDG_CONFIG_HOME: home,
+          ...(tokenPath ? {
+            // Match ACP's file-backed sign-in instead of using the host keyring.
+            SSH_CONNECTION: environment.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+            AGY_ACP_FORCE_FILE_STORAGE: "1",
+          } : {}),
           AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         },
         extendEnv: false,
@@ -131,7 +144,7 @@ export const readAntigravityCliQuota = Effect.fn("readAntigravityCliQuota")(
               checkedAt,
               reason: "probeFailed",
               message:
-                "Could not read Antigravity limits. The shared Google sign-in needs a working agy CLI 1.5.22 or later.",
+                "Could not read Antigravity limits. The configured Google sign-in needs a working agy CLI 1.5.22 or later.",
             });
       }),
     ),

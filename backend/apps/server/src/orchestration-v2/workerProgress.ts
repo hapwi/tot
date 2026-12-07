@@ -438,10 +438,12 @@ export function workerProgressDetail(item: OrchestrationV2TurnItem) {
       return Object.keys(pattern).length ? { label: "Matches", state: "unavailable" as const, ...pattern } : undefined;
     }
     case "file_change": {
-      const rawPaths = item.changes?.length ? item.changes.slice(0, 20).map(({ path }) => path) : [item.fileName];
-      if (rawPaths.some((path) => isSensitivePath(path))) {
+      if (isSensitivePath(item.fileName) || item.changes?.some(({ path, oldPath }) =>
+        isSensitivePath(path) || isSensitivePath(oldPath),
+      )) {
         return { label: "Diff", state: "hidden" as const };
       }
+      const rawPaths = item.changes?.length ? item.changes.slice(0, 20).map(({ path }) => path) : [item.fileName];
       const files = [...new Set(rawPaths.flatMap((path) => workerDisplayPath(path) ?? workerFileName(path) ?? []))];
       const diff = item.diffStr?.trim() || item.newStr?.trim();
       if (diff) {

@@ -136,6 +136,16 @@ test("command and tool details show safe full input and output while hiding secr
   assert.match(editDetail.text!, /\+TOKEN=\[redacted\]/);
   assert.doesNotMatch(editDetail.text!, /fixture-secret/);
 
+  const sensitiveRename = activity({
+    ...fileEdit,
+    changes: [
+      ...Array.from({ length: 20 }, (_, index) => ({ operation: "add", path: `src/${index}.ts` })),
+      { operation: "update", oldPath: "/workspace/.env.local", path: "notes.txt" },
+    ],
+    diffStr: "+RAW_UNSTRUCTURED_SECRET",
+  });
+  assert.deepEqual(workerProgressDetail(sensitiveRename), { label: "Diff", state: "hidden" });
+
   const webSearch = activity({
     type: "web_search", status: "completed",
     patterns: ["tot worker activity"],

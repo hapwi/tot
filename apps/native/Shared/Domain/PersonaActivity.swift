@@ -6,6 +6,8 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         let title: String?
         let working: Bool?
         let attention: String?
+        var latestReplyId: String? = nil
+        var unread: Bool? = nil
         var waitingForWorkers: Bool? = nil
         var executing: Bool? = nil
         var starting: Bool? = nil

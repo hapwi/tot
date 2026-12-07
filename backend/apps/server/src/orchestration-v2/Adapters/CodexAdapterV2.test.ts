@@ -2228,6 +2228,41 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
     });
 
+  it.effect("projects every file in a completed edit, including renamed and added files", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "files-thread", nativeTurnId = "files-turn", prompt = "Edit two files.";
+      const harness = yield* makeCodexReplayHarness(makeCodexReplayTranscript({
+        scenario: "file-edit", entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+          { type: "emit_inbound", label: "file-edit", frame: { method: "item/completed", params: {
+            threadId: nativeThreadId, turnId: nativeTurnId, item: {
+              type: "fileChange", id: "files", status: "completed", changes: [
+                { path: "old.ts", kind: { type: "update", move_path: "new name.ts" }, diff: "@@ -1 +1 @@\n-old\n+new\n" },
+                { path: "new.txt", kind: { type: "add" }, diff: "added text\n" },
+              ],
+            },
+          } } },
+          { type: "emit_inbound", label: "turn-end", frame: { method: "turn/completed", params: {
+            threadId: nativeThreadId, turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+          } } },
+        ],
+      }));
+      yield* harness.runtime.startTurn(makeCodexTestTurnInput({
+        threadId: harness.threadId, providerThread: harness.providerThread,
+        now: yield* DateTime.now, attemptId: RunAttemptId.make("file-edit-attempt"), text: prompt,
+      }));
+      yield* harness.firstTerminal;
+      const items = harness.events.flatMap(event => event.type === "turn_item.updated" &&
+        event.turnItem.type === "file_change" ? [event.turnItem] : []);
+      assert.deepEqual(items[0]?.changes, [
+        { operation: "update", oldPath: "old.ts", path: "new name.ts" },
+        { operation: "add", path: "new.txt" },
+      ]);
+      assert.include(items[0]?.diffStr, 'diff --git "a/old.ts" "b/new name.ts"');
+      assert.include(items[0]?.diffStr, "--- /dev/null\n+++ \"b/new.txt\"\n@@ -0,0 +1,1 @@\n+added text");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
+  );
+
   it.effect.each(["failed", "cancelled"] as const)(
     "settles native image generation without a stale loading item (%s)",
     (status) => Effect.gen(function* () {

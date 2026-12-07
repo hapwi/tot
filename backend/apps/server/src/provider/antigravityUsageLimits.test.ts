@@ -1,6 +1,10 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { describe, expect, it } from "vite-plus/test";
 
-import { antigravityCliQuotaWindows } from "./antigravityUsageLimits.ts";
+import { antigravityCliQuotaWindows, readAntigravityCliQuota } from "./antigravityUsageLimits.ts";
 
 const reply = (...buckets: unknown[]) =>
   JSON.stringify({
@@ -65,4 +69,31 @@ describe("Antigravity CLI quota", () => {
     expect(antigravityCliQuotaWindows(reply().replace("SUCCESS", "ERROR"))).toEqual([]);
     expect(antigravityCliQuotaWindows("not JSON")).toEqual([]);
   });
+});
+
+it.skipIf(process.platform === "win32")("reads quota using only the selected profile token", async () => {
+  const result = await Effect.runPromise(Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const folder = yield* fs.makeTempDirectoryScoped();
+    const tokenPath = path.join(folder, "selected-token");
+    const cli = path.join(folder, "agy");
+    yield* fs.writeFileString(tokenPath, "fixture-profile-token");
+    yield* fs.writeFileString(cli, [
+      "#!/bin/sh",
+      'test "$1 $2" = "usage --json" || exit 1',
+      'test -n "$SSH_CONNECTION" && test "$AGY_ACP_FORCE_FILE_STORAGE" = 1 || exit 2',
+      'test -z "$GOOGLE_APPLICATION_CREDENTIALS" || exit 3',
+      'test "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = fixture-profile-token || exit 4',
+      `printf '%s' '${reply({ id: "gemini-5h", name: "5-hour", window: "5h", remaining_fraction: 0.5 })}'`,
+    ].join("\n"));
+    yield* fs.chmod(cli, 0o700);
+    return yield* readAntigravityCliQuota(cli, {
+      PATH: process.env.PATH, GOOGLE_APPLICATION_CREDENTIALS: "/other-account.json",
+    }, tokenPath);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)));
+  expect(result.windows).toEqual([{
+    id: "gemini-5h", label: "Gemini · 5-hour", kind: "session",
+    usedPercent: 50, windowDurationMins: 300,
+  }]);
 });

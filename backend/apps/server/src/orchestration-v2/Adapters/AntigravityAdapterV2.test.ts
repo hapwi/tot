@@ -136,7 +136,7 @@ const layerSession = Layer.mergeAll(
   TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
 );
 
-describe("AntigravityAdapterV2 quota outcome", () => {
+describe("AntigravityAdapterV2 prompt lifecycle", () => {
   const notice = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 4h16m31s.";
   const cases = [
     { name: "native countdown", step: [17, notice], status: "failed", delay: 15_391 },
@@ -168,6 +168,7 @@ describe("AntigravityAdapterV2 quota outcome", () => {
     { name: "stale error", step: null, status: "completed" },
     { name: "linked session log", step: [17, notice], status: "completed", linked: true },
     { name: "cancelled prompt", step: [17, notice], status: "cancelled" },
+    { name: "native steering with an open prompt", step: null, status: "completed", steer: true },
   ] as const;
 
   it.effect.each(cases)("classifies $name at the ACP terminal boundary", (fixture) =>
@@ -180,6 +181,37 @@ describe("AntigravityAdapterV2 quota outcome", () => {
         new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
       );
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "antigravity-outcome-" });
+      const steerAgent = path.join(cwd, "steering-agent.mjs");
+      if ("steer" in fixture) yield* fs.writeFileString(steerAgent, `
+        import { createInterface } from "node:readline";
+        const sessionId = "mock-session-1";
+        let first;
+        const write = (data) => console.log(JSON.stringify({ jsonrpc: "2.0", ...data }));
+        const result = (id, value) => write({ id, result: value });
+        const reply = (text) => write({ method: "session/update", params: {
+          sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        } });
+        for await (const line of createInterface({ input: process.stdin })) {
+          const { id, method, params } = JSON.parse(line);
+          if (method === "initialize") result(id, {
+            protocolVersion: 1,
+            agentInfo: { name: "antigravity-acp", version: "agy_acp_server_1.5.22" },
+            agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+          });
+          else if (method === "session/new") result(id, { sessionId, configOptions: [{
+            id: "model", name: "Model", type: "select", currentValue: "gemini-test-low",
+            options: [{ value: "gemini-test-low", name: "Gemini" }],
+          }] });
+          else if (method === "session/prompt" && first === undefined) {
+            first = id;
+            reply("First prompt is still running.");
+          } else if (method === "session/prompt") {
+            result(first, { stopReason: "cancelled" });
+            reply("Steered: " + params.prompt[0].text);
+            result(id, { stopReason: "end_turn" });
+          } else if (id !== undefined) result(id, { configOptions: [] });
+        }
+      `);
       const conversations = path.join(cwd, "antigravity-acp", "conversations");
       yield* fs.makeDirectory(conversations, { recursive: true });
         const sessionLog = path.join(conversations, "mock-session-1.db");
@@ -213,7 +245,7 @@ describe("AntigravityAdapterV2 quota outcome", () => {
             childProcessSpawner,
             spawn: {
               command: process.execPath,
-              args: [mockAgentPath],
+              args: ["steer" in fixture ? steerAgent : mockAgentPath],
               cwd,
               env: { T3_ACP_ANTIGRAVITY: "1" },
             },
@@ -288,6 +320,39 @@ describe("AntigravityAdapterV2 quota outcome", () => {
           creationSource: "web",
         },
       });
+      if ("steer" in fixture) {
+        const turn = yield* session.events.pipe(
+          Stream.filter((event) => event.type === "provider_turn.updated" && event.providerTurn.status === "running"),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        if (turn.type !== "provider_turn.updated") throw new Error("Missing running provider turn");
+        yield* session.events.pipe(
+          Stream.filter((event) => event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" && event.turnItem.text === "First prompt is still running."),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        yield* session.steerTurn({
+          threadId, providerThread, providerTurnId: turn.providerTurn.id, runId: RunId.make("antigravity-outcome"),
+          message: {
+            messageId: MessageId.make("steer"), text: "Check mobile too.", attachments: [],
+            createdBy: "user", creationSource: "web",
+          },
+        });
+        const seen = yield* session.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        );
+        const visible = Array.from(seen).flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+            ? [event.turnItem.text] : event.type === "turn.terminal"
+              ? [event.status, event.failure?.message] : []);
+        assert.include(visible, "Steered: Check mobile too.", JSON.stringify(visible));
+        const terminal = Array.from(seen).find((event) => event.type === "turn.terminal");
+        assert.equal(terminal?.status, "completed");
+        return;
+      }
       const terminal = yield* session.events.pipe(
         Stream.filter((event) => event.type === "turn.terminal"),
         Stream.runHead,

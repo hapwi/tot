@@ -1186,7 +1186,10 @@ export class AcpSessionRuntime extends Context.Service<
      */
     readonly prompt: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
-      options?: { readonly dispatched?: Deferred.Deferred<void> },
+      options?: {
+        readonly dispatched?: Deferred.Deferred<void>;
+        readonly released?: Deferred.Deferred<void>;
+      },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
     readonly processContainment:
@@ -2578,8 +2581,16 @@ export const make = (
         ),
         Effect.andThen(runLoggedRequest("logout", {}, acp.agent.logout({}))),
       ),
-      prompt: (payload, promptOptions?) =>
-        promptSerializationSemaphore.withPermit(
+      prompt: (payload, promptOptions?) => {
+        const joinPrompt = (fiber: AcpActivePrompt["fiber"]) =>
+          Fiber.join(fiber).pipe(
+            Effect.catchCause((cause) =>
+              options.cancelBehavior !== "wait-for-prompt" && Cause.hasInterruptsOnly(cause)
+                ? Effect.succeed({ stopReason: "cancelled" } satisfies EffectAcpSchema.PromptResponse)
+                : Effect.failCause(cause),
+            ),
+          );
+        return promptSerializationSemaphore.withPermit(
           Effect.acquireUseRelease(
             promptDispatchSemaphore.withPermit(
               Effect.gen(function* () {
@@ -2604,21 +2615,29 @@ export const make = (
                 return active;
               }).pipe(notificationSemaphore.withPermit),
             ),
-            (activePrompt) =>
-              Fiber.join(activePrompt.fiber).pipe(
-                Effect.catchCause((cause) =>
-                  options.cancelBehavior !== "wait-for-prompt" && Cause.hasInterruptsOnly(cause)
-                    ? Effect.succeed({
-                        stopReason: "cancelled",
-                      } satisfies EffectAcpSchema.PromptResponse)
-                    : Effect.failCause(cause),
-                ),
+            (activePrompt) => {
+              const settled = joinPrompt(activePrompt.fiber).pipe(
                 Effect.tap(() =>
                   closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef }),
                 ),
-              ),
+                Effect.map((response) => ({ type: "settled" as const, response })),
+              );
+              if (!promptOptions?.released) return settled;
+              return Effect.raceFirst(
+                settled,
+                Deferred.await(promptOptions.released).pipe(
+                  Effect.as({ type: "released" as const, fiber: activePrompt.fiber }),
+                ),
+              );
+            },
             (activePrompt, result) =>
               Effect.gen(function* () {
+                if (Exit.isSuccess(result) && result.value.type === "released") {
+                  // The current request still completes on the wire, but a steer may now join it.
+                  yield* Ref.set(activePromptRef, Option.none());
+                  yield* Deferred.succeed(activePrompt.completed, undefined);
+                  return;
+                }
                 if (
                   options.cancelBehavior === "wait-for-prompt" &&
                   Exit.isFailure(result) &&
@@ -2637,7 +2656,10 @@ export const make = (
                 yield* Deferred.succeed(activePrompt.completed, undefined);
               }),
           ),
-        ),
+        ).pipe(Effect.flatMap((result) =>
+          result.type === "settled" ? Effect.succeed(result.response) : joinPrompt(result.fiber),
+        ));
+      },
       cancel:
         options.cancelBehavior === "wait-for-prompt"
           ? promptDispatchSemaphore.withPermit(cancel)

@@ -51,6 +51,7 @@ import {
   dynamicToolTitle,
 } from "@t3tools/shared/toolActivity";
 import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@t3tools/shared/model";
+import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import type {
   ChatAttachment,
@@ -170,6 +171,38 @@ import { prepareCodexCoordinatorHome } from "../../provider/Drivers/CodexCoordin
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
 export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
+
+function quotedPatchPath(path: string): string {
+  const quoted = quoteGitPatchPath(path);
+  return quoted.startsWith('"') ? quoted : `"${quoted}"`;
+}
+
+// Each file needs its own Git header. Codex sends raw contents for adds and deletes.
+function codexFileChangePatch(
+  changes: Extract<CodexSchema.V2ItemCompletedNotification__ThreadItem, { type: "fileChange" }>["changes"],
+): string {
+  return changes.map(({ path, kind, diff }) => {
+    const from = quotedPatchPath(`a/${path}`);
+    const to = quotedPatchPath(`b/${kind.type === "update" && kind.move_path ? kind.move_path : path}`);
+    if (kind.type === "update" && diff.startsWith("diff --git ")) return diff;
+    const header = `diff --git ${from} ${to}\n`;
+    if (kind.type === "update" && diff.startsWith("--- ")) return header + diff;
+    const before = kind.type === "add" ? "/dev/null" : from;
+    const after = kind.type === "delete" ? "/dev/null" : to;
+    let hunks = diff;
+    if (kind.type !== "update" && diff.length > 0) {
+      const lines = diff.split("\n");
+      const hasFinalNewline = diff.endsWith("\n");
+      if (hasFinalNewline) lines.pop();
+      const added = kind.type === "add";
+      const range = `1,${lines.length}`;
+      hunks = `@@ -${added ? "0,0" : range} +${added ? range : "0,0"} @@\n` +
+        lines.map((line) => (added ? "+" : "-") + line).join("\n") +
+        (hasFinalNewline ? "\n" : "\n\\ No newline at end of file\n");
+    }
+    return `${header}--- ${before}\n+++ ${after}\n${hunks}`;
+  }).map((section) => section.endsWith("\n") ? section : section + "\n").join("");
+}
 
 export function codexFileChangeApprovalPrompt(input: {
   readonly reason?: string | null;
@@ -3809,7 +3842,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               updatedAt,
               type: "file_change",
               fileName: firstChange.path,
-              diffStr: firstChange.diff,
+              diffStr: item.changes.length > 1 || (firstChange.kind.type !== "update" && firstChange.diff)
+                ? codexFileChangePatch(item.changes) : firstChange.diff,
+              changes: item.changes.map(({ path, kind }) => {
+                const movePath = kind.type === "update" ? kind.move_path : undefined;
+                return movePath
+                  ? { operation: kind.type, path: movePath, oldPath: path }
+                  : { operation: kind.type, path };
+              }),
             };
             return { node, turnItem };
           });

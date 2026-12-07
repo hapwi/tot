@@ -44,7 +44,7 @@ export function routineTimeline(store: ReadStore, now = Date.now()): RoutineTime
   let rows: { value: unknown }[];
   try {
     rows = store.db
-      .prepare("SELECT value FROM tot_routine_runs ORDER BY scheduled_for DESC LIMIT ?")
+      .prepare("SELECT value FROM tot_routine_runs WHERE json_extract(value, '$.actAs') IS NULL ORDER BY scheduled_for DESC LIMIT ?")
       .all(LIMIT) as { value: unknown }[];
   } catch {
     // Hosts that have not created a schedule yet have no routine tables.
@@ -84,35 +84,24 @@ export function routineTimeline(store: ReadStore, now = Date.now()): RoutineTime
   for (const run of occurrences) {
     const at = Date.parse(run.scheduledFor);
     if (!Number.isFinite(at) || now - at > WINDOW_MS) continue;
-    const persona = run.actAs ? store.get<string>(`act-as-routine:${run.id}`) : null;
-    const work = run.actAs ? null : store.all("work", "id=?", run.id)[0];
-    // Only executions: a dispatched Tot/project occurrence or a persona request that was sent.
-    if (run.actAs ? !persona : !work) continue;
-    const personaRuns = persona ? (store.get<string[]>(`act-as-runs:${persona}`) ?? []) : [];
-    const outcome = persona ? store.get<string>(`act-as-outcome:${persona}`) : null;
-    const messageIds = [
-      ...(run.outcome?.messageId ? [run.outcome.messageId] : []),
-      ...(run.outcome?.runId && run.actAs ? [`act-as-reply:${run.outcome.runId}`] : []),
-      ...personaRuns.map((id) => `act-as-reply:${id}`),
-    ];
+    const work = store.all("work", "id=?", run.id)[0];
+    if (!work) continue;
     runs.push({
       id: run.id,
       routineId: run.routineId,
       title: run.title,
-      owner: run.actAs
-        ? { kind: "persona", id: run.actAs }
-        : run.projectId && !run.event?.taskId
-          ? { kind: "project", id: run.projectId }
-          : { kind: "tot" },
+      owner: run.projectId && !run.event?.taskId
+        ? { kind: "project", id: run.projectId }
+        : { kind: "tot" },
       trigger: run.event ? "event" : scheduleOf(run.routineId) === "once" ? "once" : "schedule",
-      status: displayStatus(run, work?.status ?? null, outcome),
+      status: displayStatus(run, work.status),
       error: run.status === "failed" || run.status === "unconfirmed" ? run.error : null,
       scheduledFor: run.scheduledFor,
       ...(run.finishedAt && { finishedAt: new Date(run.finishedAt).toISOString() }),
-      workId: work ? run.id : null,
-      runIds: [...(work?.run_id ? [work.run_id] : []), ...(completionRuns.get(run.id) ?? [])],
-      messageIds: [...new Set(messageIds)],
-      messagePrefixes: personaRuns.map((id) => `act-as-progress:${id}:`),
+      workId: run.id,
+      runIds: [...(work.run_id ? [work.run_id] : []), ...(completionRuns.get(run.id) ?? [])],
+      messageIds: run.outcome?.messageId ? [run.outcome.messageId] : [],
+      messagePrefixes: [],
     });
   }
   return runs.reverse();
@@ -120,8 +109,7 @@ export function routineTimeline(store: ReadStore, now = Date.now()): RoutineTime
 
 function displayStatus(
   run: RoutineRun,
-  work: string | null,
-  personaOutcome: string | null,
+  work: string,
 ): RoutineTimelineStatus {
   switch (run.status) {
     case "succeeded":
@@ -132,14 +120,12 @@ function displayStatus(
     case "unconfirmed":
       return "confirming";
     case "failed":
-      // A persona that answered with nothing, or a turn the user stopped, did not fail.
-      if (personaOutcome === "empty-reply") return "no-findings";
       if (work === "interrupted" || work === "cancelled") return "stopped";
       return "failed";
     default:
       // The saved status trails Tot's own turn between scheduler ticks; mirror its inspection.
       // A project occurrence is not finished when Tot's intake turn ends, so it keeps running.
-      if (!run.actAs && !(run.projectId && !run.event?.taskId) && work && ENDED.has(work))
+      if (!(run.projectId && !run.event?.taskId) && ENDED.has(work))
         return work === "completed"
           ? "succeeded"
           : work === "interrupted" || work === "cancelled"

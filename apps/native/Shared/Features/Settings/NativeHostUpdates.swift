@@ -175,15 +175,13 @@ struct NativeHostUpdates: View {
 
     private func versions(_ view: UpdateView) -> some View {
         section("Versions") {
-            versionRow("Installed on host", view.appVersion, symbol: "desktopcomputer")
+            versionRow("Tot server", view.backendVersion, symbol: "server.rack")
+            Divider()
+            versionRow("Hosting app", view.appVersion, symbol: "desktopcomputer")
             if let target = view.activeRequest?.version ?? startingVersion ?? offered,
                target != view.appVersion {
                 Divider()
                 versionRow("Update version", target, symbol: "arrow.down.circle")
-            }
-            if view.appVersion != view.backendVersion {
-                Divider()
-                versionRow("Host service", view.backendVersion, symbol: "server.rack")
             }
         }
     }
@@ -255,7 +253,8 @@ struct NativeHostUpdates: View {
             return switch request.phase {
             case "queued": "Preparing the update"
             case "downloading": "Downloading update"
-            default: "Installing update"
+            case "installing" where view?.backendVersion == request.version: "Updating the hosting app"
+            default: "Updating the Tot server"
             }
         }
         if startingVersion != nil { return "Starting update" }

@@ -512,22 +512,43 @@ export class PersonaThreads {
       .map(({ threadId, title, model, status, driverKind, settled }) => ({ threadId, title, model, status, driverKind, settled }));
   }
 
+  markReplyRead(environmentId: string, threadId: string, messageId: string) {
+    if (this.main.session()?.environmentId !== environmentId || !this.actAs.ownsThread(threadId))
+      return false;
+    if (this.main.store.get(`project-last-reply:${threadId}`)?.id !== messageId)
+      return false;
+    const key = `persona-read:${environmentId}:${threadId}` as const;
+    if (this.main.store.get(key) !== messageId) {
+      this.main.store.set(key, messageId);
+      this.actAs.changed();
+    }
+    return true;
+  }
+
   activity(id: string) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
-    const threads = this.actAs.threadIdsOf(id).map((threadId) => ({
-      threadId,
-      title:
-        this.threadTitle(threadId) ??
-        pending.find((item) => item.threadId === threadId)?.title ??
-        (threadId === this.actAs.threadOf(id) ? "Main conversation" : "Side conversation"),
-      working: pending.some((item) => item.threadId === threadId && !item.awaitingAcceptance),
-      startedAt:
-        pending.find((item) => item.threadId === threadId && item.startedAt)?.startedAt ?? null,
-      ...(this.attention.get(`${id}:${threadId}`)
-        ? { attention: this.attention.get(`${id}:${threadId}`) }
-        : {}),
-    }));
+    const environmentId = this.main.session()?.environmentId;
+    const threads = this.actAs.threadIdsOf(id).map((threadId) => {
+      const latestReplyId = this.main.store.get(`project-last-reply:${threadId}`)?.id ?? null;
+      const unread = Boolean(environmentId && latestReplyId &&
+        this.main.store.get(`persona-read:${environmentId}:${threadId}`) !== latestReplyId);
+      return {
+        threadId,
+        latestReplyId,
+        unread,
+        title:
+          this.threadTitle(threadId) ??
+          pending.find((item) => item.threadId === threadId)?.title ??
+          (threadId === this.actAs.threadOf(id) ? "Main conversation" : "Side conversation"),
+        working: pending.some((item) => item.threadId === threadId && !item.awaitingAcceptance),
+        startedAt:
+          pending.find((item) => item.threadId === threadId && item.startedAt)?.startedAt ?? null,
+        ...(this.attention.get(`${id}:${threadId}`)
+          ? { attention: this.attention.get(`${id}:${threadId}`) }
+          : {}),
+      };
+    });
     const attention = threads.some((thread) => thread.attention === "approval")
       ? ("approval" as const)
       : threads.some((thread) => thread.attention === "question")
@@ -632,7 +653,7 @@ export class PersonaThreads {
         try {
           sent = await this.send(
             run.actAs!,
-            `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). The chat card already shows this run's status. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
+            `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). Keep the result in this routine thread. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
             source,
             run.sourceWorkId,
             [],
@@ -1077,13 +1098,17 @@ export class PersonaThreads {
   ): Promise<PersonaSendResult> {
     if (sourceMessageId) {
       const key = `act-as-delivered:${sourceMessageId}`;
-      const delivered = this.main.store.get<{ messageId?: string } | boolean>(key);
-      if (delivered)
+      const delivered = this.main.store.get<{ messageId?: string; threadId?: string } | boolean>(key);
+      if (delivered) {
+        if (typeof delivered === "object" && (delivered.messageId !== personaMessageId(id, sourceMessageId) ||
+            (options.threadId && options.threadId !== delivered.threadId)))
+          throw new Error("This message already belongs to a different conversation.");
         return this.receipt({
           delivered: true,
           duplicate: true,
           ...(typeof delivered === "object" ? delivered : {}),
         });
+      }
     }
     const persona = this.actAs.recipient(id);
     const session = this.main.requireSession();
@@ -1148,7 +1173,9 @@ export class PersonaThreads {
         if (!lead || lead.archivedAt || lead.deletedAt || this.main.session()?.threadId !== lead.id)
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
         observedRunId = thread.activeRunId ?? undefined;
-        if (!previous?.dispatch && !options.continuation) {
+        const asksForActivity = /\b(?:status|progress|activity|active|running|queued|working|what happened)\b/iu.test(text) &&
+          /\b(?:worker|thread|worktree|workspace|task|bot)s?\b/iu.test(text);
+        if (!previous?.dispatch && !options.continuation && asksForActivity) {
           const activity = projectActivity(
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
           );
@@ -1915,13 +1942,6 @@ export class PersonaThreads {
             else this.attention.delete(attentionKey);
             this.actAs.changed();
           }
-          // Exact persona runs behind this request, so a routine occurrence can claim its relayed findings.
-          const relayRuns = this.main.store.get<string[]>(`act-as-runs:${pending.messageId}`) ?? [];
-          if (!relayRuns.includes(run.id))
-            this.main.store.set(
-              `act-as-runs:${pending.messageId}`,
-              [...relayRuns, run.id].slice(-8),
-            );
           const observedRun = run;
           const observedRunId = observedRun.id;
           const observedRolledBack = observedRun.status === "rolled_back";
@@ -1982,6 +2002,33 @@ export class PersonaThreads {
               ),
             );
             this.actAs.changed();
+          }
+          if (!projectBot && pending.sourceMessageId?.startsWith("routine:")) {
+            if (!terminalRunStatuses.has(run.status)) continue;
+            const outcome = projectBotOutcomeRun(projection, run.id);
+            if (!outcome) continue;
+            const reply = outcome.status === "completed"
+              ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id).at(-1)
+              : undefined;
+            const messageId = reply?.messageId;
+            this.main.store.transaction(() => {
+              const resultKey = `act-as-result:${pending.messageId}` as const;
+              if (reply && messageId) {
+                const message = projection.messages.find((item) => item.id === messageId);
+                if (message) this.recordProjectReply(pending.threadId, message.id, message.updatedAt);
+                this.main.store.set(resultKey, {
+                  text: reply.text.trim(), runId: outcome.id, messageId, delivered: true,
+                });
+              } else {
+                this.main.store.delete(resultKey);
+              }
+              this.main.store.set(`act-as-outcome:${pending.messageId}`, outcome.status === "completed" && !reply
+                ? "empty-reply" : outcome.status);
+              this.main.store.set(`act-as-pending:${id}`,
+                this.pending(id).filter((entry) => entry.messageId !== pending.messageId));
+            });
+            this.actAs.changed();
+            continue;
           }
           const newestInput = projectBot && projection.messages.findLast(
             (message) => message.role === "user" && message.runId === observedRunId,

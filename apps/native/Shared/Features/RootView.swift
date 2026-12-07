@@ -192,17 +192,46 @@ struct RootView: View {
                                                         updatedAt: profile?.updatedAt ?? "", size: 32)
                                             Text(persona.title).font(.tot(.body, weight: .medium))
                                                 .foregroundStyle(theme.foreground)
+                                            Spacer(minLength: 0)
+                                            if store.phonePersonaThreads(persona.id).first(where: {
+                                                $0.id == store.phoneThread(for: persona)?.threadId
+                                            })?.unread == true {
+                                                Circle().fill(theme.waiting).frame(width: 7, height: 7)
+                                                    .accessibilityLabel("Unread")
+                                            }
                                         }
                                         .padding(.vertical, 4)
                                     }
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("tot.persona.open." + persona.id)
+                                if let environment = store.personaEnvironment {
+                                    let mainThread = store.phoneThread(for: persona)?.threadId
+                                    ForEach(store.phonePersonaThreads(persona.id).filter { $0.id != mainThread }) { thread in
+                                        NavigationLink(value: thread.reference(title: thread.title ?? persona.title,
+                                                                                environment: environment)) {
+                                            ActivityDrawerRow {
+                                                HStack {
+                                                    Text(thread.title ?? "Side conversation")
+                                                        .font(.tot(.subheadline))
+                                                    Spacer()
+                                                    if thread.unread == true {
+                                                        Circle().fill(theme.waiting).frame(width: 7, height: 7)
+                                                            .accessibilityLabel("Unread")
+                                                    }
+                                                }
+                                                .padding(.leading, 42)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 .task { await store.refreshPhoneActivity() }
+                .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
                 .overlay {
                     if store.phonePersonas.isEmpty {
                         ContentUnavailableView("No personas", systemImage: "person.2")

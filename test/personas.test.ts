@@ -511,18 +511,17 @@ test("persona settings stop loading on failure, retry, retain saved data and res
   assert.deepEqual(catalog.getStatus(), { items: [], loaded: false, loading: false, error: null });
 });
 
-test("routine completion retains the exact outcome and retries chat delivery without reexecution", async (t) => {
+test("routine completion stays in the persona thread and retains the exact outcome", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-outcome-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
   actAs.save(persona);
   actAs.bindThread("fantasy", "persona-thread");
   store.set("act-as-pending:fantasy", [
-    { threadId: "persona-thread", messageId: "scheduled-message", at: new Date().toISOString() },
+    { threadId: "persona-thread", messageId: "scheduled-message", sourceMessageId: "routine:scheduled-run", at: new Date().toISOString() },
   ]);
   store.set("act-as-routine:scheduled-run", "scheduled-message");
-  let delivered = false,
-    text = "",
+  let mainFacts = 0,
     reply = "The review is blocked. No account changes were made.";
   let status = "completed",
     dispatches = 0;
@@ -533,16 +532,20 @@ test("routine completion retains the exact outcome and retries chat delivery wit
     rpc: {
       request: async (_tag: string, { threadId }: { threadId: string }) => ({
         thread: { id: threadId },
+        messages: reply ? [{
+          id: "persona-reply", role: "assistant", runId: "native-run", text: reply,
+          streaming: false, updatedAt: "2026-12-07T18:00:00Z",
+        }] : [],
+        subagents: [],
         runs: [{ id: "native-run", userMessageId: "scheduled-message", status }],
         turnItems: [
-          { type: "assistant_message", runId: "native-run", text: reply, streaming: false },
+          { type: "assistant_message", runId: "native-run", messageId: "persona-reply", text: reply, streaming: false },
         ],
       }),
     },
     recordFact: async (fact: { messageId: string; text: string }) => {
-      text = fact.text;
-      assert.equal(fact.messageId, "act-as-reply:native-run");
-      return delivered ? { messageId: fact.messageId } : null;
+      mainFacts++;
+      return { messageId: fact.messageId };
     },
     command: async () => {
       dispatches++;
@@ -557,19 +560,21 @@ test("routine completion retains the exact outcome and retries chat delivery wit
   const check = () => (threads as unknown as { check: () => Promise<void> }).check();
   const run = { id: "scheduled-run" } as import("../src/routines.ts").RoutineRun;
   await check();
-  assert.equal(threads.routineRunner().inspect(run).status, "unconfirmed");
-  assert.equal(threads.routineRunner().inspect(run).outcome?.delivered, false);
-  assert.equal(threads.working("fantasy"), true);
-  delivered = true;
-  await check();
+  assert.equal(mainFacts, 0);
   assert.equal(threads.routineRunner().inspect(run).status, "succeeded");
   assert.equal(threads.routineRunner().inspect(run).outcome?.text, reply);
   assert.equal(threads.routineRunner().inspect(run).outcome?.delivered, true);
-  assert.equal(text, `[[act-as:fantasy]]\n\n${reply}`);
+  assert.equal(threads.routineRunner().inspect(run).outcome?.messageId, "persona-reply");
+  assert.equal(threads.activity("fantasy").threads[0]?.latestReplyId, "persona-reply");
+  assert.equal(threads.activity("fantasy").threads[0]?.unread, true);
+  assert.equal(threads.markReplyRead("different-host", "persona-thread", "persona-reply"), false);
+  assert.equal(threads.markReplyRead("native", "persona-thread", "older-reply"), false);
+  assert.equal(threads.markReplyRead("native", "persona-thread", "persona-reply"), true);
+  assert.equal(threads.activity("fantasy").threads[0]?.unread, false);
   assert.equal(threads.working("fantasy"), false);
   for (const terminal of ["failed", "interrupted", "cancelled", "completed"]) {
     store.set("act-as-pending:fantasy", [
-      { threadId: "persona-thread", messageId: "scheduled-message", at: new Date().toISOString() },
+      { threadId: "persona-thread", messageId: "scheduled-message", sourceMessageId: "routine:scheduled-run", at: new Date().toISOString() },
     ]);
     status = terminal;
     reply = "";

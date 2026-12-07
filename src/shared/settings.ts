@@ -725,6 +725,7 @@ export interface Settings {
   [key: `chat-selected-project:${string}`]: string;
   [key: `chat-message-input:${string}`]: string;
   [key: `chat-draft-context:${string}`]: NonNullable<ChatMessage["context"]>;
+  [key: `persona-read:${string}:${string}`]: string;
   [key: `project-last-reply:${string}`]: { id: string; at: string };
   [key: `project-bot-model:${string}`]: { selection: ProjectBotModel | null };
   [key: `chat-intake:${string}`]: {

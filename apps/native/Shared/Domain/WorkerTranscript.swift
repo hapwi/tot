@@ -76,6 +76,7 @@ enum WorkerTranscript {
         let creationSource: String?
         let runId: String?
         let position: Int?
+        var messageId: String? = nil
         var workerOrder: Int? = nil
         var workerProgress: Bool? = nil
         var workerContext: WorkerContext? = nil
@@ -398,7 +399,7 @@ enum WorkerTranscript {
             // Historical in-progress payloads can outlive their run; only the live run's last entry can be in flight.
             let projected = entries.enumerated().map { index, item in
                 var item = item
-                if live(item.status) && (!active || index != entries.count - 1) {
+                if live(item.status) && (!active || (item.workerProgress != true && index != entries.count - 1)) {
                     item.status = run?.status == "interrupted" || run?.status == "cancelled" ? run?.status : "completed"
                 }
                 return item
@@ -448,7 +449,8 @@ enum WorkerTranscript {
                     flush(closed: true)
                     boundary = item.id
                 }
-                if !(item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || item.type != "reasoning" {
+                if item.type != "reasoning" || item.workerContext?.thought != nil ||
+                    !(item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     entries.append(item)
                 }
             }

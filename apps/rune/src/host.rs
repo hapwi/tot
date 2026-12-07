@@ -510,6 +510,8 @@ pub struct ImageGeneration {
 pub struct PersonaThread {
     pub thread_id: String,
     pub title: Option<String>,
+    pub latest_reply_id: Option<String>,
+    pub unread: Option<bool>,
     pub attention: Option<String>,
     #[serde(default)]
     pub working: bool,
@@ -1232,6 +1234,25 @@ impl Host {
                 .header("x-tot-request", "1")
                 .json(&json!({ "id": id })),
         )?;
+        Ok(())
+    }
+    pub(crate) fn mark_persona_reply_read(&self, thread: &str, environment: &str, reply: &str) -> Result<bool, String> {
+        let receipt: Value = self.execute(self.client.post(self.origin.join("/api/persona-chat/read").unwrap())
+            .header("x-tot-request", "1").json(&json!({
+                "threadId":thread, "environmentId":environment, "messageId":reply,
+            })))?;
+        Ok(receipt["read"] == true)
+    }
+
+    pub(crate) fn send_worker(&self, thread: &str, environment: &str, message: &str, id: &str) -> Result<(), String> {
+        let receipt: Value = self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
+            .header("x-tot-request", "1").json(&json!({
+                "action":"follow-up", "threadId":thread, "environmentId":environment,
+                "message":message, "clientRequestId":id,
+            })))?;
+        if receipt["threadId"] != thread || receipt["messageId"].as_str().is_none_or(str::is_empty) {
+            return Err("Tot did not confirm this worker message.".into());
+        }
         Ok(())
     }
     pub(crate) fn worker_control_detail(&self, thread: &str) -> Result<crate::workspace_view::turn_control::WorkerDetail, String> {

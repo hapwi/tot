@@ -503,6 +503,19 @@ final class TotStore {
             .map { PhoneChannel(id: $0.id, title: $0.name, projectId: nil, thread: nil) }
     }
 
+    func phonePersonaThreads(_ id: String) -> [PersonaActivity.Thread] {
+        allPhonePersonaActivities[id]?.threads ?? []
+    }
+
+    func unreadPersonaReply(in worker: WorkerReference) -> String? {
+        guard phase == "Connected", worker.environmentId == personaEnvironment,
+              worker.threadId.hasPrefix("tot-persona:") || worker.threadId.hasPrefix("tot-project-bot:") else { return nil }
+        let summaries = worker.threadId.hasPrefix("tot-persona:") ? allPhonePersonaActivities : projectBotActivities
+        return summaries.values.lazy.flatMap(\.threads).first {
+            $0.id == worker.threadId && $0.unread == true
+        }?.latestReplyId
+    }
+
     func phoneThread(for channel: PhoneChannel) -> WorkerReference? {
         guard let environment = personaEnvironment else { return channel.thread }
         if let projectId = channel.projectId {

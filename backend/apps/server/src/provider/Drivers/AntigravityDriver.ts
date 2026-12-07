@@ -7,6 +7,7 @@ import {
   ProviderSetupError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   NodeRuntimeUnavailableError,
@@ -603,39 +604,36 @@ export const AntigravityDriver: ProviderDriver<
               makeUnavailableUsageLimits({ checkedAt: DateTime.formatIso(at), reason, message }),
             ),
           );
-        if (auth.authMethod === "oauth-business") {
-          return yield* unavailable(
-            "probeFailed",
-            "Antigravity CLI does not report limits for Tot's Gemini Enterprise sign-in.",
-          );
-        }
-        if (auth.authMethod !== "oauth-personal") {
+        if (!antigravityAuthUsesBrowser(auth.authMethod)) {
           return yield* unavailable("unsupported", "This sign-in has no Antigravity subscription quota.");
         }
-        // The usage subcommand cannot select an ACP profile. Never substitute the
-        // host keyring's quota for a separate or file-based sign-in.
-        if (
+        const tokenPath = (yield* hasProfileCliToken)
+          ? path.join(acpDirectory, "antigravity-oauth-token")
+          : undefined;
+        if (!tokenPath && (
+          auth.authMethod !== "oauth-personal" ||
           instanceId !== DEFAULT_INSTANCE_ID ||
           processEnvironment.SSH_CONNECTION ||
           /^(?:1|true)$/i.test(processEnvironment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? "") ||
           /^(?:1|true)$/i.test(processEnvironment.AGY_ADC_AUTH ?? "") ||
-          (yield* fileSystem.exists(path.join(acpDirectory, "antigravity-oauth-token"))) ||
-          (yield* fileSystem.exists(path.join(acpDirectory, "acp_token.json")))
-        ) {
+          (yield* hasLegacyToken)
+        )) {
           return yield* unavailable(
             "probeFailed",
-            "Antigravity CLI cannot report limits for this separate sign-in.",
+            "Sign in with this Antigravity profile on a current CLI to see limits.",
           );
         }
         const executable = yield* installation.acquire(settings.binaryPath, processEnvironment);
-        if (executable.harnessPath !== null) {
+        if (executable.harnessPath !== null ||
+          (executable.version !== null && compareSemverVersions(executable.version, "1.5.22") < 0)) {
           return yield* unavailable(
-            "probeFailed",
-            "This Antigravity executable cannot report limits. The agy CLI 1.5.22 or later is required.",
+            "unsupported",
+            "Update the Antigravity CLI to 1.5.22 or newer to see limits.",
           );
         }
-        return yield* readAntigravityCliQuota(executable.executablePath, processEnvironment).pipe(
+        return yield* readAntigravityCliQuota(executable.executablePath, processEnvironment, tokenPath).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
       }).pipe(
