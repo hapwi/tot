@@ -10,12 +10,12 @@ import { actingFor } from "../acting-for.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import { workerReasoning } from "../shared/reasoning-effort.ts";
-import { checkoutWait } from "./project-checkout-wait.ts";
+import { projectWorkerWait, workerWaitKey, type WorkerWait } from "./project-worker-wait.ts";
 
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "For worker activity, use view: activity across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Read status here instead of sending a worker a status prompt. Use tot_project_checkout for a confirmed checkout wait and handback. Eligible workers continue at a verified provider reset or checkout handback. Never send a duplicate follow-up or change models without the user’s instruction.",
+    "For worker activity, use view: activity across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Read status here instead of sending a worker a status prompt. Use tot_project_checkout for a confirmed checkout wait and handback, or tot_project_qa_wait for a busy QA simulator/build cache. Eligible workers continue at a verified provider reset, checkout handback or QA lease release. Never send a duplicate follow-up or change models without the user’s instruction.",
   inputSchema: { type: "object", properties: { view: { enum: ["activity"] } }, additionalProperties: false },
 };
 
@@ -159,10 +159,11 @@ function workspaceWorkerActivity(store: Pick<Store, "get">, thread: ShellThread)
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
   const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
   const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
+  const wait = nativeStatus === "completed" && !thread.activeRunId && !thread.pendingRuntimeRequest &&
+      !thread.pendingBackgroundTasks?.length && !heldQueueCount
+    ? projectWorkerWait(store, store.get("chat-t3-runtime")?.environmentId, thread) : undefined;
   const snooze = !closed && !thread.activeRunId && !thread.pendingRuntimeRequest && !stop && !heldQueueCount
-    ? workerSnooze(thread) ?? (nativeStatus === "completed" &&
-        checkoutWait(store, store.get("chat-t3-runtime")?.environmentId, thread)
-          ? { kind: "checkout" as const, autoResume: true } : undefined)
+    ? workerSnooze(thread) ?? (wait ? { kind: wait.qa ? "qa" as const : "checkout" as const, autoResume: true } : undefined)
     : undefined;
   return {
     closed, nativeStatus, attention, paused, heldQueueCount, snooze,
@@ -341,18 +342,17 @@ export function projectWorkerReport(
   );
   if (!task) throw new Error("Choose a worker assignment from this project bot's thread.");
   const wait = store && environmentId && task.childThreadId &&
-    store.get<import("./project-checkout-wait.ts").CheckoutWait>(
-      `project-checkout-wait:${environmentId}:${task.childThreadId}`,
-    );
-  if (wait && wait.phase !== "accepted" && wait.taskId === task.id &&
-      checkoutWait(store!, environmentId, {
+    store.get<WorkerWait>(workerWaitKey(environmentId, task.childThreadId));
+  if (wait && wait.taskId === task.id &&
+      projectWorkerWait(store!, environmentId, {
         id: task.childThreadId!, latestRunId: wait.runId, projectId: projection.thread.projectId,
         lineage: { parentThreadId: projection.thread.id, relationshipToParent: "subagent",
           rootThreadId: projection.thread.id },
       })) {
     return {
       taskId: task.id, childThreadId: task.childThreadId, status: "waiting",
-      workState: "waiting_for_resource", resource: "checkout", blockingThreadId: wait.blockingThreadId,
+      workState: "waiting_for_resource",
+      ...(wait.qa ? { resource: "qa" } : { resource: "checkout", blockingThreadId: wait.blockingThreadId }),
       latestTurnStatus: task.status, summary: task.result, readOnly: true,
     };
   }

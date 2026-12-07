@@ -41,6 +41,7 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
                 }
                 let snoozedUntil = parse(until)
                 if kind == "checkout" { return "Waiting for checkout" }
+                if kind == "qa" { return "Waiting for QA simulator and build cache" }
                 if kind == "manual" {
                     return snoozedUntil.map { "Until \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "Snoozed"
                 }

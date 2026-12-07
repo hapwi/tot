@@ -18,7 +18,7 @@ import { T3ChatClient } from "./t3-client.ts";
 import { ProjectWorkFeed } from "./project-work-feed.ts";
 import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, settledWorkerShell, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { projectCheckoutWaitPrefix } from "./project-checkout-wait.ts";
+import { projectWorkerWaitPrefix } from "./project-worker-wait.ts";
 import { safeMemoryText } from "../personal-memory.ts";
 import { assignmentSourceStopped, type ProjectBotAssignment } from "./project-bot-assignments.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
@@ -310,7 +310,7 @@ export class PersonaThreads {
     main.store.set(PROJECT_RELAY_START, this.projectRelayStart);
     this.unsubscribe = main.store.subscribe((table, key) => {
       const live = this.live;
-      const scope = live?.environmentId && `${projectCheckoutWaitPrefix}${live.environmentId}:`;
+      const scope = live?.environmentId && `${projectWorkerWaitPrefix}${live.environmentId}:`;
       if (table === "settings" && scope && key?.startsWith(scope)) {
         const id = key.slice(scope.length);
         void main.rpc.shellSnapshot().then(snapshot => {
@@ -322,7 +322,7 @@ export class PersonaThreads {
       }
       if (table === "settings" && (key === "ordered-work" || key === `chat-automation:${main.session()?.id}` ||
           key?.startsWith("stop:") || key?.startsWith("stopped-run:") || key?.startsWith("closed-worker:")))
-        queueMicrotask(() => { if (!this.closed) void main.nativeMcp.checkoutWaits.check(); });
+        queueMicrotask(() => { if (!this.closed) void main.nativeMcp.workerWaits.check(); });
       if (table !== "settings" || !key?.startsWith("chat-session:") ||
           !this.deferredProjectResults.size) return;
       const session = this.main.session();
@@ -337,7 +337,7 @@ export class PersonaThreads {
 
   close() {
     this.closed = true;
-    this.main.nativeMcp.checkoutWaits.close();
+    this.main.nativeMcp.workerWaits.close();
     this.unsubscribe();
     this.dirtyThreads.clear();
     if (this.timer) clearInterval(this.timer);
@@ -1622,8 +1622,9 @@ export class PersonaThreads {
             this.projectWork.update(live, live.environmentId, item);
             this.observeOwnedRecency(item, live.environmentId, ownerOf);
             this.observeProjectWorkerActivity(item, ownerOf);
-            if (item.kind === "snapshot" || item.kind === "thread.updated")
-              void this.main.nativeMcp.checkoutWaits.check();
+            if (item.kind === "snapshot") void this.main.nativeMcp.workerWaits.check();
+            if (item.kind === "thread.updated") this.main.nativeMcp.workerWaits.onThreadChanged(item.thread.id);
+            if (item.kind === "thread.removed") this.main.nativeMcp.workerWaits.onThreadChanged(item.threadId);
             if (item.kind === "snapshot") {
               clearTimeout(initialShell);
               if (this.watchedThreads.size) this.fullCheckPending = true;

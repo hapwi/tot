@@ -22,6 +22,7 @@ import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { isRecord } from "../shared/json.ts";
 import { consultationToolAllowed, isPersonaConsultationThread, personaCollaborationTool } from "./persona-collaboration.ts";
+import { workerQaWaitTool } from "./project-worker-wait.ts";
 
 export const supportsAppConnections = (driver: string) =>
   [
@@ -146,6 +147,7 @@ export async function appConnectionGateway(
       name !== sharedSkillTool.name &&
       !isShadcnTool(name) &&
       name !== personaCollaborationTool.name &&
+      name !== workerQaWaitTool.name &&
       name !== BROWSER_ACT &&
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
@@ -215,6 +217,10 @@ export async function appConnectionGateway(
       const catalog = groupedProjectTools(projectBrowserTools(tools));
       const consultation = session.source?.id === session.projection.thread.activeProviderThreadId &&
         chat.personaCollaboration?.workerOwner(claims, session.projection);
+      const projectWorker =
+        session.projection.thread.lineage?.relationshipToParent === "subagent" &&
+        typeof session.projection.thread.lineage?.parentThreadId === "string" &&
+        session.projection.thread.lineage.parentThreadId.startsWith("tot-project-bot:");
       projectAliases.set(native, catalog.aliases);
       result = {
         tools: [
@@ -222,11 +228,13 @@ export async function appConnectionGateway(
             (tool) =>
               !isShadcnTool(tool.name) &&
               tool.name !== personaCollaborationTool.name &&
+              tool.name !== workerQaWaitTool.name &&
               tool.name !== sharedSkillTool.name &&
               !isIssueTool(tool.name) &&
               !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
+          ...(projectWorker ? [workerQaWaitTool] : []),
           terminalTool,
           sharedSkillTool,
           ...shadcnTools,
@@ -267,6 +275,51 @@ export async function appConnectionGateway(
             const [, latest] = await Promise.all([native.rpc("ping", {}), currentSession()]);
             return latest.projection;
           });
+      } else if (name === workerQaWaitTool.name) {
+        localRequest = true;
+        const { projection, source } = await currentSession();
+        const { thread } = projection;
+        const parentId = thread.lineage?.parentThreadId;
+        if (
+          thread.lineage?.relationshipToParent !== "subagent" ||
+          typeof parentId !== "string" ||
+          !parentId.startsWith("tot-project-bot:") ||
+          !thread.projectId
+        )
+          throw new Error("QA waits are available only to project workers.");
+        const run = projection.runs.find(
+          (value) =>
+            value.providerThreadId === source.id &&
+            ["preparing", "starting", "running", "waiting"].includes(value.status),
+        );
+        if (!run || chat.store.get(`stopped-run:${run.id}`))
+          throw new Error("This worker run ended or stopped.");
+        const runtimeIdentity = JSON.stringify(chat.rpc.runtime());
+        const assertCurrent = () => {
+          if (
+            JSON.stringify(chat.rpc.runtime()) !== runtimeIdentity ||
+            !chat.active() ||
+            chat.store.get(`stopped-run:${run.id}`)
+          )
+            throw new Error("This worker run ended or stopped.");
+        };
+        const value = await chat.nativeMcp.workerWaits.recordQaWait(
+          { id: parentId, projectId: thread.projectId },
+          {
+            threadId: identity.threadId,
+            runId: run.id,
+            dependency: {
+              host: typeof args.host === "string" ? args.host : "",
+              deviceId: typeof args.deviceId === "string" ? args.deviceId : "",
+              cacheKey: typeof args.cacheKey === "string" ? args.cacheKey : "",
+            },
+          },
+          assertCurrent,
+        );
+        result = {
+          structuredContent: value,
+          content: [{ type: "text", text: JSON.stringify(value) }],
+        };
       } else if (name === sharedSkillTool.name) {
         localRequest = true;
         const { projection, source } = await currentSession();

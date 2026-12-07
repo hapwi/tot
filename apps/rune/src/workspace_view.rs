@@ -1603,6 +1603,9 @@ fn snooze_detail(s: &State, worker: &Worker, project: Option<&str>, c: &Colors) 
         if snooze.kind == "checkout" {
             return "Waiting for checkout".into();
         }
+        if snooze.kind == "qa" {
+            return "Waiting for QA simulator and build cache".into();
+        }
         if snooze.kind == "manual" {
             return until.and_then(format_date).map_or_else(|| "Snoozed".into(), |date| format!("Until {date}"));
         }
