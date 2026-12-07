@@ -12,6 +12,7 @@
 
 ### Development and packaging
 
+- Worker waits now support the QA runner's simulator and build-cache leases. A same-host lease release can wake the original worker without another handback prompt.
 - New Git writers delegated by project bots use independent worktrees by default and prefer the fetched default branch over unrelated checkout changes.
 - Simplified Tot coordinator, project-bot, and worker instructions with explicit stable/volatile tiers, role-scoped guidance, parallel tool-call batching, and per-turn runtime instruction deduplication on ACP, Cursor, and Muse sessions.
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.

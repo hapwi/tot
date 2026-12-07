@@ -4820,6 +4820,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !modelSelectionsEqual(projection.thread.modelSelection, source.modelSelection) ||
           projection.runs.some((run) => run.status === "queued" || isBlockingRun(run)) ||
           projection.runtimeRequests.some((request) => request.status === "pending") ||
+          projection.providerThreads.some((thread) => thread.id === projection.thread.activeProviderThreadId &&
+            (thread.pendingBackgroundTasks?.length ?? 0) > 0) ||
           (projection.thread.snoozedUntil != null &&
             DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)) ||
           (yield* stopReachedRun(command, command.threadId, source.id))

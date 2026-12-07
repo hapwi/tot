@@ -10,7 +10,7 @@ import { actingFor } from "../acting-for.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import { workerReasoning } from "../shared/reasoning-effort.ts";
-import { checkoutWait } from "./project-checkout-wait.ts";
+import { projectWorkerWait, workerWaitKey, type WorkerWait } from "./project-worker-wait.ts";
 
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
@@ -159,10 +159,11 @@ function workspaceWorkerActivity(store: Pick<Store, "get">, thread: ShellThread)
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
   const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
   const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
+  const wait = nativeStatus === "completed" && !thread.activeRunId && !thread.pendingRuntimeRequest &&
+      !thread.pendingBackgroundTasks?.length && !heldQueueCount
+    ? projectWorkerWait(store, store.get("chat-t3-runtime")?.environmentId, thread) : undefined;
   const snooze = !closed && !thread.activeRunId && !thread.pendingRuntimeRequest && !stop && !heldQueueCount
-    ? workerSnooze(thread) ?? (nativeStatus === "completed" &&
-        checkoutWait(store, store.get("chat-t3-runtime")?.environmentId, thread)
-          ? { kind: "checkout" as const, autoResume: true } : undefined)
+    ? workerSnooze(thread) ?? (wait ? { kind: wait.qa ? "qa" as const : "checkout" as const, autoResume: true } : undefined)
     : undefined;
   return {
     closed, nativeStatus, attention, paused, heldQueueCount, snooze,
@@ -341,18 +342,17 @@ export function projectWorkerReport(
   );
   if (!task) throw new Error("Choose a worker assignment from this project bot's thread.");
   const wait = store && environmentId && task.childThreadId &&
-    store.get<import("./project-checkout-wait.ts").CheckoutWait>(
-      `project-checkout-wait:${environmentId}:${task.childThreadId}`,
-    );
-  if (wait && wait.phase !== "accepted" && wait.taskId === task.id &&
-      checkoutWait(store!, environmentId, {
+    store.get<WorkerWait>(workerWaitKey(environmentId, task.childThreadId));
+  if (wait && wait.taskId === task.id &&
+      projectWorkerWait(store!, environmentId, {
         id: task.childThreadId!, latestRunId: wait.runId, projectId: projection.thread.projectId,
         lineage: { parentThreadId: projection.thread.id, relationshipToParent: "subagent",
           rootThreadId: projection.thread.id },
       })) {
     return {
       taskId: task.id, childThreadId: task.childThreadId, status: "waiting",
-      workState: "waiting_for_resource", resource: "checkout", blockingThreadId: wait.blockingThreadId,
+      workState: "waiting_for_resource",
+      ...(wait.qa ? { resource: "qa" } : { resource: "checkout", blockingThreadId: wait.blockingThreadId }),
       latestTurnStatus: task.status, summary: task.result, readOnly: true,
     };
   }

@@ -8,6 +8,7 @@ import type { Store } from "../store.ts";
 import { automationPaused } from "./automation-pause.ts";
 import { latestExecutedRun, type ChatProjection } from "./contracts.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
+import { localQaLeases, qaLeaseDependency, type QaLeaseDependency, type QaLeaseSource } from "./project-qa-leases.ts";
 import { workerOwner } from "./project-worker-control.ts";
 
 export const projectCheckoutTool: McpTool = {
@@ -27,56 +28,78 @@ export const projectCheckoutTool: McpTool = {
   },
 };
 
-export type CheckoutWait = {
+type WaitOwner = {
   environmentId: string;
   projectId: string;
   parentThreadId: string;
   threadId: string;
   runId: string;
-  blockingThreadId: string;
-  blockingRunId: string;
   originId: string;
   taskId?: string;
   dispatch: string;
-  checkout: string;
   commandId: string;
   phase: "waiting" | "released" | "accepted" | "retired";
 };
 
-export const projectCheckoutWaitPrefix = "project-checkout-wait:";
-const prefix = projectCheckoutWaitPrefix;
-const key = (environmentId: string, threadId: string) => `${prefix}${environmentId}:${threadId}`;
+type CheckoutWait = WaitOwner & {
+  qa?: never;
+  blockingThreadId: string;
+  blockingRunId: string;
+  checkout: string;
+};
+
+type QaWait = WaitOwner & {
+  qa: QaLeaseDependency;
+  branch: string | null;
+  worktreePath: string | null;
+  checkout: string;
+};
+
+export type WorkerWait = CheckoutWait | QaWait;
+
+// Keep #1764's saved checkout rows readable without migrating them.
+export const projectWorkerWaitPrefix = "project-checkout-wait:";
+const prefix = projectWorkerWaitPrefix;
+export const workerWaitKey = (environmentId: string, threadId: string) => `${prefix}${environmentId}:${threadId}`;
 type Worker = Pick<ChatProjection["thread"],
   "id" | "latestRunId" | "projectId" | "lineage">;
 
-export function checkoutWait(store: Pick<Store, "get">, environmentId: string | undefined, thread: Worker) {
+export function projectWorkerWait(store: Pick<Store, "get">, environmentId: string | undefined, thread: Worker) {
   if (!environmentId || !thread.latestRunId) return;
-  const wait = store.get<CheckoutWait>(key(environmentId, thread.id));
+  const wait = store.get<WorkerWait>(workerWaitKey(environmentId, thread.id));
   if ((wait?.phase === "waiting" || wait?.phase === "released") && wait.runId === thread.latestRunId &&
       wait.projectId === thread.projectId && wait.parentThreadId === thread.lineage.parentThreadId &&
       !store.get(`stopped-run:${wait.runId}`) && !store.get(`stop:${wait.originId}`) &&
+      !(wait.taskId && store.get(`stop:${wait.taskId}`)) &&
       !store.get(`closed-worker:${environmentId}:${thread.id}`)) return wait;
 }
 
-function hasInput(projection: ChatProjection) {
-  return projection.runs.some(run => !terminalRunStatuses.has(run.status)) ||
-    projection.runtimeRequests.some(request => request.status === "pending");
+function hasInput(projection: ChatProjection, exceptRun?: string) {
+  return projection.runs.some(run => run.id !== exceptRun && !terminalRunStatuses.has(run.status)) ||
+    projection.runtimeRequests.some(request => request.status === "pending") ||
+    projection.providerThreads.some(thread => thread.id === projection.thread.activeProviderThreadId &&
+      Boolean(thread.pendingBackgroundTasks?.length));
 }
 
-export class ProjectCheckoutWaits {
+export class ProjectWorkerWaits {
   private checking: Promise<void> | null = null;
   private changed = false;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private retryAt = Infinity;
   private closed = false;
+  private readonly qaWatches = new Map<string, () => void>();
   private readonly chat: T3ChatCoordinator;
-  constructor(chat: T3ChatCoordinator) {
+  private readonly qaLeases: QaLeaseSource;
+  constructor(chat: T3ChatCoordinator, qaLeases = localQaLeases()) {
     this.chat = chat;
+    this.qaLeases = qaLeases;
   }
 
   close() {
     this.closed = true;
     if (this.retry) clearTimeout(this.retry);
+    for (const close of this.qaWatches.values()) close();
+    this.qaWatches.clear();
   }
 
   private checkAt(at: number) {
@@ -92,13 +115,15 @@ export class ProjectCheckoutWaits {
   }
 
   private records(environmentId: string) {
-    return (this.chat.store.statement("SELECT value FROM settings WHERE key GLOB 'project-checkout-wait:*' ORDER BY rowid").all())
-      .map(row => JSON.parse(String(row.value)) as CheckoutWait)
-      .filter(row => row.environmentId === environmentId &&
-        (row.phase === "waiting" || row.phase === "released"));
+    return this.chat.store.statement(
+      `SELECT value FROM settings WHERE key GLOB ? AND json_extract(value,'$.environmentId') = ?
+       AND (json_extract(value,'$.phase') = 'released' OR
+           (json_extract(value,'$.phase') = 'waiting' AND json_type(value,'$.qa') = 'object'))
+       ORDER BY rowid`,
+    ).all(`${prefix}*`, environmentId).map(row => JSON.parse(String(row.value)) as WorkerWait);
   }
 
-  private owner(wait: Pick<CheckoutWait, "environmentId" | "parentThreadId" | "runId">,
+  private owner(wait: Pick<WaitOwner, "environmentId" | "parentThreadId" | "runId">,
     projection: ChatProjection) {
     const { store } = this.chat;
     const owner = workerOwner(this.chat, wait.environmentId, projection.thread, wait.runId,
@@ -120,17 +145,17 @@ export class ProjectCheckoutWaits {
     const session = this.chat.requireSession();
     const { environmentId } = session;
     const { rpc, store } = this.chat;
-    const recordKey = key(environmentId, threadId);
+    const recordKey = workerWaitKey(environmentId, threadId);
     const requested = { environmentId, projectId: parent.projectId, parentThreadId: parent.id,
       threadId, runId, blockingThreadId, blockingRunId };
-    const same = (saved: CheckoutWait | null) => saved && Object.entries(requested)
+    const same = (saved: WorkerWait | null) => saved && !saved.qa && Object.entries(requested)
       .every(([field, value]) => saved[field as keyof CheckoutWait] === value);
     const current = () => {
       assertCurrent();
       if (this.chat.session()?.epoch !== session.epoch || rpc.runtime().environmentId !== environmentId)
         throw new Error("The project host changed.");
     };
-    const existing = store.get<CheckoutWait>(recordKey);
+    const existing = store.get<WorkerWait>(recordKey);
     if (same(existing) && (action === "wait" || existing?.phase !== "waiting")) {
       current();
       return { threadId, runId, status: existing!.phase };
@@ -152,20 +177,23 @@ export class ProjectCheckoutWaits {
     current();
     if (checkout !== occupied || this.owner(requested, subject)?.dispatch !== owner.dispatch)
       throw new Error("The worker does not share the writer's checkout or its assignment changed.");
-    const before = store.get<CheckoutWait>(recordKey);
+    const before = store.get<WorkerWait>(recordKey);
     if (action === "wait") {
       if (same(before)) return { threadId, runId, status: before!.phase };
-      if (before?.runId === runId && before.phase === "released")
-        throw new Error("This run already has a checkout continuation in progress.");
+      if (before?.commandId !== existing?.commandId)
+        throw new Error("The worker's resource wait changed. Read its current run.");
+      if (before?.runId === runId && (before.qa || before.phase === "released"))
+        throw new Error("This run already has a resource wait or continuation in progress.");
       const commandId = `tot-checkout-continue:${createHash("sha256").update(JSON.stringify(requested)).digest("hex")}`;
       store.set(recordKey, { ...requested, originId: owner.originId, dispatch: owner.dispatch,
         taskId: latestExecutedRun(subject.runs)?.delegatedTaskId ?? owner.taskId,
         checkout, commandId, phase: "waiting" } satisfies CheckoutWait);
       return { threadId, runId, status: "waiting" };
     }
-    if (!same(before) || before?.checkout !== checkout || before.dispatch !== owner.dispatch || hasInput(blocker))
+    if (!before || before.qa || !same(before) || before.checkout !== checkout ||
+        before.dispatch !== owner.dispatch || hasInput(blocker))
       throw new Error("Wait for the exact writer to finish and hand back the checkout.");
-    if (this.records(environmentId).some(wait => wait.threadId !== threadId &&
+    if (this.records(environmentId).some(wait => !wait.qa && wait.threadId !== threadId &&
         wait.checkout === checkout && wait.phase === "released"))
       throw new Error("This checkout already has a continuation in progress.");
     const released = { ...before, phase: "released" } as const;
@@ -174,19 +202,75 @@ export class ProjectCheckoutWaits {
     return { threadId, runId, status: "released" };
   }
 
+  async recordQaWait(parent: ChatProjection["thread"],
+    input: { threadId: string; runId: string; dependency: QaLeaseDependency }, assertCurrent: () => void) {
+    const { threadId, runId } = input;
+    const qa = qaLeaseDependency(input.dependency);
+    if (!threadId || !runId || !parent.projectId || !this.qaLeases.supports(qa.host))
+      throw new Error("The exact worker and a supported QA lease host are required.");
+    const session = this.chat.requireSession();
+    const { environmentId } = session;
+    const { rpc, store } = this.chat;
+    const requested = { environmentId, projectId: parent.projectId, parentThreadId: parent.id, threadId, runId, qa };
+    const recordKey = workerWaitKey(environmentId, threadId);
+    const commandId = `tot-qa-continue:${createHash("sha256").update(JSON.stringify(requested)).digest("hex")}`;
+    const before = store.get<WorkerWait>(recordKey);
+    const current = () => {
+      assertCurrent();
+      if (this.closed || this.chat.session()?.epoch !== session.epoch || rpc.runtime().environmentId !== environmentId)
+        throw new Error("The project host changed.");
+    };
+    if (before?.commandId === commandId) {
+      current();
+      return { threadId, runId, status: before.phase };
+    }
+    const [subject, projects] = await Promise.all([
+      rpc.request("orchestration.getThreadProjection", { threadId }),
+      rpc.projectSnapshot(),
+    ]);
+    const root = projects.find(project => project.id === parent.projectId)?.workspaceRoot;
+    if (!root) throw new Error("The worker's project checkout is unavailable.");
+    const checkout = await realpath(subject.thread.worktreePath ?? root);
+    current();
+    const existing = store.get<WorkerWait>(recordKey);
+    if (existing?.commandId === commandId) return { threadId, runId, status: existing.phase };
+    if (existing?.runId === runId) throw new Error("This run already has a resource wait.");
+    if (existing?.commandId !== before?.commandId)
+      throw new Error("The worker's resource wait changed. Read its current run.");
+    const source = latestExecutedRun(subject.runs);
+    const owner = this.owner(requested, subject);
+    if (!owner || subject.thread.id !== threadId || subject.thread.projectId !== parent.projectId ||
+        source?.id !== runId || !["running", "completed"].includes(source.status) || hasInput(subject, runId))
+      throw new Error("Choose the exact unfinished project worker run that yielded for QA.");
+    store.set(recordKey, { ...requested, originId: owner.originId, dispatch: owner.dispatch,
+      taskId: source.delegatedTaskId ?? owner.taskId, branch: subject.thread.branch,
+      worktreePath: subject.thread.worktreePath, checkout, commandId, phase: "waiting" } satisfies QaWait);
+    void this.check();
+    return { threadId, runId, status: "waiting" as const };
+  }
+
+  onThreadChanged(threadId: string) {
+    const environmentId = this.chat.session()?.environmentId;
+    if (!this.closed && environmentId && this.records(environmentId).some(wait => !wait.qa || wait.threadId === threadId))
+      void this.check();
+  }
+
   check(): Promise<void> {
     if (this.closed) return Promise.resolve();
     if (this.checking) {
       this.changed = true;
       return this.checking;
     }
-    const sweep = async () => {
-      do {
-        this.changed = false;
-        await this.sweep();
-      } while (this.changed && !this.closed);
-    };
-    this.checking = sweep().finally(() => { this.checking = null; });
+    this.checking = Promise.resolve().then(async () => {
+      try {
+        do {
+          this.changed = false;
+          if (!this.closed) await this.sweep();
+        } while (this.changed && !this.closed);
+      } finally {
+        this.checking = null;
+      }
+    });
     return this.checking;
   }
 
@@ -194,23 +278,47 @@ export class ProjectCheckoutWaits {
     const session = this.chat.session();
     if (!session) return;
     const { environmentId } = session;
-    const rows = this.records(environmentId).filter(wait => wait.phase === "released");
+    const rows = this.records(environmentId);
+    this.watchQa(rows);
     for (const wait of rows) {
-      // Reconcile one exclusive checkout handoff before inspecting another.
+      // Reconcile each dispatch before considering another wait.
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
       await this.continue(wait, session.epoch).catch(() => this.checkAt(Date.now() + 5000));
     }
   }
 
-  private async continue(wait: CheckoutWait, epoch: string) {
+  private watchQa(rows: WorkerWait[]) {
+    const hosts = new Set(rows.flatMap(row => row.qa && this.qaLeases.supports(row.qa.host) ? [row.qa.host] : []));
+    for (const [host, close] of this.qaWatches) {
+      if (hosts.has(host)) continue;
+      close();
+      this.qaWatches.delete(host);
+    }
+    for (const host of hosts) {
+      if (this.qaWatches.has(host)) continue;
+      const retry = () => this.checkAt(Date.now() + 5000);
+      try {
+        const close = this.qaLeases.watch(host, () => void this.check(), () => {
+          this.qaWatches.delete(host);
+          retry();
+        });
+        if (close) this.qaWatches.set(host, close);
+        else retry();
+      } catch {
+        retry();
+      }
+    }
+  }
+
+  private async continue(wait: WorkerWait, epoch: string) {
     const { rpc, store } = this.chat;
-    const recordKey = key(wait.environmentId, wait.threadId);
+    const recordKey = workerWaitKey(wait.environmentId, wait.threadId);
     const active = () => {
       const session = this.chat.session();
       return !this.closed && session?.epoch === epoch && session.environmentId === wait.environmentId &&
         rpc.runtime().environmentId === wait.environmentId &&
-        store.get<CheckoutWait>(recordKey)?.commandId === wait.commandId &&
-        store.get<CheckoutWait>(recordKey)?.phase === "released";
+        store.get<WorkerWait>(recordKey)?.commandId === wait.commandId &&
+        store.get<WorkerWait>(recordKey)?.phase === wait.phase;
     };
     if (!active()) return;
     const read = () => rpc.request("orchestration.getThreadProjection", { threadId: wait.threadId });
@@ -219,7 +327,9 @@ export class ProjectCheckoutWaits {
       if (!active() || value.thread.id !== wait.threadId) return false;
       const run = value.runs.find(item => item.userMessageId === wait.commandId);
       if (!run) return false;
-      const owner = this.owner(wait, value);
+      // The native command already passed the gates. A later hold must not erase its receipt.
+      const owner = workerOwner(this.chat, wait.environmentId, value.thread, wait.runId,
+        wait.parentThreadId, true, value.runs);
       store.transaction(() => {
         if (owner?.dispatch === wait.dispatch)
           bindActingFor(store, { ...owner, runId: run.id, dispatch: wait.commandId,
@@ -233,7 +343,9 @@ export class ProjectCheckoutWaits {
     const stopped = store.get(`stopped-run:${wait.runId}`) || store.get(`stop:${wait.originId}`) ||
       (wait.taskId && store.get(`stop:${wait.taskId}`)) ||
       projection.turnItems.some(item => item.type === "run_interrupt_request" && item.runId === wait.runId);
-    if (source?.id !== wait.runId || stopped || projection.thread.deletedAt ||
+    if (source?.id !== wait.runId || (terminalRunStatuses.has(source.status) && source.status !== "completed") ||
+        (wait.qa && (wait.branch !== projection.thread.branch || wait.worktreePath !== projection.thread.worktreePath)) ||
+        stopped || projection.thread.deletedAt ||
         projection.thread.archivedAt || projection.thread.settledAt || projection.thread.settledOverride === "settled") {
       if (active()) store.set(recordKey, { ...wait, phase: "retired" });
       return;
@@ -244,18 +356,46 @@ export class ProjectCheckoutWaits {
       this.checkAt(until);
       return;
     }
+    const session = this.chat.session();
+    if (!session || automationPaused(store, session) || this.owner(wait, projection)?.dispatch !== wait.dispatch) return;
+    const available = wait.qa
+      ? await this.qaAvailable(wait)
+      : await this.checkoutAvailable(wait, projection, active);
+    if (!available || !active() || automationPaused(store, session) ||
+        this.owner(wait, projection)?.dispatch !== wait.dispatch) return;
+    await this.chat.command({
+      type: "message.dispatch", threadId: wait.threadId, senderThreadId: wait.parentThreadId,
+      commandId: wait.commandId, messageId: wait.commandId,
+      expectedIdleRun: { runId: wait.runId, branch: projection.thread.branch, worktreePath: projection.thread.worktreePath },
+      text: `${wait.qa ? `The QA runner no longer holds the leases for simulator ${wait.qa.deviceId} and build cache ${wait.qa.cacheKey}.` :
+        "The writer handed back your checkout."} Continue the remaining authorized assignment in this checkout. Keep its original scope, existing edits, stops, holds and approvals.`,
+      attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "agent", creationSource: "server",
+    });
+    reconcile(await read());
+  }
+
+  private async qaAvailable(wait: QaWait) {
+    if (!this.qaLeases.supports(wait.qa.host)) return false;
+    const root = wait.worktreePath ?? (await this.chat.rpc.projectSnapshot())
+      .find(project => project.id === wait.projectId)?.workspaceRoot;
+    if (!root || await realpath(root).catch(() => null) !== wait.checkout) return false;
+    return this.qaLeases.available(wait.qa);
+  }
+
+  private async checkoutAvailable(wait: CheckoutWait, projection: ChatProjection, active: () => boolean) {
+    const { rpc, store } = this.chat;
     const [shell, writer] = await Promise.all([
       rpc.shellSnapshot(),
       rpc.request("orchestration.getThreadProjection", { threadId: wait.blockingThreadId }),
     ]);
     if (latestExecutedRun(writer.runs)?.id !== wait.blockingRunId) {
-      if (active()) store.set(recordKey, { ...wait, phase: "waiting" });
-      return;
+      if (active()) store.set(workerWaitKey(wait.environmentId, wait.threadId), { ...wait, phase: "waiting" });
+      return false;
     }
-    if (hasInput(writer)) return;
+    if (hasInput(writer)) return false;
     const roots = new Map(shell.projects.map(project => [project.id, project.workspaceRoot]));
     const root = roots.get(wait.projectId);
-    if (!root || await realpath(projection.thread.worktreePath ?? root) !== wait.checkout) return;
+    if (!root || await realpath(projection.thread.worktreePath ?? root) !== wait.checkout) return false;
     const busy = await Promise.all(shell.threads.flatMap(thread => {
       if (thread.id === wait.threadId || thread.id === wait.parentThreadId ||
           (!thread.activeRunId && !thread.pendingRuntimeRequest && !thread.heldQueueCount && !thread.pendingBackgroundTasks?.length &&
@@ -265,16 +405,6 @@ export class ProjectCheckoutWaits {
       return path ? [realpath(path).then(cwd => cwd === wait.checkout,
         () => thread.projectId === wait.projectId)] : [];
     }));
-    const session = this.chat.session();
-    if (busy.some(Boolean) || !session || !active() || automationPaused(store, session) ||
-        this.owner(wait, projection)?.dispatch !== wait.dispatch) return;
-    await this.chat.command({
-      type: "message.dispatch", threadId: wait.threadId, senderThreadId: wait.parentThreadId,
-      commandId: wait.commandId, messageId: wait.commandId,
-      expectedIdleRun: { runId: wait.runId, branch: projection.thread.branch, worktreePath: projection.thread.worktreePath },
-      text: "The writer handed back your checkout. Continue the remaining authorized assignment in this checkout. Keep its original scope, existing edits, stops, holds and approvals.",
-      attachments: [], dispatchMode: { type: "start_immediately" }, createdBy: "agent", creationSource: "server",
-    });
-    reconcile(await read());
+    return !busy.some(Boolean);
   }
 }
