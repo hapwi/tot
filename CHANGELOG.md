@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.7.0
+
 - Project workers receive the actual assignment without repeated standing instructions. Explicit Patcher and Ship commands point workers straight to the pinned skill. Workers can use a project board to spot overlapping files without sending coordination messages.
 - Tot agents can read an exact PR and inspect its checks, discussion, or diff as needed. An authorized worker can open and link a GitHub PR from its checked, published branch.
 - Agent terminals can list saved project scripts and start one by name from the owning thread’s checkout. Existing tool calls remain compatible while Tot advertises its own names.
