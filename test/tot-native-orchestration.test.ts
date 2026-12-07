@@ -1221,6 +1221,9 @@ test("a voice project result is readable before its ordered Main relay", async (
   assert.deepEqual(relays, [], "a newer Main turn still owns Main's posting order");
   assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Calendar", result }],
     "the active call can speak the exact completed project reply without waiting for Main");
+  f.store.set("stopped-run:project-wake", { requestedAt: new Date().toISOString() });
+  assert.equal(voice.reply(workId)?.handoffs?.[0]?.result, "The project request was stopped.");
+  f.store.delete("stopped-run:project-wake");
   assert.equal(voiceFixture(f.chat)!.reply(workId), null, "a different call cannot borrow the receipt");
   deviceAllowed = false;
   assert.equal(voice.reply(workId), null, "a revoked device cannot read the result");

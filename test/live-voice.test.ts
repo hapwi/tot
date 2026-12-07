@@ -467,7 +467,9 @@ test("Tot answers a greeting once, then uses the call context and exact bot name
   send({ type: "response.output_audio.delta", response_id: "greeting-voice", delta });
   await inbox.until(() => inbox.items.find(({ binary }) => binary), "greeting audio");
   assert.equal((await inbox.until(() => h.chat.records[0], "durable greeting")).tot, "I’m here.");
+  send({ type: "response.output_audio_transcript.done", response_id: "greeting-voice", transcript: "I’m here." });
   send({ type: "response.done", response: { id: "greeting-voice", status: "completed" } });
+  await delay(100);
   start("request");
   const requestTranscript = {
     type: "conversation.item.input_audio_transcription.completed",
@@ -775,6 +777,51 @@ test("iPhone Realtime keeps playing through noise and echo, then yields to actua
   ]);
 });
 
+test("a conversational clarification stays in Realtime and does not claim interrupted audio was spoken", async (t) => {
+  const h = await harness({ bargeMs: 25 });
+  t.after(h.close);
+  const { client, inbox, upstream, send } = await h.open();
+  const say = (item_id: string, transcript: string) => {
+    send({ type: "input_audio_buffer.committed", item_id });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
+  };
+  const started = (id: string, request: string) =>
+    send({ type: "response.created", response: { id, metadata: { tot_request: request } } });
+  const first = "As long as nobody is talking back and forth, the connection itself doesn't cost anything, right?";
+  const clarification = "No, I mean, like just connected in general, like using it.";
+  say("first", first);
+  const [, workId] = await inbox.until(() => h.chat.submits[0], "Main verification request");
+  const answer = "The connection itself and processed audio are billed differently.";
+  h.chat.set(workId!, { status: "completed", messages: [{ done: true, text: answer }] });
+  const initial = await upstream.inbox.event("response.create");
+  started("initial", String(initial.event_id));
+  send({ type: "response.output_audio.delta", response_id: "initial", delta: Buffer.alloc(48000, 1).toString("base64") });
+  send({ type: "response.output_audio_transcript.done", response_id: "initial", transcript: answer });
+  send({ type: "response.done", response: { id: "initial", status: "completed" } });
+  await inbox.until(() => inbox.items.find(({ binary }) => binary), "first answer queued to the client");
+  client.send(JSON.stringify({ type: "interrupt", by: "speech" }));
+  await inbox.event("flush");
+
+  say("clarification", clarification);
+  const next = await upstream.inbox.event("response.create", (event) => event.event_id !== initial.event_id);
+  const context = JSON.parse(spokenText(next));
+  assert.equal(context.request, clarification);
+  assert.equal(context.recent.at(-1).tot, undefined, "completed generation is not completed playback");
+  assert.equal(context.recent.at(-1).interrupted, true);
+  assert.deepEqual(h.chat.submits.map(([text]) => text), [first]);
+  started("clarification", String(next.event_id));
+  const explained = "Just connected is different from actively processing audio.";
+  send({ type: "response.output_audio.delta", response_id: "clarification", delta: Buffer.alloc(960, 2).toString("base64") });
+  send({ type: "response.output_audio_transcript.done", response_id: "clarification", transcript: explained });
+  send({ type: "response.done", response: { id: "clarification", status: "completed" } });
+  await inbox.until(() => h.chat.records.find((entry) => entry.tot === explained), "finished call-only reply");
+  assert.deepEqual(h.chat.submits.map(([text]) => text), [first]);
+
+  say("external", "Ask Main to check the current pricing and show me the source.");
+  const [text] = await inbox.until(() => h.chat.submits[1], "explicit request for current data");
+  assert.match(text, /current pricing/);
+});
+
 test("Realtime holds a ready reply through the pause between commit and transcription", async (t) => {
   const h = await harness({ acknowledgeMs: 5_000 });
   t.after(h.close);
@@ -851,10 +898,11 @@ test("a clarifying question that a spoken reply can answer is asked aloud", asyn
   assert.equal(spokenText(ask), "Which branch should I deploy?");
 });
 
-test("Realtime starts a transcribed lookup while the previous answer is pending", async (t) => {
+async function verifyRealtimeLookupTiming(t: test.TestContext, desktop: boolean) {
   const h = await harness();
   t.after(h.close);
   const { client, inbox, upstream, send } = await h.open();
+  if (desktop) client.send(JSON.stringify({ type: "desktop-barge" }));
   const final = (item_id: string, transcript: string) =>
     send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
   send({ type: "input_audio_buffer.committed", item_id: "prior" });
@@ -938,7 +986,12 @@ test("Realtime starts a transcribed lookup while the previous answer is pending"
   assert.deepEqual({ submissions: h.chat.submits.map(([words]) => words), spoken }, {
     submissions: ["Did the build pass?", lookup, followUp], spoken: ["The build passed.", answer],
   });
-});
+}
+
+test("iPhone Realtime starts a transcribed lookup while the previous answer is pending",
+  (t) => verifyRealtimeLookupTiming(t, false));
+test("Rune Realtime starts a transcribed lookup while the previous answer is pending",
+  (t) => verifyRealtimeLookupTiming(t, true));
 
 test("a weather card finished while the run waits is spoken at once without filler", async (t) => {
   let clock = 0;
@@ -1027,17 +1080,19 @@ test("without a saved name, the name question asks what to call the caller", asy
   assert.equal(spokenText(cue), "I don’t have your name saved yet. What should I call you?");
 });
 
-test("an accepted project handoff's result is spoken once after the parent turn, around a later turn", async (t) => {
+async function verifyProjectResultReadback(t: test.TestContext, desktop: boolean) {
   const h = await harness();
   t.after(h.close);
-  const { inbox, upstream, send } = await h.open();
+  const { client, inbox, upstream, send } = await h.open();
+  if (desktop) client.send(JSON.stringify({ type: "desktop-barge" }));
   const say = (item_id: string, transcript: string) => {
     send({ type: "input_audio_buffer.committed", item_id });
     send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
   };
-  const play = async (id: string) => {
+  const play = async (id: string, transcript: string) => {
     send({ type: "response.created", response: { id } });
     send({ type: "response.output_audio.delta", response_id: id, delta: Buffer.alloc(960, 1).toString("base64") });
+    send({ type: "response.output_audio_transcript.done", response_id: id, transcript });
     send({ type: "response.done", response: { id, status: "completed" } });
     await settle();
   };
@@ -1048,7 +1103,7 @@ test("an accepted project handoff's result is spoken once after the parent turn,
     handoffs: [accepted] });
   const ack = await upstream.inbox.event("response.create");
   assert.equal(JSON.parse(spokenText(ack)).update, "I sent that to nfl-pickem.");
-  await play("ack");
+  await play("ack", "I sent that to nfl-pickem.");
 
   // The caller moves on while the project bot works; the call stays free.
   say("next", "Is the build green?");
@@ -1062,6 +1117,8 @@ test("an accepted project handoff's result is spoken once after the parent turn,
     handoffs: [{ ...accepted, result: "Let me look.\n\nThe Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
   await settle();
   assert.equal(speeches(upstream).length, 2, "the result does not talk over the current reply");
+  send({ type: "response.output_audio.delta", response_id: "build", delta: Buffer.alloc(960, 1).toString("base64") });
+  send({ type: "response.output_audio_transcript.done", response_id: "build", transcript: "Yes, the build is green." });
   send({ type: "response.done", response: { id: "build", status: "completed" } });
   const result = await upstream.inbox.until(() => speeches(upstream)[2], "project result");
   const context = JSON.parse(spokenText(result));
@@ -1069,13 +1126,21 @@ test("an accepted project handoff's result is spoken once after the parent turn,
   assert.equal(context.request, "What's the latest in NFL Pick'em?");
   assert.equal(context.update, "The Christmas theme is built locally and not shipped. Production is on 0.36.0.");
   assert.equal(context.alreadySaid, "I sent that to nfl-pickem.", "the handoff is context, not repeated");
-  await play("result");
+  await play("result", context.update);
+  const audio = inbox.items.filter(({ binary }) => binary);
+  assert.equal(audio.length, 3, "the acknowledgment, intervening reply and project result all reach the client");
+  assert.deepEqual(audio[2]!.data, Buffer.alloc(960, 1));
   h.chat.set(parent!, { status: "completed", messages: [{ text: "I sent that to nfl-pickem.", done: true }],
     handoffs: [{ ...accepted, result: "The Christmas theme is built locally and not shipped. Production is on 0.36.0." }] });
   await settle();
   assert.equal(speeches(upstream).length, 3, "the result is spoken once");
   assert.equal(h.chat.submits.length, 2, "the caller never re-asks and Main Tot is not woken");
-});
+}
+
+test("iPhone Realtime speaks an accepted project handoff result once after an intervening answer",
+  (t) => verifyProjectResultReadback(t, false));
+test("Rune Realtime speaks an accepted project handoff result once after an intervening answer",
+  (t) => verifyProjectResultReadback(t, true));
 
 test("a finished turn without an accepted handoff starts no result watch", async (t) => {
   const h = await harness();

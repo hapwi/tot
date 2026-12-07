@@ -84,7 +84,7 @@ export function mainVoiceChat(
   const voiceReceipts = chat.store.db.prepare(
     "SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY rowid",
   );
-  const handoffs = (workId: string): VoiceHandoff[] => {
+  const handoffs = (workId: string, sourceRunId?: string | null): VoiceHandoff[] => {
     const prefix = `act-as-delivered:project-bot:${workId}:`;
     // ':' and ';' are consecutive in SQLite's binary key order. This bounds
     // the query to the exact prefix and uses the settings primary-key index.
@@ -107,7 +107,8 @@ export function mainVoiceChat(
         const owner = chat.actAs?.threadOwner(threadId);
         if (owner?.id !== botId || !registeredProjects()?.some((project) => project.id === owner.projectId)) return [];
         const result = chat.store.get<{ text: string; runId: string; anchorRunId: string }>(`act-as-voice-result:${messageId}`);
-        const stopped = chat.store.get(`stop:${workId}`) || (result && (
+        const stopped = chat.store.get(`stop:${workId}`) ||
+          (sourceRunId && chat.store.get(`stopped-run:${sourceRunId}`)) || (result && (
           chat.store.get(`stopped-run:${result.anchorRunId}`) || chat.store.get(`stopped-run:${result.runId}`)));
         return [{
           id: messageId,
@@ -145,7 +146,7 @@ export function mainVoiceChat(
           chat.store.get(`chat-request:${request.key}`)?.runId === work.run_id)
         .map((request) => ({ kind: request.kind, prompt: "", voice: false }))
       : [];
-    const accepted = handoffs(workId);
+    const accepted = handoffs(workId, work.run_id);
     const result = accepted.findLast((handoff) => handoff.result)?.result ??
       messages.findLast((message) => message.done)?.text;
     call.put({ id: workId, caller: text, ...(result ? { tot: speechUnits(result, true).join(" ") } : {}),
@@ -368,6 +369,7 @@ export function mainVoiceChat(
     subscribe(listener) {
       return chat.store.subscribe((_table, key) => {
         if (key?.startsWith("act-as-delivered:project-bot:") || key?.startsWith("act-as-voice-result:") ||
+            key?.startsWith("stop:") || key?.startsWith("stopped-run:") ||
             (main.size && (key?.startsWith("message-source:") || key?.startsWith("chat-request:") ||
               _table === "work" || _table === "messages")))
           listener();

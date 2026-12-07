@@ -10,6 +10,7 @@ import {
   finishVoiceClient,
   VoiceRequestBlocked,
   WORKING,
+  callConversation,
   MAX_TRANSCRIPT_LINES,
   type SpokenLine,
   type VoiceChat,
@@ -450,6 +451,8 @@ type CommentaryAttempt = {
   at: number;
   delegation: string | null;
   audioForwarded: boolean;
+  transcript: string;
+  settled?: true;
 };
 /** The one GPT-Live session a call holds at a time. */
 type Upstream = {
@@ -547,7 +550,7 @@ export class LiveVoiceCall {
   /** Every delegation seen, bound to its dispatch once its words settle. */
   private readonly byDelegation = new Map<string, Dispatch | null>();
   /** The last saved caller bubble, for a delegation that arrives after it was saved. */
-  private lastGroup: (TranscriptGroup & { at: number }) | null = null;
+  private lastGroup: (TranscriptGroup & { at: number; played?: true }) | null = null;
   /** This call's own recent exchanges, the context a woken session starts from. */
   private readonly history: (VoiceExchange & { dispatchId?: string })[] = [];
   private readonly seenEvents = new Set<string>();
@@ -670,6 +673,7 @@ export class LiveVoiceCall {
     };
     this.upstream = up;
     this.transcript = new LiveTranscript(this.timing);
+    this.lastGroup = null;
     this.sentLines = undefined;
     this.stoppedAt = null;
     this.recentTot = "";
@@ -873,6 +877,7 @@ export class LiveVoiceCall {
       }
       case "session.input_transcript.delta": {
         if (typeof event.delta !== "string" || up.mode !== "full") break;
+        this.settleCommentary();
         const start = typeof event.start_ms === "number" ? event.start_ms : now - up.startedAt;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
         const spoken = spokenInput(event.delta);
@@ -907,6 +912,10 @@ export class LiveVoiceCall {
         const start = typeof event.start_ms === "number" ? event.start_ms : now - up.startedAt;
         const end = typeof event.end_ms === "number" ? event.end_ms : start;
         if (!this.transcript.addTot(event.delta, start, end, eventId, now)) break;
+        const attempt = this.lastCommentary;
+        if (attempt && !attempt.settled && this.transcript.lastCallerArrival <= attempt.at &&
+            start >= attempt.at - up.startedAt)
+          attempt.transcript = (attempt.transcript + event.delta).slice(-CONTEXT_CHARS);
         this.lastMeaningful = now;
         this.recentTot = (this.recentTot + event.delta).slice(-600);
         this.captionSpeaker = "tot";
@@ -936,12 +945,8 @@ export class LiveVoiceCall {
         if (!this.play(audio)) break;
         if (up.announced?.length) up.heardOutput = true;
         const commentary = this.lastCommentary;
-        if (commentary && !commentary.audioForwarded && this.transcript.lastCallerArrival <= commentary.at) {
+        if (commentary && !commentary.audioForwarded && this.transcript.lastCallerArrival <= commentary.at)
           commentary.audioForwarded = true;
-          const { item } = commentary;
-          if (item.summary && item.kind !== "progress")
-            this.remember({ caller: item.dispatch.text, tot: item.summary }, item.dispatch.id);
-        }
         break;
       }
       case "session.delegation.created": {
@@ -1036,8 +1041,14 @@ export class LiveVoiceCall {
           content: "The host already handled this request. Don't start it again. The host will send any answer the caller is still waiting for." });
       return;
     }
-    // The words were already saved as a native exchange before GPT-Live delegated them.
-    if (!text && before?.kind === "native" && this.now() - before.at < 15_000) text = before.caller;
+    if (!text && before?.kind === "native" && this.now() - before.at < 15_000) {
+      if (before.played && callConversation(before.caller, true)) {
+        this.upstreamSend({ type: "session.thinking.append", delegation_id: group.delegation,
+          content: "There are no new caller words. The earlier conversational answer already played. Keep listening without repeating it." });
+        return;
+      }
+      text = before.caller;
+    }
     if (!text) {
       this.upstreamSend({ type: "session.commentary.append", delegation_id: group.delegation,
         content: "Tot didn’t catch the request. Ask the caller to say it again." });
@@ -1153,7 +1164,7 @@ export class LiveVoiceCall {
     const caller = normalized(group.caller);
     if (!caller || /^(?:hey )?can you$/u.test(caller) ||
         (group.kind === "unanswered" && backchannel(group.caller))) return;
-    this.remember({ caller: group.caller, ...(group.tot ? { tot: group.tot } : {}) });
+    this.remember({ caller: group.caller, ...(this.nativePlayed(group) ? { tot: group.tot } : {}) });
     if (!this.chat.record && !this.chat.observe) return;
     const id = `voice-live-${this.callKey}-${++this.records}`;
     const exchange = { id, caller: group.caller, ...(group.tot ? { tot: group.tot } : {}) };
@@ -1172,6 +1183,13 @@ export class LiveVoiceCall {
         }
       }
     });
+  }
+
+  private nativePlayed(group: TranscriptGroup) {
+    const now = this.now();
+    return group.kind === "native" && Boolean(group.tot) && this.stoppedAt === null &&
+      this.lastOutputAt >= this.transcript.lastCallerArrival && this.playback.until > 0 &&
+      now >= this.playback.until && now - this.lastOutputAt >= this.timing.yieldMs;
   }
 
   private isHostRead(text: string) {
@@ -1208,7 +1226,9 @@ export class LiveVoiceCall {
       } else {
         this.save(group);
       }
-      if (group.caller) this.lastGroup = { ...group, at: this.now() };
+      if (group.caller) {
+        this.lastGroup = { ...group, at: this.now(), ...(this.nativePlayed(group) ? { played: true } : {}) };
+      }
     }
   }
 
@@ -1221,6 +1241,7 @@ export class LiveVoiceCall {
     if (this.phase === "closed") return;
     const live = this.live;
     if (live) {
+      this.settleCommentary();
       this.commit();
       if (this.lastCommentary?.item.kind === "result" && !this.lastCommentary.audioForwarded &&
           this.now() - this.lastCommentary.at >= this.timing.resultStartMs) this.deferUnplayedResult();
@@ -1245,13 +1266,16 @@ export class LiveVoiceCall {
   private queue(dispatch: Dispatch, content: string, kind: Item["kind"], summary = "") {
     // Progress only matters while the caller is listening.
     if ((kind === "progress" || kind === "accepted") && this.phase !== "open") return;
-    const key = `${dispatch.id}\n${content}`;
+    const key = `${dispatch.id}\n${kind}\n${content}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
     const acknowledgement = this.outbox.find((item) => item.dispatch === dispatch && item.kind === "ack");
     if (acknowledgement) this.drop(acknowledgement);
     // If a real update arrives before the caller pauses, skip the now-stale acknowledgment.
-    if (kind !== "progress") {
+    if (kind === "progress") {
+      for (const queued of this.outbox)
+        if (queued.dispatch === dispatch && queued.kind === "progress") this.drop(queued);
+    } else {
       for (const queued of this.outbox) {
         if (queued.dispatch === dispatch && (queued.kind === "progress" ||
             (kind !== "accepted" && queued.kind === "accepted"))) this.drop(queued);
@@ -1281,7 +1305,11 @@ export class LiveVoiceCall {
 
   private answer(dispatch: Dispatch, reply: VoiceReply) {
     const working = WORKING.has(reply.status);
+    const speaking = this.lastCommentary;
+    if (!working && speaking?.item.dispatch === dispatch && speaking.item.kind === "progress" &&
+        speaking.audioForwarded && !speaking.settled) return;
     let update = "";
+    let capped = false;
     if (!dispatch.capped && (!working || this.phase === "open")) {
       const units = reply.messages
         .filter((message) => message.done || !working)
@@ -1295,16 +1323,17 @@ export class LiveVoiceCall {
           continue;
         }
         if (dispatch.chars + update.length + unit.length + 1 > SPOKEN_LIMIT) {
-          dispatch.capped = true;
+          capped = true;
           break;
         }
         update = update ? `${update} ${unit}` : unit;
-        dispatch.spoken.add(key);
+        if (!working) dispatch.spoken.add(key);
       }
     }
+    if (!working && capped) dispatch.capped = true;
     if (update) {
-      dispatch.chars += update.length;
-      this.queue(dispatch, update + (dispatch.capped ? " More is in this call." : ""),
+      if (!working) dispatch.chars += update.length;
+      this.queue(dispatch, update + (capped ? " More is in this call." : ""),
         working ? "progress" : "result", update);
     } else if (dispatch.capped && !dispatch.chars) {
       dispatch.chars = SPOKEN_LIMIT;
@@ -1378,6 +1407,28 @@ export class LiveVoiceCall {
     this.notice = { readback: attempt.item };
   }
 
+  private settleCommentary() {
+    const attempt = this.lastCommentary;
+    const now = this.now();
+    if (!attempt?.audioForwarded || attempt.settled || this.stoppedAt !== null ||
+        now < this.playback.until || now - this.lastOutputAt < this.timing.yieldMs) return;
+    attempt.settled = true;
+    const observed = attempt.transcript.trim();
+    if (attempt.item.kind === "progress") this.repliesDirty = true;
+    if (!observed) return;
+    const { item } = attempt;
+    if (item.kind === "progress") {
+      for (const unit of speechUnits(observed, true)) {
+        const key = unitKey(unit);
+        if (item.dispatch.spoken.has(key)) continue;
+        item.dispatch.spoken.add(key);
+        item.dispatch.chars += unit.length;
+      }
+    } else if (item.kind === "result") {
+      this.remember({ caller: item.dispatch.text, tot: observed }, item.dispatch.id);
+    }
+  }
+
   /** Gives GPT-Live one queued item at a safe gap: the caller quiet, Tot not speaking. */
   private flushOutbox(up: Upstream) {
     // A pending delegation could rebind a readback to a newer ID for the same request.
@@ -1405,7 +1456,7 @@ export class LiveVoiceCall {
     // A delegation ID belongs to the session that created it; a woken session gets plain context.
     const delegation = !next.sessionWideRetry && next.dispatch.generation === up.generation ? next.dispatch.delegation : null;
     const id = `tot-${randomUUID()}`;
-    this.lastCommentary = { at: now, audioForwarded: false, item: next, id, delegation };
+    this.lastCommentary = { at: now, audioForwarded: false, item: next, id, delegation, transcript: "" };
     this.upstreamSend({
       type: "session.commentary.append",
       event_id: id,
@@ -1499,6 +1550,7 @@ export class LiveVoiceCall {
     if (!this.live || this.stoppedAt !== null) return;
     const now = this.now();
     if (now >= this.playback.until && now - this.lastOutputAt >= this.timing.yieldMs) return;
+    if (this.lastCommentary?.audioForwarded) this.lastCommentary = null;
     this.flushClient();
     this.stoppedAt = now;
     this.upstreamSend({
