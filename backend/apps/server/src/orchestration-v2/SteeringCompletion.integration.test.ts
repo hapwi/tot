@@ -48,6 +48,8 @@ it.effect.each(
         [
           "before delivery",
           "during delivery",
+          "unknown during delivery",
+          "queued promotion",
           "before dispatch",
           "after delivery",
           "without native steering",
@@ -62,7 +64,7 @@ it.effect.each(
     )
     .filter(
       ({ mailbox, timing }) =>
-        mailbox ||
+        mailbox ? timing !== "queued promotion" && timing !== "unknown during delivery" :
         (timing !== "without native steering" &&
           timing !== "with interrupting native steering" &&
           timing !== "settled only"),
@@ -161,14 +163,18 @@ it.effect.each(
               steerTurn: (turn) =>
                 Effect.gen(function* () {
                   steerCalls += 1;
-                  if (timing === "after delivery") return;
+                  if (timing === "after delivery" || timing === "queued promotion") return;
                   yield* Deferred.succeed(steerEntered, undefined);
                   yield* Deferred.await(rejectSteer);
-                  return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
+                  if (timing === "unknown during delivery") {
+                    return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
+                      driver, providerThreadId: turn.providerThread.id, providerTurnId: turn.providerTurnId,
+                      cause: "Lost acknowledgement after write",
+                    });
+                  }
+                  return yield* new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
                     driver,
                     providerThreadId: turn.providerThread.id,
-                    providerTurnId: turn.providerTurnId,
-                    cause: "turn already completed",
                   });
                 }),
               interruptTurn: () => Effect.void,
@@ -425,6 +431,38 @@ it.effect.each(
               }
             : {}),
         });
+        if (timing === "queued promotion") {
+          const send = (id: string, explicit: boolean) => orchestrator.dispatch({
+            type: "message.dispatch", threadId, commandId: CommandId.make(id),
+            messageId: MessageId.make(id), text: id, attachments: [],
+            dispatchMode: explicit ? { type: "queue_after_active" } : { type: "start_immediately" },
+            ...(explicit ? {} : { deliveryIntent: "auto", preserveActiveModel: true }),
+            createdBy: "agent", creationSource: "mcp",
+          });
+          yield* send("ordered-first", true);
+          yield* send("ordered-second", false);
+          const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.filter((run) => run.status === "queued");
+          assert.deepEqual(queued.map((run) => run.userMessageId), ["ordered-first", "ordered-second"]);
+          const command = {
+            type: "queued-message.promote-to-steer" as const, threadId,
+            commandId: CommandId.make("promote"), queuedRunId: queued[1]!.id, targetRunId: first.runId,
+            expectedMessageId: MessageId.make("ordered-second"),
+          };
+          yield* orchestrator.dispatch({ type: "queue.hold", commandId: CommandId.make("hold"), threadId });
+          assert.equal((yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("held-promote") }).pipe(Effect.exit))._tag,
+            "Failure");
+          yield* orchestrator.dispatch({ type: "queue.resume", commandId: CommandId.make("resume"), threadId });
+          yield* orchestrator.dispatch(command);
+          yield* orchestrator.dispatch(command);
+          yield* worker.drain();
+          const projected = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(steerCalls, 1);
+          assert.deepEqual(projected.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+            ["ordered-first"]);
+          assert.deepEqual(projected.messages.filter((message) => message.id === "ordered-second")
+            .map((message) => [message.runId, message.createdBy, message.creationSource]), [[first.runId, "agent", "mcp"]]);
+          return;
+        }
         if (timing !== "before dispatch") yield* dispatchSteer;
         let promotedUser: Effect.Success<ReturnType<typeof watch>> | undefined;
         if (timing === "after delivery") {
@@ -497,7 +535,8 @@ it.effect.each(
           }
         }
         const delivery =
-          timing === "during delivery" ? yield* worker.runOnce.pipe(Effect.forkScoped) : null;
+          timing === "during delivery" || timing === "unknown during delivery"
+            ? yield* worker.runOnce.pipe(Effect.forkScoped) : null;
         if (delivery !== null) yield* Deferred.await(steerEntered);
         const completed = yield* watch(
           (event) =>
@@ -544,6 +583,15 @@ it.effect.each(
         yield* worker.drain();
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
+        if (timing === "unknown during delivery") {
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(steerCalls, 1);
+          assert.equal(started.length, 1);
+          assert.equal(current.messages.filter((message) => message.id === messageId).length, 1);
+          assert.equal(current.turnItems.filter((item) => item.type === "system_notice" &&
+            item.title === "Steering not confirmed").length, 1);
+          return;
+        }
         if (timing === "after delivery") {
           assert.equal(steerCalls, 1);
           assert.equal(started.length, 1);

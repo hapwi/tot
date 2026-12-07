@@ -2997,7 +2997,7 @@ const server = createServer(async (req, res) => {
           const device = pairing.devices().find((row) => row.deviceId === access.device!.deviceId);
           if (!pairing.active(device) || device.tokenHash !== access.device.tokenHash ||
               !device.scopes.includes("agents:operate") ||
-              (composerSend && !device.scopes.includes("chat:write")))
+              ((composerSend || input.action === "send-queued-now") && !device.scopes.includes("chat:write")))
             throw new Error("This device no longer has access to send to or operate this worker.");
         };
         const result = await controlProjectWorker(chatProvider, input, assertWorkerAccess, undefined, undefined, {

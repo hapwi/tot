@@ -15,6 +15,48 @@ const xAiStopReasonMissingMetaKey = "xAiStopReasonMissing";
 export const xAiRateLimitedErrorCode = -32003;
 const completedXAiPromptIdLimit = 128;
 
+const interjectMethod = "_x.ai/interject";
+const interjectProbeSession = "00000000-0000-0000-0000-000000000000";
+
+/** Grok does not advertise the extension at initialize. Probe a nonexistent session, never a live prompt. */
+export const grokRuntimeSteering = {
+  detect: (runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "request">) =>
+    runtime.request(interjectMethod, { sessionId: interjectProbeSession, text: "" }).pipe(
+      Effect.as(false),
+      Effect.catch((error) => Effect.succeed(
+        error._tag === "AcpRequestError" &&
+        error.code === -32602 &&
+        error.data === `session not found: ${interjectProbeSession}`,
+      )),
+      Effect.timeoutOption("1 second"),
+      Effect.map((result) => result._tag === "Some" && result.value),
+    ),
+  send: (input: {
+    readonly runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "request">;
+    readonly sessionId: string;
+    readonly messageId: string;
+    readonly text: string;
+    readonly content: ReadonlyArray<EffectAcpSchema.ContentBlock>;
+  }) =>
+    input.runtime.request(interjectMethod, {
+      sessionId: input.sessionId,
+      interjectionId: input.messageId,
+      text: input.text,
+      content: input.content,
+    }).pipe(
+      Effect.timeoutOption("5 seconds"),
+      Effect.flatMap((result) => {
+        const ack = result._tag === "Some" ? result.value : undefined;
+        return typeof ack === "object" && ack !== null && "status" in ack && ack.status === "queued"
+          ? Effect.void
+          : Effect.fail(new EffectAcpErrors.AcpRequestError({
+              code: -32603,
+              errorMessage: "Grok did not acknowledge the steering input.",
+            }));
+      }),
+    ),
+};
+
 const XAiPromptCompleteNotification = Schema.Struct({
   sessionId: Schema.String,
   promptId: Schema.optional(Schema.String),

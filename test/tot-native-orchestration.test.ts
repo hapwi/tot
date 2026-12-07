@@ -48,6 +48,7 @@ import { appConnectionGateway } from "../src/chat/app-connection-gateway.ts";
 import {
   nativeMessage,
   nativeProjection,
+  nativeProviderThread,
   nativeRun,
   nativeThread,
 } from "./fixtures/native-projection.ts";
@@ -3961,6 +3962,55 @@ test("discard requires the same pause request or its exact selected idle owner",
   assert.equal(pausedForDiscard(stop, { ...worker, pendingRuntimeRequest: {} }, "cleanup"), false);
   assert.equal(pausedForDiscard({ ...stop, pausedQueueRunIds: ["queued"] }, worker, "cleanup"), false);
   assert.equal(pausedForDiscard(stop, { ...worker, id: "another" }, "cleanup"), false);
+});
+
+test("Send now only promotes the selected queue entry into the verified live worker run", async (t) => {
+  const f = fixture(t);
+  const threadId = "worker";
+  const environmentId = "native";
+  const active = nativeRun("active", threadId, "running", {
+    providerThreadId: "provider-thread", activeAttemptId: "attempt", rootNodeId: "root",
+  });
+  const queued = nativeRun("queued", threadId, "queued", { ordinal: 2, startedAt: null });
+  const turns = { supportsActiveSteering: true, activeSteeringInterruptsTools: false };
+  const view = nativeProjection({
+    thread: nativeThread(threadId),
+    runs: [active, queued],
+    messages: [nativeMessage(queued.userMessageId!, {
+      threadId, runId: queued.id, createdBy: "agent", creationSource: "mcp", text: "Extend review to implementation.",
+    })],
+    providerThreads: [nativeProviderThread("provider-thread", { providerSessionId: "session" })],
+    providerSessions: [{ id: "session", capabilities: { turns } }] as ChatProjection["providerSessions"],
+    providerTurns: [{ runAttemptId: "attempt", nodeId: "root", status: "running" }] as ChatProjection["providerTurns"],
+  });
+  f.projections.set(threadId, view);
+  bindActingFor(f.store, {
+    environmentId, threadId, runId: active.id, projectId: "project",
+    originId: "input", route: "worker", dispatch: "accepted",
+  });
+  const handle = (input: Record<string, unknown>) => controlProjectWorker(
+    f.chat, { threadId, environmentId, ...input }, undefined, undefined, undefined, { deviceId: null },
+  );
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => { commands.push(command); });
+  const request = { action: "send-queued-now", runId: queued.id, targetRunId: active.id };
+  const first = await handle({ action: "read" });
+  assert.ok("queue" in first && Array.isArray(first.queue));
+  assert.equal(first.queue[0]?.sendNowTargetRunId, active.id);
+  await assert.rejects(handle({ ...request, targetRunId: "stale" }), /active run changed/);
+  turns.activeSteeringInterruptsTools = true;
+  await assert.rejects(handle(request), /without interrupting/);
+  turns.activeSteeringInterruptsTools = false;
+  queued.queueHeld = true;
+  await assert.rejects(handle(request), /hold or decision/);
+  queued.queueHeld = false;
+  assert.equal(commands.length, 0);
+  assert.equal((await handle(request)).status, "confirmed");
+  assert.equal((await handle(request)).status, "confirmed");
+  assert.deepEqual(commands, Array.from({ length: 2 }, () => ({
+    type: "queued-message.promote-to-steer", commandId: commands[0]?.commandId, threadId,
+    queuedRunId: queued.id, targetRunId: active.id, expectedMessageId: queued.userMessageId,
+  })));
 });
 
 test("native owner retires an exact pause and cancels only an exact queued message", async (t) => {

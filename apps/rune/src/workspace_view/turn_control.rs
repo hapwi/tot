@@ -1,5 +1,5 @@
 //! Worker controls carry the identity captured from the verified run.
-use super::{BADGE, Colors, META, SECTION, count_badge, glyph, icons, label};
+use super::{Colors, META, glyph, icons, label};
 use crate::{Page, State, host::Host};
 use rune::{Cursor, El, Latest, col, el, row};
 use serde::Deserialize;
@@ -36,6 +36,12 @@ pub(crate) enum Target {
         thread: String,
         run: String,
     },
+    SendQueued {
+        environment: String,
+        thread: String,
+        run: String,
+        active_run: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -52,6 +58,7 @@ pub(crate) struct WorkerDetail {
     #[serde(default)]
     queue: Vec<QueuedRun>,
     missing_worktree: Option<String>,
+    steering_notice: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +70,9 @@ struct QueuedRun {
     summary: Option<String>,
     #[serde(default)]
     can_cancel: bool,
+    text: Option<String>,
+    send_now_target_run_id: Option<String>,
+    send_now_reason: Option<String>,
 }
 
 impl WorkerDetail {
@@ -75,6 +85,18 @@ impl WorkerDetail {
             thread: self.thread_id.clone(),
             run: self.run_id.clone(),
             path: self.missing_worktree.clone()?,
+        })
+    }
+
+    fn send_queued(&self, run_id: &str) -> Option<Target> {
+        if !self.supports_exact_control { return None; }
+        let item = self.queue.iter().find(|run| run.run_id == run_id)?;
+        let active_run = item.send_now_target_run_id.clone()?;
+        (self.run_id == active_run && self.status == "running" && !item.held).then(|| Target::SendQueued {
+            environment: self.environment_id.clone(),
+            thread: self.thread_id.clone(),
+            run: run_id.to_owned(),
+            active_run,
         })
     }
 
@@ -185,6 +207,11 @@ impl Target {
                     "worktreePath": path,
                 }),
             ),
+            Self::SendQueued { environment, thread, run, active_run } => (
+                "/api/agent/native-control",
+                json!({"action":"send-queued-now","environmentId":environment,"threadId":thread,
+                    "runId":run,"targetRunId":active_run}),
+            ),
             Self::Paused {
                 environment,
                 thread,
@@ -209,6 +236,7 @@ impl Target {
             Self::Project { thread, .. } | Self::Worker { thread, .. }
             | Self::Paused { thread, .. }
             | Self::Queued { thread, .. }
+            | Self::SendQueued { thread, .. }
             | Self::RecoverWorktree { thread, .. } => Some(thread),
         }
     }
@@ -234,6 +262,7 @@ pub(crate) struct Control {
     detail: Option<WorkerDetail>,
     read: Latest<(String, Result<WorkerDetail, String>)>,
     next_read: f64,
+    expanded_queue_message: Option<String>,
 }
 
 impl Control {
@@ -250,6 +279,9 @@ impl Control {
         self.sending.iter().any(|(sent, _)| {
             if sent == target { return true; }
             match (sent, target) {
+                (Target::Queued { thread, run, .. }, Target::SendQueued { thread: other, run: queued, .. }) |
+                (Target::SendQueued { thread, run, .. }, Target::Queued { thread: other, run: queued, .. }) =>
+                    thread == other && run == queued,
                 (Target::Submitted { project: None, .. }, Target::Main { .. }) => true,
                 (Target::Submitted { project: Some(id), .. }, Target::Project { bot, .. }) => id == bot,
                 _ => false,
@@ -309,6 +341,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
     if changed {
         state.worker_thread = current.clone();
         state.detail = None;
+        state.expanded_queue_message = None;
         state.next_read = now;
         if state
             .error
@@ -458,178 +491,124 @@ pub(super) fn composer_stop(s: &State, c: &Colors) -> Option<El> {
     )
 }
 
-fn cancel_queued_button(
+fn queue_action(
     s: &State,
     c: &Colors,
-    target: Target,
-    run_id: String,
+    run: &QueuedRun,
     ordinal: u64,
-    touch: bool,
+    target: Option<Target>,
+    send_now: bool,
 ) -> El {
-    let busy = s.turn_control.busy(&target);
-    let pending = s.turn_control.pending_on(&target);
-    let key = format!("cancel-queued/{run_id}");
-    let accessible = format!("Cancel queued message {ordinal}");
-    let help = if pending {
-        "Cancelling queued message"
-    } else {
-        "Cancel this queued message"
-    };
-    let text_color = if busy { c.muted } else { c.secondary };
-    let text_value = if pending { "Cancelling…" } else { "Cancel" };
-    let face_fill = if c.dark { c.pill.alpha(0.45) } else { c.panel };
+    let verb = if send_now { "Send now" } else { "Cancel" };
+    let key = format!("{}/{}", if send_now { "send-queued-now" } else { "cancel-queued" }, run.run_id);
+    let accessible = format!("{verb} queued message {ordinal}");
+    let pending = target.as_ref().is_some_and(|item| s.turn_control.sending.iter().any(|(sent, _)| sent == item));
+    let disabled = target.as_ref().is_none_or(|item| s.turn_control.busy(item));
+    let help = if send_now {
+        run.send_now_reason.as_deref().unwrap_or(if target.is_some() {
+            "Join the current turn without stopping it"
+        } else { "The host has not confirmed live steering for this message" })
+    } else { "Cancel this queued message" };
+    let text = if pending && send_now { "Sending…" } else if pending { "Cancelling…" } else { verb };
     let on_press = move |s: &mut State| {
-        if s.turn_control
-            .detail(s)
-            .and_then(|detail| detail.queued(&run_id))
-            .as_ref()
-            == Some(&target)
-        {
-            s.turn_control
-                .send(target.clone(), s.host.clone(), s.wake.as_ref());
+        let Some(target) = &target else { return };
+        let current = s.turn_control.detail(s).and_then(|detail| match target {
+            Target::SendQueued { run, .. } => detail.send_queued(run),
+            Target::Queued { run, .. } => detail.queued(run),
+            _ => None,
+        });
+        if current.as_ref() == Some(target) {
+            s.turn_control.send(target.clone(), s.host.clone(), s.wake.as_ref());
         }
     };
-    if touch {
-        return row()
-            .key(key)
-            .h(44.)
-            .min_w(44.)
-            .items_center()
-            .justify_end()
-            .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
-            .role("button")
-            .label(accessible)
-            .help(help)
-            .focusable(true)
-            .press_on_return()
-            .disabled(busy)
-            .focus_ring(1.5, 1., c.secondary)
-            .focus_ring_radius(7.)
-            .child(
-                row()
-                    .key(format!("cancel-queued-face/{ordinal}"))
-                    .h(28.)
-                    .px(10.)
-                    .items_center()
-                    .justify_center()
-                    .radius(6.)
-                    .continuous_corners()
-                    .fill(face_fill)
-                    .border(1., c.edge_soft)
-                    .hover_fill(c.hover)
-                    .child(label(text_value, META, text_color).a11y_hidden()),
-            )
-            .on_press(on_press);
-    }
-    super::worker_header::action(&key, &accessible, false, busy, c)
-        .h(24.)
-        .px(8.)
-        .fill(face_fill)
-        .border(1., c.edge_soft)
-        .focus_ring(1.5, 1., c.secondary)
-        .focus_ring_radius(6.)
+    row()
+        .key(key)
+        .h(if s.embedded { 44. } else { 28. })
+        .min_w(if s.embedded { 44. } else { 0. })
+        .px(if s.embedded { 7. } else { 6. })
+        .items_center()
+        .justify_center()
+        .radius(6.)
+        .cursor(if disabled { Cursor::Default } else { Cursor::Pointer })
+        .role("button")
+        .label(accessible)
         .help(help)
-        .child(label(text_value, META, text_color).a11y_hidden())
+        .focusable(true)
+        .press_on_return()
+        .disabled(disabled)
+        .focus_ring(1.5, 1., c.secondary)
+        .hover_fill(c.hover)
+        .child(label(text, META, if disabled { c.muted } else { c.text })
+            .key(format!("{verb}-face/{ordinal}")).a11y_hidden())
         .on_press(on_press)
 }
 
 pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
     let detail = s.turn_control.detail(s)?;
-    if detail.queue.is_empty() {
-        return None;
+    if detail.queue.is_empty() { return None; }
+
+    let mut list = col().w_full();
+    if detail.queue.len() > 2 || s.turn_control.expanded_queue_message.is_some() {
+        list = list.max_h(if s.embedded { 144. } else { 150. })
+            .scroll(rune::ScrollSpec { stick_bottom: false });
     }
-    let touch = s.embedded;
-    let mut list = col().w_full().max_h(188.).scroll(rune::ScrollSpec {
-        stick_bottom: false,
-    });
     for (index, run) in detail.queue.iter().enumerate() {
         let ordinal = run.ordinal.unwrap_or(index as u64 + 1);
-        let title = format!("Message {ordinal}");
-        let (status, status_bg, status_fg) = if run.held {
-            ("Held", c.paused_bg, c.paused)
-        } else {
-            ("Queued", c.pill, c.secondary)
-        };
-        let badge = row()
-            .h(18.)
-            .px(6.)
-            .items_center()
-            .radius(5.)
-            .continuous_corners()
-            .fill(status_bg)
-            .child(label(status, BADGE, status_fg));
-        let cancel = detail
-            .queued(&run.run_id)
-            .map(|target| cancel_queued_button(s, c, target, run.run_id.clone(), ordinal, touch));
-        let has_cancel = cancel.is_some();
-        let summary = run.summary.as_deref().filter(|summary| !summary.is_empty());
-        let header = row()
-            .gap(8.)
-            .items_center()
-            .w_full()
-            .min_h(if touch && has_cancel {
-                44.
-            } else if touch {
-                28.
-            } else {
-                24.
-            })
-            .child(
-                row()
-                    .gap(6.)
-                    .items_center()
-                    .grow(1.)
-                    .min_w(0.)
-                    .child(label(&title, SECTION, c.text).shrink().min_w(0.).max_lines(1))
-                    .child(badge),
-            )
-            .children(cancel);
-        let item = col()
-            .key(format!("queued-run/{}", run.run_id))
-            .w_full()
-            .border_sides([1., 0., 0., 0.], c.edge_soft);
-        let item = if touch && has_cancel {
-            item.pt(0.).pb(if summary.is_some() { 8. } else { 0. }).gap(0.)
-        } else if touch {
-            item.py(8.).gap(if summary.is_some() { 8. } else { 0. })
-        } else {
-            item.pt(7.).pb(8.).gap(4.)
-        };
-        list = list.child(
-            item.child(header).children(summary.map(|summary| {
-                label(summary, META, c.prose)
-                    .w_full()
-                    .wrap_anywhere()
-                    .max_lines(if width < 440. { 4 } else { 2 })
-            })),
-        );
+        let status = if run.held { "Held" } else { "Queued" };
+        let open = s.turn_control.expanded_queue_message.as_ref() == Some(&run.run_id);
+        let run_id = run.run_id.clone();
+        let disclosure = row()
+            .key(format!("queued-message/{run_id}"))
+            .grow(1.).min_w(0.).gap(6.).px(4.)
+            .h(if s.embedded { 44. } else { 28. }).items_center()
+            .radius(6.).hover_fill(c.hover)
+            .role("button").label(format!("{status} message {ordinal}"))
+            .expanded(open).focusable(true).press_on_return()
+            .focus_ring(1.5, 1., c.secondary)
+            .cursor(Cursor::Pointer)
+            .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 11., c.secondary).a11y_hidden())
+            .child(label(run.summary.as_deref().unwrap_or("Queued message"), META, c.prose)
+                .shrink().min_w(0.).max_lines(1))
+            .on_press(move |s: &mut State| {
+                if s.turn_control.expanded_queue_message.as_ref() == Some(&run_id) {
+                    s.turn_control.expanded_queue_message = None;
+                } else {
+                    s.turn_control.expanded_queue_message = Some(run_id.clone());
+                }
+            });
+        let mut item = col().key(format!("queued-run/{}", run.run_id)).w_full();
+        if index > 0 { item = item.border_sides([1., 0., 0., 0.], c.edge_soft); }
+        let actions = row().w_full().items_center().gap(3.)
+            .child(disclosure)
+            .child(queue_action(s, c, run, ordinal, detail.send_queued(&run.run_id), true))
+            .children(detail.queued(&run.run_id).map(|target| queue_action(s, c, run, ordinal, Some(target), false)));
+        item = item.child(actions);
+        if open {
+            item = item.child(col().w_full().px(6.).pb(8.).gap(5.)
+                .child(label(run.text.as_deref().or(run.summary.as_deref()).unwrap_or("Queued message"), META, c.prose)
+                    .w_full().wrap_anywhere())
+                .children(run.send_now_reason.as_deref().map(|reason|
+                    label(reason, META, c.secondary).w_full().wrap_anywhere())));
+        }
+        list = list.child(item);
     }
     let heading = row()
-        .w_full()
-        .pb(7.)
-        .gap(6.)
-        .items_center()
-        .child(glyph(&icons::STATUS_QUEUED, 12., c.secondary).a11y_hidden())
-        .child(label("Queued messages", SECTION, c.secondary))
-        .child(count_badge(detail.queue.len(), false, c).a11y_hidden());
-    Some(
-        col()
-            .key("worker-queue")
-            .role("region")
-            .label("Queued messages")
-            .w(width)
-            .mb(12.)
-            .px(12.)
-            .pt(9.)
-            .pb(4.)
-            .radius(10.)
-            .continuous_corners()
-            .border_gradient(1., c.edge_top, c.edge)
-            .fill(c.card)
-            .shadow(1., 3., c.shadow.alpha(if c.dark { 0.21 } else { 0.07 }))
-            .child(heading)
-            .child(list),
-    )
+        .w_full().px(4.).gap(6.).items_center()
+        .child(glyph(&icons::STATUS_QUEUED, 11., c.secondary).a11y_hidden())
+        .child(label(&format!("{} queued", detail.queue.len()), META, c.secondary))
+        .children(detail.queue.iter().any(|run| run.held).then(|| label("· Held", META, c.paused)));
+    Some(col()
+        .key("worker-queue")
+        .role("region").label("Queued messages")
+        .w((width - 16.).max(0.)).mb(10.)
+        .px(7.).pt(6.).pb(3.)
+        .radius(10.).continuous_corners()
+        .border(1., c.edge_soft).fill(c.card)
+        .child(heading).child(list))
+}
+
+pub(super) fn steering_notice(s: &State) -> Option<&str> {
+    s.turn_control.detail(s)?.steering_notice.as_deref()
 }
 
 pub(super) fn worktree_recovery(s: &State, c: &Colors, width: f32) -> Option<El> {
@@ -869,10 +848,12 @@ mod tests {
         ])).unwrap();
         s.turn_control.worker_thread = Some("child".into());
         s.turn_control.detail = Some(serde_json::from_value(json!({
-            "environmentId":"env", "threadId":"child", "runId":"finished", "status":"completed",
-            "supportsExactControl":true, "queue":[
-                {"runId":"held","ordinal":2,"held":true,"summary":HELD_PREVIEW,"canCancel":true},
-                {"runId":"queued","ordinal":3,"held":false,"summary":QUEUED_PREVIEW,"canCancel":false}
+            "environmentId":"env", "threadId":"child", "runId":"active", "status":"running",
+            "supportsExactControl":true, "canSend":true, "queue":[
+                {"runId":"held","ordinal":2,"held":false,"summary":"Check the saved settings","text":HELD_PREVIEW,
+                    "canCancel":true,"sendNowReason":"This message needs its own turn."},
+                {"runId":"queued","ordinal":3,"held":false,"summary":QUEUED_PREVIEW,
+                    "canCancel":false,"sendNowTargetRunId":"active"}
             ],
         })).unwrap());
         if split {
@@ -897,27 +878,24 @@ mod tests {
             let button = find(&rt, "cancel-queued/held").unwrap();
             assert!(pane[1] + pane[3] - (panel[1] + panel[3]) >= 10., "{size:?}: queue is flush with the pane edge");
             assert!(button[0] + button[2] <= panel[0] + panel[2], "{size:?}: Cancel overflows the queue panel");
+            let send = find(&rt, "send-queued-now/queued").unwrap();
+            let first = find(&rt, "queued-message/held").unwrap();
+            let second = find(&rt, "queued-message/queued").unwrap();
+            assert!(first[1] < second[1], "{size:?}: host queue order changed");
+            assert!(send[0] >= first[0] && send[0] + send[2] <= panel[0] + panel[2]);
             if embedded {
-                assert!(button[2] >= 44. && button[3] >= 44., "{size:?}: touch Cancel has a {button:?} hit target");
-                let face = find(&rt, "cancel-queued-face/2").unwrap();
-                assert!(face[3] >= 24. && face[3] <= 30., "{size:?}: touch Cancel face {face:?} is oversized");
+                assert!(button[2] >= 44. && button[3] >= 44. && send[2] >= 44. && send[3] >= 44.);
             } else {
-                assert!(button[2] >= 44. && button[2] <= 70. && button[3] >= 22. && button[3] <= 28.,
-                    "{size:?}: desktop Cancel {button:?} is not compact");
+                assert!(panel[3] <= 90. && button[3] <= 28., "{size:?}: oversized queue");
             }
-            let elements = rt.elements();
-            let text = |value| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(value))
-                .unwrap_or_else(|| panic!("{size:?}: missing {value}")).rect;
-            let title = text("Message 2");
-            let held = text("Held");
-            let queued = text("Queued");
-            let preview = text(HELD_PREVIEW);
-            assert!(((title[1] + title[3] / 2.) - (button[1] + button[3] / 2.)).abs() <= 2.,
-                "{size:?}: Message 2 {title:?} and Cancel {button:?} are vertically misaligned");
-            assert!(held[1] < queued[1], "{size:?}: host queue order changed");
-            assert!(preview[3] > 16. && preview[0] + preview[2] <= panel[0] + panel[2],
-                "{size:?}: the long preview is clipped or limited to one line");
-            assert!(preview[1] >= button[1] + button[3] - 1., "{size:?}: Cancel crowds the preview");
+            assert!(rt.elements().iter().any(|item| item.key.as_deref() == Some("send-queued-now/queued")
+                && item.label.as_deref() == Some("Send now queued message 3")));
+            crate::tests::press(&mut rt, "queued-message/held");
+            settle(&mut rt);
+            assert!(rt.elements().iter().any(|item| item.text.as_deref() == Some(HELD_PREVIEW)
+                && item.rect[3] > 16.), "{size:?}: full text is not available on disclosure");
+            crate::tests::press(&mut rt, "queued-message/held");
+            settle(&mut rt);
             assert!(find(&rt, "cancel-queued/queued").is_none());
             crate::tests::press(&mut rt, "cancel-queued/held");
             let (target, _) = rt.state.turn_control.sending.first().expect("cancel requested");
@@ -925,6 +903,22 @@ mod tests {
                 "action":"cancel-queued","environmentId":"env","threadId":"child","runId":"held"
             }));
         }
+    }
+
+    #[test]
+    fn worker_queue_send_now_targets_the_exact_active_run() {
+        use crate::tests::{press, settle};
+        let mut rt = rune::Runtime::new(queue_fixture(false, false), crate::view,
+            (1000., 800.), rune::Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "send-queued-now/held");
+        assert!(rt.state.turn_control.sending.is_empty());
+        press(&mut rt, "send-queued-now/queued");
+        let (target, _) = rt.state.turn_control.sending.first().expect("promotion requested");
+        assert_eq!(target.request().1, json!({
+            "action":"send-queued-now","environmentId":"env","threadId":"child",
+            "runId":"queued","targetRunId":"active"
+        }));
     }
 
     #[test]

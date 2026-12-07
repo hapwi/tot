@@ -266,6 +266,11 @@ export const layerExecutor: Layer.Layer<
                     const message = projection.messages.find((item) => item.id === messageId);
                     const run = projection.runs.find((item) => item.id === message?.runId);
                     if (message === undefined || run === undefined) return yield* error;
+                    const { turnItems } = yield* threads.getThreadRecords(effect.threadId, ["turnItems"], {
+                      turnItemRunIds: [run.id], turnItemTypes: ["run_interrupt_request"],
+                    });
+                    if (turnItems.length > 0 || ["interrupted", "cancelled", "failed"].includes(run.status))
+                      return yield* error;
                     // Reuse the message identity and a stable command receipt so an outbox
                     // retry cannot append a duplicate message or start a second follow-up.
                     yield* threads
@@ -280,12 +285,7 @@ export const layerExecutor: Layer.Layer<
                         ...(message.delegatedCompletion === undefined
                           ? {}
                           : { modelSelection: run.modelSelection }),
-                        dispatchMode: {
-                          type:
-                            message.delegatedCompletion === undefined
-                              ? "start_immediately"
-                              : "queue_after_active",
-                        },
+                        dispatchMode: { type: "queue_after_active" },
                         createdBy: message.createdBy,
                         creationSource: message.creationSource,
                         ...(message.delegatedCompletion === undefined
@@ -300,28 +300,18 @@ export const layerExecutor: Layer.Layer<
                         ...(message.senderThreadId === undefined
                           ? {}
                           : { senderThreadId: message.senderThreadId }),
-                      })
-                      .pipe(
-                        // The turn that just completed leaves no further retry
-                        // target once the instance is off: the completed turn
-                        // stands as the thread's result instead of going
-                        // through the outbox's bounded retry on a refusal that
-                        // retrying cannot change.
-                        Effect.catchTags({
-                          ThreadManagementProviderInstanceDisabledError: (disabledError) =>
-                            Effect.logInfo(
-                              "orchestration-v2.effect-worker.steer-follow-up-disabled",
-                              {
-                                threadId: effect.threadId,
-                                messageId: message.id,
-                                projectId: disabledError.projectId,
-                                instanceId: disabledError.instanceId,
-                              },
-                            ),
-                        }),
-                      );
+                      });
                   }),
                 ),
+                Effect.tapError(() => {
+                  if (effect.request.type !== "provider-turn.steer") return Effect.void;
+                  return threads.dispatch({
+                    type: "steering.delivery-unconfirmed",
+                    commandId: CommandId.make(`command:steer-unconfirmed:${effect.id}`),
+                    threadId: effect.threadId,
+                    messageId: effect.request.messageId,
+                  }).pipe(Effect.catch((cause) => Effect.logWarning("Could not record steering delivery", { cause })));
+                }),
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({
@@ -762,7 +752,7 @@ export const layerWithOptions = (
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
                 .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-            : effect.attemptCount >= maxAttempts
+            : effect.request.type === "provider-turn.steer" || effect.attemptCount >= maxAttempts
               ? yield* outbox
                   .fail({ effectId: effect.id, workerId, error })
                   .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))

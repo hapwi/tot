@@ -248,6 +248,7 @@ export type OrchestratorFixtureInputStep =
     }
   | {
       readonly type: "steer";
+      readonly actor?: "user" | "agent";
       readonly text: string;
       readonly attachments?: ReadonlyArray<ChatAttachment>;
       readonly targetRunIndex: number;
@@ -474,6 +475,8 @@ function dispatchMessageCommand(input: {
     OrchestrationV2Command,
     { readonly type: "message.dispatch" }
   >["creationSource"];
+  readonly auto?: boolean;
+  readonly senderThreadId?: ThreadId;
   readonly dispatchMode?: Extract<
     OrchestrationV2Command,
     { readonly type: "message.dispatch" }
@@ -489,6 +492,8 @@ function dispatchMessageCommand(input: {
     text: input.text,
     attachments: [...(input.attachments ?? [])],
     modelSelection: input.modelSelection,
+    ...(input.auto ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
+    ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
     dispatchMode: input.dispatchMode ?? { type: "start_immediately" },
   };
 }
@@ -771,6 +776,10 @@ export function materializeFixtureInput(input: {
                 ordinal: messageIndex,
               }),
               text: step.text,
+              ...(step.actor ? { auto: true, createdBy: step.actor,
+                creationSource: step.actor === "agent" ? "mcp" : "server",
+                ...(step.actor === "agent" ? { senderThreadId: ThreadId.make("thread:fixture-project-bot") } : {}),
+              } : {}),
               ...(step.attachments === undefined ? {} : { attachments: step.attachments }),
               dispatchMode: {
                 type: "steer_active",

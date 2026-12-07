@@ -17,6 +17,22 @@ This follows [the #1471 comparison](hermes-harness-comparison.md) and its [regre
 
 The important distinction is between local intake, native acceptance, provider start, first visible text, and the user's outcome. A queued message or an accepted worker assignment does not establish startup or completion. The fixtures assert those boundaries separately. No new acknowledgments, progress messages, or transcript states were added.
 
+## Live worker steering and ordered work
+
+Project-bot corrections and direct user follow-ups use the same native admission policy. Explicit after-current work remains ordered. Ordinary automatic input cannot overtake a queued correction, and background reports retain their own delivery policy. Send now is an explicit promotion of one ordinary queued message into a particular active turn. It rechecks the exact queued input, provider turn and decision or stop state. It never restarts a provider or resumes a held queue.
+
+| Adapter | Live delivery in Tot |
+| --- | --- |
+| Codex, Muse | Native `turn/steer` targets the active provider turn. |
+| Claude Agent | Offers input at the next SDK boundary, without cancelling tools to inject a prompt. |
+| Pi | Uses the RPC prompt's steer behavior at the next provider boundary. |
+| OpenCode 1 and 2 | Uses the active session's prompt admission path. OpenCode 2 declares steer delivery and correlates the inbox message. |
+| Antigravity | Compatible ACP CLI sessions negotiate same-turn prompt delivery. |
+| Grok 4.7 | Uses the negotiated `_x.ai/interject` extension. The provider's acknowledgement means it accepted input into its buffer, not that the model read it. Older runtimes without the extension queue. [Grok extension source](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/extensions/interject.rs) |
+| Cursor and generic ACP | Tot queues when the live session has no non-interrupting path. Cursor's steering in the T3 reference is marked as interrupting tools. The generic ACP contract does not guarantee support for input into an open prompt. |
+
+The read-only T3 reference at `a154aa719262b714f65e043f020516cfb3764ef1` routes both user and agent input through native command admission. Its composer and explicit steering can offer an interrupt-and-restart path when supported. That is a different action from Tot's Send now. The reference did not contain Tot's Grok-specific adapter, so Grok's contract was checked against the CLI and the provider's extension source. Tot retains command and message identities across replays. An ambiguous provider write records an unconfirmed delivery instead of automatically sending it a second time.
+
 ## What Hermes does differently
 
 Hermes uses the [AIAgent turn facade](https://github.com/NousResearch/hermes-agent/blob/d7de0f8f4254c5f42598b1a7d96378379e64c11b/agent/turn_facade.py) and [conversation loop](https://github.com/NousResearch/hermes-agent/blob/d7de0f8f4254c5f42598b1a7d96378379e64c11b/agent/conversation_loop.py) to own provider retries, conversation state and delta callbacks. Tot keeps those provider operations behind its native adapter boundary. Both systems have more than one layer. Hermes's gateway also admits turns and owns durable execution generations.
