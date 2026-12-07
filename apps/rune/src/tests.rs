@@ -2940,6 +2940,7 @@ struct AttachmentHost {
     attachment_reads: Vec<String>,
     hold_upload: Option<std::sync::mpsc::Receiver<()>>,
     hold_native_media: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
+    native_media_delay: Duration,
     catalog: Option<Value>,
     interrupted_history: usize,
     stall_history: Option<std::sync::mpsc::Receiver<()>>,
@@ -3028,8 +3029,10 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         .is_some_and(|(held, _)| *held == raw_id) {
                         h.hold_native_media.take().map(|(_, wait)| wait)
                     } else { None };
+                    let delay = if path.contains("&attachmentId=") { h.native_media_delay } else { Duration::ZERO };
                     drop(h);
                     if let Some(wait) = wait { let _ = wait.recv_timeout(Duration::from_secs(3)); }
+                    if !delay.is_zero() { thread::sleep(delay); }
                     if let Some((mime, bytes)) = encoded {
                         let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
                         let _ = conn.write_all(&bytes);
@@ -5893,6 +5896,7 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
             "id": format!("image-{n}"), "name": format!("Generated image {n}.png"),
             "url": if index == 0 && n == 0 { Some("/api/media?messageId=images&attachmentId=image-0") } else { None },
             "type": "image", "mimeType": "image/png", "sizeBytes": pngs[2 * index + n].len(),
+            "imageDimensions": {"width": 32 + 2 * index + n, "height": 20 + 2 * index + n},
             "threadId": thread, "itemId": thread.map(|_| "images"),
         })).collect();
         if thread.is_some() {
@@ -6001,6 +6005,75 @@ fn chat_previews_survive_desktop_thread_switches_without_resizing() {
          (2,0,"/api/agent"), (2,1,"/api/agent"), (3,0,"/api/agent"), (3,1,"/api/agent")]);
     stopped.store(true, Ordering::Relaxed);
     server.join().unwrap();
+}
+
+#[test]
+fn desktop_thread_image_lightbox_shows_cached_pixels_and_reopens_without_downloading() {
+    use std::sync::{Arc, Mutex};
+    let png = rune::FramePixels {
+        width: 2560, height: 1600, scale: 1.,
+        rgba: [40, 100, 180, 255].repeat(2560 * 1600).into(),
+    }.to_png().unwrap();
+    let size = png.len();
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        uploads: vec![("preview".into(), "Fixture.png".into(), "image/png".into(), png)],
+        native_media_delay: Duration::from_millis(250),
+        ..Default::default()
+    }));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let mut s = state(&endpoint, false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.next_read = f64::MAX;
+    s.messages = vec![serde_json::from_value(json!({
+        "id":"image-message", "role":"assistant", "text":"Fixture attachment",
+        "photos":[{"id":"preview","type":"image","name":"Fixture.png","mimeType":"image/png",
+                   "sizeBytes":size,"threadId":"child","itemId":"image-message"}],
+    })).unwrap()];
+    let mut rt = Runtime::new(s, view, (1124., 690.), Env::new(true, 1.));
+    let tick = |rt: &mut Runtime<State>| {
+        if workspace_view::chat_media::poll(&mut rt.state) { rt.invalidate(); }
+        rt.frame(1. / 60.);
+    };
+    let tile = "entry/image-message/file/0";
+    settle(&mut rt);
+    assert!(workspace_view::chat_media::load_visible(&mut rt.state));
+    let start = Instant::now();
+    while rt.state.media.preview(&rt.state.messages[0].photos[0]).is_none() {
+        tick(&mut rt);
+        assert!(start.elapsed() < Duration::from_secs(5), "thumbnail did not load");
+        thread::sleep(Duration::from_millis(2));
+    }
+    settle(&mut rt);
+    for repeat in [false, true] {
+        let start = Instant::now();
+        press(&mut rt, tile);
+        let [_, _, width, _] = find(&rt, "draft-preview-image").expect("the click frame shows image pixels");
+        let first_pixels = start.elapsed();
+        if repeat {
+            assert_eq!(rt.state.media.viewer.as_ref().unwrap().picture.as_ref().unwrap().size(), Some([2560, 1600]));
+        } else {
+            assert_eq!(width, 352., "the temporary thumbnail is not stretched");
+        }
+        loop {
+            tick(&mut rt);
+            let viewer = rt.state.media.viewer.as_ref().expect("the tile opens a lightbox");
+            assert!(viewer.error.is_none(), "{:?}", viewer.error);
+            if let Some(picture) = &viewer.picture {
+                assert_eq!(picture.size(), Some([2560, 1600]));
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "large image did not load");
+            thread::sleep(Duration::from_millis(2));
+        }
+        eprintln!("repeat={repeat} first_pixels_ms={:.2} detailed_ms={:.2} requests={} png_bytes={size}",
+            first_pixels.as_secs_f64() * 1000., start.elapsed().as_secs_f64() * 1000.,
+            fixture.lock().unwrap().attachment_reads.len());
+        settle(&mut rt);
+        press(&mut rt, "draft-preview-close");
+        settle(&mut rt);
+    }
+    assert_eq!(fixture.lock().unwrap().attachment_reads,
+        vec!["/api/agent?threadId=child&itemId=image-message&attachmentId=preview"; 2]);
 }
 
 #[test]
