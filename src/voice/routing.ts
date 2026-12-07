@@ -246,8 +246,29 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
     tools.push({
       type: "function",
       name: "list_projects",
-      description: "List the projects currently registered on this Tot host.",
-      parameters: { type: "object", properties: {}, additionalProperties: false },
+      description:
+        "List authorized projects registered on this Tot host, with optional search query and pagination.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Optional partial project name, folder, or repository filter.",
+          },
+          offset: {
+            type: "integer",
+            minimum: 0,
+            description: "Optional zero-based offset for pagination.",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            maximum: 100,
+            description: "Optional page size (defaults to 50, up to 100).",
+          },
+        },
+        additionalProperties: false,
+      },
     });
   }
   if (capabilities.openTasks) {
@@ -288,16 +309,22 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
         properties: {
           project: {
             type: "string",
-            description: "Optional registered project name to filter PRs to.",
+            description: "Optional registered project name, folder, or repo to filter PRs to. Omit to scan across registered projects.",
           },
           state: {
             type: "string",
             enum: ["open", "merged", "closed", "all"],
-            description: "PR state filter. Defaults to open.",
+            description: "PR state filter. Defaults to open (or merged when merged_since is set).",
           },
           merged_since: {
             type: "string",
             description: "Optional ISO timestamp with offset (for merged PRs since that time).",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            maximum: 20,
+            description: "Maximum number of PRs to return (defaults to 8).",
           },
         },
         additionalProperties: false,

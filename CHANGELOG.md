@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live Voice keeps consistent call style across tool synthesis and conversation turns without repetitive self-introductions, filler preambles, duplicate split-turn replies, or irrelevant Channels wording. `list_projects` returns all authorized registered projects with query and pagination support (excluding internal scratch workspaces), project lookup resolves spoken aliases honestly with verified closest matches, multi-project pull request lookups chunk safely instead of failing with a page-size error and sort merged PRs by merge time, and follow-up turns preserve verified project context and interrupted speech.
+
 ## 2.5.0 - 2026-12-07
 
 - Live Voice acts as the call version of Tot: ordinary conversation, follow-ups, host lookups, memory recall and saving, read-only registered project files and PRs, routines (list, pause, resume, and time-based creation), Act As persona listing and delegation, provider usage limits, live web search, and registered project handoffs stay in the call without unnecessary Main chat model turns while preserving Main's identity, project ownership, routing conflict checks, verified user evidence, permissions, stops, and approval gates, and speaking actual project and persona results back during the call. Conversational replies retain fresh session context, host clock readings, the `marin` voice preset, longer in-call context, and brief acknowledgements for slow requests, while natural date and time wording hits the direct host clock path.

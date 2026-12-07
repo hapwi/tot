@@ -11,6 +11,8 @@ import { readMemory } from "../memory.ts";
 import { applyMemoryCandidates, rememberedOwnerName, safeMemoryText } from "../personal-memory.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import { appControlTools, projectHandoffConflict, projectIdentity } from "../chat/specialist-routing.ts";
+import { settingsProjects } from "../projects.ts";
+import { isScratchWorkspace } from "../shared/scratch-workspace.ts";
 import { hostTimeZone } from "./clock.ts";
 import {
   VoiceRequestBlocked,
@@ -53,10 +55,76 @@ export function mainVoiceChat(
   const registeredProjects = () => {
     const connection = chat.store.get("connection");
     const discovery = chat.store.get("discovery");
-    return current() && connection?.owner === "tot" && connection.environmentId === environmentId &&
-      chat.store.get("chat-t3-runtime")?.environmentId === environmentId && discovery?.environmentId === environmentId
-      ? discovery.projects : null;
+    const runtime = chat.store.get("chat-t3-runtime");
+    if (
+      !current() ||
+      connection?.owner !== "tot" ||
+      connection.environmentId !== environmentId ||
+      runtime?.environmentId !== environmentId ||
+      discovery?.environmentId !== environmentId
+    )
+      return null;
+    const visible = runtime.workspace && runtime.baseDir
+      ? settingsProjects(discovery.projects, runtime)
+      : discovery.projects;
+    return visible.filter(
+      (row) => !isScratchWorkspace(row.workspaceRoot) && projectAuthorized(chat.store, row.id, environmentId),
+    );
   };
+  const projectAliasList = (info: { name?: string; folder?: string; repository?: string }) => {
+    const repoParts = info.repository?.split("/").filter(Boolean) ?? [];
+    return [info.name, info.folder, repoParts.at(-1), repoParts.slice(-2).join(" ")]
+      .filter((value): value is string => Boolean(value && value.trim()));
+  };
+  const stripProjectAffixes = (value: string) =>
+    spokenProjectName(value)
+      .replace(/^the /, "")
+      .replace(/ (?:project bot|project|bot)$/, "")
+      .trim();
+  const matchNamedProjects = <T>(
+    items: readonly T[],
+    describe: (item: T) => { name: string; folder?: string; repository?: string },
+    rawQuery: string,
+    activeItem?: T | null,
+  ): { exact: T[]; close: { item: T; name: string }[] } => {
+    if (/^(?:this|the current|current|active) project$/iu.test(rawQuery.trim()) && activeItem)
+      return { exact: [activeItem], close: [] };
+    const normalized = spokenProjectName(rawQuery);
+    const stripped = stripProjectAffixes(rawQuery);
+    const compact = stripped.replaceAll(" ", "");
+    const exact = items.filter((item) => {
+      const aliases = projectAliasList(describe(item)).map(spokenProjectName).filter(Boolean);
+      return aliases.some(
+        (alias) =>
+          alias === normalized ||
+          (stripped && alias === stripped) ||
+          (compact.length >= 5 && alias.replaceAll(" ", "") === compact),
+      );
+    });
+    if (exact.length) return { exact, close: [] };
+    const queryTokens = stripped.split(" ").filter(Boolean);
+    if (!queryTokens.length) return { exact: [], close: [] };
+    const close = items
+      .flatMap((item) => {
+        const info = describe(item);
+        const aliases = projectAliasList(info).map(spokenProjectName).filter(Boolean);
+        const matched = aliases.some((alias) => {
+          const aliasTokens = alias.split(" ").filter(Boolean);
+          return (
+            queryTokens.every((token) =>
+              aliasTokens.some((word) => word === token || (token.length >= 3 && word.startsWith(token))),
+            ) || (compact.length >= 4 && alias.replaceAll(" ", "").includes(compact))
+          );
+        });
+        return matched ? [{ item, name: info.name }] : [];
+      })
+      .slice(0, 5);
+    return { exact: [], close };
+  };
+  const formatProjectNotFound = (rawQuery: string, close: { name: string }[]) =>
+    close.length
+      ? `I couldn’t match ${JSON.stringify(rawQuery.trim())} to an exact registered project. Closest registered ${close.length === 1 ? "project" : "projects"}: ${close.map((row) => row.name).join(", ")}.`
+      : "I couldn’t match that name to a registered project. What’s the registered project name?";
   const projectId = options.projectId;
   const registeredProject = registeredProjects()?.find((project) => project.id === projectId);
   const project = registeredProject ? voiceProjectContext(registeredProject) : null;
@@ -190,7 +258,7 @@ export function mainVoiceChat(
     const result = accepted.findLast((handoff) => handoff.result !== null)?.result;
     if (accepted.length) {
       call.put({ id: workId, caller: project.text, ...(result ? { tot: speechUnits(result, true).join(" ") } : {}),
-        status: result ? "" : `Accepted by ${accepted[0]!.bot || "the project bot"}. Follow in Channels.` });
+        status: result ? "" : `Accepted by ${accepted[0]!.bot || "the project bot"}.` });
       return { status: "waiting_for_workers", messages: [], handoffs: accepted };
     }
     call.put({ id: workId, caller: project.text, ...(project.error ? { tot: project.error } : {}),
@@ -265,27 +333,25 @@ export function mainVoiceChat(
   ): Promise<{ id: string } | { answer: string; saved?: true }> | null => {
     if (!safeMemoryText(text)) return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
     if (direct.has(messageId)) return Promise.resolve({ id: messageId });
-    const registry = chat.store.get("connection");
-    const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
-      chat.store.get("chat-t3-runtime")?.environmentId === environmentId && Boolean(chat.store.get("discovery"));
-    const bots = available
-      ? chat.actAs?.projectBots().filter((bot) => Boolean(bot.projectId && projectAuthorized(chat.store, bot.projectId, environmentId)))
+    const registered = registeredProjects();
+    const registeredIds = registered ? new Set(registered.map((row) => row.id)) : null;
+    const bots = registeredIds
+      ? chat.actAs?.projectBots().filter((bot) => Boolean(bot.projectId && registeredIds.has(bot.projectId)))
       : undefined;
-    const botNames = (bot: NonNullable<typeof bots>[number]) => {
-      const repo = bot.projectIdentity?.repository;
-      const repoParts = repo?.split("/").filter(Boolean) ?? [];
-      return [bot.name, bot.projectIdentity?.folder, repoParts.at(-1), repoParts.slice(-2).join(" ")];
-    };
-    const find = (normalized: string) => bots?.filter((bot) => botNames(bot)
-      .some((name) => name && spokenProjectName(name) === normalized)) ?? [];
-    const requestedName = /^(?:this|the current|current|active) project$/iu.test(projectName.trim()) && registeredProject
-      ? registeredProject.title
-      : projectName;
-    const normalized = spokenProjectName(requestedName);
+    const botNames = (bot: NonNullable<typeof bots>[number]) =>
+      projectAliasList({ name: bot.name, folder: bot.projectIdentity?.folder, repository: bot.projectIdentity?.repository });
+    const activeBot = registeredProject ? bots?.find((bot) => bot.projectId === registeredProject.id) : null;
+    const normalized = spokenProjectName(projectName);
     const hasProjectSuffix = normalized.endsWith(" project");
-    let matches = find(normalized);
-    if (!matches.length && hasProjectSuffix)
-      matches = find(normalized.replace(/^the /, "").slice(0, -" project".length));
+    const matched = bots
+      ? matchNamedProjects(
+        bots,
+        (bot) => ({ name: bot.name, folder: bot.projectIdentity?.folder, repository: bot.projectIdentity?.repository }),
+        projectName,
+        activeBot,
+      )
+      : { exact: [], close: [] };
+    const matches = matched.exact;
     if (matches.length > 1) {
       const folders = [...new Set(matches.flatMap((bot) => bot.projectIdentity?.folder ? [bot.projectIdentity.folder] : []))];
       return Promise.resolve({ answer: folders.length === matches.length && folders.length <= 4
@@ -295,7 +361,7 @@ export function mainVoiceChat(
     const bot = matches[0];
     const delivery = chat.actAs?.delivery;
     if (!bot) return explicitProject || hasProjectSuffix
-      ? Promise.resolve({ answer: bots ? "I couldn’t match that name to a registered project. What’s it called in Channels?"
+      ? Promise.resolve({ answer: bots ? formatProjectNotFound(projectName, matched.close)
         : "I can’t see the registered projects on this host right now." })
       : null;
     if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
@@ -373,25 +439,80 @@ export function mainVoiceChat(
     const registered = registeredProjects();
     if (!registered) return { ok: false, error: "I can’t see the registered projects on this host right now." };
     if (!projectName?.trim()) return { ok: true, project: registeredProject ?? null };
-    const normalized = spokenProjectName(projectName);
-    const matches = registered.filter((row) => {
-      const identity = projectIdentity(row);
-      return [row.title, identity.name, identity.folder].some((name) => name && spokenProjectName(name) === normalized);
-    });
-    if (matches.length === 1) return { ok: true, project: matches[0]! };
-    if (matches.length > 1) {
-      const folders = [...new Set(matches.flatMap((row) => {
+    const matched = matchNamedProjects(
+      registered,
+      (row) => {
+        const identity = projectIdentity(row);
+        return { name: row.title, folder: identity.folder, repository: identity.repository };
+      },
+      projectName,
+      registeredProject,
+    );
+    if (matched.exact.length === 1) return { ok: true, project: matched.exact[0]! };
+    if (matched.exact.length > 1) {
+      const folders = [...new Set(matched.exact.flatMap((row) => {
         const folder = projectIdentity(row).folder;
         return folder ? [folder] : [];
       }))];
       return {
         ok: false,
-        error: folders.length === matches.length && folders.length <= 4
+        error: folders.length === matched.exact.length && folders.length <= 4
           ? `I found more than one project with that name. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(folders)}?`
           : "I found more than one project with that name. Which checkout did you mean?",
       };
     }
-    return { ok: false, error: "I couldn’t match that name to a registered project. What’s it called in Channels?" };
+    return { ok: false, error: formatProjectNotFound(projectName, matched.close) };
+  };
+
+  const listProjectsTool = async (input: {
+    query?: string;
+    offset?: number;
+    limit?: number;
+  }): Promise<VoiceToolResult> => {
+    assertCurrent();
+    const registered = registeredProjects();
+    if (!registered) return { ok: false, error: "I can’t see the registered projects on this host right now." };
+    const all = registered.map((row) => {
+      const identity = projectIdentity(row);
+      const folderDiffers = Boolean(
+        identity.folder && spokenProjectName(identity.folder) !== spokenProjectName(row.title),
+      );
+      return {
+        name: row.title,
+        ...(folderDiffers ? { folder: identity.folder } : {}),
+        ...(identity.repository ? { repository: identity.repository } : {}),
+      };
+    });
+    const rawQuery = input.query?.trim() ?? "";
+    const needle = rawQuery ? stripProjectAffixes(rawQuery) : "";
+    const compactNeedle = needle.replaceAll(" ", "");
+    const filtered = needle
+      ? all.filter((entry) =>
+        projectAliasList(entry).some((alias) => {
+          const normalized = spokenProjectName(alias);
+          return (
+            normalized.includes(needle) ||
+            (compactNeedle.length >= 3 && normalized.replaceAll(" ", "").includes(compactNeedle))
+          );
+        }),
+      )
+      : all;
+    const offset = Math.max(0, input.offset ?? 0);
+    const limit = Math.min(100, Math.max(1, input.limit ?? 50));
+    const page = filtered.slice(offset, offset + limit);
+    const hasMore = offset + page.length < filtered.length;
+    return {
+      ok: true,
+      result: JSON.stringify({
+        total: all.length,
+        matched: filtered.length,
+        offset,
+        returned: page.length,
+        hasMore,
+        ...(hasMore ? { nextOffset: offset + page.length } : {}),
+        projects: page,
+      }),
+    };
   };
 
   const resolveUserPersona = (
@@ -589,29 +710,100 @@ export function mainVoiceChat(
     project?: string;
     state?: "open" | "merged" | "closed" | "all";
     mergedSince?: string;
+    limit?: number;
   }): Promise<VoiceToolResult> => {
     assertCurrent();
-    let projectIds: string[] | undefined;
+    const maxResults = Math.min(20, Math.max(1, input.limit ?? 8));
+    const effectiveState = input.state ?? (input.mergedSince ? "merged" : "open");
+    const mergedBetween = input.mergedSince
+      ? { from: input.mergedSince, before: new Date().toISOString() }
+      : undefined;
+    let resolvedTitle: string | undefined;
+    let targetIds: string[];
     if (input.project) {
       const resolved = resolveRegisteredProject(input.project);
       if (!resolved.ok) return { ok: false, error: resolved.error };
-      if (resolved.project) projectIds = [resolved.project.id];
+      if (!resolved.project)
+        return { ok: false, error: "Which registered project should I check pull requests for?" };
+      resolvedTitle = resolved.project.title;
+      targetIds = [resolved.project.id];
+    } else {
+      const registered = registeredProjects();
+      if (!registered) return { ok: false, error: "I can’t see the registered projects on this host right now." };
+      targetIds = registered.filter((row) => Boolean(row.workspaceRoot)).map((row) => row.id);
     }
-    try {
-      const page = await readRegisteredProjectPullRequests(
-        chat.rpc,
-        {
-          ...(projectIds ? { projectIds } : {}),
-          state: input.state ?? (input.mergedSince ? "merged" : "open"),
-          ...(input.mergedSince
-            ? { mergedBetween: { from: input.mergedSince, before: new Date().toISOString() } }
-            : {}),
-          limit: 8,
-        },
-        assertCurrent,
+    type PrPage = Awaited<ReturnType<typeof readRegisteredProjectPullRequests>>;
+    const mergePages = (pages: PrPage[]): PrPage => {
+      const byKey = new Map<string, PrPage["pullRequests"][number]>();
+      const errors = new Map<string, PrPage["errors"][number]>();
+      const coverageIssues = new Set<string>();
+      const providers = new Map<string, PrPage["providers"][number]>();
+      let complete = true;
+      for (const page of pages) {
+        for (const pr of page.pullRequests)
+          byKey.set(`${pr.host}/${pr.repository.toLowerCase()}#${pr.number}`, pr);
+        for (const err of page.errors) errors.set(err.projectId, err);
+        for (const issue of page.coverageIssues) coverageIssues.add(issue);
+        for (const provider of page.providers) providers.set(provider.host, provider);
+        if (!page.complete) complete = false;
+      }
+      const pullRequests = [...byKey.values()].toSorted(
+        (a, b) =>
+          Date.parse(((effectiveState === "merged" || mergedBetween) && b.mergedAt) || b.updatedAt) -
+          Date.parse(((effectiveState === "merged" || mergedBetween) && a.mergedAt) || a.updatedAt),
       );
+      return {
+        state: effectiveState,
+        mergedBetween,
+        pullRequests,
+        errors: [...errors.values()],
+        providers: [...providers.values()],
+        coverageIssues: [...coverageIssues],
+        complete,
+        nextCursors: {},
+      };
+    };
+    const fetchChunk = async (ids: string[], perRepoLimit: number): Promise<PrPage> => {
+      try {
+        return await readRegisteredProjectPullRequests(
+          chat.rpc,
+          {
+            projectIds: ids,
+            state: effectiveState,
+            ...(mergedBetween ? { mergedBetween } : {}),
+            limit: perRepoLimit,
+          },
+          assertCurrent,
+        );
+      } catch (error) {
+        const tooLarge = error instanceof Error && /too large/i.test(error.message);
+        if (!tooLarge) throw error;
+        if (perRepoLimit > 1) return fetchChunk(ids, Math.max(1, Math.floor(perRepoLimit / 2)));
+        if (ids.length > 1) {
+          const mid = Math.ceil(ids.length / 2);
+          const left = await fetchChunk(ids.slice(0, mid), 1);
+          const right = await fetchChunk(ids.slice(mid), 1);
+          return mergePages([left, right]);
+        }
+        throw error;
+      }
+    };
+    try {
+      if (!targetIds.length) {
+        return { ok: true, result: JSON.stringify({ count: 0, entries: [], complete: true }) };
+      }
+      const chunkSize = 12;
+      const pages: PrPage[] = [];
+      for (let i = 0; i < targetIds.length; i += chunkSize) {
+        const chunk = targetIds.slice(i, i + chunkSize);
+        const perRepoLimit = chunk.length === 1
+          ? maxResults
+          : Math.max(1, Math.min(maxResults, Math.floor(24 / chunk.length)));
+        pages.push(await fetchChunk(chunk, perRepoLimit));
+      }
+      const page = pages.length === 1 ? pages[0]! : mergePages(pages);
       assertCurrent();
-      const entries = page.pullRequests.slice(0, 8).map((pr) => ({
+      const entries = page.pullRequests.slice(0, maxResults).map((pr) => ({
         project: pr.projectTitle,
         number: pr.number,
         title: safeMemoryText(pr.title) ? pr.title.slice(0, 140) : "(redacted title)",
@@ -625,6 +817,7 @@ export function mainVoiceChat(
       return {
         ok: true,
         result: JSON.stringify({
+          ...(resolvedTitle ? { project: resolvedTitle } : { scannedProjects: targetIds.length }),
           count: page.pullRequests.length,
           entries,
           complete: page.complete,
@@ -967,6 +1160,7 @@ export function mainVoiceChat(
     },
     recallMemory,
     rememberFact: rememberFactTool,
+    listProjects: listProjectsTool,
     readProjectFile: readProjectFileTool,
     ...(chat.rpc ? { listPullRequests: listPullRequestsTool, usageLimits: usageLimitsTool } : {}),
     ...(chat.routines ? { listRoutines: listRoutinesTool, manageRoutine: manageRoutineTool } : {}),
@@ -1015,15 +1209,12 @@ export function mainVoiceChat(
       const request = spokenProjectRequest(text);
       if (!request) return null;
       if (request.kind === "inventory") {
-        const registry = chat.store.get("connection");
-        const available = current() && registry?.owner === "tot" && registry.environmentId === environmentId &&
-          chat.store.get("chat-t3-runtime")?.environmentId === environmentId && Boolean(chat.store.get("discovery"));
-        const bots = available ? chat.actAs?.projectBots() : undefined;
-        const names = bots?.map((bot) => bot.name);
+        const registered = registeredProjects();
+        const names = registered?.map((row) => row.title);
         const answer = !names ? "I can’t see the registered projects on this host right now."
-          : !names.length ? "There aren’t any projects registered in Channels."
+          : !names.length ? "There aren’t any projects registered on this host."
           : names.length > 8
-            ? `There are ${names.length} registered projects. The first eight are ${names.slice(0, 8).join(", ")}. The rest are in Channels.`
+            ? `There are ${names.length} registered projects, including ${names.slice(0, 8).join(", ")}. Ask for a project by name or ask me to list more.`
             : `The registered projects are ${new Intl.ListFormat("en").format(names)}.`;
         return Promise.resolve({ answer });
       }
@@ -1047,15 +1238,23 @@ export function mainVoiceChat(
       const view = await chat.readProjectWork(session);
       if (!view) return "The host is reconnecting. I don’t have a current activity list yet.";
       const { snapshot, live } = view;
-      const identity = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-      const selected = projectName ? snapshot.projects.filter((project) => {
-        const named = projectIdentity(project);
-        return !project.deletedAt && [named.name, named.folder].some((name) =>
-          name && identity(name) === identity(projectName));
-      }) : [];
+      const visibleProjects = snapshot.projects.filter(
+        (row) => !row.deletedAt && !isScratchWorkspace(row.workspaceRoot),
+      );
+      const matched = projectName
+        ? matchNamedProjects(
+          visibleProjects,
+          (row) => {
+            const named = projectIdentity(row);
+            return { name: row.title, folder: named.folder, repository: named.repository };
+          },
+          projectName,
+        )
+        : { exact: [], close: [] };
+      const selected = matched.exact;
       if (projectName && selected.length !== 1) return selected.length
         ? "I found more than one matching project. Which one did you mean?"
-        : "I couldn’t identify that project in Tot. What’s its name in Channels?";
+        : formatProjectNotFound(projectName, matched.close);
       const project = selected[0];
       const inventory = activeProjectWork(chat.store, snapshot, project?.id);
       if (!live) {

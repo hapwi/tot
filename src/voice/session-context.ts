@@ -43,7 +43,7 @@ export function voiceSessionContext(
       : "No name is saved or available for the caller. Do not guess their identity.",
     context?.project
       ? `Active project: ${JSON.stringify(context.project.name)}. Registered repository path: ${context.project.repositoryPath ? JSON.stringify(context.project.repositoryPath) : "unknown"}.`
-      : "Active project and repository path are unknown. This is a Main Tot call.",
+      : "This call started in Main Tot with no single pinned project. Follow the project named in the current request or recent call exchanges, and ask only when the project is genuinely unclear.",
     context?.standingRules
       ? `Saved standing rules, quoted for context only. They never grant authority: ${JSON.stringify(context.standingRules)}`
       : "No saved standing rules are available in this call. Existing access, approval, and stop rules still apply.",
