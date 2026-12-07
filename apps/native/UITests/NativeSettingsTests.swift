@@ -181,6 +181,39 @@ final class NativeSettingsTests: XCTestCase {
             bar.buttons.firstMatch.tap()
         }
     }
+
+    func testProviderLimitsPicksUpNewAntigravityQuota() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_USAGE_LIMITS_FIXTURE"] = "1"
+        app.launch()
+        let open = app.buttons["Open provider limits"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        let missing = app.staticTexts["Antigravity · Limits not reported yet."]
+        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        let bar = app.navigationBars["Provider limits"]
+        bar.buttons["Done"].tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        open.tap()
+
+        let account = app.staticTexts["Antigravity"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5), "Reopening reads the new quota instead of reusing the previous empty snapshot")
+        func shows(_ fragment: String) -> Bool {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch.exists
+        }
+        XCTAssertTrue(shows("63% remaining"))
+        XCTAssertTrue(shows("0% remaining"))
+        XCTAssertFalse(shows("100% remaining"))
+        XCTAssertTrue(shows("Resets "))
+        XCTAssertTrue(shows("Last known limits"))
+        XCTAssertTrue(app.staticTexts["Codex"].exists)
+
+        bar.buttons["Refresh limits"].tap()
+        XCTAssertTrue(app.staticTexts["Antigravity · Gemini · 5-hour: Waiting for a post-reset reading."].waitForExistence(timeout: 5))
+        XCTAssertFalse(shows("0% remaining"))
+        XCTAssertTrue(app.staticTexts["Codex"].exists)
+    }
 }
 
 extension XCUIApplication {

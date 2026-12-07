@@ -1242,6 +1242,7 @@ type ChatRecord83 = {
   checkpointId: string | null;
   contextHandoffId: string | null;
   restartContinuationOfRunId?: string | null;
+  usageLimitContinuationOfRunId?: string | null;
   delegatedTaskId?: string | null;
   workStartedAt?: string | null;
   restartCancelledBackgroundWork?: Array<ChatRecord79> | null;
@@ -3795,6 +3796,7 @@ type ChatRecord233 = {
   requestCompletionMarker?: boolean;
   acceptBoundedSnapshot?: boolean;
   acceptCompactTurnItems?: boolean;
+  acceptMinimalSnapshot?: boolean;
 };
 type ChatRecord234 = {
   [key: string]: unknown;
@@ -4557,6 +4559,8 @@ type ChatRecord275 = {
   activeProviderThreadId: string | null;
   historyOrigin?: "native" | "v1_import" | null;
   latestRunId: string | null;
+  displayedRunModel?: string | null;
+  displayedRunProviderInstanceId?: string | null;
   latestRunRequestedAt?: (string | null) | null;
   latestRunStartedAt?: (string | null) | null;
   latestRunCompletedAt?: (string | null) | null;

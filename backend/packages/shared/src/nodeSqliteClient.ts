@@ -40,6 +40,7 @@ export interface SqliteClientConfig {
    * Ignored for in-memory databases, which a second connection cannot share.
    */
   readonly readerWorker?: boolean | undefined;
+  readonly readerPoolSize?: number | undefined;
   readonly readerStartupTimeout?: Duration.Input | undefined;
   /**
    * Ignored for in-memory databases.
@@ -184,7 +185,7 @@ try {
     readOnly: true,
     allowExtension: workerData.allowExtension,
   });
-  next.exec("PRAGMA busy_timeout = 5000;");
+  next.exec("PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;");
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   if (mode !== "wal") throw new Error("database uses journal_mode " + mode + ", not wal");
@@ -279,15 +280,20 @@ const endsReadTransaction = (sql: string) => /^\s*ROLLBACK\b|^\s*COMMIT\b/i.test
  * it began on: once that worker exits, its statements fail rather than silently
  * continuing outside the transaction on a replacement.
  */
-const makeReader = Effect.fnUntraced(function* (options: SqliteClientConfig) {
+const DEFAULT_READER_POOL_SIZE = 3;
+
+const makeReader = Effect.fnUntraced(function* (
+  options: SqliteClientConfig,
+  poolState: { unavailable: boolean; confirmedReady: boolean },
+) {
   let current:
     | {
         readonly worker: NodeWorkerThreads.Worker;
         readonly connection: Connection;
         readonly started: Promise<ReaderStartup>;
+        readonly isBusy: () => boolean;
       }
     | undefined;
-  let unavailable = false;
   let nextRequestId = 0;
 
   const start = () => {
@@ -406,7 +412,7 @@ const makeReader = Effect.fnUntraced(function* (options: SqliteClientConfig) {
         return Stream.die(new UnsupportedNodeSqliteOperationError());
       },
     });
-    current = { worker, connection, started };
+    current = { worker, connection, started, isBusy: () => pending.size > 0 };
     return current;
   };
 
@@ -426,15 +432,15 @@ const makeReader = Effect.fnUntraced(function* (options: SqliteClientConfig) {
         if (current === reader) current = undefined;
         void reader.worker.terminate();
       }
-      if (unavailable) return Effect.succeed(undefined);
-      unavailable = true;
+      if (poolState.unavailable) return Effect.succeed(undefined);
+      poolState.unavailable = true;
       return Effect.logWarning("SQLite reader worker unavailable; reads use the main connection", {
         reason,
       }).pipe(Effect.as(undefined));
     });
 
-  return Effect.suspend((): Effect.Effect<Connection | undefined> => {
-    if (unavailable) return Effect.succeed(undefined);
+  const acquire = Effect.suspend((): Effect.Effect<Connection | undefined> => {
+    if (poolState.unavailable) return Effect.succeed(undefined);
     let reader: NonNullable<typeof current>;
     try {
       reader = current ?? start();
@@ -453,10 +459,13 @@ const makeReader = Effect.fnUntraced(function* (options: SqliteClientConfig) {
       (startup): Effect.Effect<Connection | undefined> =>
         // Another acquire may have timed out and retired this worker while this one
         // waited; a late "ready" must not hand out a worker that is being terminated.
-        unavailable || current !== reader
+        poolState.unavailable || current !== reader
           ? Effect.succeed(undefined)
           : Option.isSome(startup) && startup.value.type === "ready"
-            ? Effect.succeed(reader.connection)
+            ? Effect.sync(() => {
+                poolState.confirmedReady = true;
+                return reader.connection;
+              })
             : turnOff(
                 reader,
                 Option.isSome(startup) && startup.value.type === "unavailable"
@@ -465,6 +474,14 @@ const makeReader = Effect.fnUntraced(function* (options: SqliteClientConfig) {
               ),
     );
   });
+
+  return {
+    acquire,
+    isStarted: () => current !== undefined,
+    isBusy: () => current?.isBusy() ?? false,
+    lock: yield* Semaphore.make(1),
+    pending: 0,
+  };
 });
 
 const CHECKPOINT_FRAMES = 1000;
@@ -749,20 +766,67 @@ const make = Effect.fn("makeWithDatabase")(function* (
 
   const semaphore = yield* Semaphore.make(1);
   const connection = yield* makeConnection;
-  const acquireReader =
-    options.readerWorker && isFileDatabase ? yield* makeReader(options) : undefined;
-  const readerSemaphore = yield* Semaphore.make(1);
-
-  const writer = { name: "writer" as const, lock: semaphore, connection };
-  const route = Effect.withFiber((fiber) =>
-    acquireReader !== undefined && Context.get(fiber.context, ReadOnly)
-      ? Effect.map(acquireReader, (readerConnection) =>
-          readerConnection === undefined
-            ? writer
-            : { name: "reader" as const, lock: readerSemaphore, connection: readerConnection },
+  const readerPoolState = { unavailable: false, confirmedReady: false };
+  const readerPoolSize = Math.max(1, options.readerPoolSize ?? DEFAULT_READER_POOL_SIZE);
+  const readerSlots =
+    options.readerWorker && isFileDatabase
+      ? yield* Effect.forEach(
+          Array.from({ length: readerPoolSize }, () => undefined),
+          () => makeReader(options, readerPoolState),
         )
-      : Effect.succeed(writer),
-  );
+      : undefined;
+
+  const pickReaderSlot = () => {
+    if (readerSlots === undefined || readerPoolState.unavailable) return undefined;
+    if (!readerPoolState.confirmedReady) return readerSlots[0]!;
+    let unstartedIdle: (typeof readerSlots)[number] | undefined;
+    let leastBusy = readerSlots[0]!;
+    for (const slot of readerSlots) {
+      const idle = slot.pending === 0 && !slot.isBusy();
+      if (idle && slot.isStarted()) return slot;
+      if (idle && unstartedIdle === undefined) unstartedIdle = slot;
+      if (slot.pending < leastBusy.pending) leastBusy = slot;
+    }
+    return unstartedIdle ?? leastBusy;
+  };
+
+  interface RouteTarget {
+    readonly name: Acquired["connection"];
+    readonly lock: Semaphore.Semaphore;
+    readonly connection: Connection;
+    readonly onRelease?: () => void;
+  }
+
+  const writer: RouteTarget = { name: "writer", lock: semaphore, connection };
+  const route: Effect.Effect<RouteTarget> = Effect.withFiber((fiber) => {
+    if (readerSlots === undefined || !Context.get(fiber.context, ReadOnly)) {
+      return Effect.succeed(writer);
+    }
+    const slot = pickReaderSlot();
+    if (slot === undefined) return Effect.succeed(writer);
+    slot.pending += 1;
+    let released = false;
+    const releaseSlot = () => {
+      if (released) return;
+      released = true;
+      slot.pending -= 1;
+    };
+    return slot.acquire.pipe(
+      Effect.onInterrupt(() => Effect.sync(releaseSlot)),
+      Effect.map((readerConnection): RouteTarget => {
+        if (readerConnection === undefined) {
+          releaseSlot();
+          return writer;
+        }
+        return {
+          name: "reader",
+          lock: slot.lock,
+          connection: readerConnection,
+          onRelease: releaseSlot,
+        };
+      }),
+    );
+  });
 
   const acquired = (
     target: { readonly name: Acquired["connection"] },
@@ -775,20 +839,27 @@ const make = Effect.fn("makeWithDatabase")(function* (
 
   const acquirer = Effect.flatMap(route, (target) =>
     Effect.withFiber((fiber) => {
+      const releasePending = target.onRelease
+        ? Effect.sync(target.onRelease)
+        : Effect.void;
       if (
         !fiber.getRef(References.TracerEnabled) ||
         !fiber.getRef(Statement.SpanPropagationEnabled)
       ) {
-        return target.lock.withPermits(1)(Effect.succeed(target.connection));
+        return target.lock
+          .withPermits(1)(Effect.succeed(target.connection))
+          .pipe(Effect.ensuring(releasePending));
       }
       const clock = fiber.getRef(Clock.Clock);
       const start = clock.monotonicTimeNanosUnsafe();
-      return target.lock.withPermits(1)(
-        Effect.sync(() => {
-          annotateAcquired(fiber, acquired(target, clock, start));
-          return target.connection;
-        }),
-      );
+      return target.lock
+        .withPermits(1)(
+          Effect.sync(() => {
+            annotateAcquired(fiber, acquired(target, clock, start));
+            return target.connection;
+          }),
+        )
+        .pipe(Effect.ensuring(releasePending));
     }),
   );
   const transactionAcquirer = Effect.flatMap(route, (target) =>
@@ -797,12 +868,19 @@ const make = Effect.fn("makeWithDatabase")(function* (
       const scope = Context.getUnsafe(fiber.context, Scope.Scope);
       const clock = fiber.getRef(Clock.Clock);
       const start = clock.monotonicTimeNanosUnsafe();
+      const releasePending = target.onRelease ? Effect.sync(target.onRelease) : Effect.void;
       return Effect.as(
-        Effect.tap(restore(target.lock.take(1)), () => {
-          const pending = fiber.getRef(TransactionAcquire);
-          if (pending !== undefined) pending.acquired = acquired(target, clock, start);
-          return Scope.addFinalizer(scope, target.lock.release(1));
-        }),
+        Effect.tap(
+          restore(target.lock.take(1)).pipe(Effect.onInterrupt(() => releasePending)),
+          () => {
+            const pending = fiber.getRef(TransactionAcquire);
+            if (pending !== undefined) pending.acquired = acquired(target, clock, start);
+            return Scope.addFinalizer(
+              scope,
+              target.lock.release(1).pipe(Effect.andThen(releasePending)),
+            );
+          },
+        ),
         target.connection,
       );
     }),

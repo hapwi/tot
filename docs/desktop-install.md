@@ -72,7 +72,7 @@ When Tot finds an update, an **Updates available** icon appears beside Settings 
 
 Rune downloads the exact release assets using short-lived URLs from the connected host, verifies their sizes and checksums, and stages them beside the installed app. On Mac it also checks the bundle identifier, architecture and version. A Developer ID installation requires the expected team signature and a successful Gatekeeper assessment. Linux installs using the managed launcher update the original AppImage. If the app reports a manual installation is required, use the matching installer from the stable release.
 
-A paired desktop updates its own app. On a hosting Rune desktop from 0.81.0 onward, installation also updates the bundled host and verifies its version, instance and origin. Closing its window keeps hosting active. Choose **Quit Tot** in the tray or press **⌘Q** on Mac or **Ctrl+Q** on Linux to stop it. Keep the hosting app running while a paired iPhone requests an update from **Settings → System → Host updates**. Update older hosting desktops locally first. Device builds for the iPhone follow their own version sequence.
+A paired desktop updates its own app. On a hosting Rune desktop from 0.81.0 onward, installation also updates the bundled host and verifies its version, instance and origin. Closing its window keeps hosting active. To stop hosting when Tot is idle, choose **Quit Tot** in the tray or press **⌘Q** on Mac or **Ctrl+Q** on Linux. Keep the hosting app running while a paired iPhone requests an update from **Settings → System → Host updates**. Update older hosting desktops locally first. Device builds for the iPhone follow their own version sequence.
 
 ## Choose a host or connect to an existing Tot
 
@@ -80,7 +80,7 @@ On first launch on Linux or Mac, choose **Host on this computer** or **Connect t
 
 To reuse an existing host, create a one-time pairing link on that host in Settings → Host & devices → Pair device and paste it in the other app. The client must be on the authorized private network. The pairing link verifies the existing instance and grants revocable access; the client starts no replacement server and receives no provider credentials or conversation database. Connection settings and the device credential stay outside app files, so later app updates reconnect without repeating onboarding.
 
-Existing Linux desktop users choose **Host on this computer** once in Connection settings to adopt the existing development service. Existing Linux hosting is adopted only after verifying its exact managed service, taking a private database/configuration backup, reaching the native idle boundary and confirming the same instance and conversation after activation. Custom services are preserved. The released service runs from its versioned installation, so development checkout builds no longer change the private web address. New hosts bind loopback by default; remote access must be explicitly configured over a private HTTPS network and each remote device approved. No public listener or Tailscale Funnel is enabled.
+To move an older system-service installation under the app, choose **Set up this computer** on the host. Tot verifies the old installation, backs up its private state, and confirms the same host and conversation after activation. Custom services are preserved. New hosts bind loopback by default. Remote access requires private HTTPS configuration and approval for each device. See [host app lifecycle](app-host-lifecycle.md).
 
 New desktop builds carry Tot's single React interface and clean host program files for the target platform. The app loads those files from its installed bundle while API calls, authorization, uploads, event streams and WebSockets use the selected host's existing origin and normal security checks. When connected to an existing host, no local HTTP server or second conversation is created. Changing the host connection restarts the client; reconnecting to the same host retains the loaded page and draft. Phone and regular web clients open their chosen host's private HTTPS address, approve that device once and share the same conversation. The PWA manifest supports adding that address to the home screen.
 
@@ -92,7 +92,7 @@ Bundling the client does not turn an environment-owned browser tab into a local 
 
 Use **Tot → Connection…** to change the selected address. Saving a new connection restarts this client. The connection window accepts a pairing link or an already-paired host’s exact HTTPS address. The pairing credential is exchanged once and is never saved in the connection address. The app retains only that address and mode in `~/Library/Application Support/tot-desktop/connection.json`. It uses its own Mac browser profile. Do not copy the Linux profile, credentials, or `.env.local`.
 
-A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and the Tot host's Linux service. A client connection never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
+A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and whether Tot is running on the host computer. A client connection never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
 
 ### Worker computers
 
@@ -157,11 +157,11 @@ The standalone client writes its archive and checksums under `out/install-rune/<
 
 The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
 
-Tot embeds the Work browser when its desktop window runs on X11 or XWayland. By default Tot uses X11 if the launch environment provides a reachable `DISPLAY`, even in a Wayland session. On native Wayland, WebKitGTK needs a GTK container and cannot attach to Tot's Rune window. The Work tab then controls a separate **Tot Browser** window. Both modes use the same device-local WebKit profile and browser tools.
+Tot embeds the Work browser on X11, XWayland, and supported native Wayland sessions. Tot still selects X11 when the launch environment provides a reachable `DISPLAY`. On native Wayland, Tot checks whether the compositor and graphics driver can display the embedded browser. If the check fails or the session advertises a touchscreen at startup, Work uses a separate **Tot Browser** window. Both modes use the same device-local WebKit profile and browser tools.
 
 Click a page in the embedded browser to give it keyboard focus. Moving the pointer away does not give focus back to Tot. Click a Tot control or press **Ctrl+E** to leave the Work area.
 
-To require the embedded mode on your next launch, start Tot from your desktop session with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop`. This requires that the launcher inherit a working `DISPLAY`. The override fails explicitly if X11 is unavailable. Use `TOT_RUNE_WINDOW_BACKEND=wayland` to require native Wayland instead.
+To select X11 explicitly, start Tot from your desktop session with `TOT_RUNE_WINDOW_BACKEND=x11 tot-desktop`. The launcher must inherit a working `DISPLAY`, and the override fails if X11 is unavailable. Use `TOT_RUNE_WINDOW_BACKEND=wayland` to select native Wayland instead. This does not override the embedded browser's capability check.
 
 See [Linux browser embedding](linux-browser-embedding.md) for the platform limits and native test procedure.
 

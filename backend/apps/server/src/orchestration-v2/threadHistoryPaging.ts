@@ -178,8 +178,9 @@ function isThreadHistoryTurnStart(item: HistoryRow["item"]): boolean {
  */
 export function threadHistoryTurnStarts(
   items: ReadonlyArray<HistoryRow["item"]>,
+  startedBefore?: ReadonlySet<string>,
 ): ReadonlyArray<boolean> {
-  const startedRuns = new Set<string>();
+  const startedRuns = new Set(startedBefore);
   return items.map((item) => {
     if (item.type !== "user_message" && item.type !== "notification") return false;
     const firstInput = item.runId != null && !startedRuns.has(item.runId);
@@ -194,12 +195,18 @@ export function isThreadHistoryUserTurn(item: HistoryRow["item"]): boolean {
   );
 }
 
+type HistoryPagePrefix = {
+  readonly hasUserTurn: boolean;
+  readonly startedRuns: ReadonlySet<string>;
+};
+
 /**
  * Always admit at least one row so oversized items cannot deadlock paging.
  */
 function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   readonly items: ReadonlyArray<Row>;
   readonly exclusiveEndIndex: number;
+  readonly prefix?: HistoryPagePrefix | undefined;
   readonly snapshotSequence: number;
   readonly policy?: ThreadHistoryPagePolicy | undefined;
   readonly rowEncodedBytes?: ((row: Row) => number) | undefined;
@@ -216,8 +223,8 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   let userTurns = 0;
   let rawTurns = 0;
   const candidates = input.items.slice(0, end);
-  const turnStarts = threadHistoryTurnStarts(candidates.map((row) => row.item));
-  const turnLimit = candidates.some((row) => isThreadHistoryUserTurn(row.item))
+  const turnStarts = threadHistoryTurnStarts(candidates.map((row) => row.item), input.prefix?.startedRuns);
+  const turnLimit = (input.prefix?.hasUserTurn || candidates.some((row) => isThreadHistoryUserTurn(row.item)))
     ? policy.maxUserTurns
     : undefined;
   const maxItems =
@@ -340,6 +347,7 @@ export function selectHistoryPageFromCursor<Row extends HistoryRow>(input: {
   readonly items: ReadonlyArray<Row>;
   readonly cursor: string;
   readonly snapshotSequence: number;
+  readonly prefix?: HistoryPagePrefix | undefined;
   readonly policy?: ThreadHistoryPagePolicy | undefined;
   readonly rowEncodedBytes?: ((row: Row) => number) | undefined;
   readonly throughEntryId?: string | undefined;
@@ -351,6 +359,7 @@ export function selectHistoryPageFromCursor<Row extends HistoryRow>(input: {
     snapshotSequence: input.snapshotSequence,
     ...(input.rowEncodedBytes === undefined ? {} : { rowEncodedBytes: input.rowEncodedBytes }),
     policy: olderHistoryPagePolicy(input),
+    prefix: input.prefix,
   });
 }
 
@@ -359,10 +368,7 @@ export function selectHistoryPageFromCursor<Row extends HistoryRow>(input: {
  * older request. Clients read a superseded result without a request as a
  * legacy steer and hide it, so a page carries the requests its results need.
  */
-export function missingInterruptRequests<Row extends HistoryRow>(
-  items: ReadonlyArray<Row>,
-  page: ReadonlyArray<Pick<HistoryRow, "item" | "sourceThreadId" | "sourceItemId">>,
-): Row[] {
+export function missingInterruptRequestRuns(page: ReadonlyArray<Pick<HistoryRow, "item">>) {
   const runs = new Set<string>();
   for (const row of page) {
     if (row.item.type === "run_interrupt_result" && row.item.runId != null)
@@ -372,6 +378,14 @@ export function missingInterruptRequests<Row extends HistoryRow>(
     if (row.item.type === "run_interrupt_request" && row.item.runId != null)
       runs.delete(row.item.runId);
   }
+  return runs;
+}
+
+export function missingInterruptRequests<Row extends HistoryRow>(
+  items: ReadonlyArray<Row>,
+  page: ReadonlyArray<Pick<HistoryRow, "item">>,
+): Row[] {
+  const runs = missingInterruptRequestRuns(page);
   if (runs.size === 0) return [];
   return items.filter(
     (row) =>

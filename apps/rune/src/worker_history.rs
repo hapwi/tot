@@ -1,15 +1,33 @@
 use rune::Waker;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::{
+    future::{Future, poll_fn},
+    sync::{OnceLock, mpsc::{self, Receiver, TryRecvError}},
+    task::Poll,
+};
+use tokio::{runtime::Runtime, sync::oneshot};
 
-type Work<T> = Box<dyn FnOnce() -> T + Send>;
+type Work<T> = Box<dyn FnOnce(oneshot::Receiver<()>) -> Option<T> + Send>;
 type Request<T> = (u64, Work<T>, Option<Waker>);
 
-/// Two foreground slots let the latest read overtake one slow old request.
+struct Running<T> {
+    id: u64,
+    result: Receiver<T>,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+pub(crate) fn history_runtime() -> Option<&'static Runtime> {
+    static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
+    RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1).enable_all().thread_name("tot-history-http").build().ok()).as_ref()
+}
+
+/// Keep two physical slots and only the newest queued request. Dropping an
+/// obsolete HTTP future gives its slot back without waiting for the server.
 pub(crate) struct ForegroundRead<T> {
     next: u64,
     wanted: Option<u64>,
     queued: Option<Request<T>>,
-    running: Vec<(u64, Receiver<T>)>,
+    running: Vec<Running<T>>,
 }
 
 impl<T> Default for ForegroundRead<T> {
@@ -24,9 +42,31 @@ impl<T: Send + 'static> ForegroundRead<T> {
         work: impl FnOnce() -> T + Send + 'static,
         wake: Option<Waker>,
     ) {
+        self.enqueue(Box::new(move |_| Some(work())), wake);
+    }
+
+    pub fn request_async(
+        &mut self, work: impl Future<Output = T> + Send + 'static, wake: Option<Waker>,
+    ) {
+        self.enqueue(Box::new(move |mut cancel| {
+            history_runtime()?.block_on(async {
+                let mut work = std::pin::pin!(work);
+                poll_fn(|cx| {
+                    if std::pin::Pin::new(&mut cancel).poll(cx).is_ready() {
+                        Poll::Ready(None)
+                    } else {
+                        work.as_mut().poll(cx).map(Some)
+                    }
+                }).await
+            })
+        }), wake);
+    }
+
+    fn enqueue(&mut self, work: Work<T>, wake: Option<Waker>) {
+        self.cancel();
         self.next += 1;
         self.wanted = Some(self.next);
-        self.queued = Some((self.next, Box::new(work), wake));
+        self.queued = Some((self.next, work, wake));
         self.start();
     }
 
@@ -38,9 +78,13 @@ impl<T: Send + 'static> ForegroundRead<T> {
             return;
         };
         let (send, recv) = mpsc::channel();
+        let (cancel, cancelled) = oneshot::channel();
         let finished = wake.clone();
         if rune::task::spawn("tot-thread-history", move || {
-            let _ = send.send(work());
+            if let Some(result) = work(cancelled) {
+                let _ = send.send(result);
+            }
+            drop(send);
             if let Some(wake) = finished {
                 wake();
             }
@@ -50,12 +94,15 @@ impl<T: Send + 'static> ForegroundRead<T> {
         {
             wake();
         }
-        self.running.push((id, recv));
+        self.running.push(Running { id, result: recv, cancel: Some(cancel) });
     }
 
     pub fn cancel(&mut self) {
         self.wanted = None;
         self.queued = None;
+        for read in &mut self.running {
+            if let Some(cancel) = read.cancel.take() { let _ = cancel.send(()); }
+        }
     }
 
     pub fn is_pending(&self) -> bool {
@@ -64,20 +111,243 @@ impl<T: Send + 'static> ForegroundRead<T> {
 
     pub fn take(&mut self, disconnected: impl Fn() -> T) -> Option<T> {
         let mut result = None;
-        self.running.retain(|(id, recv)| {
-            let answer = match recv.try_recv() {
-                Ok(answer) => answer,
+        self.running.retain(|read| {
+            let answer = match read.result.try_recv() {
+                Ok(answer) => Some(answer),
                 Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => disconnected(),
+                Err(TryRecvError::Disconnected) => None,
             };
-            if self.wanted == Some(*id) {
+            if self.wanted == Some(read.id) {
                 self.wanted = None;
-                result = Some(answer);
+                result = Some(answer.unwrap_or_else(&disconnected));
             }
             false
         });
         self.start();
         result
+    }
+}
+
+use crate::{
+    host::{HistoryCursor, HistoryError, HistoryPage, Host},
+    transcript::{Message, WorkerDetail},
+};
+
+pub(crate) struct ActivitySegment {
+    pub rows: Vec<Message>,
+    pub older: Option<HistoryCursor>,
+}
+
+const ACTIVITY_PAGE_SIZE: usize = 50;
+
+#[derive(Default)]
+pub(crate) struct WorkerLog {
+    pub segments: Vec<ActivitySegment>,
+    pub error: Option<String>,
+    // None is a tail read, Some is a gap immediately before a loaded segment.
+    pub before: Option<HistoryCursor>,
+    pub initialized: bool,
+    pub running: bool,
+    pub next_refresh: f64,
+    pub detail: Option<ActivityDetail>,
+    detail_read: ForegroundRead<Result<WorkerDetail, HistoryError>>,
+    retained_rows: usize,
+    read: ForegroundRead<Result<HistoryPage, HistoryError>>,
+}
+
+pub(crate) struct ActivityDetail {
+    pub id: String,
+    pub content: Option<WorkerDetail>,
+    pub failed: bool,
+    observed_active: bool,
+    next_read: f64,
+}
+
+impl WorkerLog {
+    pub fn close(&mut self) {
+        self.read.cancel();
+        self.close_detail();
+        self.next_refresh = 0.;
+        self.segments.clear();
+        self.initialized = false;
+        self.running = false;
+        self.retained_rows = 0;
+        self.error = None;
+        self.before = None;
+    }
+
+    pub fn pending(&self) -> bool { self.read.is_pending() }
+
+    pub fn load(&mut self, host: &Host, thread: &str, before: Option<HistoryCursor>, wake: Option<Waker>) {
+        if self.pending() { return; }
+        self.before = before.clone();
+        self.error = None;
+        let (host, thread) = (host.clone(), thread.to_owned());
+        self.read.request_async(async move {
+            // An explicit upper bound selects the same tail without asking the host
+            // to scan back for the old activity-only window's conversation excerpt.
+            let bound = before.unwrap_or(HistoryCursor::Thread((1 << 53) - 1));
+            host.read_thread(&thread, false, Some(&bound), None, None, false).await
+        }, wake);
+    }
+
+    pub fn poll(&mut self, pinned: impl Fn(&Message) -> bool) -> Option<Result<(), HistoryError>> {
+        let result = self.read.take(|| Err(HistoryError::Other("Could not start the activity read.".into())))?;
+        self.initialized = true;
+        Some(match result {
+            Ok(page) => { self.insert(page, pinned); Ok(()) }
+            Err(error @ HistoryError::ThreadAccessLost) => Err(error),
+            Err(error) => { self.error = Some(error.message()); Ok(()) }
+        })
+    }
+
+    pub fn toggle_detail(&mut self, id: &str) {
+        let close = self.detail.as_ref().is_some_and(|detail| detail.id == id);
+        self.close_detail();
+        if !close {
+            self.detail = Some(ActivityDetail {
+                id: id.to_owned(), content: None, failed: false, observed_active: false, next_read: 0.,
+            });
+        }
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail_read.cancel();
+        self.detail = None;
+    }
+
+    pub fn update_detail(&mut self, host: &Host, thread: &str, active: bool, now: f64, wake: Option<Waker>) {
+        let Some(detail) = self.detail.as_mut() else { return };
+        if self.detail_read.is_pending() { return; }
+        let settled = detail.observed_active && !active;
+        if !settled && (now < detail.next_read || !active && !detail.failed && detail.content.is_some()) {
+            return;
+        }
+        detail.observed_active = active;
+        detail.next_read = now + if detail.failed { 5. } else { 1. };
+        let (host, thread, id) = (host.clone(), thread.to_owned(), detail.id.clone());
+        self.detail_read.request_async(async move { host.read_worker_detail(&thread, &id).await }, wake);
+    }
+
+    pub fn poll_detail(&mut self) -> Option<Result<bool, HistoryError>> {
+        let result = self.detail_read.take(|| Err(HistoryError::BackendUnavailable))?;
+        let detail = self.detail.as_mut()?;
+        Some(match result {
+            Ok(content) => {
+                let changed = detail.failed || detail.content.as_ref() != Some(&content);
+                detail.content = Some(content);
+                detail.failed = false;
+                Ok(changed)
+            }
+            Err(error @ HistoryError::ThreadAccessLost) => Err(error),
+            Err(_) => Ok(!std::mem::replace(&mut detail.failed, true)),
+        })
+    }
+
+    pub fn detail_is_active(&self, messages: &[Message], earlier: &[Message]) -> Option<bool> {
+        let target = &self.detail.as_ref()?.id;
+        self.segments.iter().rev().flat_map(|segment| segment.rows.iter().rev())
+            .chain(messages.iter().rev()).chain(earlier.iter().rev())
+            .filter_map(|row| row.worker_activity.as_ref())
+            .find(|step| &step.id == target).map(|step| step.active)
+    }
+
+    fn insert(&mut self, page: HistoryPage, pinned: impl Fn(&Message) -> bool) {
+        if page.messages.iter().any(|message| message.worker_order().is_none()) {
+            // These hosts do not provide a common ordering key for the two views.
+            self.error = Some("This Tot host can’t place activity in the transcript.".into());
+            return;
+        }
+        let mut segment = ActivitySegment { rows: page.messages, older: page.older };
+        let insertion = if let Some(cursor) = &self.before {
+            let Some(index) = self.segments.iter().position(|seg| seg.older.as_ref() == Some(cursor)) else { return };
+            // The response is directly adjacent to the loaded segment. Keep its
+            // mounted rows and move the gap to the new cursor.
+            let previous = self.segments.remove(index);
+            self.retained_rows += segment.rows.len();
+            segment.rows.extend(previous.rows);
+            index
+        } else {
+            self.segments.len()
+        };
+        let Some(first) = segment.rows.first().and_then(Message::worker_order) else {
+            if self.before.is_none() { self.segments.clear(); }
+            return;
+        };
+        // A refreshed tail can overlap one or several pages. Keep their prefix,
+        // and keep a real gap visible if a burst moved past the previous tail.
+        let mut at = insertion;
+        let mut prefix = Vec::new();
+        while at > 0 {
+            let prior = &self.segments[at - 1];
+            let overlaps = segment.older.is_none()
+                || prior.rows.last().and_then(Message::worker_order).is_some_and(|last| last >= first);
+            if !overlaps { break; }
+            at -= 1;
+            let prior = self.segments.remove(at);
+            if segment.older.is_some() {
+                let mut before = prior.rows;
+                before.retain(|row| row.worker_order().is_some_and(|order| order < first));
+                if !before.is_empty() {
+                    prefix = before;
+                    segment.older = prior.older;
+                    break;
+                }
+            }
+        }
+        prefix.append(&mut segment.rows);
+        segment.rows = prefix;
+        self.segments.insert(at, segment);
+        if self.before.is_none() {
+            self.trim_tail(pinned);
+        }
+    }
+
+    fn trim_tail(&mut self, pinned: impl Fn(&Message) -> bool) {
+        let count = self.segments.iter().map(|segment| segment.rows.len()).sum::<usize>();
+        let mut excess = count.saturating_sub(ACTIVITY_PAGE_SIZE + self.retained_rows);
+        if excess == 0 { return; }
+        let detail = self.detail.as_ref().map(|detail| detail.id.as_str());
+        for segment in std::mem::take(&mut self.segments) {
+            let trim = excess.min(segment.rows.len());
+            excess -= trim;
+            if trim == 0 || segment.rows.iter().any(|row| row.worker_position().is_none()) {
+                self.segments.push(segment);
+                continue;
+            }
+
+            // Keep at most one extra page around each reading or disclosure anchor.
+            let mut keep = vec![false; trim];
+            let half = ACTIVITY_PAGE_SIZE / 2;
+            for (index, row) in segment.rows.iter().take(trim + half).enumerate() {
+                if pinned(row) || detail.is_some_and(|id| row.id.as_deref() == Some(id)) {
+                    keep[index.saturating_sub(half)..(index + half).min(trim)].fill(true);
+                }
+            }
+            if keep.iter().all(|keep| *keep) {
+                self.segments.push(segment);
+                continue;
+            }
+
+            let mut shown = ActivitySegment { rows: Vec::new(), older: segment.older };
+            let mut gap = false;
+            for (index, row) in segment.rows.into_iter().enumerate() {
+                if !keep.get(index).copied().unwrap_or(true) {
+                    gap = true;
+                    continue;
+                }
+                if gap {
+                    if !shown.rows.is_empty() { self.segments.push(shown); }
+                    shown = ActivitySegment {
+                        rows: Vec::new(),
+                        older: row.worker_position().map(HistoryCursor::Thread),
+                    };
+                    gap = false;
+                }
+                shown.rows.push(row);
+            }
+            if !shown.rows.is_empty() { self.segments.push(shown); }
+        }
     }
 }
 
@@ -191,5 +461,22 @@ mod tests {
         assert!(job.take(|| panic!("request disconnected")).is_none());
         assert!(!job.is_pending());
         assert!(calls.recv_timeout(Duration::from_millis(30)).is_err());
+    }
+
+    #[test]
+    fn async_history_releases_both_obsolete_slots_before_the_server_answers() {
+        let (started, starts) = mpsc::channel();
+        let mut job = ForegroundRead::<ResultPage>::default();
+        for old in ["old A", "old B"] {
+            let started = started.clone();
+            job.request_async(async move {
+                started.send(old).unwrap();
+                std::future::pending::<ResultPage>().await
+            }, None);
+            assert_eq!(starts.recv_timeout(Duration::from_secs(2)).unwrap(), old);
+        }
+        job.request_async(async { page("latest C") }, None);
+        assert_eq!(receive(&mut job), "latest C");
+        assert!(!job.is_pending());
     }
 }

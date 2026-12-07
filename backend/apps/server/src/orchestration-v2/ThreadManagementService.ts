@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -334,6 +335,7 @@ export interface ThreadManagementServiceShape {
   readonly getThreadHistoryPage: Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"];
   readonly getTimelinePage: Orchestrator.OrchestratorV2["Service"]["getTimelinePage"];
   readonly getMessageCount: Orchestrator.OrchestratorV2["Service"]["getMessageCount"];
+  readonly getRunCount: Orchestrator.OrchestratorV2["Service"]["getRunCount"];
   readonly getTurnItem: (input: {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
@@ -378,6 +380,7 @@ export interface ThreadManagementServiceShape {
   readonly listProjectThreads: (input: {
     readonly projectId: ProjectId;
     readonly includeSubagents: boolean;
+    readonly unsettledOnly?: boolean;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2ThreadShell>, ThreadManagementError>;
   readonly sendToThread: (
     input: ThreadManagementSendInput,
@@ -599,17 +602,17 @@ const make = Effect.gen(function* () {
 
   const getThreadProjection: ThreadManagementServiceShape["getThreadProjection"] = (threadId) =>
     ensureProjectionTranscript(threadId).pipe(
-      Effect.andThen(orchestrator.getThreadProjection(threadId)),
+      Effect.andThen(orchestrator.getThreadProjection(threadId).pipe(NodeSqliteClient.readOnly)),
     );
 
   const getCheckpointContext: ThreadManagementServiceShape["getCheckpointContext"] = (threadId) =>
     ensureProjectionTranscript(threadId).pipe(
-      Effect.andThen(orchestrator.getCheckpointContext(threadId)),
+      Effect.andThen(orchestrator.getCheckpointContext(threadId).pipe(NodeSqliteClient.readOnly)),
     );
 
   const getThreadSnapshot: ThreadManagementServiceShape["getThreadSnapshot"] = (threadId) =>
     ensureProjectionTranscript(threadId).pipe(
-      Effect.andThen(orchestrator.getThreadSnapshot(threadId)),
+      Effect.andThen(orchestrator.getThreadSnapshot(threadId).pipe(NodeSqliteClient.readOnly)),
     );
   const getThreadTranscript = Effect.fn("orchestrationV2.threadManagement.getThreadTranscript")(
     function* (threadId: ThreadId) {
@@ -706,7 +709,11 @@ const make = Effect.gen(function* () {
     filter,
   ) =>
     ensureProjectionTranscript(input.threadId)
-      .pipe(Effect.andThen(orchestrator.getThreadRecords(input.threadId, fields, filter)))
+      .pipe(
+        Effect.andThen(
+          orchestrator.getThreadRecords(input.threadId, fields, filter).pipe(NodeSqliteClient.readOnly),
+        ),
+      )
       .pipe(
         Effect.mapError(
           (cause) =>
@@ -729,7 +736,13 @@ const make = Effect.gen(function* () {
       );
 
   const listProjectThreads: ThreadManagementServiceShape["listProjectThreads"] = (input) =>
-    orchestrator.getShellSnapshot({ projectId: input.projectId, location: "active" }).pipe(
+    orchestrator
+      .getShellSnapshot({
+        projectId: input.projectId,
+        location: "active",
+        ...(input.unsettledOnly ? { unsettledOnly: true } : {}),
+      })
+      .pipe(
       Effect.mapError(
         (cause) =>
           new ThreadManagementProjectThreadsListError({
@@ -1166,6 +1179,10 @@ const make = Effect.gen(function* () {
       ensureProjectionTranscript(threadId).pipe(
         Effect.andThen(orchestrator.getMessageCount(threadId)),
       ),
+    getRunCount: (threadId) =>
+      ensureProjectionTranscript(threadId).pipe(
+        Effect.andThen(orchestrator.getRunCount(threadId)),
+      ),
     getTurnItem: (input) =>
       ensureProjectionTranscript(input.threadId).pipe(
         Effect.andThen(orchestrator.getTurnItem(input)),
@@ -1174,7 +1191,7 @@ const make = Effect.gen(function* () {
     getNativeAttemptObservations: orchestrator.getNativeAttemptObservations,
     getThreadRecords: (threadId, fields, filter) =>
       ensureProjectionTranscript(threadId).pipe(
-        Effect.andThen(orchestrator.getThreadRecords(threadId, fields, filter)),
+        Effect.andThen(orchestrator.getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly)),
       ),
     getThreadProjection,
     getCheckpointContext,

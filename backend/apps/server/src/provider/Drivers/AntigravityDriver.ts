@@ -13,6 +13,7 @@ import {
   nodeRuntimeUnavailableMessage,
 } from "@t3tools/shared/nodeRuntime";
 import * as Crypto from "effect/Crypto";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -62,7 +63,9 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { makeAntigravityAdapterV2 } from "../../orchestration-v2/Adapters/AntigravityAdapterV2.ts";
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
-import { makeAntigravityProvider } from "../AntigravityProvider.ts";
+import { buildAntigravityModelsFromSession, makeAntigravityProvider } from "../AntigravityProvider.ts";
+import { readAntigravityCliQuota } from "../antigravityUsageLimits.ts";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -482,17 +485,36 @@ export const AntigravityDriver: ProviderDriver<
 
       const publishCatalog = (
         started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
-        runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "getEvents" | "drainEvents">,
+        runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"],
+          "getEvents" | "drainEvents" | "getConfigOptions" | "setModel">,
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
-          yield* provider.onSessionStarted(started);
+          const startupOptions = yield* runtime.getConfigOptions;
+          const setup = startupOptions.length
+            ? { ...started.sessionSetupResult, configOptions: startupOptions }
+            : started.sessionSetupResult;
+          const initialModels = buildAntigravityModelsFromSession(setup);
+          let models = initialModels;
+          // Antigravity reports thinking choices for the selected model only. As in T3 Code
+          // (MIT), sample each model in the disposable session without sending a prompt.
+          for (const model of initialModels) {
+            if (model.isDefault) continue;
+            const switched = yield* runtime.setModel(model.slug).pipe(Effect.option);
+            if (Option.isNone(switched)) continue;
+            const configOptions = yield* runtime.getConfigOptions;
+            const reported = buildAntigravityModelsFromSession({ configOptions })
+              .find((entry) => entry.isDefault && entry.slug === model.slug);
+            if (reported) {
+              models = models.map((entry) => entry.slug === model.slug
+                ? { ...entry, capabilities: reported.capabilities }
+                : entry);
+            }
+          }
+          yield* provider.onSessionStarted({ ...started, sessionSetupResult: setup }, undefined, models);
           yield* authFlow.onSignedInElsewhere;
           yield* Stream.runForEach(runtime.getEvents(), (event) => {
             if (event._tag === "EventStreamBarrier") {
               return Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid);
-            }
-            if (event._tag === "ConfigOptionsUpdated") {
-              return provider.onConfigOptionsUpdated(event.configOptions);
             }
             return event._tag === "AvailableCommandsUpdated"
               ? provider.onAvailableCommands(event.availableCommands)
@@ -574,9 +596,67 @@ export const AntigravityDriver: ProviderDriver<
         };
       });
 
+      const probeUsage = Effect.gen(function* () {
+        const unavailable = (reason: "unsupported" | "probeFailed", message: string) =>
+          DateTime.now.pipe(
+            Effect.map((at) =>
+              makeUnavailableUsageLimits({ checkedAt: DateTime.formatIso(at), reason, message }),
+            ),
+          );
+        if (auth.authMethod === "oauth-business") {
+          return yield* unavailable(
+            "probeFailed",
+            "Antigravity CLI does not report limits for Tot's Gemini Enterprise sign-in.",
+          );
+        }
+        if (auth.authMethod !== "oauth-personal") {
+          return yield* unavailable("unsupported", "This sign-in has no Antigravity subscription quota.");
+        }
+        // The usage subcommand cannot select an ACP profile. Never substitute the
+        // host keyring's quota for a separate or file-based sign-in.
+        if (
+          instanceId !== DEFAULT_INSTANCE_ID ||
+          processEnvironment.SSH_CONNECTION ||
+          /^(?:1|true)$/i.test(processEnvironment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? "") ||
+          /^(?:1|true)$/i.test(processEnvironment.AGY_ADC_AUTH ?? "") ||
+          (yield* fileSystem.exists(path.join(acpDirectory, "antigravity-oauth-token"))) ||
+          (yield* fileSystem.exists(path.join(acpDirectory, "acp_token.json")))
+        ) {
+          return yield* unavailable(
+            "probeFailed",
+            "Antigravity CLI cannot report limits for this separate sign-in.",
+          );
+        }
+        const executable = yield* installation.acquire(settings.binaryPath, processEnvironment);
+        if (executable.harnessPath !== null) {
+          return yield* unavailable(
+            "probeFailed",
+            "This Antigravity executable cannot report limits. The agy CLI 1.5.22 or later is required.",
+          );
+        }
+        return yield* readAntigravityCliQuota(executable.executablePath, processEnvironment).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.catch(() =>
+          DateTime.now.pipe(
+            Effect.map((at) =>
+              makeUnavailableUsageLimits({
+                checkedAt: DateTime.formatIso(at),
+                reason: "probeFailed",
+                message: "Could not read limits for the configured Antigravity sign-in.",
+              }),
+            ),
+          ),
+        ),
+      );
+
       const provider = yield* makeAntigravityProvider(settings, {
         stampIdentity: classifyModels,
         probe,
+        probeUsage,
         auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
         ...(rememberedMetadata ? { rememberedMetadata } : {}),
         supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
@@ -598,6 +678,7 @@ export const AntigravityDriver: ProviderDriver<
       const defaultModel = currentCatalog.pipe(Effect.map((catalog) => catalog?.defaultChatModel));
       const orchestrationAdapter = yield* makeAntigravityAdapterV2({
         instanceId,
+        profileDirectory,
         selfInvocation,
         makeRuntime,
         withProcess: authFlow.withProcess,

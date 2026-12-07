@@ -399,30 +399,6 @@ describe("CodexAdapterV2 assistant message streaming", () => {
 });
 
 describe("CodexAdapterV2 runtime policy", () => {
-  it.effect("keeps group replies read-only and denies escalation even when a runtime asks for full access", () =>
-    Effect.gen(function* () {
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
-        nativeThreadId: "fixture-group",
-        threadId: "tot-group:fixture",
-        codexInput: [{ type: "text", text: "Respond in the group." }],
-        runtimePolicy: { cwd: "/fixture/neutral", runtimeMode: "full-access", interactionMode: "default" },
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-      });
-      assert.equal(params.approvalPolicy, "never");
-      assert.equal(params.sandboxPolicy?.type, "readOnly");
-      assert.deepInclude(params.sandboxPolicy, { networkAccess: false });
-      const thread = CodexAdapterV2.codexThreadRuntimeParams({
-        threadId: "tot-group:fixture", mcpSession: undefined,
-      });
-      assert.equal(thread.config["features.shell_tool"], false);
-      assert.equal(thread.config["features.apps"], false);
-      assert.equal(thread.config["tools.update_plan.enabled"], false);
-      assert.equal(thread.config.project_doc_max_bytes, 0);
-      assert.equal(thread.config.web_search, "disabled");
-      assert.isUndefined(thread.config.mcp_servers);
-    }),
-  );
-
   it.effect("allows sandboxed persona skill reads without weakening its sandbox or explicit policies", () =>
     Effect.gen(function* () {
       const previousGateway = process.env.TOT_CHAT_GATEWAY_URL;
@@ -707,7 +683,13 @@ describe("CodexAdapterV2 runtime policy", () => {
 
 describe("CodexAdapterV2 process spawning", () => {
   it("treats only the verified Tot gateway as native, including personas", () => {
-    for (const id of ["tot-chat:test", "tot-background:test", "tot-persona:test", "project-worker"]) {
+    for (const id of [
+      "tot-chat:test",
+      "tot-background:test",
+      "tot-persona:test",
+      "tot-project-bot:test",
+      "project-worker",
+    ]) {
       const session = {
         environmentId: EnvironmentId.make("tot-environment"),
         threadId: ThreadId.make(id),
@@ -723,6 +705,7 @@ describe("CodexAdapterV2 process spawning", () => {
         tot: {
           url: session.endpoint,
           tool_timeout_sec: 3900,
+          ...(id.startsWith("tot-chat:") ? { required: true } : {}),
           default_tools_approval_mode: "approve",
           omit_tools_from: ["code_mode", "deferred"],
           http_headers: { Authorization: session.authorizationHeader },
@@ -739,6 +722,11 @@ describe("CodexAdapterV2 process spawning", () => {
         },
       });
     }
+    const disabled = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: ThreadId.make("tot-chat:test"),
+      mcpSession: undefined,
+    });
+    assert.equal(disabled.config.mcp_servers, undefined);
   });
 
   it("injects cwd, model, and MCP authorization into thread-scoped params", () => {

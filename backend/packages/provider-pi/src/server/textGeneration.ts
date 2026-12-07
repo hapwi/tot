@@ -21,7 +21,9 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-  const runPiJson: TextGenerationOperations.Runner = (request) => {
+  const runPiJson: TextGenerationOperations.Runner<
+    TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation
+  > = (request) => {
     const { operation, cwd, prompt, modelSelection } = request;
     return Effect.gen(function* () {
       const resolvedLaunchArgs = resolvePiLaunchArgs(piSettings.launchArgs);
@@ -109,8 +111,11 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
     );
   };
 
-  return TextGenerationOperations.fromRunner(
-    "PiTextGeneration",
-    TextGenerationOperations.withoutInvestigation("Pi", runPiJson),
-  );
+  return {
+    ...TextGenerationOperations.fromRunner(
+      "PiTextGeneration",
+      TextGenerationOperations.withoutInvestigation("Pi", runPiJson),
+    ),
+    generateVoiceOverview: TextGenerationOperations.voiceOverviewFromRunner(runPiJson),
+  };
 });

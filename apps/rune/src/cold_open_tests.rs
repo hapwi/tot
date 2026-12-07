@@ -56,6 +56,14 @@ fn serve_with(
     catalog_delay: Duration,
     response: impl Fn(&str) -> (&'static str, String) + Send + Sync + 'static,
 ) -> (String, mpsc::Receiver<Observation>) {
+    serve_history_fixture(catalog_delay, None, response)
+}
+
+fn serve_history_fixture(
+    catalog_delay: Duration,
+    bytes_per_ms: Option<usize>,
+    response: impl Fn(&str) -> (&'static str, String) + Send + Sync + 'static,
+) -> (String, mpsc::Receiver<Observation>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, observed) = mpsc::channel();
@@ -70,10 +78,14 @@ fn serve_with(
                 let mut request = String::new();
                 reader.read_line(&mut request).unwrap();
                 let path = request.split_whitespace().nth(1).unwrap_or("");
-                while let Ok(line) = reader.read_until(b'\n', &mut Vec::new()) {
-                    if line <= 2 {
+                let mut accepts_gzip = false;
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line) {
+                    if n <= 2 {
                         break;
                     }
+                    accepts_gzip |= line.trim().eq_ignore_ascii_case("accept-encoding: gzip");
+                    line.clear();
                 }
                 let received = Instant::now();
                 let family = if path.starts_with("/api/act-as") {
@@ -87,7 +99,32 @@ fn serve_with(
                     "other"
                 };
                 let (status, body) = response(path);
-                if write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).is_ok() && status == "200 OK" {
+                let rate = bytes_per_ms.filter(|_| family == "project");
+                let mut body = body.into_bytes();
+                let mut encoding = "";
+                if rate.is_some() && accepts_gzip && body.len() >= 1024 {
+                    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    gzip.write_all(&body).unwrap();
+                    let encoded = gzip.finish().unwrap();
+                    if encoded.len() < body.len() {
+                        body = encoded;
+                        encoding = "Content-Encoding: gzip\r\n";
+                    }
+                }
+                let wrote = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{encoding}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                    .and_then(|()| {
+                        let started = Instant::now();
+                        let shaped = rate.filter(|&rate| rate > 0);
+                        for (index, chunk) in body.chunks(shaped.map_or(body.len().max(1), |rate| rate * 4)).enumerate() {
+                            if shaped.is_some() {
+                                let due = started + Duration::from_millis(4 * (index as u64 + 1));
+                                thread::sleep(due.saturating_duration_since(Instant::now()));
+                            }
+                            stream.write_all(chunk)?;
+                        }
+                        Ok(())
+                    });
+                if wrote.is_ok() && status == "200 OK" {
                     let _ = sent.send((family, received, Instant::now(), body.len()));
                 }
             });
@@ -157,7 +194,7 @@ fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
                 && element.visible[2] > 0. && element.visible[3] > 0.),
                 "outgoing {other} reply is still visible when {id} opens");
             assert!(rt.state.transcript_scroll.get().unwrap().at_end());
-            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "cached"); }
+            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "cached", (860, 734)); }
             let fresh = drive(&mut rt, start, "fresh project reply", |rt|
                 find(rt, &format!("entry/{}", reply(id,latest))).is_some());
             let [_, top, _, height] = find(&rt, "transcript").unwrap();
@@ -166,7 +203,7 @@ fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
             assert!(divider >= top && divider + divider_height <= first && first < top + height,
                 "unread divider and first unread should land together in the viewport: top={top}, divider={divider}, first={first}");
             println!("round {round} {id}: cached first frame {first_frame_ms} ms, fresh unread reply {} ms", fresh.duration_since(start).as_millis());
-            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "fresh"); }
+            if round == 3 && id == "river" { project_switch_snapshot(&mut rt, &mut snapshots, "fresh", (860, 734)); }
             rt.update(|s, tx| s.jump_to_latest(tx));
             drive(&mut rt, start, "read receipt", |rt| rt.state.read_receipts[id] == reply(id,latest));
         }
@@ -181,17 +218,18 @@ fn warm_project_switch_paints_the_cached_tail_before_history_refresh() {
 
 fn project_switch_snapshot(
     rt: &mut Runtime<State>, snapshots: &mut Option<(rune::Gpu, Renderer, Offscreen)>, name: &str,
+    (width, height): (u32, u32),
 ) {
     let Some(dir) = std::env::var_os("TOT_PROJECT_SWITCH_SNAPSHOT_DIR") else { return; };
     let (gpu, renderer, target) = snapshots.get_or_insert_with(|| {
         let gpu = rune::Gpu::headless();
         let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-        let target = Offscreen::new(&gpu.device, 860, 734);
+        let target = Offscreen::new(&gpu.device, width, height);
         (gpu, renderer, target)
     });
     renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
     let out = std::path::PathBuf::from(dir).join(format!("{name}.png"));
-    write_png(&out, 860, 734, &target.read(&gpu.device)).unwrap();
+    write_png(&out, width, height, &target.read(&gpu.device)).unwrap();
 }
 
 fn drive(
@@ -212,6 +250,369 @@ fn drive(
         rt.update(|_, tx| tx.request_poll());
         thread::sleep(Duration::from_millis(2));
     }
+}
+
+fn first_switch_with_prefetch(rows: usize, delay_ms: u64, expire_opening: bool) -> Value {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (requested, requests) = mpsc::channel();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let head = if rows == 8 { 7 } else { 1799 };
+    let tail = format!("entry/project-{head}");
+    let (endpoint, served) = serve_with(Duration::ZERO, move |path| {
+        if path.starts_with("/api/agent?threadId=bot-thread&") {
+            calls.fetch_add(1, Ordering::Relaxed);
+            let _ = requested.send(Instant::now());
+            thread::sleep(Duration::from_millis(delay_ms));
+            let items: Vec<_> = (head + 1 - rows..=head).map(|n| json!({
+                "type": "assistant_message", "itemId": format!("project-{n}"),
+                "messageId": format!("project-{n}"),
+                "text": format!("**Project note {n}.**\n\n{}", "Fixture decision. ".repeat(if rows == 8 { 8 } else { 120 })),
+            })).collect();
+            let cursor = (rows > 8).then_some(head + 1 - rows);
+            return ("200 OK", json!({"items": items, "historyBefore": cursor}).to_string());
+        }
+        fixture_response(path)
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(fixture_catalog()).unwrap()));
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    rt.state.warm_recent_project();
+    let requested_at = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    thread::sleep(Duration::from_millis(delay_ms / 2));
+    let visible = |rt: &Runtime<State>, key: &str| rt.elements().iter().any(|el|
+        el.key.as_deref() == Some(key) && !el.exiting && el.opacity > 0. && el.visible[3] > 0.);
+    let click = Instant::now();
+    press(&mut rt, "project/project");
+    if expire_opening {
+        rt.update(|s, tx| {
+            s.transcript_opening.as_mut().unwrap().expires = Instant::now();
+            tx.request_poll();
+        });
+    }
+    let mut loading = false;
+    let mut reconnecting = false;
+    let usable = drive(&mut rt, click, "cold project frame", |rt| {
+        loading |= visible(rt, "transcript-opening");
+        reconnecting |= visible(rt, "history-reconnecting");
+        visible(rt, &tail)
+    });
+    assert_eq!(rt.state.messages.len(), rows);
+    assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+    assert_eq!(rt.state.older.is_some(), rows > 8);
+    assert!(!visible(&rt, "history-reconnecting"));
+    let count_at_paint = count.load(Ordering::Relaxed);
+    let history = served.try_iter().filter(|(family, ..)| *family == "project").collect::<Vec<_>>();
+    assert!(!history.is_empty());
+    press(&mut rt, "main");
+    let revisit = Instant::now();
+    press(&mut rt, "project/project");
+    assert!(!visible(&rt, "transcript-opening"));
+    let warm = drive(&mut rt, revisit, "cached project frame", |rt| visible(rt, &tail));
+    json!({
+        "rows": rows, "hostDelayMs": delay_ms, "hostBytes": history[0].3,
+        "prefetchHeadStartMs": click.duration_since(requested_at).as_millis(),
+        "clickToHistoryMs": history.last().unwrap().2.saturating_duration_since(click).as_millis(),
+        "firstFrameMs": usable.duration_since(click).as_millis(),
+        "warmFrameMs": warm.duration_since(revisit).as_millis(),
+        "readsAtFirstFrame": count_at_paint, "loading": loading, "reconnecting": reconnecting,
+    })
+}
+
+#[test]
+fn first_switch_reuses_started_project_prefetch_without_claiming_reconnect() {
+    let sample = first_switch_with_prefetch(50, 600, true);
+    println!("{sample}");
+    assert_eq!(sample["readsAtFirstFrame"], 1, "a started prefetch is the same authorized read");
+    assert_eq!(sample["reconnecting"], false, "the host has not reported an interruption");
+    assert_eq!(sample["loading"], true);
+}
+
+#[test]
+fn first_switch_shows_a_confirmed_interruption_in_the_transcript() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let offline = Arc::new(AtomicBool::new(true));
+    let backend = offline.clone();
+    let (endpoint, _) = serve_with(Duration::ZERO, move |path| {
+        if path.starts_with("/api/agent?threadId=bot-thread&") && backend.load(Ordering::Relaxed) {
+            return ("503 Service Unavailable", json!({"code": "conversation-backend-unavailable"}).to_string());
+        }
+        fixture_response(path)
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(fixture_catalog()).unwrap()));
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let start = Instant::now();
+    press(&mut rt, "project/project");
+    drive(&mut rt, start, "reconnect notice", |rt| find(rt, "history-reconnecting").is_some());
+    let [_, top, _, height] = find(&rt, "transcript").unwrap();
+    let [_, notice, ..] = find(&rt, "history-reconnecting").unwrap();
+    assert!((top..top + height).contains(&notice));
+    assert!(find(&rt, "transcript-opening").is_none());
+    offline.store(false, Ordering::Relaxed);
+    drive(&mut rt, start, "authorized reply after retry", |rt| find(rt, "entry/reply-49").is_some());
+    assert!(find(&rt, "history-reconnecting").is_none());
+    assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn first_switch_prefetch_timings() {
+    for (rows, delay_ms) in [(8, 360), (50, 700)] {
+        println!("{}", first_switch_with_prefetch(rows, delay_ms, false));
+    }
+}
+
+#[test]
+fn windowed_main_restores_the_same_rows_after_project_switch() {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.starts_with("/api/messages?") {
+            let messages: Vec<_> = (0..50).map(|index| json!({
+                "role": "assistant", "id": format!("reply-{index}"),
+                "text": format!("Main marker {index:02}\n\n{}",
+                    "A synthetic paragraph with a **decision**. ".repeat(4 + index % 9))
+            })).collect();
+            ("200 OK", json!({"messages": messages}).to_string())
+        } else {
+            fixture_response(path)
+        }
+    });
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let start = Instant::now();
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    setup_workspace(&mut rt.state, Arc::new(|| {}));
+    drive(&mut rt, start, "windowed Main at the latest reply", |rt| {
+        rt.state.catalog_loaded && rt.state.transcript_opening.is_none()
+            && rt.state.transcript_scroll.get().is_some_and(TranscriptScroll::at_end)
+    });
+    assert!(find(&rt, "entry/reply-49").is_some());
+    assert!(find(&rt, "entry/reply-0").is_none(), "cold Main must not mount offscreen rows");
+    let [x, y, w, h] = find(&rt, "transcript").unwrap();
+    let visible_rows = |rt: &Runtime<State>| {
+        rt.elements().into_iter().filter_map(|row| {
+            let id = row.key.as_deref()?.strip_prefix("entry/reply-")?.parse::<usize>().ok()?;
+            (row.visible[3] > 1. && !row.exiting).then_some((id, row.rect[1] - y))
+        }).collect::<Vec<_>>()
+    };
+    for _ in 0..8 {
+        rt.wheel(x + w / 2., y + h / 2., 200.);
+        rt.frame(start.elapsed().as_secs_f64());
+    }
+    let before = visible_rows(&rt);
+    assert!(rt.state.away_from_latest && !before.is_empty() && before.last().unwrap().0 < 49);
+    let before_y = rt.state.transcript_scroll.get().unwrap().offset;
+    press(&mut rt, "project/project");
+    drive(&mut rt, Instant::now(), "project history", |rt| {
+        matches!(rt.state.page, Page::Project(_)) && rt.state.transcript_opening.is_none() && rt.state.history_loaded
+    });
+    press(&mut rt, "main");
+    drive(&mut rt, Instant::now(), "restored Main", |rt| {
+        rt.state.page == Page::Main && rt.state.transcript_opening.is_none()
+    });
+    let after = visible_rows(&rt);
+    let after_y = rt.state.transcript_scroll.get().unwrap().offset;
+    println!("Main visible rows {before:?} at {before_y} before, {after:?} at {after_y} after");
+    assert_eq!(before.iter().map(|row| row.0).collect::<Vec<_>>(), after.iter().map(|row| row.0).collect::<Vec<_>>());
+    assert!(before.iter().zip(after).all(|(before, after)| (before.1 - after.1).abs() <= 2.));
+}
+
+#[test]
+fn warm_main_switch_keeps_the_latest_transcript_still_from_the_first_frame() {
+    for size in [(992, 696), (1120, 734)] {
+        assert_stable_main_return(size);
+    }
+}
+
+fn assert_stable_main_return(size: (u32, u32)) {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.starts_with("/api/messages?") {
+            let messages = (0..50).map(|index| {
+                let text = match index {
+                    47 => (0..30).map(|p| format!("Earlier section {p}: details and **decisions**.\n\n")).collect(),
+                    48 => "An earlier prompt for Main.".into(),
+                    49 => "The latest answer in Main.\n\n".repeat(5),
+                    _ => format!("Earlier Main message {index}."),
+                };
+                json!({"role": if index == 48 { "user" } else { "assistant" },
+                    "id": format!("main-{index}"), "text": text})
+            }).collect::<Vec<_>>();
+            return ("200 OK", json!({"messages": messages}).to_string());
+        }
+        if path.starts_with("/api/agent?threadId=bot-thread&") {
+            thread::sleep(Duration::from_millis(350));
+            return ("200 OK", json!({"items": [{
+                "type": "assistant_message", "itemId": "project-tail",
+                "text": "Field Notes has a short transcript."
+            }]}).to_string());
+        }
+        fixture_response(path)
+    });
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (size.0 as f32, size.1 as f32), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    setup_workspace(&mut rt.state, Arc::new(|| {}));
+    drive(&mut rt, Instant::now(), "Main history", |rt| find(rt, "entry/main-49").is_some());
+    super::tests::settle(&mut rt);
+    let ink = |rt: &Runtime<State>| rt.elements().into_iter().filter_map(|el| {
+        let words = el.text?;
+        (el.visible[3] > 1. && el.opacity > 0.1
+            && (words.starts_with("Earlier section ") || words.starts_with("The latest answer in Main.")))
+            .then_some((words, el.visible[1]))
+    }).collect::<Vec<_>>();
+    let expected = ink(&rt);
+    assert!(expected.iter().any(|(words, _)| words.starts_with("Earlier section ")));
+    assert!(expected.iter().any(|(words, _)| words.starts_with("The latest answer in Main.")));
+    let mut snapshots = None;
+    project_switch_snapshot(&mut rt, &mut snapshots, &format!("main-before-switch-{}", size.0), size);
+    press(&mut rt, "project/project");
+    drive(&mut rt, Instant::now(), "short project history", |rt| find(rt, "entry/project-tail").is_some());
+    super::tests::settle(&mut rt);
+    press(&mut rt, "main");
+    let mut drift = Vec::new();
+    for frame in 0..30 {
+        let actual = ink(&rt);
+        let stable = actual.len() == expected.len() && actual.iter().zip(&expected)
+            .all(|((text, y), (before, before_y))| text == before && (y - before_y).abs() <= 2.);
+        if !stable {
+            drift.push((frame, actual.first().cloned(), actual.len()));
+        }
+        if frame == 0 {
+            project_switch_snapshot(&mut rt, &mut snapshots, &format!("main-first-return-frame-{}", size.0), size);
+        }
+        assert!(!rt.elements().iter().any(|el|
+            matches!(el.key.as_deref(), Some("conversation-header" | "jump-latest"))
+                && el.opacity > 0.1 && el.visible[3] > 1.),
+            "Project header or Jump to latest remained visible after returning to Main at {size:?}, frame {frame}");
+        rt.frame(1. / 60.);
+    }
+    assert!(drift.is_empty(), "Main text moved on warm return at {size:?}. Expected first line {:?}, {} text elements. Different frames: {drift:?}",
+        expected.first(), expected.len());
+}
+
+#[test]
+fn cold_project_opens_at_latest_and_can_prepend_earlier_messages() {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.contains("beforePosition=100") {
+            let items: Vec<_> = (0..10).map(|index| json!({
+                "type": "assistant_message", "itemId": format!("earlier-{index}"),
+                "text": format!("Earlier fixture reply {index}.")
+            })).collect();
+            return ("200 OK", json!({"items": items}).to_string());
+        }
+        let (status, payload) = fixture_response(path);
+        if path.starts_with("/api/agent?") && status == "200 OK" {
+            let mut value: Value = serde_json::from_str(&payload).unwrap();
+            value["historyBefore"] = json!(100);
+            (status, value.to_string())
+        } else {
+            (status, payload)
+        }
+    });
+    let mut s = state(&endpoint, false);
+    s.refreshed(Ok(serde_json::from_value(fixture_catalog()).unwrap()));
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let start = Instant::now();
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    press(&mut rt, "project/project");
+    let visible = |rt: &Runtime<State>, key: &str| rt.elements().iter().any(|element|
+        element.key.as_deref() == Some(key) && element.visible[3] > 0. && !element.exiting);
+    drive(&mut rt, start, "latest project reply", |rt| visible(rt, "entry/reply-49"));
+    assert_eq!(rt.state.messages.len(), 50, "windowing must not truncate the fetched history");
+    assert!(find(&rt, "entry/reply-0").is_none(), "offscreen history should not be mounted on first paint");
+    assert!(rt.state.transcript_scroll.get().unwrap().at_end());
+    rt.update(|_, tx| tx.scroll_to_y("transcript", 0.));
+    drive(&mut rt, start, "load earlier control", |rt| visible(rt, "load-earlier"));
+    super::tests::settle(&mut rt);
+    let reply_y = |rt: &Runtime<State>| {
+        find(rt, "entry/reply-0").unwrap()[1] - find(rt, "transcript").unwrap()[1]
+    };
+    let before = reply_y(&rt);
+    press(&mut rt, "load-earlier");
+    drive(&mut rt, start, "earlier project page", |rt| rt.state.older_messages.len() == 10);
+    super::tests::settle(&mut rt);
+    let after = reply_y(&rt);
+    println!("Project reply offset: {before} -> {after}");
+    assert!((after - before).abs() <= 2., "loading older replies moved the reader from {before} to {after}");
+    let mut snapshots = None;
+    project_switch_snapshot(&mut rt, &mut snapshots, "earlier-page", (1120, 734));
+    rt.update(|s, tx| s.jump_to_latest(tx));
+    drive(&mut rt, start, "jump to last project reply", |rt| visible(rt, "entry/reply-49"));
+    project_switch_snapshot(&mut rt, &mut snapshots, "latest", (1120, 734));
+}
+
+#[test]
+fn windowed_main_prepend_keeps_reply_text_in_place_when_the_sender_heading_moves() {
+    let (endpoint, _) = serve_with(Duration::ZERO, |path| {
+        if path.starts_with("/api/messages?") && path.contains("before=earlier-page") {
+            let mut messages: Vec<_> = (0..10).map(|index| json!({
+                "role": "assistant", "id": format!("earlier-{index}"),
+                "text": format!("Earlier fixture reply {index}.")
+            })).collect();
+            messages.push(json!({"role": "assistant", "id": "reply-0", "text": "Duplicate overlap."}));
+            return ("200 OK", json!({"messages": messages}).to_string());
+        }
+        let (status, payload) = fixture_response(path);
+        if path.starts_with("/api/messages?") {
+            let mut value: Value = serde_json::from_str(&payload).unwrap();
+            value["hasOlder"] = json!(true);
+            value["cursor"] = json!("earlier-page");
+            return (status, value.to_string());
+        }
+        (status, payload)
+    });
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    s.next_history_read = f64::MAX;
+    let start = Instant::now();
+    let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    setup_workspace(&mut rt.state, Arc::new(|| {}));
+    drive(&mut rt, start, "windowed Main at the latest reply", |rt| {
+        rt.state.catalog_loaded && rt.state.transcript_opening.is_none()
+            && rt.state.transcript_windowed == Some(true)
+            && rt.state.transcript_scroll.get().is_some_and(TranscriptScroll::at_end)
+    });
+    assert!(find(&rt, "entry/reply-0").is_none());
+    rt.update(|_, tx| tx.scroll_to_y("transcript", 0.));
+    super::tests::settle(&mut rt);
+    let reply_y = |rt: &Runtime<State>| {
+        let viewport_y = find(rt, "transcript").unwrap()[1];
+        rt.elements().into_iter().find_map(|el| {
+            (el.text.as_deref() == Some("Fixture reply 0.") && !el.exiting && el.visible[3] > 1.)
+                .then_some(el.rect[1] - viewport_y)
+        }).unwrap()
+    };
+    let before = reply_y(&rt);
+    assert!(find(&rt, "entry/reply-0/sender").is_some());
+    press(&mut rt, "load-earlier");
+    drive(&mut rt, start, "earlier Main page", |rt| rt.state.older.is_none());
+    super::tests::settle(&mut rt);
+    assert!(find(&rt, "entry/reply-0/sender").is_none());
+    assert!(find(&rt, "entry/reply-49").is_none(), "paging should keep distant replies unmounted");
+    let ids = rt.state.older_messages.iter().chain(&rt.state.messages)
+        .map(|message| message.id.as_deref().unwrap()).collect::<Vec<_>>();
+    let expected = (0..10).map(|i| format!("earlier-{i}"))
+        .chain((0..50).map(|i| format!("reply-{i}"))).collect::<Vec<_>>();
+    assert_eq!(ids, expected);
+    let after = reply_y(&rt);
+    println!("Main reply text offset: {before} -> {after}");
+    assert!((after - before).abs() <= 2., "prepending moved visible reply text from {before} to {after}");
 }
 
 #[test]
@@ -255,6 +656,75 @@ fn empty_cache_open_stage_timings() {
             press(&mut rt, "project/project");
             measure(&mut rt, click, "first-project-click");
         }
+    }
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn cold_project_transfer_timings() {
+    let words = ["alignment", "backend", "candidate", "delivery", "evidence", "fixture", "geometry",
+        "history", "intersection", "journal", "keyboard", "latency", "message", "navigation", "observer",
+        "projection", "query", "renderer", "snapshot", "transfer", "upload", "viewport", "worker"];
+    for (paragraphs, bytes_per_ms) in [(2, 1_000), (20, 1_000), (20, 0)] {
+        let mut seed = 17u32;
+        let items: Vec<_> = (1750..1800).map(|index| {
+            let mut body = format!("**Readable project note {index}.**");
+            for _ in 0..paragraphs {
+                body.push_str("\n\n");
+                for _ in 0..18 {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    body.push_str(words[(seed >> 16) as usize % words.len()]);
+                    body.push(' ');
+                }
+            }
+            body.push_str(&format!("\n\nVerified the project changes in note {index}."));
+            json!({"type":"assistant_message", "itemId":format!("project-{index}"), "position":index,
+                "messageId":format!("message-{index}"), "runId":format!("run-{index}"), "status":"completed",
+                "sourceThreadId":"bot-thread", "visibility":"local", "text":body,
+                "createdAt":"2026-06-01T12:30:00Z", "updatedAt":"2026-06-01T12:30:03Z"})
+        }).collect();
+        let runs: Vec<_> = (1750..1800).map(|n| json!({"runId":format!("run-{n}"),"ordinal":n,
+            "model":"fixture-model","status":"completed","providerInstanceId":"fixture-provider",
+            "requestedAt":"2026-06-01T12:29:00Z","startedAt":"2026-06-01T12:29:03Z","completedAt":"2026-06-01T12:30:03Z"})).collect();
+        let payload = json!({"items":items,"historyBefore":1750,"recentRuns":runs,"thread":{"threadId":"bot-thread","itemCount":1800}}).to_string();
+        let json_bytes = payload.len();
+        let mut parse_us = Vec::new();
+        for _ in 0..11 {
+            let start = Instant::now();
+            let page = host::HistoryPage::from_thread_event(&payload, true).unwrap();
+            parse_us.push(start.elapsed().as_micros());
+            assert_eq!(page.messages.len(), 50);
+        }
+        parse_us.sort_unstable();
+        let (endpoint, served) = serve_history_fixture(Duration::ZERO, Some(bytes_per_ms), move |path| {
+            if path.starts_with("/api/agent?threadId=bot-thread&") && path.contains("window=recent") {
+                return ("200 OK", payload.clone());
+            }
+            fixture_response(path)
+        });
+        let mut s = state(&endpoint, false);
+        let mut catalog = fixture_catalog();
+        catalog["projectBots"][0]["latestReplyId"] = json!("project-1799");
+        s.refreshed(Ok(serde_json::from_value(catalog).unwrap()));
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        assert!(rt.state.recent.is_empty());
+        let click = Instant::now();
+        press(&mut rt, "project/project");
+        let readable = drive(&mut rt, click, "readable project text", |rt| rt.elements().iter().any(|el| {
+            el.text.as_deref().is_some_and(|text| text.contains("Verified the project changes in note 1799."))
+                && !el.exiting && el.opacity > 0. && el.visible[2] > 0. && el.visible[3] > 0.
+        }));
+        let (_, requested, sent, wire_bytes) = served.try_iter().find(|(family, ..)| *family == "project").unwrap();
+        assert_eq!(rt.state.messages.iter().filter_map(|row| row.id.clone()).collect::<Vec<_>>(),
+            (1750..1800).map(|index| format!("project-{index}")).collect::<Vec<_>>());
+        assert_eq!(rt.state.older, Some(host::HistoryCursor::Project { position: 1750, item_id: "project-1750".into() }));
+        println!("{}", json!({"paragraphsPerRow":paragraphs,"bytesPerMs":bytes_per_ms,"jsonBytes":json_bytes,"bodyWireBytes":wire_bytes,
+            "parseUs":parse_us[5],"requestThroughBodyMs":sent.duration_since(requested).as_millis(),
+            "clickToReadableMs":readable.duration_since(click).as_millis()}));
     }
 }
 

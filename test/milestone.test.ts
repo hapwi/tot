@@ -98,7 +98,6 @@ function fakeT3(
       if (name === "t3_thread_send") {
         sent = true;
         assert.ok(typeof args.message === "string");
-        assert.ok(typeof args.message === "string");
         prompt = args.message;
         return { runId: "run-one", messageId: "message-one", status: "running" };
       }

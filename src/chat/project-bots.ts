@@ -14,7 +14,7 @@ import { workerReasoning } from "../shared/reasoning-effort.ts";
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "For questions about worker activity, use view: activity. It reads native worker status across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Worker completions arrive automatically. If a worker hits a usage limit, ask whether to resume at the reset or continue on another available model. Wait for the user to choose, then use tot_worker_control on the same worker and run.",
+    "For worker activity, use view: activity across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Eligible workers automatically continue at a verified provider reset. Report the observed wait, including when the reset is unknown or no retry is scheduled. Never send a duplicate follow-up or change models without the user’s instruction.",
   inputSchema: { type: "object", properties: { view: { enum: ["activity"] } }, additionalProperties: false },
 };
 
@@ -65,9 +65,15 @@ export function recentProjectRuns(
     }));
 }
 
-export function settledWorkerShell(thread: ShellThread) {
-  if (thread.archivedAt || thread.deletedAt || thread.settledOverride === "active" ||
-      (!thread.settledAt && thread.settledOverride !== "settled") ||
+export function settledWorkerShell(
+  thread: ShellThread,
+  store?: Pick<Store, "get">,
+  live?: WorkspaceWorker["run"],
+) {
+  const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
+  if (thread.archivedAt || thread.deletedAt ||
+      (!settled && (!live || live.activeRunId || live.attention || live.paused || live.snooze ||
+        activeWorkerStatuses.includes(live.status))) ||
       thread.lineage.relationshipToParent !== "subagent" || !thread.lineage.parentThreadId)
     return null;
   return {
@@ -76,6 +82,11 @@ export function settledWorkerShell(thread: ShellThread) {
     parentThreadId: thread.lineage.parentThreadId,
     title: thread.title || "Worker thread",
     settledAt: thread.settledAt ?? thread.updatedAt,
+    settled,
+    status: thread.status === "failed" && thread.lastErrorClass === "usage_limit" ? "usage-limit" : thread.status,
+    model: thread.displayedRunModel ?? thread.modelSelection?.model ?? null,
+    driverKind: store?.get("discovery")?.providers?.find((provider) =>
+      provider.providerInstanceId === (thread.displayedRunProviderInstanceId ?? thread.providerInstanceId))?.driverKind,
   };
 }
 
@@ -143,15 +154,31 @@ function workspaceWorkerActivity(store: Pick<Store, "get">, thread: ShellThread)
   const request = !terminal && thread.pendingRuntimeRequest?.kind;
   const attention = request === "user_input" ? "question" as const :
     request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" as const : undefined;
-  const stop = thread.latestRunId && (nativeStatus === "cancelled" || nativeStatus === "interrupted")
+  const stop = !closed && thread.latestRunId
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
   const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
   const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
+  const snooze = !closed && !thread.activeRunId && !thread.pendingRuntimeRequest && !stop && !heldQueueCount
+    ? workerSnooze(thread) : undefined;
   return {
-    closed, nativeStatus, attention, paused, heldQueueCount,
+    closed, nativeStatus, attention, paused, heldQueueCount, snooze,
     activeRunId: closed ? null : thread.activeRunId,
     status: heldQueueCount > 0 && !paused && (nativeStatus === "idle" || terminal) ? "queued" : nativeStatus,
   };
+}
+
+function workerSnooze(thread: ShellThread) {
+  const until = thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now()
+    ? thread.snoozedUntil : undefined;
+  if (thread.lastErrorClass === "usage_limit" && thread.status === "failed" && thread.latestRunId) {
+    const reset = thread.usageLimitResetAt;
+    const resetAt = reset && Date.parse(reset) > Date.parse(thread.latestRunCompletedAt ?? thread.updatedAt)
+      ? reset : undefined;
+    const autoResume = Boolean(resetAt && thread.limitRecovery?.runId === thread.latestRunId &&
+      thread.limitRecovery.resetAt === resetAt && thread.limitRecovery.autoResume);
+    return { kind: "usage-limit" as const, until, resetAt, autoResume };
+  }
+  return until ? { kind: "manual" as const, until } : undefined;
 }
 
 function workspaceWorkerRun(
@@ -159,12 +186,14 @@ function workspaceWorkerRun(
   activity: ReturnType<typeof workspaceWorkerActivity>,
   providers: DiscoveryRecord["providers"] | undefined,
 ) {
-  const { closed, nativeStatus, status, activeRunId, heldQueueCount, attention, paused } = activity;
-  const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;
+  const { closed, nativeStatus, status, activeRunId, heldQueueCount, attention, paused, snooze } = activity;
+  const instance = thread.displayedRunProviderInstanceId ?? thread.modelSelection?.instanceId ?? thread.providerInstanceId;
   const provider = providers?.find((candidate) => candidate.providerInstanceId === instance);
   const driver = provider?.driverKind;
-  const model = typeof thread.modelSelection?.model === "string" ? thread.modelSelection.model : undefined;
-  const reasoning = workerReasoning(thread.modelSelection?.options, provider?.models?.find((candidate) => candidate.id === model));
+  const model = thread.displayedRunModel ?? thread.modelSelection?.model;
+  const selected = thread.modelSelection;
+  const reasoning = workerReasoning(selected && model === selected.model && instance === selected.instanceId
+    ? selected.options : undefined, provider?.models?.find((candidate) => candidate.id === model));
   const reasoningLabel = reasoning?.effort && reasoning.label;
   return {
     status, title: thread.title?.slice(0, 200), activeRunId,
@@ -176,6 +205,7 @@ function workspaceWorkerRun(
     ...(reasoningLabel ? { reasoningLabel } : {}),
     ...(attention ? { attention } : {}),
     ...(heldQueueCount ? { heldQueueCount } : {}),
+    ...(snooze ? { snooze, runId: thread.latestRunId } : {}),
     ...(paused ? { paused: true, runId: thread.latestRunId } : {}),
   };
 }
@@ -239,7 +269,7 @@ export function projectActivity(
     if (row.projectId !== thread.projectId || row.lineage.relationshipToParent !== "subagent" ||
         !parent || !roots.has(parent)) continue;
     const activity = workspaceWorkerActivity(store, row);
-    if (!activity.activeRunId && !activity.attention && !activity.paused &&
+    if (!activity.activeRunId && !activity.attention && !activity.paused && !activity.snooze &&
         !activeWorkerStatuses.includes(activity.status)) continue;
     eligible++;
     if (visible.length < limit) visible.push({ row, activity });

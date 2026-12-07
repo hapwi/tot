@@ -284,7 +284,7 @@ export class TaskCheckVerifier {
       throw new Error("The accepted command evidence changed or is not completed.");
     if (new Set(itemIds).size !== itemIds.length)
       throw new Error("Select a distinct native result for every reported check.");
-    const checks = itemIds.map((id) => {
+    const checks = itemIds.map((id, index) => {
       const item = projection.turnItems.filter(isRecord).find((item) => item.id === id);
       if (
         !item ||
@@ -300,8 +300,9 @@ export class TaskCheckVerifier {
         throw new Error(
           "Use complete native command items from this exact run, including their actual exits.",
         );
+      const reported = receipt.handoff.checks[index].command;
       return {
-        command: item.input,
+        command: sameCommand(item.input, reported) ? reported : item.input,
         evidenceItemId: id,
         result:
           item.exitCode === 0 && item.status === "completed" && item.outputIndicatesFailure !== true

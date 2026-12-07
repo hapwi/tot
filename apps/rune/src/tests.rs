@@ -8,6 +8,9 @@ use std::{
     time::Instant,
 };
 
+#[path = "tests/sender_identity.rs"]
+mod sender_identity;
+
 fn catalog() -> Catalog {
     serde_json::from_value(json!({
         "projectBots":[{"id":"project","name":"Field Notes","threadId":"bot-thread","attention":"approval",
@@ -35,8 +38,42 @@ fn item(v: Value, project: bool) -> Option<(String, String)> {
         .unwrap()
         .present(project)?;
     let catalog = catalog();
-    let (who, body) = message.presentation(&catalog, "Field Notes")?;
+    let (who, body) = message.presentation(&catalog, "Field Notes", catalog.project_bots.first())?;
     Some((who.into(), body.into()))
+}
+
+#[test]
+fn submitted_question_answer_renders_as_separate_fields() {
+    let question = "Which scope should the change cover?";
+    let answer = "Only the affected screen.\nKeep the preview intact.";
+    let text = format!("{question}\n{answer}");
+    for (width, structured) in [(1100., false), (1100., true), (390., true)] {
+        let mut s = state("http://127.0.0.1:1", width < 500.);
+        let mut row = json!({"role":"user","id":"async-answer:fixture","text":text});
+        if structured {
+            row["questionAnswers"] = json!([{"question":question,"answer":answer}]);
+        }
+        s.messages = vec![serde_json::from_value(row).unwrap()];
+        let mut rt = Runtime::new(s, view, (width, 720.), Env::new(true, 1.));
+        settle(&mut rt);
+        let elements = rt.elements();
+        let visible = |text| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(text));
+        if structured {
+            let prompt = visible(question).expect("Question is its own text");
+            let reply = visible(answer).expect("Multiline answer is its own text");
+            assert!(prompt.rect[1] < reply.rect[1]);
+            assert!(reply.rect[0] >= 0. && reply.rect[0] + reply.rect[2] <= width);
+        } else {
+            assert!(visible(&text).is_some(), "Older hosts without answer fields keep their original text");
+        }
+        if let Some(dir) = std::env::var_os("TOT_RUNE_QUESTION_EVIDENCE_DIR") {
+            let entry = elements.iter().find(|el| el.key.as_deref().is_some_and(|key| key.ends_with("/async-answer:fixture")))
+                .and_then(|el| el.key.as_deref()).unwrap();
+            let (w, h, rgba) = rt.capture_subtree_pixels(entry).unwrap().to_rgba().unwrap();
+            let png = rune::FramePixels { width: w, height: h, scale: 1., rgba: rgba.into() }.to_png().unwrap();
+            std::fs::write(std::path::PathBuf::from(dir).join(format!("rune-answer-{width}-{structured}.png")), png).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -71,7 +108,7 @@ fn messages_respect_sender_and_keep_human_text() {
         "[T3 Code: the agent in T3 thread \"child\" sent this message, not the user.]\n\nReady";
     assert_eq!(
         item(from_server(relay), true),
-        Some(("Codex".into(), "Ready".into()))
+        Some(("You".into(), relay.into()))
     );
     let sample =
         json!({"type":"user_message","creationSource":"web","createdBy":"user","text":guidance});
@@ -81,12 +118,12 @@ fn messages_respect_sender_and_keep_human_text() {
     };
     let catalog = catalog();
     assert_eq!(
-        main("[[act-as:editor]]\n\nDone", "assistant").presentation(&catalog, "Tot"),
+        main("[[act-as:editor]]\n\nDone", "assistant").presentation(&catalog, "Tot", None),
         Some(("Editor", "Done"))
     );
     let quoted = "Example\n\n<tot-act-as>keep this";
     assert_eq!(
-        main(quoted, "user").presentation(&catalog, "Tot"),
+        main(quoted, "user").presentation(&catalog, "Tot", None),
         Some(("You", quoted))
     );
     assert_eq!(
@@ -94,7 +131,7 @@ fn messages_respect_sender_and_keep_human_text() {
             "Hello\n\n<tot-act-as>{\"invoke\":\"editor\"}</tot-act-as>",
             "user"
         )
-        .presentation(&catalog, "Tot"),
+        .presentation(&catalog, "Tot", None),
         Some(("You", "Hello"))
     );
 }
@@ -276,13 +313,17 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             press(&mut rt, "sidebar-toggle");
             settle(&mut rt);
         }
-        press(&mut rt, "open-flight");
+        assert!(find(&rt, "open-flight").is_none());
+        rt.state.open(Page::Main);
+        rt.invalidate();
+        settle(&mut rt);
+        press(&mut rt, "composer-activity");
         settle(&mut rt);
         press(&mut rt, "flight-persona/persona-routine");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: Some("persona-routine".into()) });
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-routine"));
-        assert!(!rt.state.in_flight);
+        assert!(!rt.state.show_flight_inspector);
     }
 }
 
@@ -456,32 +497,21 @@ fn worker_names_skip_delegation_boilerplate_and_never_use_the_model() {
 }
 
 #[test]
-fn opening_in_flight_preserves_the_conversation_and_lists_only_current_work() {
-    let mut current = state("http://127.0.0.1:1", false);
-    current.catalog.project_bots.push(
-        serde_json::from_value(json!({
-            "id":"idle", "name":"Idle project", "threadId":"idle-thread"
-        }))
-        .unwrap(),
-    );
-    current.page = Page::Project("idle".into());
-    let mut rt = Runtime::new(current, view, (1260., 800.), Env::new(true, 1.));
-    rt.frame(0.);
-    let tab = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("open-flight"))
-        .unwrap();
-    let [x, y, w, h] = tab.rect;
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    rt.pointer_up(x + w / 2., y + h / 2.);
-    for _ in 0..40 {
-        rt.frame(1. / 60.);
-    }
-    let has = |key| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
-    assert!(rt.state.in_flight && has("flight-project/project") && !has("flight-project/idle"));
-    assert!(!has("message"));
-    assert_eq!(rt.state.page, Page::Project("idle".into()));
+fn main_chat_opens_in_flight_only_from_the_composer() {
+    let mut s = main_activity_fixture();
+    s.catalog.project_bots.push(serde_json::from_value(json!({
+        "id":"idle", "name":"Idle project", "threadId":"idle-thread"
+    })).unwrap());
+    let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(find(&rt, "open-flight").is_none());
+    press(&mut rt, "composer-activity");
+    settle(&mut rt);
+    assert!(find(&rt, "flight-inspector").is_some());
+    assert!(find(&rt, "flight-project/project").is_some());
+    assert!(find(&rt, "flight-project/idle").is_none());
+    assert!(find(&rt, "message").is_some());
+    assert_eq!(rt.state.page, Page::Main);
 }
 
 fn main_activity_fixture() -> State {
@@ -495,6 +525,115 @@ fn main_activity_fixture() -> State {
     ])).unwrap());
     s.catalog.unfinished_work = Some(vec![]);
     s
+}
+
+#[test]
+fn chat_activity_keeps_scroll_and_composer_geometry_stable() {
+    let snapshot_dir = std::env::var_os("TOT_CHAT_ACTIVITY_SNAPSHOT_DIR");
+    let mut render = snapshot_dir.as_ref().map(|_| {
+        let gpu = rune::Gpu::headless();
+        let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        (gpu, renderer)
+    });
+    for (page, name) in [(Page::Main, "main"), (Page::Project("project".into()), "project")] {
+        for (width, height, dark) in [(390., 650., false), (690., 620., true), (1180., 740., true)] {
+            let mut s = main_activity_fixture();
+            s.page = page.clone();
+            s.transcript_windowed = Some(width > 400.);
+            let mut main_workers = s.catalog.activity_workers.replace(vec![]);
+            let mut project_workers = std::mem::take(&mut s.catalog.project_bots[0].workers);
+            let mut toggle_activity = |s: &mut State, _: &mut rune::Tx| {
+                std::mem::swap(&mut s.catalog.activity_workers, &mut main_workers);
+                std::mem::swap(&mut s.catalog.project_bots[0].workers, &mut project_workers);
+            };
+            for (i, row) in s.messages.iter_mut().enumerate() {
+                row.text = format!("Reply {i}. The transcript should keep flowing behind the worker activity card as you scroll through this conversation.");
+            }
+            let mut rt = Runtime::new(s, view, (width, height), Env::new(dark, 1.));
+            for font in APP_FONTS {
+                rt.add_font(*font);
+            }
+            rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+            let mut snapshot = |rt: &mut Runtime<State>, active, position| {
+                if let (Some(dir), Some((gpu, renderer))) = (&snapshot_dir, &mut render) {
+                    let (w, h) = (width as u32, height as u32);
+                    let target = rune::render::Offscreen::new(&gpu.device, w, h);
+                    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+                    let file = format!("{name}-{w}-{}-{position}.png", if active { "active" } else { "idle" });
+                    let path = std::path::Path::new(dir).join(file);
+                    rune::render::write_png(&path, w, h, &target.read(&gpu.device)).unwrap();
+                }
+            };
+            let geometry = |rt: &Runtime<State>| {
+                let [_, top, _, height] = find(rt, "transcript").unwrap();
+                let rects = ["transcript", "composer", "jump-latest"]
+                    .map(|key| find(rt, key));
+                let rows = rt.elements().into_iter()
+                    .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with("entry/")))
+                    .filter(|e| e.rect[1] < top + height && e.rect[1] + e.rect[3] > top)
+                    .map(|e| (e.key, e.rect)).collect::<Vec<_>>();
+                (rects, rows)
+            };
+
+            settle(&mut rt);
+            press(&mut rt, "message");
+            settle(&mut rt);
+            for (at_latest, position) in [(true, "latest"), (false, "scrolling")] {
+                let [x, y, w, h] = find(&rt, "transcript").unwrap();
+                if !at_latest {
+                    rt.wheel(x + w - 24., y + h - 5., 250.);
+                    settle(&mut rt);
+                }
+                let idle = geometry(&rt);
+                let [_, composer_y, _, _] = find(&rt, "composer").unwrap();
+                assert!(composer_y - (y + h) <= 8., "there must be no strip outside the scroll surface");
+                for active in [true, false] {
+                    rt.update(&mut toggle_activity);
+                    settle(&mut rt);
+                    assert_eq!(rt.scroll_at_bottom("transcript"), Some(at_latest));
+                    assert_eq!(find(&rt, "composer-activity").is_some(), active);
+                    assert_eq!(find(&rt, "jump-latest").is_none(), at_latest);
+                    assert_eq!(geometry(&rt), idle, "{name} {width} {position} active={active}: activity moved the chat");
+                    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
+                    if at_latest {
+                        last_entry_clear(&rt, "entry/reply-44", 12., "at latest");
+                    }
+                    if let Some([_, card_y, _, card_h]) = find(&rt, "composer-activity") {
+                        assert!(card_y < y + h && card_y + card_h <= composer_y, "card must float over the transcript");
+                        let [_, row_y, _, row_h] = find(&rt, if at_latest { "entry/reply-44" } else { "jump-latest" }).unwrap();
+                        assert!(row_y + row_h <= card_y, "latest line and jump control must both clear activity");
+                    }
+                    snapshot(&mut rt, active, position);
+                }
+            }
+            if dark {
+                press(&mut rt, "jump-latest");
+            } else {
+                rt.update(&mut toggle_activity);
+                rt.update(|_, tx| tx.focus("jump-latest", true));
+                rt.frame(0.);
+                assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("jump-latest")));
+                rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            }
+            settle(&mut rt);
+            assert_eq!(rt.scroll_at_bottom("transcript"), Some(true));
+            last_entry_clear(&rt, "entry/reply-44", 12., "after jumping to latest");
+
+            if dark {
+                rt.update(&mut toggle_activity);
+                settle(&mut rt);
+                press(&mut rt, "composer-activity");
+            } else {
+                rt.update(|_, tx| tx.focus("composer-activity", true));
+                rt.frame(0.);
+                assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer-activity")));
+                rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+                rt.frame(0.);
+            }
+            assert!(if name == "main" { rt.state.show_flight_inspector } else { rt.state.show_team });
+            assert_eq!(rt.state.editor.text, "Keep this unsent draft");
+        }
+    }
 }
 
 #[test]
@@ -521,7 +660,7 @@ fn main_activity_inspector_preserves_the_draft_and_transcript_position() {
         let composer = find(&rt, "composer");
         let assert_chat = |rt: &Runtime<State>| {
             assert_eq!(rt.state.page, Page::Main);
-            assert!(!rt.state.in_flight, "the composer card must not select the sidebar destination");
+            assert!(find(rt, "open-flight").is_none(), "In flight is no longer a sidebar destination");
             assert_eq!(rt.state.editor.text, "Keep this unsent draft");
             assert_eq!((rt.state.editor.anchor, rt.state.editor.focus), (9, 9));
         };
@@ -1201,7 +1340,8 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
     let mut phone = Runtime::new(state, view, (390., 844.), Env::new(true, 1.));
     phone.state.sidebar = true;
     settle(&mut phone);
-    let rows = ["main", "open-flight", "open-personas", "phone-usage"]
+    assert!(find(&phone, "open-flight").is_none());
+    let rows = ["main", "open-personas", "phone-usage"]
         .map(|key| find(&phone, key).unwrap()[1]);
     assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(find(&phone, "work-area").is_none());
@@ -1309,10 +1449,12 @@ fn escape_steps_back_from_overlays_and_workers() {
     rt.on_key = Some(on_key);
     rt.frame(0.);
     let escape = || KeyEvent { key: Key::Escape, mods: Default::default() };
-    press(&mut rt, "open-flight");
+    rt.state.show_flight_inspector = true;
+    rt.invalidate();
+    settle(&mut rt);
     rt.key(escape());
     rt.frame(0.);
-    assert!(!rt.state.in_flight);
+    assert!(!rt.state.show_flight_inspector);
     rt.key(escape());
     rt.frame(0.);
     assert_eq!(rt.state.page, Page::Project("project".into()));
@@ -1438,7 +1580,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
     s.away_from_latest = true;
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 214., end: 300., moved_by_hand: false, reached_end_by_hand: false }));
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
@@ -1449,7 +1591,7 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     }
     s.open(Page::Project("bot-11".into()));
     assert!(s.history_loaded);
-    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.saved_y), Some(214.));
+    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.position.as_ref().map(|position| position.offset)), Some(214.));
     server.join().unwrap();
 }
 
@@ -1565,7 +1707,10 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     }
     settle(&mut rt);
     assert!(find(&rt, "load-earlier").is_some_and(|r| r[1] >= y && r[1] < y + 60.), "not at the top");
-    let before = find(&rt, "entry/m10").unwrap()[1];
+    let reply_y = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|el| el.text.as_deref() == Some("Reply m10") && !el.exiting && el.visible[3] > 1.)
+        .unwrap().rect[1] - find(rt, "transcript").unwrap()[1];
+    let before = reply_y(&rt);
     rt.state.earlier.request((), |_| {
         Ok(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (0..10).map(|i| reply(&format!("m{i}"))).collect(), older: None })
     });
@@ -1577,8 +1722,8 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     }
     settle(&mut rt);
     assert!(find(&rt, "entry/m0").is_some() && find(&rt, "load-earlier").is_none());
-    let after = find(&rt, "entry/m10").unwrap()[1];
-    assert!((after - before).abs() <= 2., "first message moved from {before} to {after}");
+    let after = reply_y(&rt);
+    assert!((after - before).abs() <= 2., "first reply text moved from {before} to {after}");
     // The recent window slides forward; the shown conversation stays continuous.
     rt.state.recent_loaded(HistoryPage { earlier_conversation: None, tracked_send: None, messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
     let ids: Vec<_> = rt.state.older_messages.iter().chain(&rt.state.messages).filter_map(|m| m.id.clone()).collect();
@@ -1647,10 +1792,7 @@ fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
     check(&rt, "project");
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
-    press(&mut rt, "open-flight");
-    settle(&mut rt);
-    assert!(rt.state.in_flight);
-    check(&rt, "in flight");
+    assert!(find(&rt, "open-flight").is_none());
 }
 
 fn timed(mut s: State) -> State {
@@ -1683,7 +1825,7 @@ fn sidebar_destinations_share_the_project_name_column() {
     settle(&mut rt);
     let elements = rt.elements();
     let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
-    for destination in ["Tot chat", "In flight", "Work area", "Usage"] {
+    for destination in ["Tot chat", "Work area", "Usage"] {
         assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
     }
 }
@@ -1762,9 +1904,9 @@ fn in_flight_worker_rows_align_with_the_project_and_keep_timers_inside() {
     for width in [390., 480., 720., 1180.] {
         let s = timed(state("http://127.0.0.1:1", false));
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
-        rt.state.in_flight = true;
+        rt.state.show_flight_inspector = true;
         settle(&mut rt);
-        assert!(find(&rt, "flight-heading").is_none(), "{width}: redundant working header");
+        assert!(find(&rt, "flight-heading").is_some(), "{width}: dialog has a persistent heading");
         let lead = find(&rt, "flight-project/project").unwrap();
         let worker = find(&rt, "worker/child").unwrap();
         let group = find(&rt, "flight-group/project").unwrap();
@@ -1797,7 +1939,7 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
         let mut rt = Runtime::new(s, view, (1280., 760.), Env::new(true, 1.));
         settle(&mut rt);
         for in_flight in [false, true] {
-            rt.state.in_flight = in_flight;
+            rt.state.show_flight_inspector = in_flight;
             rt.invalidate();
             settle(&mut rt);
             let elements = rt.elements();
@@ -1832,9 +1974,9 @@ fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
     press(&mut rt, "main");
     settle(&mut rt);
     assert!(rt.state.work_area && find(&rt, "message").is_some());
-    press(&mut rt, "open-flight");
+    press(&mut rt, "composer-activity");
     settle(&mut rt);
-    assert!(rt.state.work_area && rt.state.in_flight && find(&rt, "work-area-page").is_some());
+    assert!(rt.state.work_area && rt.state.show_flight_inspector && find(&rt, "work-area-page").is_some());
 }
 
 #[test]
@@ -1943,13 +2085,18 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert_eq!(rt.state.outbox.entries(&page).len(), 1);
     let id1 = rt.state.outbox.entries(&page)[0].id.clone();
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
-    assert!(find(&rt, "working-indicator").is_none(), "pending delivery does not report Working");
     if persona_thread.is_none() {
-        assert_main_prompt_pending(&rt);
+        assert_composer_bot_status(&rt, Some("Tot is working"));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+    } else {
+        assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
     }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
-    assert_eq!(send.label.as_deref(), Some("Message pending"));
+    assert_eq!(send.label.as_deref(), Some(if persona_thread.is_none() {
+        "Sending message"
+    } else {
+        "Message pending"
+    }));
     let first = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let id_key = if persona_thread.is_some() { "messageId" } else { "id" };
     assert_eq!(first[id_key], id1);
@@ -2006,8 +2153,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     if persona_thread.is_none() {
         settle(&mut rt);
-        assert_main_prompt_pending(&rt);
-        assert!(find(&rt, "working-indicator").is_none());
+        assert_composer_bot_status(&rt, None);
     }
 
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
@@ -2036,27 +2182,30 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.state.recent_loaded(receipt(&id2, true));
     assert!(rt.state.thread_starting());
     if persona_thread.is_none() {
-        for (receipt_id, phase, label) in [
-            (id1.as_str(), "working", None),
-            (id2.as_str(), "queued", Some("Queued")),
-            (id2.as_str(), "starting", Some("Starting")),
-            (id2.as_str(), "working", Some("Working")),
+        for (receipt_id, phase, working, earlier_running, label) in [
+            (id1.as_str(), "working", true, false, None),
+            (id2.as_str(), "queued", true, true, Some("Queued")),
+            (id2.as_str(), "unconfirmed", false, false, Some("Delivery unconfirmed")),
+            (id2.as_str(), "starting", true, false, Some("Tot is working")),
+            (id2.as_str(), "working", true, false, Some("Tot is working")),
         ] {
+            rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+                state: if earlier_running { "running" } else { "idle" }.into(),
+                executing: Some(earlier_running),
+                active_work_id: earlier_running.then(|| id1.clone()),
+                ..Default::default()
+            }));
             rt.state.recent_loaded(HistoryPage {
                 earlier_conversation: None,
                 tracked_send: Some(serde_json::from_value(json!({
-                    "id": receipt_id, "working": true, "phase": phase,
+                    "id": receipt_id, "working": working, "phase": phase,
                 })).unwrap()),
                 messages: vec![],
                 older: None,
             });
             rt.invalidate();
             settle(&mut rt);
-            if let Some(label) = label {
-                assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)), "{label}");
-            } else {
-                assert_main_prompt_pending(&rt);
-            }
+            assert_composer_bot_status(&rt, label);
         }
     }
     rt.state.recent_loaded(receipt(&id2, false));
@@ -2064,24 +2213,24 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.invalidate();
     settle(&mut rt);
     assert!(find(&rt, "working-indicator").is_none());
+    assert_composer_bot_status(&rt, None);
     server.join().unwrap();
 }
 
-fn assert_main_prompt_pending(rt: &Runtime<State>) {
+fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
     let elements = rt.elements();
     assert!(elements.iter().all(|e| e.exiting || !matches!(
         e.text.as_deref(), Some("Sending" | "Sending…" | "Sending..." | "Sent" | "Received")
     )), "routine delivery status must not be visible");
-    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-activity")).unwrap();
-    assert_eq!(card.label.as_deref(), Some(if card.role == "button" {
-        "1 worker in progress, Message pending. Inspect work in flight"
-    } else {
-        "Message pending"
-    }));
+    let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity"));
+    assert_eq!(card.and_then(|card| card.label.as_deref()), expected);
+    if let Some(expected) = expected {
+        assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected)));
+    }
 }
 
 #[test]
-fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
+fn main_send_feedback_preserves_composer_and_worker_activity_geometry() {
     for width in [390., 1180.] {
         for has_workers in [false, true] {
             let mut s = state("http://127.0.0.1:1", false);
@@ -2095,7 +2244,6 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
             let mut rt = Runtime::new(s, view, (width, 844.), Env::new(true, 1.));
             settle(&mut rt);
             let composer = find(&rt, "composer").unwrap();
-            let slot = find(&rt, "composer-activity-slot").unwrap();
             let card = find(&rt, "composer-activity");
             let transcript = find(&rt, "transcript-stage").unwrap();
             rt.update(|s, _| {
@@ -2144,9 +2292,8 @@ fn main_prompt_pending_preserves_composer_and_worker_activity_geometry() {
                     press(&mut rt, "close-flight-inspector");
                     settle(&mut rt);
                 }
-                assert_main_prompt_pending(&rt);
+                assert_composer_bot_status(&rt, Some("Tot is working"));
                 assert_eq!(find(&rt, "composer").unwrap(), composer);
-                assert_eq!(find(&rt, "composer-activity-slot").unwrap(), slot);
                 assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
                 assert_eq!(find(&rt, &key).unwrap(), bubble);
                 if has_workers {
@@ -2230,10 +2377,10 @@ fn sidebar_spinners_align_and_pending_paused_stopped_never_show_working() {
     let indicator = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("composer-activity"))
+        .find(|e| e.key.as_deref() == Some("composer-bot-activity"))
         .expect("activity missing on active running thread");
     assert_eq!(indicator.role, "status");
-    assert!(indicator.label.as_deref().unwrap_or("").contains("Working"));
+    assert!(indicator.label.as_deref().unwrap_or("").ends_with("is working"));
 
     // Pending, paused, stopped, and idle threads NEVER show working-indicator.
     for page in [
@@ -2615,7 +2762,7 @@ fn waiting_and_unconfirmed_sends_keep_their_recovery_controls() {
     let first = s.outbox.entries(&page)[0].id.clone();
     let mut rt = Runtime::new(s, view, (390., 844.), Env::new(true, 1.));
     settle(&mut rt);
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Waiting to send")));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Waiting to send")));
     rt.update(|s, _| { s.outbox.apply_result(&page, &first, Err("Connection interrupted".into()), &s.host.clone(), None); });
     settle(&mut rt);
     let elements = rt.elements();
@@ -2626,6 +2773,27 @@ fn waiting_and_unconfirmed_sends_keep_their_recovery_controls() {
     press(&mut rt, "retry-send");
     assert_eq!(rt.state.outbox.entries(&page)[0].id, first);
     assert!(rt.state.outbox.entries(&page)[0].is_queued());
+}
+
+#[test]
+fn main_history_marks_a_saved_unconfirmed_send_after_restart() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let history = |delivery| HistoryPage {
+        messages: vec![serde_json::from_value(json!({
+            "id": "saved", "role": "user", "text": "Keep this message.", "delivery": delivery,
+        })).unwrap()],
+        earlier_conversation: None,
+        tracked_send: None,
+        older: None,
+    };
+    s.recent_loaded(history(json!({ "phase": "unconfirmed" })));
+    let mut rt = Runtime::new(s, view, (390., 844.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Delivery unconfirmed")));
+    rt.update(|s, _| { s.recent_loaded(history(Value::Null)); });
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("Keep this message.")));
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("Delivery unconfirmed")));
 }
 
 #[test]
@@ -2642,7 +2810,7 @@ fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
     s.messages = vec![read(Some("queued"))];
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     settle(&mut rt);
-    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")));
+    assert!(rt.elements().iter().any(|el| el.label.as_deref() == Some("Queued")));
     let reply = || serde_json::from_value(json!({
         "role": "assistant", "id": "late-reply", "text": "The earlier check is complete.",
     })).unwrap();
@@ -2653,8 +2821,8 @@ fn project_history_echo_and_late_reply_keep_their_rows_on_reconnect() {
         });
     });
     settle(&mut rt);
-    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Held")));
-    assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Queued")));
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.label.as_deref() == Some("Held")));
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.label.as_deref() == Some("Queued")));
     assert!(find(&rt, "entry/message").unwrap()[1] < find(&rt, "entry/late-reply").unwrap()[1]);
 
     rt.update(|s, _| {
@@ -2678,7 +2846,7 @@ fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     settle(&mut rt);
     let [ex, _, ew, _] = find(&rt, "entry/h1").unwrap();
-    let [sx, _, sw, _] = find(&rt, "entry/h1/sender").expect("sender label kept");
+    let [sx, _, sw, _] = find(&rt, "entry/h1/sender-heading").expect("sender header kept");
     assert!(sx + sw >= ex + ew - 1. && sx > ex + ew / 2., "sender label is not trailing");
     let sender = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("entry/h1/sender")).unwrap();
     assert_eq!(sender.text.as_deref(), Some("Field Notes"));
@@ -2737,9 +2905,12 @@ struct AttachmentHost {
     sends: Vec<(String, Value)>,
     discards: Vec<String>,
     fail_sends: usize,
+    fail_uploads: usize,
     history: Vec<Value>,
     worker_history: Vec<Value>,
+    project_history_reads: usize,
     attachment_reads: Vec<String>,
+    hold_upload: Option<std::sync::mpsc::Receiver<()>>,
     hold_native_media: Option<(&'static str, std::sync::mpsc::Receiver<()>)>,
     catalog: Option<Value>,
     interrupted_history: usize,
@@ -2750,6 +2921,7 @@ struct AttachmentHost {
     history_access_denied: bool,
     chat_events: Option<std::sync::mpsc::Receiver<&'static str>>,
     scoped_events: Option<std::sync::mpsc::Receiver<&'static str>>,
+    reply_delay: Duration,
 }
 
 fn percent_decode(value: &str) -> String {
@@ -2798,14 +2970,18 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 reader.read_exact(&mut body).unwrap();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let mut h = host.lock().unwrap();
-                let scoped = path == "/api/agent?threadId=bot-thread&updates=1";
+                let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1")
+                    || path.starts_with("/api/agent?threadId=child&updates=1");
                 if path == "/api/events?chatUpdates=1" || scoped {
                     let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
                     if let Some(events) = events {
                         let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
                         for event in events {
-                            if write!(conn, "data: {event}\n\n").is_err() { break; }
+                            let sent = if event.starts_with("event: ") {
+                                write!(conn, "{event}\n\n")
+                            } else { write!(conn, "data: {event}\n\n") };
+                            if sent.is_err() { break; }
                         }
                     }
                     return;
@@ -2834,6 +3010,9 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                     }
                     return;
                 }
+                if path.starts_with("/api/agent?threadId=bot-thread&") {
+                    h.project_history_reads += 1;
+                }
                 if path.starts_with("/api/agent?") && let Some(wait) = h.stall_history.take() {
                     drop(h);
                     let _ = wait.recv_timeout(Duration::from_secs(5));
@@ -2841,6 +3020,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 }
                 let hold = (path == "/api/project-chat/message")
                     .then(|| h.hold_project_send.take()).flatten();
+                let hold_upload = (path == "/api/photos").then(|| h.hold_upload.take()).flatten();
                 let reply_after_hold = h.reply_after_project_send_hold;
                 let (status, reply) = match path.split('?').next().unwrap() {
                     "/api/photos" => {
@@ -2851,13 +3031,19 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         let reply = json!({"id":id,"type":kind,"name":name,"mimeType":mime,
                             "sizeBytes":body.len(),"url":format!("/api/photo?id={id}")});
                         h.uploads.push((id, name, mime, body));
-                        ("201 Created", reply)
+                        if h.fail_uploads > 0 {
+                            h.fail_uploads -= 1;
+                            ("503 Unavailable", json!({"error":"Upload interrupted."}))
+                        } else {
+                            ("201 Created", reply)
+                        }
                     }
                     "/api/photo/discard" => {
                         let input: Value = serde_json::from_slice(&body).unwrap();
                         h.discards.push(input["id"].as_str().unwrap().to_owned());
                         ("200 OK", json!({"ok":true}))
                     }
+                    "/api/workbench/client" => ("200 OK", json!({"clientToken":"fixture-window"})),
                     route @ ("/api/message" | "/api/project-chat/photo-message" | "/api/project-chat/message" | "/api/agent/native-control") => {
                         let input: Value = serde_json::from_slice(&body).unwrap();
                         if route == "/api/agent/native-control" && input["action"] != "follow-up" {
@@ -2872,7 +3058,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                             if route == "/api/message"
                                 && !h.history.iter().any(|m| m["id"] == input["id"])
                             {
-                                let files: Vec<Value> = input["photos"].as_array().unwrap().iter().map(|id| {
+                                let files: Vec<Value> = input["photos"].as_array().into_iter().flatten().map(|id| {
                                     let (_, name, mime, bytes) = h.uploads.iter().find(|u| Value::from(u.0.clone()) == *id).unwrap();
                                     json!({"id":id,"name":name,"mimeType":mime,"sizeBytes":bytes.len()})
                                 }).collect();
@@ -2914,11 +3100,14 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                     }
                     _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
                 };
+                let reply_delay = h.reply_delay;
                 drop(h);
+                if let Some(wait) = hold_upload { let _ = wait.recv_timeout(Duration::from_secs(6)); }
                 if let Some(wait) = hold {
                     let _ = wait.recv_timeout(Duration::from_secs(5));
                     if !reply_after_hold { return; }
                 }
+                if !reply_delay.is_zero() { thread::sleep(reply_delay); }
                 let reply = reply.to_string();
                 let _ = write!(
                     conn,
@@ -2931,7 +3120,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
     endpoint
 }
 
-fn pump(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+pub(crate) fn pump(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     let start = Instant::now();
     while !done(&rt.state) {
         assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
@@ -2962,6 +3151,7 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
         s.catalog.ordered_chat_delivery = true;
         s.next_read = f64::MAX;
         s.history_loaded = true;
+        if s.page == Page::Main { s.next_chat_update = f64::MAX; }
         let (release, blocked) = mpsc::channel::<()>();
         s.refresh.request(move || {
             let _ = blocked.recv();
@@ -3015,6 +3205,283 @@ fn scoped_chat_events_reconcile_project_rows_once_before_the_poll() {
     pump(&mut rt, "exact project notification", |s| s.messages.len() == 2);
     assert_eq!(rt.state.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Accepted", "Reply"]);
     eprintln!("scoped Rune fixture commit to rendered history: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+}
+
+#[test]
+fn scoped_chat_events_apply_content_without_a_history_get() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (send, receive) = mpsc::channel();
+    let endpoint = serve_attachment_host(Arc::new(Mutex::new(AttachmentHost {
+        scoped_events: Some(receive),
+        ..Default::default()
+    })));
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    s.catalog.ordered_chat_delivery = true;
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.wake = Some(Arc::new(|| {}));
+    let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    send.send(concat!("event: thread-history\ndata: ",
+        r#"{"items":[{"type":"assistant_message","itemId":"live","messageId":"live","text":"Only on the authorized stream"}]}"#)).unwrap();
+    pump(&mut rt, "streamed content", |s| s.messages.len() == 1);
+    assert_eq!(rt.state.messages[0].text, "Only on the authorized stream");
+    assert!(!rt.state.history_pending());
+}
+
+#[test]
+fn native_chat_presents_partial_replies_before_the_final_frame() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let latency = std::env::var("TOT_NATIVE_FIXTURE_REPLY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let offscreen_dir = std::env::var_os("TOT_NATIVE_FIXTURE_PAINT_DIR").map(std::path::PathBuf::from);
+    for project in [false, true] {
+        let (send, events) = mpsc::channel();
+        let mut fixture = AttachmentHost { reply_delay: Duration::from_millis(latency), ..Default::default() };
+        if project { fixture.scoped_events = Some(events); } else { fixture.chat_events = Some(events); }
+        let host = Arc::new(Mutex::new(fixture));
+        let mut s = state(&serve_attachment_host(host.clone()), false);
+        if project { s.page = Page::Project("project".into()); }
+        s.catalog.ordered_chat_delivery = true;
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        s.history_loaded = true;
+        s.wake = Some(Arc::new(|| {}));
+        s.editor = TextEdit::new("Check the fixture.");
+        let page = s.page.clone();
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        let mut paint = offscreen_dir.as_ref().filter(|_| !project).map(|dir| {
+            for font in APP_FONTS { rt.add_font(*font); }
+            rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+            let gpu = rune::Gpu::headless();
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, 1100, 734);
+            (dir, gpu, renderer, target)
+        });
+        settle(&mut rt);
+        if project {
+            send.send("event: thread-history-v1\ndata: {\"v\":1,\"sequence\":19,\"page\":{\"items\":[]}}").unwrap();
+            pump(&mut rt, "open scoped feed", State::project_history_live);
+        }
+        if let Ok(path) = std::env::var("TOT_NATIVE_FIXTURE_FILE") {
+            let path = std::path::PathBuf::from(path);
+            let picked = Instant::now();
+            rt.state.attach(page.clone(), std::slice::from_ref(&path));
+            pump(&mut rt, "attachment ready", |s| s.attachments.all_ready(&page));
+            let elapsed = picked.elapsed().as_secs_f64() * 1000.;
+            let h = host.lock().unwrap();
+            assert_eq!(h.uploads.len(), 1);
+            assert_eq!(h.uploads[0].3, std::fs::read(path).unwrap());
+            eprintln!("{page:?} attachment ready={elapsed:.2}ms");
+        }
+        let click = Instant::now();
+        press(&mut rt, "send-button");
+        let id = rt.state.outbox.entries(&page)[0].id.clone();
+        assert!(find(&rt, &format!("entry/{id}")).is_some());
+        let bubble_ms = click.elapsed().as_secs_f64() * 1000.;
+        pump(&mut rt, "host fixture received the POST", |_| host.lock().unwrap().sends.len() == 1);
+        let post_ms = click.elapsed().as_secs_f64() * 1000.;
+        pump(&mut rt, "fixture accepted the POST", |s| !s.outbox.sending_message(&page, &id));
+        let accepted_ms = click.elapsed().as_secs_f64() * 1000.;
+        pump(&mut rt, "settle send reconciliation", |s| !s.history_pending());
+        let reads_before_streaming = host.lock().unwrap().project_history_reads;
+        let echo = json!({"type":"user_message", "itemId":"echo", "messageId":"stored",
+            "clientRequestId":id, "text":"Check the fixture."});
+        for (index, (text, scoped)) in [
+            ("Looking at the", concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":20,"page":{"items":[{"type":"assistant_message","itemId":"stream-reply","position":1,"text":"Looking at the","streaming":true}]}}"#)),
+            ("Looking at the queue", concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":21,"base":20,"drop":0,"keep":0,"items":[{"type":"assistant_message","itemId":"stream-reply","position":1,"text":"Looking at the queue","streaming":true}]}"#)),
+            ("The queue is clear.", concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":22,"base":21,"drop":0,"keep":0,"items":[{"type":"assistant_message","itemId":"stream-reply","position":1,"text":"The queue is clear.","streaming":false}]}"#)),
+        ].into_iter().enumerate() {
+            let streaming = index < 2;
+            let sent = Instant::now();
+            if project { send.send(scoped).unwrap(); }
+            else {
+                let mut host = host.lock().unwrap();
+                host.history.truncate(1);
+                host.history.push(json!({"role":"assistant","id":"stream-reply","text":text,"streaming":streaming}));
+                send.send("main").unwrap();
+            }
+            pump(&mut rt, text, |s| s.messages.iter().any(|m| m.id.as_deref() == Some("stream-reply") && m.text == text && m.streaming == streaming));
+            assert!(find(&rt, "entry/stream-reply").is_some());
+            assert_eq!(rt.state.messages.iter().filter(|m| m.id.as_deref() == Some("stream-reply")).count(), 1);
+            eprintln!("{page:?} reply {index} event-to-layout={:.2}ms", sent.elapsed().as_secs_f64() * 1000.);
+            if let Some((dir, gpu, renderer, target)) = &mut paint {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
+                let pixels = target.read(&gpu.device);
+                eprintln!("Main reply {index} event-to-offscreen-paint={:.2}ms send-to-offscreen-paint={:.2}ms",
+                    sent.elapsed().as_secs_f64() * 1000., click.elapsed().as_secs_f64() * 1000.);
+                rune::render::write_png(&dir.join(format!("main-reply-{index}.png")), 1100, 734, &pixels).unwrap();
+            }
+        }
+        if project {
+            assert_eq!(host.lock().unwrap().project_history_reads, reads_before_streaming);
+            host.lock().unwrap().worker_history = vec![echo, json!({
+                "type":"assistant_message","itemId":"stream-reply","text":"The queue is clear.","streaming":false
+            })];
+            drop(send);
+            pump(&mut rt, "authorized history after scoped disconnect", |s| s.messages.len() == 2);
+            assert_eq!(rt.state.messages[1].text, "The queue is clear.");
+        } else {
+            let (reconnect, events) = mpsc::channel();
+            {
+                let mut host = host.lock().unwrap();
+                host.chat_events = Some(events);
+                host.history.last_mut().unwrap()["text"] = json!("The final reply after reconnect.");
+            }
+            reconnect.send("ready").unwrap();
+            drop(send);
+            pump(&mut rt, "authorized Main history after reconnect", |s| {
+                s.messages.iter().any(|m| m.id.as_deref() == Some("stream-reply")
+                    && m.text == "The final reply after reconnect." && !m.streaming)
+            });
+            assert_eq!(rt.state.messages.iter().filter(|m| m.id.as_deref() == Some("stream-reply")).count(), 1);
+        }
+        assert_eq!(host.lock().unwrap().sends.len(), 1);
+        eprintln!("{page:?} first layout={bubble_ms:.2}ms, POST observed={post_ms:.2}ms, ack observed={accepted_ms:.2}ms");
+    }
+}
+
+#[test]
+fn warm_project_send_uses_its_scoped_echo_without_reloading_history() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (stream, scoped_events) = mpsc::channel();
+    let (global, chat_events) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let fixture = Arc::new(Mutex::new(AttachmentHost {
+        scoped_events: Some(scoped_events),
+        chat_events: Some(chat_events),
+        hold_project_send: Some(hold),
+        reply_after_project_send_hold: true,
+        ..Default::default()
+    }));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    let page = Page::Project("project".into());
+    s.page = page.clone();
+    s.catalog.ordered_chat_delivery = true;
+    s.next_read = f64::MAX;
+    s.wake = Some(Arc::new(|| {}));
+    s.editor = TextEdit::new("Send over the warm feed.");
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    stream.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":7,"page":{"items":[{"type":"assistant_message","itemId":"prior","text":"Warm feed"}]}}"#)).unwrap();
+    pump(&mut rt, "initial history frame", |s| s.messages.iter().any(|m| m.text == "Warm feed"));
+
+    press(&mut rt, "send-button");
+    let id = rt.state.outbox.entries(&page)[0].id.clone();
+    pump(&mut rt, "one POST", |_| fixture.lock().unwrap().sends.len() == 1);
+    let item = json!({
+        "type":"user_message", "itemId":"saved-send", "messageId":"saved-send",
+        "clientRequestId":id, "text":"Send over the warm feed.", "queueStatus":"queued",
+    });
+    fixture.lock().unwrap().worker_history = vec![item.clone()];
+    let delta = format!("event: thread-history-v1\ndata: {}", json!({
+        "v":1, "sequence":8, "base":7, "drop":0, "keep":1, "items":[item],
+    }));
+    // Fixture transport copies string literals into the connection thread.
+    stream.send(Box::leak(delta.into_boxed_str())).unwrap();
+    pump(&mut rt, "exact queued echo", |s| s.outbox.entries(&page).is_empty());
+    assert!(rt.state.outbox.sending_message(&page, &id));
+    release.send(()).unwrap();
+    global.send("threads").unwrap();
+    pump(&mut rt, "POST receipt", |s| !s.outbox.sending_message(&page, &id));
+    for _ in 0..120 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!rt.state.history_pending(), "no redundant GET started");
+    assert_eq!(fixture.lock().unwrap().project_history_reads, 0, "one scoped delta is enough");
+
+    stream.send("threads").unwrap();
+    pump(&mut rt, "history fallback after feed invalidation", |_| {
+        fixture.lock().unwrap().project_history_reads == 1
+    });
+    assert_eq!(fixture.lock().unwrap().sends.len(), 1);
+}
+
+#[test]
+fn warm_scoped_replies_do_not_wait_for_periodic_history_reads() {
+    use std::sync::{Arc, Mutex, mpsc};
+    for page in [Page::Project("project".into()), Page::Worker {
+        project: "project".into(), thread: "child".into(),
+    }] {
+        let (send, scoped_events) = mpsc::channel();
+        let fixture = Arc::new(Mutex::new(AttachmentHost { scoped_events: Some(scoped_events), ..Default::default() }));
+        let (release, hold) = mpsc::channel();
+        let mut s = state(&serve_attachment_host(fixture.clone()), false);
+        s.page = page.clone();
+        s.catalog.ordered_chat_delivery = true;
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        s.history_loaded = true;
+        s.wake = Some(Arc::new(|| {}));
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        send.send(concat!("event: thread-history-v1\ndata: ",
+            r#"{"v":1,"sequence":1,"page":{"items":[{"type":"user_message","itemId":"input","messageId":"input","position":1,"text":"A staged reply"}]}}"#)).unwrap();
+        pump(&mut rt, "initial scoped window", |s| s.messages.len() == 1);
+        fixture.lock().unwrap().stall_history = Some(hold);
+        rt.state.next_read = 0.;
+        rt.frame(1. / 60.);
+        for (frame, text, streaming) in [
+            (concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":2,"base":1,"drop":0,"keep":1,"items":[{"type":"assistant_message","itemId":"staged","messageId":"staged","position":2,"text":"First text","streaming":true}]}"#),
+                "First text", true),
+            (concat!("event: thread-history-v1\ndata: ",
+                r#"{"v":1,"sequence":3,"base":2,"drop":0,"keep":1,"items":[{"type":"assistant_message","itemId":"staged","messageId":"staged","position":2,"text":"Final text","streaming":false}]}"#),
+                "Final text", false),
+        ] {
+            let emitted = Instant::now();
+            send.send(frame).unwrap();
+            pump(&mut rt, text, |s| s.messages.iter().any(|m| m.text == text && m.streaming == streaming));
+            assert!(find(&rt, "entry/staged").is_some());
+            assert_eq!(rt.state.messages.iter().map(|m| m.id.as_deref()).collect::<Vec<_>>(),
+                [Some("input"), Some("staged")]);
+            eprintln!("{page:?} {text} event to layout {:.1} ms", emitted.elapsed().as_secs_f64() * 1000.);
+        }
+        assert!(fixture.lock().unwrap().stall_history.is_some(), "no competing HTTP history read");
+        drop(release);
+    }
+}
+
+#[test]
+fn scoped_chat_events_apply_patches_before_coalescing_and_replace_rolled_back_rows() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (send, receive) = mpsc::channel();
+    let fixture = Arc::new(Mutex::new(AttachmentHost { scoped_events: Some(receive), ..Default::default() }));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.page = Page::Project("project".into());
+    s.catalog.ordered_chat_delivery = true;
+    s.next_read = f64::MAX;
+    s.history_loaded = true;
+    s.wake = Some(Arc::new(|| {}));
+    let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":8,"page":{"items":[{"type":"assistant_message","itemId":"a","position":4,"text":"First"}]}}"#)).unwrap();
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":9,"base":8,"drop":0,"keep":1,"items":[{"type":"assistant_message","itemId":"b","position":5,"text":"Second"}]}"#)).unwrap();
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":12,"base":9,"drop":0,"keep":2,"items":[{"type":"assistant_message","itemId":"c","position":6,"text":"Third"}]}"#)).unwrap();
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":9,"page":{"items":[{"type":"assistant_message","itemId":"b","position":5,"text":"Stale duplicate"}]}}"#)).unwrap();
+    pump(&mut rt, "dependent patches", |s| s.messages.len() == 3);
+    assert_eq!(rt.state.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["First", "Second", "Third"]);
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":13,"reset":true,"page":{"items":[{"type":"assistant_message","itemId":"a","position":4,"text":"First"}]}}"#)).unwrap();
+    pump(&mut rt, "rollback", |s| s.messages.len() == 1);
+    assert_eq!(rt.state.messages[0].text, "First");
+    fixture.lock().unwrap().worker_history.push(json!({"type":"assistant_message", "itemId":"safe", "text":"Authorized HTTP fallback"}));
+    send.send(concat!("event: thread-history-v1\ndata: ",
+        r#"{"v":1,"sequence":14,"base":10,"drop":0,"keep":0,"items":[]}"#)).unwrap();
+    pump(&mut rt, "lost base fallback", |s| s.messages.iter().any(|m| m.text == "Authorized HTTP fallback"));
 }
 
 #[test]
@@ -3266,6 +3733,9 @@ fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() 
     assert!(find(&rt, &format!("entry/{id}/files")).is_some());
     pump(&mut rt, "failed send", |s| s.outbox.first_error(&Page::Main).is_some());
     assert!(find(&rt, "retry-send").is_some());
+    assert_composer_bot_status(&rt, None);
+    assert!(rt.elements().iter().any(|e| !e.exiting
+        && e.text.as_deref() == Some("Delivery unconfirmed")));
     settle(&mut rt);
     press(&mut rt, "retry-send");
     assert!(rt.state.outbox.is_sending(&Page::Main));
@@ -3391,7 +3861,7 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
         assert_eq!(after, decoded, "the exact queued echo must retain decoded thumbnails");
         assert!(!loading);
         assert_eq!(slot(&rt, &id), before);
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Queued")));
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Queued")));
 
         {
             let mut host = fixture.lock().unwrap();
@@ -3470,11 +3940,15 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
 
 #[test]
 fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
-    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let (release_upload, hold_upload) = std::sync::mpsc::channel();
+    let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost {
+        hold_upload: Some(hold_upload), fail_uploads: 1, ..Default::default()
+    }));
     let endpoint = serve_attachment_host(fixture.clone());
     let mut s = state(&endpoint, false);
     s.next_read = f64::MAX;
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.poll = Some(poll);
     settle(&mut rt);
     rt.update(|s, tx| {
         s.editor = TextEdit::new("pre-old-post");
@@ -3489,14 +3963,225 @@ fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
     assert_eq!(rt.state.editor.text, "pre-new-post");
     assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 1);
     let start = Instant::now();
-    while !rt.state.attachments.all_ready(&Page::Main) {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        rt.state.attachments.poll(&rt.state.host);
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        rt.update(|_, tx| tx.request_poll());
+        rt.frame(start.elapsed().as_secs_f64());
+        if find(&rt, "draft-thumbnail").is_some() { break; }
+        assert!(start.elapsed() < Duration::from_secs(5), "no local preview while the upload is blocked");
+        thread::sleep(Duration::from_millis(2));
     }
+    assert!(!rt.state.attachments.all_ready(&Page::Main));
+    release_upload.send(()).unwrap();
+    pump(&mut rt, "upload error", |s| s.attachments.entries(&Page::Main)[0].error().is_some());
+    assert!(!rt.state.attachments.all_ready(&Page::Main));
+    let id = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus(format!("retry-attachment/{id}"), true));
+    rt.frame(0.);
+    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.);
+    pump(&mut rt, "retry acknowledgement", |s| s.attachments.all_ready(&Page::Main));
+    assert!(find(&rt, "draft-thumbnail").is_some());
     let h = fixture.lock().unwrap();
-    assert_eq!(h.uploads[0].1, "Pasted image.png");
-    assert_eq!(h.uploads[0].3, image.png());
+    assert_eq!(h.uploads.len(), 2);
+    for (_, name, mime, bytes) in &h.uploads {
+        assert_eq!(name, "Pasted image.png");
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, image.png());
+    }
+    assert!(h.attachment_reads.is_empty(), "the draft preview should not fetch the uploaded image");
+}
+
+#[test]
+#[ignore = "timing fixture"]
+fn composer_paste_preview_timings() {
+    for (width, height) in [(800, 600), (1920, 1200)] {
+        let mut seed = 43u32;
+        let rgba: Vec<u8> = (0..width * height * 4).map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            if i % 4 == 3 { 255 } else { seed as u8 }
+        }).collect();
+        let image = rune::ClipboardImage::from_rgba(width, height, &rgba).unwrap();
+        let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost {
+            reply_delay: Duration::from_millis(300), ..Default::default()
+        }));
+        let mut s = state(&serve_attachment_host(fixture.clone()), false);
+        s.next_read = f64::MAX;
+        s.next_history_read = f64::MAX;
+        let mut rt = Runtime::new(s, view, (1120., 734.), Env::new(true, 1.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        rt.update(|_, tx| tx.focus("message", false));
+        rt.frame(0.);
+        let content = rune::ClipboardContent::default().with_image(image.clone());
+        let start = Instant::now();
+        rt.paste_content(content);
+        loop {
+            rt.update(|_, tx| tx.request_poll());
+            rt.frame(start.elapsed().as_secs_f64());
+            if rt.elements().iter().any(|el| el.key.as_deref() == Some("draft-thumbnail")
+                && !el.exiting && el.opacity > 0. && el.visible[2] > 0. && el.visible[3] > 0.) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "no image in the composer");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let preview_ms = start.elapsed().as_millis();
+        let uploading = !rt.state.attachments.all_ready(&Page::Main);
+        pump(&mut rt, "upload acknowledgement", |s| s.attachments.all_ready(&Page::Main));
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.uploads.len(), 1);
+        assert_eq!(h.uploads[0].3, image.png());
+        println!("{}", json!({"width":width,"height":height,"bytes":image.png().len(),
+            "previewMs":preview_ms,"uploadingAtPreview":uploading,"thumbnailGets":h.attachment_reads.len()}));
+    }
+}
+
+#[test]
+fn composer_clipboard_paste_folds_exact_text_and_retries_as_a_draft_file() {
+    use std::sync::{Arc, Mutex};
+    for (page, size, route) in [
+        (Page::Main, (1180., 760.), "/api/message"),
+        (Page::Project("project".into()), (430., 740.), "/api/project-chat/photo-message"),
+    ] {
+        let fixture = Arc::new(Mutex::new(AttachmentHost { fail_uploads: 1, ..Default::default() }));
+        let mut s = state(&serve_attachment_host(fixture.clone()), false);
+        s.next_read = f64::MAX;
+        s.page = page.clone();
+        s.editor = TextEdit::new("before old after");
+        let mut rt = Runtime::new(s, view, size, Env::new(false, 1.));
+        rt.poll = Some(poll);
+        settle(&mut rt);
+        rt.update(|s, tx| {
+            s.editor.set_selection(7, 10);
+            tx.focus("message", false);
+        });
+        rt.frame(0.);
+        // 32 KiB minus one byte stays inline, despite using more bytes than the draft's UTF-16 limit.
+        let below = format!("{}a", "é".repeat(16_383));
+        rt.paste(below.clone());
+        rt.frame(0.);
+        assert_eq!(rt.state.editor.text, format!("before {below} after"));
+        assert!(rt.state.attachments.entries(&page).is_empty());
+        rt.update(|s, tx| {
+            s.editor = TextEdit::new("before old after");
+            s.editor.set_selection(7, 10);
+            tx.focus("message", false);
+        });
+        rt.frame(0.);
+        let exact = format!("{}\r\n\t ", "é🙂".repeat(5_460) + "  é");
+        assert_eq!(exact.len(), 32 * 1024);
+        rt.paste(exact.clone());
+        rt.frame(0.);
+        assert_eq!(rt.state.editor.text, "before old after");
+        assert_eq!(rt.state.editor.selected(), "old");
+        let id = rt.state.attachments.entries(&page)[0].id.clone();
+        pump(&mut rt, "failed text upload", |s| s.attachments.entries(&page)[0].error().is_some());
+        assert!(!rt.state.send(), "failed upload must hold the whole message");
+        settle(&mut rt);
+        rt.update(|_, tx| tx.focus(format!("retry-attachment/{id}"), true));
+        rt.frame(0.);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.);
+        pump(&mut rt, "retried text upload", |s| s.attachments.all_ready(&page));
+        {
+            let host = fixture.lock().unwrap();
+            assert_eq!(host.uploads.len(), 2);
+            for (_, name, mime, body) in &host.uploads {
+                assert_eq!(name, "pasted-text.txt");
+                assert_eq!(mime, "text/plain;charset=utf-8");
+                assert_eq!(body, exact.as_bytes());
+            }
+        }
+        rt.update(|_, tx| tx.focus("message", false));
+        rt.frame(0.);
+        rt.paste("x".repeat(crate::MAX_INLINE_MESSAGE_UNITS));
+        rt.frame(0.);
+        assert_eq!(rt.state.attachments.entries(&page)[1].name, "pasted-text-2.txt");
+        pump(&mut rt, "second text upload", |s| s.attachments.all_ready(&page));
+        settle(&mut rt);
+        let removed = rt.state.attachments.entries(&page)[1].id.clone();
+        press(&mut rt, &format!("remove-attachment/{removed}"));
+        pump(&mut rt, "unused upload discard", |_| !fixture.lock().unwrap().discards.is_empty());
+        assert_eq!(rt.state.attachments.entries(&page).len(), 1);
+        rt.update(|s, tx| {
+            s.editor.set_selection(7, 10);
+            tx.focus("message", false);
+        });
+        rt.frame(0.);
+        rt.paste("café");
+        rt.frame(0.);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.);
+        pump(&mut rt, "send using existing draft attachment route", |_| !fixture.lock().unwrap().sends.is_empty());
+        let host = fixture.lock().unwrap();
+        assert_eq!(host.discards, ["photo-3"]);
+        assert_eq!(host.sends[0].0, route);
+        assert_eq!(host.sends[0].1["text"], "before café after");
+        assert_eq!(host.sends[0].1["photos"], json!(["photo-2"]));
+    }
+}
+
+#[test]
+fn composer_clipboard_paste_cannot_upload_without_write_permission() {
+    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.can_chat = false;
+    let mut rt = Runtime::new(s, view, (430., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    rt.paste("ü".repeat(20_000));
+    settle(&mut rt);
+    assert!(find(&rt, "message").is_none());
+    assert!(rt.state.editor.text.is_empty());
+    assert!(rt.state.attachments.entries(&Page::Main).is_empty());
+    assert!(fixture.lock().unwrap().uploads.is_empty());
+}
+
+#[test]
+fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
+    for (page, size, dark) in [
+        (Page::Main, (1180., 740.), true),
+        (Page::Project("project".into()), (430., 740.), false),
+    ] {
+        for reduced in [false, true] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.page = page.clone();
+            let mut rt = Runtime::new(s, view, size, Env::new(dark, 1.));
+            rt.set_system_reduced_motion(reduced);
+            settle(&mut rt);
+            press(&mut rt, "message");
+            let [x, y, w, h] = find(&rt, "composer").unwrap();
+            let within = |rt: &Runtime<State>| {
+                if let Some([left, top, width, height]) = find(rt, "composer-send-face") {
+                    assert!(left >= x && left + width <= x + w + 0.5
+                        && top >= y && top + height <= y + h + 0.5, "{size:?} {reduced}: {left} {top}");
+                }
+            };
+            assert!(find(&rt, "send-button").is_none());
+            rt.key(KeyEvent { key: Key::Text("a".into()), mods: Default::default() });
+            rt.frame(0.);
+            let first = find(&rt, "composer-send-face").unwrap();
+            within(&rt);
+            for _ in 0..18 {
+                rt.frame(1. / 60.);
+                within(&rt);
+            }
+            let last = find(&rt, "composer-send-face").unwrap();
+            if reduced { assert_eq!(first, last); }
+            else { assert!((1. ..=10.).contains(&(first[0] - last[0])), "{first:?} → {last:?}"); }
+            rt.key(KeyEvent { key: Key::Backspace, mods: Default::default() });
+            rt.frame(0.);
+            for _ in 0..18 {
+                within(&rt);
+                assert!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("send-button")).all(|e| e.exiting && e.inert));
+                rt.frame(1. / 60.);
+            }
+            assert!(find(&rt, "send-button").is_none());
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
+        }
+    }
 }
 
 #[test]
@@ -3763,9 +4448,9 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.catalog.latest_reply_id = Some("reply".into());
     s.history_loaded = true;
     s.messages = serde_json::from_value(json!([{"id":"reply","role":"assistant","text":"Done"}])).unwrap();
-    s.in_flight = true;
+    s.show_flight_inspector = true;
     assert!(!s.mark_visible_reply_read());
-    s.in_flight = false;
+    s.show_flight_inspector = false;
     s.away_from_latest = true;
     assert!(!s.mark_visible_reply_read());
     s.away_from_latest = false;
@@ -3773,7 +4458,7 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert!(!s.mark_visible_reply_read());
     s.messages[0].streaming = false;
     assert!(!s.mark_visible_reply_read(), "no receipt before geometry");
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
     s.palette.open = true;
     assert!(!s.mark_visible_reply_read(), "the command palette covers the transcript");
     s.palette.open = false;
@@ -3868,7 +4553,7 @@ fn unread_worker_can_start_at_its_first_reply_after_a_read_handoff() {
         "role": "agent", "id": "assignment", "text": "Review the panel.",
     })).unwrap();
     s.messages = vec![assignment()];
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
     assert!(s.mark_visible_reply_read());
     assert_eq!(s.read_receipts["worker:child"], "assignment");
     s.open(Page::Main);
@@ -3943,7 +4628,7 @@ fn unread_receipt_survives_an_unrelated_or_stale_page_and_a_concurrent_read() {
     assert!(s.place_unread_divider());
     assert!(s.unread_visit.is_none(), "a disjoint window does not establish what is unread");
     assert!(s.land_transcript(&mut tx));
-    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., reached_end_by_hand: false }));
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 100., end: 100., moved_by_hand: false, reached_end_by_hand: false }));
     assert!(!s.mark_visible_reply_read(), "unknown order must not overwrite the saved receipt");
 
     s.messages = numbered_replies(0, 50);
@@ -4009,7 +4694,7 @@ fn unread_opening_without_a_boundary_restores_the_saved_offset_or_latest() {
     for saved in [Some(430.), None] {
         let mut s = state("http://127.0.0.1:1", false);
         s.catalog.latest_reply_id = Some("reply-39".into());
-        s.transcript_opening = Some(TranscriptOpening::new(saved, true));
+        s.transcript_opening = Some(TranscriptOpening::new(saved.map(|offset| TranscriptPosition { offset, row: None }), true));
         s.recent_loaded(HistoryPage { earlier_conversation: None, messages: numbered_replies(0, 40), older: None, tracked_send: None });
         s.next_read = f64::MAX;
         let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
@@ -4293,15 +4978,15 @@ fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
 #[cfg(not(target_os = "ios"))]
 #[test]
 fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
-    for sidebar in [true, false] {
+    for (size, sidebar) in [((940., 734.), true), ((940., 734.), false), ((390., 680.), false)] {
         let mut s = state("http://127.0.0.1:1", false);
         s.sidebar = sidebar;
         let call = crate::voice::VoiceCall::connecting_fixture();
         let snapshot = call.snapshot();
         s.voice = Some((call, snapshot));
-        let mut rt = Runtime::new(s, view, (940., 734.), Env::new(true, 1.));
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
-        let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-mute", "voice-end"];
+        let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"];
         let connecting = keys.map(|key| find(&rt, key).unwrap());
         let elements = rt.elements();
         let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
@@ -4323,16 +5008,60 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         });
         settle(&mut rt);
         assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "waiting moves the call controls");
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Waiting for a reply")));
+        assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Waiting for a reply")),
+            "an older host's waiting state must not replace the waveform");
         rt.update(|s, _| s.voice.as_mut().unwrap().1.retry_reply = true);
         settle(&mut rt);
+        assert!(find(&rt, "voice-readback-retry").is_none(), "no recovery action without a failure notice");
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()));
+        rt.update(|s, _| s.voice.as_mut().unwrap().1.notice = Some("Voice couldn’t confirm it spoke the reply.".into()));
+        settle(&mut rt);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-readback-retry") &&
-            e.label.as_deref() == Some("Try reading the voice reply again")));
+            e.label.as_deref() == Some("Retry voice reply audio")));
+        assert_eq!(connecting[3][2..], find(&rt, "voice-transcript").unwrap()[2..]);
+        rt.update(|s, _| {
+            let shown = &mut s.voice.as_mut().unwrap().1;
+            shown.notice = None;
+            shown.retry_reply = false;
+            shown.transcript = (0..8).map(|i| crate::voice::CallTurn {
+                id: format!("call-turn-{i}"),
+                caller: format!("Settled caller transcript {i}"),
+                tot: Some(format!("Settled Tot transcript {i}")),
+            }).collect();
+            shown.captions = Some(vec![(false, "Live caller caption".into()), (true, "Live Tot caption".into())]);
+        });
+        settle(&mut rt);
+        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "captions and history must not resize the panel");
+        let visible = |rt: &Runtime<State>, text| rt.elements().iter()
+            .any(|e| e.text.as_deref() == Some(text) && e.visible[3] > 0.);
+        assert!(visible(&rt, "Live caller caption") && visible(&rt, "Live Tot caption"));
+        let [x, y, w, h] = connecting[3];
+        rt.wheel(x + w / 2., y + h / 2., 1200.);
+        settle(&mut rt);
+        assert!(visible(&rt, "Settled caller transcript 0"), "older call text is reachable by scrolling");
+
         press(&mut rt, "voice-end");
         settle(&mut rt);
-        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts before exit");
-        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Ending call")));
-
+        assert!(find(&rt, "voice-strip").is_none());
+        assert!(visible(&rt, "Preparing the call overview for Tot chat…"));
+        let event = if sidebar { json!({"type":"ended", "reason":"Tot couldn’t generate an overview."}) }
+            else { json!({"type":"ended", "reason":null}) };
+        rt.update(|s, tx| {
+            let Some(workspace_view::voice_strip::Overview::Finishing(call)) = &s.voice_overview else { panic!("ending dropped the call receipt") };
+            call.finish_fixture(json!({"type":"summarizing"}));
+            call.finish_fixture(event);
+            workspace_view::voice_strip::poll(s, tx);
+            s.messages.push(serde_json::from_value(json!({
+                "id":"voice-call-overview:fixture", "role":"assistant",
+                "text":"**Voice call overview** · Call ended · 1m 7s\n\nThe build finished."
+            })).unwrap());
+        });
+        settle(&mut rt);
+        assert!(find(&rt, "voice-strip").is_none());
+        assert_eq!(visible(&rt, "Tot couldn’t generate an overview."), sidebar);
+        assert!(visible(&rt, "1m 7s"));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("The build finished.")));
+        assert!(rt.elements().iter().all(|e| e.text.as_deref().is_none_or(|text| !text.contains("Call ended"))));
     }
 }
 
@@ -4343,6 +5072,11 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     s.page = Page::Main;
     let call = crate::voice::VoiceCall::connected_fixture();
     let mut snapshot = call.snapshot();
+    snapshot.transcript = vec![crate::voice::CallTurn {
+        id: "fixture-call-turn".into(),
+        caller: "Did the build pass?".into(),
+        tot: Some("The release build finished.".into()),
+    }];
     snapshot.caption = Some((true, "The release build finished.".into()));
     s.voice = Some((call, snapshot));
     let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
@@ -4351,14 +5085,13 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let elements = rt.elements();
     let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot bot")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Live call")));
     assert!(elements.iter().all(|e| e.text.as_deref() != Some("Tot is speaking")));
     let orb = by_key("voice-orb");
     assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Tot is speaking")));
-    assert!(
-        elements.iter().all(|e| !e.text.as_deref().is_some_and(|text| text.contains("release build"))),
-        "the call shows no transcript"
-    );
+    assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("The release build finished.")).count(), 1,
+        "a settled caption appears once in the call conversation");
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Did the build pass?")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("00:00")));
     let [sx, sy, sw, sh] = by_key("voice-strip").rect;
     let inside_strip = |rect: [f32; 4]| {
@@ -4367,15 +5100,8 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
             && rect[1] >= sy - 0.5
             && rect[1] + rect[3] <= sy + sh + 0.5
     };
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Live Voice")));
-    assert!(
-        elements
-            .iter()
-            .filter(|e| inside_strip(e.rect))
-            .all(|e| !matches!(e.text.as_deref(), Some("You" | "Tot")))
-    );
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-interrupt")), "talking interrupts Tot");
-    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-mute", "voice-end"] {
+    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"] {
         let rect = by_key(key).rect;
         assert!(inside_strip(rect), "{key} {rect:?} outside voice-strip [{sx},{sy},{sw},{sh}]");
     }
@@ -4918,36 +5644,80 @@ fn project_delivery_exact_receipt_wins_over_a_lost_post_response() {
 }
 
 #[test]
-fn project_send_shows_intake_before_the_host_reports_a_queue() {
+fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
     use std::sync::{Arc, Mutex, mpsc};
     let (release, hold) = mpsc::channel();
+    let prior = json!({
+        "type": "assistant_message", "itemId": "prior-reply", "messageId": "prior-reply",
+        "text": "The project is open. What should I look at?",
+    });
     let fixture = Arc::new(Mutex::new(AttachmentHost {
         hold_project_send: Some(hold),
         reply_after_project_send_hold: true,
+        worker_history: vec![prior.clone()],
         ..Default::default()
     }));
     let endpoint = serve_attachment_host(fixture.clone());
     let mut s = state(&endpoint, false);
     s.page = Page::Project("project".into());
     s.next_read = f64::MAX;
+    s.messages = vec![serde_json::from_value::<transcript::ThreadItem>(prior.clone()).unwrap().present(true).unwrap()];
+    s.history_loaded = true;
     s.editor = TextEdit::new("Check the project.");
-    assert!(s.send());
-    let id = s.outbox.entries(&s.page)[0].id.clone();
     let page = s.page.clone();
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     rt.poll = Some(poll);
-    rt.frame(0.);
+    settle(&mut rt);
+    press(&mut rt, "send-button");
+    let id = rt.state.outbox.entries(&page)[0].id.clone();
+    let key = format!("entry/{id}");
     let status = |rt: &Runtime<State>, text| {
         rt.elements().iter().filter(|e| !e.exiting && e.text.as_deref() == Some(text)).count()
     };
+    let mut snapshots = None;
+    let mut capture = |rt: &mut Runtime<State>, stage: &str| {
+        let Some(dir) = std::env::var_os("TOT_SEND_SNAPSHOT_DIR") else { return; };
+        let (gpu, renderer, target) = snapshots.get_or_insert_with(|| {
+            let gpu = rune::Gpu::headless();
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, 1100, 734);
+            (gpu, renderer, target)
+        });
+        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+        let path = std::path::PathBuf::from(dir).join(format!("{stage}.png"));
+        rune::render::write_png(&path, 1100, 734, &target.read(&gpu.device)).unwrap();
+    };
+    assert_eq!(status(&rt, "Check the project."), 1, "send paints before any host response");
     pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
-    assert_eq!(status(&rt, "Sending…"), 1, "show intake while POST is unacknowledged");
-    assert_eq!(status(&rt, "Queued"), 0);
+    settle(&mut rt);
+    capture(&mut rt, "pending");
+    assert_eq!(status(&rt, "Sending…"), 0, "no text below the sending bubble");
+    assert!(find(&rt, &format!("{key}/delivery-status")).is_none());
+
+    let partial = |text, streaming| json!({
+        "type": "assistant_message", "itemId": "older-run-partial", "runId": "older-run",
+        "text": text, "streaming": streaming,
+    });
+    for (text, streaming) in [("Still checking…", true), ("Still checking files…", true), ("Finished checking files.", false)] {
+        pump(&mut rt, "previous history read", |s| !s.history_pending());
+        fixture.lock().unwrap().worker_history = vec![prior.clone(), partial(text, streaming)];
+        rt.state.load();
+        pump(&mut rt, "reply during the held POST", |s| s.messages.iter().any(|row| row.text == text));
+        settle(&mut rt);
+        assert_eq!(status(&rt, "Check the project."), 1);
+        assert!(find(&rt, &key).unwrap()[1] < find(&rt, "entry/older-run-partial").unwrap()[1],
+            "a later visible reply must not jump above the follow-up while its HTTP receipt is held");
+        if text == "Still checking files…" { capture(&mut rt, "concurrent"); }
+    }
+    assert!(rt.state.outbox.sending_message(&page, &id));
+    let before = find(&rt, &key).unwrap();
 
     release.send(()).unwrap();
     pump(&mut rt, "project POST accepted", |s| !s.outbox.sending_message(&page, &id));
-    assert_eq!(status(&rt, "Received"), 1);
+    settle(&mut rt);
+    assert_eq!(status(&rt, "Received"), 0);
     assert_eq!(status(&rt, "Queued"), 0);
+    assert_eq!(find(&rt, &key), Some(before), "ack must not move or resize the row");
 
     for (queue_status, label) in [(Some("queued"), "Queued"), (Some("held"), "Held"), (None, "")] {
         let message = json!({
@@ -4955,7 +5725,7 @@ fn project_send_shows_intake_before_the_host_reports_a_queue() {
             "clientRequestId": id, "text": "Check the project.", "queueStatus": queue_status,
         });
         pump(&mut rt, "previous history read", |s| !s.history_pending());
-        fixture.lock().unwrap().worker_history = vec![message];
+        fixture.lock().unwrap().worker_history = vec![prior.clone(), message, partial("Finished checking files.", false)];
         rt.state.load();
         pump(&mut rt, "exact project echo", |s| {
             !s.history_pending() && s.messages.iter().any(|message| {
@@ -4964,12 +5734,57 @@ fn project_send_shows_intake_before_the_host_reports_a_queue() {
             })
         });
         settle(&mut rt);
+        capture(&mut rt, if label.is_empty() { "delivered" } else { label });
         assert_eq!(status(&rt, "Check the project."), 1);
-        assert_eq!(status(&rt, "Received"), 0);
-        assert_eq!(status(&rt, "Queued"), usize::from(label == "Queued"));
-        assert_eq!(status(&rt, "Held"), usize::from(label == "Held"));
+        assert_eq!(status(&rt, "Queued") + status(&rt, "Held"), 0);
+        assert_eq!(find(&rt, &key), Some(before), "queue state must not move or resize the row");
+        let badge = rt.elements().into_iter().find(|e| {
+            !e.exiting && e.key.as_deref() == Some(&format!("{key}/delivery-status"))
+        });
+        assert_eq!(badge.and_then(|el| el.label), queue_status.map(|_| label.to_owned()));
     }
     assert_eq!(fixture.lock().unwrap().sends.len(), 1);
+}
+
+#[test]
+fn project_refresh_inserts_a_late_echo_inside_paged_history_once() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.older_messages = vec![reply("older"), reply("first")];
+    s.messages = vec![reply("late-reply"), reply("newest")];
+    s.older = Some(HistoryCursor::Thread(5));
+    let page = || HistoryPage {
+        earlier_conversation: None, tracked_send: None, older: Some(HistoryCursor::Thread(6)),
+        messages: vec![reply("first"), reply("late-echo"), reply("late-reply"), reply("late-echo"), reply("newest")],
+    };
+    assert!(s.recent_loaded(page()));
+    assert!(!s.recent_loaded(page()));
+    assert_eq!(s.older, Some(HistoryCursor::Thread(5)));
+    assert_eq!(s.older_messages.iter().chain(&s.messages).map(|m| m.id.as_deref().unwrap()).collect::<Vec<_>>(),
+        ["older", "first", "late-echo", "late-reply", "newest"]);
+}
+
+#[test]
+fn project_reply_to_a_queued_prompt_and_steering_have_distinct_attribution() {
+    let message = |id: &str, kind: &str, run: &str, text: &str| {
+        serde_json::from_value::<transcript::ThreadItem>(json!({
+            "type": kind, "itemId": id, "messageId": id, "runId": run, "text": text
+        })).unwrap().present(true).unwrap()
+    };
+    for (run, expected) in [("queued", true), ("active", false)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        s.history_loaded = true;
+        s.messages = vec![
+            message("request", "user_message", "active", "Check the tests."),
+            message("follow-up", "user_message", run, "Summarize the logs."),
+            message("response", "assistant_message", "active", "The tests passed."),
+        ];
+        let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert_eq!(find(&rt, "entry/response/earlier-request").is_some(), expected);
+        assert!(find(&rt, "entry/follow-up").unwrap()[1] < find(&rt, "entry/response").unwrap()[1]);
+    }
 }
 
 #[test]
@@ -4987,6 +5802,7 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     s.catalog.project_bots[0].workers.clear();
     s.catalog.project_bots[0].settled_workers = Some(vec![host::SettledWorker {
         thread_id: "child".into(), title: "Saved worker".into(),
+        ..Default::default()
     }]);
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     settle(&mut rt);
@@ -5292,6 +6108,74 @@ fn worker_history_loopback_navigation() {
         rune::App::new(spec).init(move || s)
             .args(["--snap", &path, "--size", "1100x734", "--theme", "dark", "--settle"].map(String::from))
             .try_run().unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn worker_first_readable_text_fixture() {
+    let endpoint = std::env::var("TOT_WORKER_HISTORY_FIXTURE_URL").unwrap();
+    let mut s = state(&endpoint, false);
+    s.catalog = serde_json::from_value(json!({"projectBots":[{
+        "id":"project", "name":"Fixture project", "threadId":"bot-thread", "workers":[
+            {"threadId":"child", "title":"Long worker", "status":"running"},
+            {"threadId":"slow-a", "title":"Slow A", "status":"running"},
+            {"threadId":"slow-b", "title":"Slow B", "status":"running"},
+            {"threadId":"rapid", "title":"Rapid final worker", "status":"running"}
+        ]
+    }]})).unwrap();
+    s.page = Page::Project("project".into());
+    s.show_team = true;
+    s.catalog_loaded = true;
+    s.history_loaded = true;
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    let readable = |rt: &Runtime<State>| rt.elements().iter().any(|node| {
+        node.text.as_deref().is_some_and(|text| text.starts_with("Visible fixture message"))
+            && node.visible[2] > 0. && node.visible[3] > 0.
+            && node.opacity * node.layer_opacity > 0.95 && !node.exiting
+    });
+    let open = |rt: &mut Runtime<State>, id: &str| {
+        assert!(!readable(rt), "{id} already shows fixture text");
+        let start = Instant::now();
+        press(rt, &format!("team/{id}"));
+        while !readable(rt) {
+            assert!(start.elapsed() < Duration::from_secs(5), "No visible text for {id}");
+            rt.key(KeyEvent { key: Key::Pause, mods: Default::default() });
+            rt.frame(1. / 60.);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(rt.state.history_error.is_none());
+        eprintln!("readable {id} {:.2} ms", start.elapsed().as_secs_f64() * 1000.);
+    };
+    open(&mut rt, "child");
+    for id in ["slow-a", "slow-b"] {
+        press(&mut rt, &format!("team/{id}"));
+        thread::sleep(Duration::from_millis(30));
+    }
+    open(&mut rt, "rapid");
+    if rt.state.messages.iter().all(|message| message.worker_activity.is_none()) {
+        assert!(find(&rt, "worker-log-toggle").is_none());
+        let latest = rt.state.messages.last().unwrap().id.clone().unwrap();
+        pump(&mut rt, "inline work activity", |s| !s.worker_log.segments.is_empty());
+        assert!(rt.state.worker_log.segments[0].rows.iter().any(|message| message.worker_activity.is_some()));
+        assert!(find(&rt, &format!("entry/{latest}")).is_some());
+        let Some(HistoryCursor::Thread(position)) = rt.state.worker_log.segments[0].older else {
+            panic!("long worker must be paginated");
+        };
+        let earlier = format!("worker-activity-before/{position}/action");
+        press(&mut rt, &earlier);
+        assert!(rt.state.worker_log.pending(), "earlier activity did not handle the click");
+        pump(&mut rt, "earlier activity", |s| !s.worker_log.pending());
+        assert!(rt.state.worker_log.error.is_none());
+        assert!(find(&rt, &earlier).is_none());
+        if rt.state.older_messages.is_empty() {
+            press(&mut rt, "load-earlier");
+            pump(&mut rt, "earlier messages", |s| !s.older_messages.is_empty());
+        }
+        assert!(rt.state.older_messages.iter().all(|message| message.worker_activity.is_none()));
     }
 }
 

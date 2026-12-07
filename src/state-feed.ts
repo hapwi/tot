@@ -10,8 +10,10 @@ import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
 import type { Activity } from "../web/src/lib/api.ts";
 import type { BrowserSignInCard } from "./chat/browser-sign-in.ts";
+import { updateSendUnconfirmed } from "./chat/update-pause.ts";
 import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";
 import { workerEnvironmentIds } from "./shipment-closeout.ts";
+import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
 
 type ProjectionRead = ReadStore & { selections: ReturnType<typeof acceptedSelections> | null };
 type ProjectorOptions = {
@@ -289,6 +291,18 @@ export class StateProjector {
     const request = row.role === "user" && row.work_id
       ? store.get(`work-source:${row.work_id}`)
       : null;
+    const input = request?.backend === "tot-t3" && row.work_id
+      ? store.get(`provider-input:${row.work_id}`) : null;
+    const answerId = row.id === request?.messageId ? asyncAnswerRequestId(row.id) : undefined;
+    const answered = answerId ? store.get(`chat-request:${answerId}`) : null;
+    const questionAnswers = answered?.status === "resolved" && answered.kind === "user_input" &&
+      answered.responseCapability?.type === "message" && answered.threadId === request?.threadId &&
+      answered.sessionId === request?.sessionId
+      ? questionAnswerPairs(row.text, answered.questions, answered.answers) : undefined;
+    const delivery = input?.recovery === "observe-only" && input.phase === "uncertain" &&
+      input.messageId === row.id
+      ? { phase: "unconfirmed" as const, error: updateSendUnconfirmed }
+      : row.role === "user" && row.work_id ? store.get(`send-intent:${row.work_id}`) : null;
     const published = row.role === "assistant" ? store.get(`message-thread-images:${row.id}`) : null;
     const threadAttachments = published?.attachments ?? published?.images.map((image) => ({ ...image, type: "image" as const })) ?? [];
     return {
@@ -296,7 +310,8 @@ export class StateProjector {
       ...(row.role === "assistant" && row.id.includes(":act-as-reply:") && {
         workerDetails: store.get(`message-worker-details:${row.id}`) ?? undefined,
       }),
-      delivery: row.role === "user" && row.work_id ? store.get(`send-intent:${row.work_id}`) : null,
+      delivery,
+      ...(questionAnswers ? { questionAnswers } : {}),
       reply_to_message_id: store.get(`message-reply:${row.id}`),
       reply_to: store.get(`message-reply-target:${row.id}`),
       response_event_at: store.get(`message-final:${row.id}`)?.eventAt ?? null,

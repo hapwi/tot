@@ -63,7 +63,7 @@ Reviewing a change does not authorize a release. Keep it local, request a correc
 
 Return to a project and ask, "What still needs review, and why did we choose this approach?" Tot retains conversation history, project-scoped knowledge, decisions and accepted-work references in durable state. Relevant context can be retrieved when needed rather than relying on the model's current context window alone.
 
-Persistence does not mean perfect recall. Tot still needs the right project context and current evidence before acting.
+Persistence does not mean perfect recall. Tot still needs the right project context and current evidence before acting. See [project verification](docs/project-verification.md) for how Tot reuses feature state and corrections without treating them as live proof.
 
 ### Keep implementation attached to its owner
 
@@ -94,8 +94,6 @@ The [changelog](CHANGELOG.md) separates published versions, pending candidates a
 
 Tot can continue authorized work when results or prerequisites arrive. Stops, holds, pending questions, uncertain delivery, and action-specific approval gates remain binding. Reliable autonomous completion of arbitrary project goals is not established.
 
-Use [Groups](docs/shared-groups.md) in Rune to coordinate with people, project bots, and personas in a shared conversation. Mention the bots you want to reply.
-
 Settings → **Apps & connections** searches supported provider-native catalogs and manages installed user-profile packages. Available actions and native sign-in/trust requirements depend on the provider. Authentication stays in the provider. See the [compatibility and usage guide](docs/provider-plugins.md).
 
 Tot’s [shared skill library](docs/shared-skills.md) keeps the same pinned instructions, references and scripts available to Tot, personas, project bots and native workers across providers.
@@ -117,7 +115,7 @@ For a first request:
 
 > Read this project's README and suggest one useful next step. Do not edit files or launch workers.
 
-The current [installer source](scripts/install.sh) supports an explicit version and local or private HTTPS artifact sources, with manifest and checksum checks. It never publishes. Host provisioning and device approval are separate from downloading a client. Current [host installation](scripts/host-install.ts), [service management](src/host-service.ts), and [desktop startup](apps/rune/src/entry.rs) implement local hosting on Linux and macOS, including macOS launchd services.
+The current [installer source](scripts/install.sh) supports an explicit version and local or private HTTPS artifact sources, with manifest and checksum checks. It never publishes. Host provisioning and device approval are separate from downloading a client. The desktop app owns hosting on Linux and macOS. See [host app lifecycle](docs/app-host-lifecycle.md) for window close, Quit, and moving an older system-service installation under the app.
 
 The [desktop](docs/desktop-install.md), [managed runtime](docs/managed-runtime.md), and [hosted-interface](docs/hosted-setup.md) guides describe setup and its acceptance limits. Match instructions to your selected release and current scripts. A complete fresh-machine walkthrough, new-device pairing, and browser-download Mac quarantine acceptance were not verified for this README. Embedded browsing is desktop-only; host-side Files, Git, and shipment inspection of remote worker computers remains unavailable.
 

@@ -95,7 +95,7 @@ test("Codex uses the coordinator thread policy and retired workspaces are checke
   );
   const sessions = await readFile("backend/apps/server/src/orchestration-v2/ProviderSessionManager.ts", "utf8");
   assert.match(sessions, /if \(retiredProjectSession\(input\.threadId, input\.runtimePolicy\?\.cwd\)\) \{\s*return yield\* new ProviderSessionActivityError/);
-  assert.match(sessions, /const cwd = input\.runtimePolicy\.cwd;\s*if \(retiredProjectSession\(input\.threadId, cwd\)\) \{\s*return yield\* new ProviderSessionOpenError/);
+  assert.match(sessions, /if \(retiredProjectSession\(input\.threadId, cwd\)\) \{\s*return yield\* new ProviderSessionOpenError/);
 });
 
 test("workspace refresh preserves user notes and migrates legacy hints without duplicates", async (t) => {

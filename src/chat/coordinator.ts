@@ -1,4 +1,3 @@
-import { groupTool } from "./groups.ts";
 import { projectWorkerDetails } from "../shared/project-worker-details.ts";
 import { projectBotExecutionTool } from "../tool-boundaries.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
@@ -20,6 +19,7 @@ import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./pr
 import { issueTools, isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
 import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
+import { projectEvidenceCommand, projectEvidenceTool, type CorrectionInput } from "../project-evidence.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { actingFor } from "../acting-for.ts";
 import { resultPreviewView } from "./result-previews.ts";
@@ -232,7 +232,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   instructionUnsubscribe;
   nativeMcp;
   personaCollaboration;
-  createGroup?: (id: string, text: string, input: Record<string, unknown>) => unknown;
   personaTot;
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
@@ -763,9 +762,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       phase: "preparing",
       createdAt: now(),
     };
-    this.store.set(`provider-input:${work.id}`, input);
-    this.store.set(`chat-message-work:${session.id}:${work.id}`, work.id);
-    this.store.set(`chat-message-input:${session.id}:${work.id}`, work.id);
+    this.store.transaction(() => {
+      this.store.set(`provider-input:${work.id}`, input);
+      this.store.set(`chat-message-work:${session.id}:${work.id}`, work.id);
+      this.store.set(`chat-message-input:${session.id}:${work.id}`, work.id);
+    });
     this.notify();
     try {
       const attachments = [];
@@ -783,11 +784,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.blockingPending().length
       )
         throw new Error("The target turn stopped or needs a decision. This message was not sent.");
-      this.store.set(`provider-input:${work.id}`, { ...input, phase: "dispatching" });
       const context = this.store.get(`chat-draft-context:${work.id}`);
       // T3 resolves a completed-target race into a new turn under its thread lock.
       // A new user message with no steer target uses the native serialized queue.
-      const receipt = await this.command({
+      harnessLatency("intake_to_dispatch", Date.now() - Date.parse(work.created_at));
+      const command: Extract<ChatCommand, { type: "message.dispatch" }> = {
         type: "message.dispatch",
         commandId,
         threadId: session.threadId,
@@ -798,7 +799,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ...(targetRunId ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
         dispatchMode: targetRunId ? { type: "steer_active", targetRunId } : { type: "queue_after_active" },
         ...(context?.totVoice === true ? voiceActor : actor),
-      });
+      };
+      this.store.set(`provider-input:${work.id}`, { ...input, command, phase: "dispatching" });
+      const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${work.id}`);
       this.store.set(`provider-input:${work.id}`, {
         ...current,
@@ -1789,14 +1792,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             detail: JSON.stringify(eventBatch),
           },
         });
-      // Save the exact notification command atomically with its active input, before dispatch.
+      // Save the exact payload atomically with its active input, before dispatch.
       this.store.transaction(() => {
-        this.store.set(`provider-input:${id}`, eventBatch ? { ...input, command } : input);
+        this.store.set(`provider-input:${id}`, { ...input, command });
         this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id);
         this.store.set(`chat-message-input:${session.id}:${messageId}`, id);
         this.saveSession({ ...session, activeInputId: id, state: "sending" });
         this.update(work.id, { status: "sending", error: null });
       });
+      if (!eventBatch)
+        harnessLatency("intake_to_dispatch", Date.now() - Date.parse(work.created_at));
       const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${id}`);
       if (current?.phase === "dispatching")
@@ -2072,18 +2077,28 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       delegatedCompletion: run.delegatedCompletion,
     });
     if (!work) return;
+    const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
+    let input = inputId ? this.store.get(`provider-input:${inputId}`) : null;
     if (
       run.status === "cancelled" &&
       pendingUpdateRun(this.store, session.environmentId, run.threadId, run.id)
     ) {
+      if (input?.recovery === "observe-only" && !input.runId &&
+          input.workId === work.id && input.sessionId === session.id &&
+          input.messageId === run.userMessageId) {
+        this.store.set(`provider-input:${input.id}`, {
+          ...input, runId: run.id, phase: "accepted", status: run.status,
+        });
+        this.update(work.id, { run_id: run.id });
+        if (input.id === session.activeInputId && !session.activeRunId)
+          this.saveSession({ ...session, activeRunId: run.id, state: "unverified" });
+      }
       this.update(work.id, {
         status: "recovering",
         error: "Waiting for the backend's saved update continuation.",
       });
       return;
     }
-    const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
-    let input = inputId ? this.store.get(`provider-input:${inputId}`) : null;
     if (input && input.restartSources?.some((source) => source.runId === run.id)) return;
     if (input && input.messageId !== run.userMessageId) return;
     if (
@@ -2187,7 +2202,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ? {
             error: failureMessage(run.error),
           }
-        : {}),
+        : input.recovery === "observe-only" ? { error: null } : {}),
     });
     this.store.set(`run-state:${workId}`, {
       backend: "tot-t3",
@@ -2753,9 +2768,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const run = this.store.get(`chat-run:${session.id}:${message.runId}`);
     const primaryWorkId =
       run && this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`);
-    const candidates = this.store
-      .all("work", "run_id=?", message.runId)
-      .filter((work) => this.owns(work) && work.created_at <= message.createdAt);
+    const runWork = this.store.all("work", "run_id=?", message.runId).filter((work) => this.owns(work));
+    const candidates = runWork.filter((work) => work.created_at <= message.createdAt);
     const work = primaryWorkId
       ? this.work(primaryWorkId)
       : saved
@@ -2796,10 +2810,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     rememberMedia(this.store, id, text);
     if (!message.streaming) acknowledgeTaskReports(this.store, id);
     if (!message.streaming) this.update(work.id, { result: text });
-    // The reply's own <tot-facts> block is checked against the user's words and saved once.
+    // A streamed reply can begin before a steering message that supplies a fact in its final text.
     if (!message.streaming && text !== message.text && !this.store.get(`memory-applied:${id}`)) {
       this.store.set(`memory-applied:${id}`, true);
-      applyMemoryCandidates(this.store, work, message.text, message.id);
+      const steering = runWork.filter((input) => {
+        if (input.id === work.id || input.thread_id !== session.threadId ||
+            input.created_at > (message.updatedAt ?? message.createdAt)) return false;
+        const delivery = this.store.get(`provider-input:${input.id}`);
+        return delivery?.delivery === "steer" && delivery.runId === message.runId;
+      });
+      applyMemoryCandidates(this.store, work, message.text, message.id, steering);
     }
   }
   receiveActivity(value: ChatTurnItem, sequence: number) {
@@ -3016,7 +3036,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .map((row) => JSON.parse(String(row.value)) as InputReceipt)
       .some(
         (input) =>
-          input.sessionId === session.id &&
+          input?.sessionId === session.id &&
+          input.recovery !== "observe-only" &&
           ["preparing", "dispatching", "uncertain"].includes(input.phase),
       );
     if (!uncertain)
@@ -3135,6 +3156,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input?.sessionId !== session.id ||
         input.kind !== "tool-result" ||
         input.phase !== "uncertain" ||
+        input.recovery === "observe-only" ||
         input.runId ||
         input.id === session.activeInputId ||
         !input.messageId ||
@@ -3191,6 +3213,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input = this.store.get(`provider-input:${wake.inputId}`);
       if (
         input?.sessionId !== session.id ||
+        input.recovery === "observe-only" ||
         input.phase !== "terminal" ||
         input.status !== "failed" ||
         !input.commandId?.endsWith(":queued-v1") ||
@@ -3233,6 +3256,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       automationPaused(this.store, session) ||
       input?.kind !== "tool-result" ||
       input.phase !== "uncertain" ||
+      input.recovery === "observe-only" ||
       input.runId ||
       input.sessionId !== session.id
     )
@@ -3481,7 +3505,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   private mirrorAddressedInput(message: PublicChatMessage, session: ChatProviderSession) {
     if (message.threadId !== session.threadId || message.runId || message.streaming ||
         message.role !== "user" || message.createdBy !== "user" || message.creationSource !== "server" ||
-        !message.text.endsWith("</tot-act-as>")) return false;
+        !(message.text.endsWith("</tot-act-as>") || message.context?.totVoice === true)) return false;
     // Keep the original outbox ID and the host timestamp so the prompt precedes its replies.
     this.store.statement(
       "INSERT OR IGNORE INTO messages (id,project_id,role,text,work_id,created_at) VALUES (?,'__workspace__','user',?,NULL,?)",
@@ -3529,17 +3553,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const key = identity(session)!;
     if (this.publicFactsRead?.key === key) return this.publicFactsRead.promise;
     const promise = (async () => {
-      const projection = await this.rpc.request("orchestration.getThreadProjection", {
-        threadId: session.threadId,
-      });
-      if (identity(this.session()) !== key || projection.thread.id !== session.threadId)
-        throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
-      this.store.transaction(() => {
-        for (const message of projection.messages) {
-          if (!this.mirrorAddressedInput(message, session) && message.role === "assistant" && !message.runId)
-            this.mirrorFact(message, session);
-        }
-      });
+      let after: string | null = null;
+      do {
+        if (identity(this.session()) !== key)
+          throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
+        const page = await this.rpc.request("orchestration.mainPublicFacts", {
+          threadId: session.threadId,
+          after,
+        });
+        if (identity(this.session()) !== key || page.threadId !== session.threadId ||
+            (page.next !== null && (page.next === after || page.next !== page.messages.at(-1)?.id)))
+          throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
+        this.store.transaction(() => {
+          for (const message of page.messages) {
+            if (!this.mirrorAddressedInput(message, session) && message.role === "assistant" && !message.runId)
+              this.mirrorFact(message, session);
+          }
+        });
+        after = page.next;
+      } while (after !== null);
     })();
     this.publicFactsRead = { key, promise };
     try {
@@ -3903,6 +3935,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const held = this.store.get(`stop:${id}`) ||
       (intake?.afterWorkId && this.store.get(`stop:${intake.afterWorkId}`)) ||
       (stopTarget && this.store.get(`stopped-run:${stopTarget}`));
+    if (!held && work.status === "recovering" && input?.phase === "uncertain" && !runId)
+      return { id, working: false, phase: "unconfirmed" };
     const working = ["sending", "running"].includes(work.status) && !held &&
       !["terminal", "rejected"].includes(input?.phase ?? "") &&
       (!run || (run.status !== "waiting" && !run.queueHeld && !terminalRunStatuses.has(run.status)));
@@ -3910,7 +3944,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // A proposed steer target is not this message's run until native intake binds it.
     const phase = run?.status === "running" ? "working"
       : run?.status === "starting" || run?.status === "preparing" ? "starting"
-      : run?.status === "queued" || (!input && intake?.delivery === "pending") ? "queued"
+      : run?.status === "queued" || (intake?.delivery === "pending" && (!input || input.delivery === "queue")) ? "queued"
       : "received";
     return { id, working, phase };
   }
@@ -4335,6 +4369,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           error: "This tool connection belongs to another Tot Chat environment or thread.",
         });
       const child = claims.threadId !== session.threadId;
+      if (claims.threadId.startsWith("tot-voice-call:") &&
+          (body.method === "tools/list" || body.method === "tools/call"))
+        throw new Error("Call transcripts do not have Tot tool access.");
       const invocationInput =
         !child && session.activeInputId
           ? this.store.get(`provider-input:${session.activeInputId}`)
@@ -4501,7 +4538,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     ? {
                         ...personaTotTool,
                         description:
-                          "Send Tot an update, decision, blocker or unfinished step you cannot resolve in an existing worker. Use tot_project_assignment for work the user explicitly assigned to another registered project bot. Delegate implementation within your own project and stay responsible through integration.",
+                          "Send Tot a decision, blocker or concrete unfinished step you cannot resolve in an existing worker. For unfinished, give the existing evidence and set nextAction to the authorized step. On a continuation, report only newly identified work after real progress. Use tot_project_assignment for work the user explicitly assigned to another registered project bot. Delegate implementation within your own project and stay responsible through integration.",
                       }
                     : personaTotTool,
                 ]
@@ -4509,7 +4546,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectBotAssignmentTool, projectMemoryTool, projectFilesTool, {
+            ...(persona && projectBot ? [projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4520,7 +4557,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .filter((tool) => !isNativeUiTool(tool.name))
                     .map(projectTool),
                   requestTool,
-                  ...(this.createGroup ? [groupTool] : []),
+                  projectEvidenceTool,
                   projectWorkerControlTool,
                   ...threadWatchTools,
                   ...hostTools,
@@ -4679,6 +4716,40 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             (params.arguments ?? {}) as Record<string, unknown>,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (child && params.name === projectEvidenceTool.name) {
+          if (!registeredPersona() || !projectBot || !childProjection?.thread.projectId)
+            throw new Error("Only an active project bot can use its project evidence.");
+          assertInvocation();
+          const args = params.arguments ?? {};
+          const projectId = childProjection.thread.projectId;
+          let user: CorrectionInput | undefined;
+          if (args.action === "record-correction") {
+            const { run } = this.personaCollaboration.owner(claims, childProjection);
+            const binding = projectBotBinding(this.store, session.environmentId, childProjection, run.id);
+            const input = childProjection.messages.find((message) => message.id === binding?.messageId);
+            if (binding && input?.role === "user" && input.createdBy === "user" &&
+                input.runId === run.id && !input.notification && !input.scheduledTaskId &&
+                !input.delegatedCompletion && !input.senderThreadId &&
+                this.store.get(`persona-request-kind:${childProjection.thread.id}:${input.id}`) === "user") {
+              const relayed = this.store.get(
+                `tot-handoff-sender:${session.environmentId}:${childProjection.thread.id}:${input.id}`);
+              let text = input.context?.totProjectContext ? input.text : undefined;
+              if (relayed || input.context?.totProjectHandoff) {
+                const original = this.store.get(`provider-input:${binding.originId}`);
+                const source = this.store.get(`work-source:${binding.originId}`);
+                text = relayed && original?.kind === "user" && original.sessionId === session.id &&
+                  source?.backend === "tot-t3" && source.epoch === session.epoch &&
+                  source.environmentId === session.environmentId && source.threadId === session.threadId
+                  ? this.work(binding.originId)?.request : undefined;
+              } else if (input.creationSource !== "server") text = input.text;
+              if (text) user = { id: binding.originId, text };
+            }
+          }
+          const value = projectEvidenceCommand(this.store, projectId, args, user);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
         }
         if (child && params.name === personaRoutineTool.name) {
           if (!registeredPersona() || !childProjection)
@@ -4858,6 +4929,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           throw new Error(
             "Select the exact unfinished request with tot_requests focus before using other tools.",
           );
+        if (params.name === projectEvidenceTool.name) {
+          assertInvocation();
+          const args = params.arguments ?? {};
+          const input = invocationInput?.runId === run.id ? invocationInput : activeInput;
+          if (!input || input.runId !== run.id || this.store.get(`report-only:${input.workId}`))
+            throw new Error("No live Tot request owns this project evidence call.");
+          this.source({
+            workId: input.assignmentWorkId ?? input.workId,
+            sourceWorkId: input.workId,
+            coordinatorRunId: run.id,
+          }).assertCurrent();
+          const work = input.kind === "user" ? this.work(input.workId) : null;
+          const value = projectEvidenceCommand(this.store, String(args.projectId ?? ""), args,
+            work ? { id: work.id, text: work.request } : undefined);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
+        }
         if (
           params.name === requestTool.name ||
           params.name === projectWorkerControlTool.name ||
@@ -4887,18 +4976,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             sourceWorkId: work.id,
             coordinatorRunId: run.id,
           };
-          if (params.name === groupTool.name && this.createGroup) {
-            assertInvocation();
-            if (input.kind !== "user" || input.runId !== run.id ||
-                !isRecord(params.arguments))
-              throw new Error("A current user-authored request must authorize creating a group.");
-            this.source(binding).assertCurrent();
-            const value = this.createGroup(work.id, work.request, params.arguments);
-            return reply(200, {
-              jsonrpc: "2.0", id: body.id,
-              result: { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] },
-            });
-          }
           if (
             params.name !== "task_status" &&
             this.store.get(`work-kind:${work.id}`) === "request-control"

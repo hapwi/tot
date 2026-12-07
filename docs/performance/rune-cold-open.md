@@ -52,3 +52,35 @@ cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib cold_op
 ```
 
 The scripts print per-run JSON. For the baseline, include the same timing fixture and test module declaration on `74a1a002b` without the production changes. All inputs are synthetic. Neither command installs Tot, reads a live transcript, or starts or restarts an installed host.
+
+## Desktop transcript layout after 1.18.0
+
+The installed Linux app and host reported 1.18.0, source `93670bfe4`. This comparison used the same debug Rune build and 50 Markdown replies on each side, with the post-publication main `ab4081efc` as the source baseline. Four alternating blocks yielded six samples per side at each condition, using a loopback host. Each sample starts without transcript history; the first project click also drops speculative history.
+
+| First usable transcript | Baseline median (range) | Windowed median (range) |
+| --- | ---: | ---: |
+| Main startup, no added delay | 294 ms (285–532) | 265 ms (246–272) |
+| First project click, no added delay | 117 ms (101–160) | 104 ms (97–107) |
+| Main startup, 240 ms history delay | 502 ms (473–528) | 397 ms (349–479) |
+| First project click, 240 ms history delay | 419 ms (336–443) | 367 ms (338–424) |
+
+Unshaped startup separated in this fixture. The other ranges overlap. The unshaped first click did not show a spinner on either side. With the delay, its median visible duration was 352 ms before and 313 ms after. The first frame still uses the authorized full page. The viewport only lays out the rows it needs. A visit that starts at an unread marker or restored offset keeps the original layout, which also preserves the existing earlier-page placement.
+
+T3 Tot Checker at `5768558065` can restore an environment- and thread-scoped projection, then resume over its existing socket. That is a source comparison. The Rune measurements exclude launching the packaged app and host, a real backend, GPU presentation, and Mac or iPhone latency. They do not establish T3 parity.
+
+Run `cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib empty_cache_open_stage_timings -- --ignored --nocapture` on both source revisions. Compare the printed `usableMs` and `loadingVisibleMs` for each condition.
+
+## First project switch while history is already loading
+
+Rune discarded an in-flight prefetch when the user selected that project. The request continued on its worker, but Rune ignored its reply and waited for a second read. Now a fresh read that has started can finish for the selected project. A read still queued in the background, one that is stale, or a visit that needs to check a send receipt still takes the foreground path. The eight-second deadline bounds the wait for unread placement. It does not establish that a pending history read lost its connection.
+
+The Linux offscreen fixture clicked after the first request reached a loopback host. It gave the prefetch half of the simulated response time as a head start. The short fixture returned eight replies in 360 ms. The long fixture returned the latest 50 replies and an earlier-page cursor in 700 ms. Each side ran six times, alternating, on a shared host. The test checked the requested project's latest row, loaded row count, cursor, and bottom position. Baseline `088091704` and the fix both used debug builds.
+
+| Click to first usable frame | Baseline median (range) | Fixed median (range) |
+| --- | ---: | ---: |
+| Short project | 579 ms (486–649) | 289 ms (243–315) |
+| Long project | 1,393 ms (1,052–1,548) | 729 ms (676–893) |
+
+Each baseline switch issued two history requests and each fixed switch issued one. The long case received the history that painted in 713 ms before and 356 ms after. The backend delay is simulated. These figures do not measure SQLite or device-network latency, requests with no prefetch, or GPU presentation. Warm revisits still show the cached page while a fresh read runs. The focused fixtures also check that an elapsed deadline alone does not show reconnect, an actual 503 does, and revoked access clears cached history.
+
+Run `cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib first_switch_prefetch_timings -- --ignored --nocapture --test-threads=1` for the timing fixture.

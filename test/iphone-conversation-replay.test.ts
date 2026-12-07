@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { rolldown } from "rolldown";
-import { nativeProjection } from "./fixtures/native-projection.ts";
+import { nativeMessage, nativeProjection } from "./fixtures/native-projection.ts";
 
 test("iPhone projects an ordered replay once and ignores replayed duplicates", async () => {
   const bundle = await rolldown({
@@ -73,6 +73,29 @@ test("iPhone projects an ordered replay once and ignores replayed duplicates", a
         visibleTurnItems: attachmentFrames.map(({ event }) => ({ sourceThreadId: "thread", item: event.payload })),
       },
     }])), expected);
+
+    const startedAt = "2026-12-04T00:00:03Z";
+    const partial = (sequence: number, text: string, streaming: boolean) => {
+      const frame = item(sequence, 7, "partial", text);
+      return { ...frame, event: { ...frame.event, payload: {
+        ...frame.event.payload, type: "assistant_message", startedAt, streaming,
+      } } };
+    };
+    assert.deepEqual(rows(receive([partial(30, "One", true)])), ["Two photos", "", "One"]);
+    assert.deepEqual(rows(receive([
+      partial(32, "One two", true),
+      partial(31, "Old partial", true),
+      partial(33, "One two three", false),
+    ])), ["Two photos", "", "One two three"]);
+    const replay = receive([{
+      kind: "snapshot", snapshotSequence: 34, projection: {
+        ...nativeProjection(),
+        messages: [nativeMessage("partial", { role: "assistant", createdAt: "2026-12-04T00:00:00Z" })],
+        visibleTurnItems: [{ sourceThreadId: "thread", item: partial(33, "One two three", false).event.payload }],
+      },
+    }]);
+    assert.deepEqual(replay.messages.map(({ text, created_at }: { text: string; created_at: string }) =>
+      ({ text, created_at })), [{ text: "One two three", created_at: startedAt }]);
 
     const visible = (position: number, text = `Message ${position}`) => ({
       position, sourceThreadId: "thread", sourceItemId: `message-${position}`,

@@ -36,7 +36,8 @@ final class PrimaryFlowTests: XCTestCase {
         app.openTotChat()
         let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
-        XCTAssertTrue(app.descendants(matching: .any)["tot.composer-activity"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.composer-activity")).firstMatch.waitForExistence(timeout: 30))
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 15), "Existing transcript content must be accessible")
         capture("conversation")
         try app.performAccessibilityAudit(for: [.sufficientElementDescription])
@@ -89,7 +90,8 @@ final class PrimaryFlowTests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(menu.waitForExistence(timeout: 15), "Keychain pairing must survive relaunch")
-        XCTAssertTrue(app.descendants(matching: .any)["tot.composer-activity"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.composer-activity")).firstMatch.waitForExistence(timeout: 30))
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 15))
         capture("reconnected")
     }

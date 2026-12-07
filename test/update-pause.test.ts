@@ -7,6 +7,8 @@ import { Store } from "../src/store.ts";
 import { updatePauseRuns } from "../src/chat/update-pause.ts";
 import { hostUpdatePolicy } from "../src/host-update-policy.ts";
 import { adoptRestartedRun } from "../src/chat/restart-ownership.ts";
+import { HostUpdateBusyError } from "../src/shared/host-update.ts";
+import { readHostUpdateDecision, recordHostUpdateDecision } from "../src/chat/update-decision.ts";
 import type { ChatProjection, ChatRun } from "../src/chat/contracts.ts";
 import type { ChatMethods } from "../src/shared/chat-contracts.ts";
 
@@ -80,7 +82,7 @@ function fixture(t: test.TestContext) {
       status: "running",
     },
   ]);
-  return { store, projection, config };
+  return { directory, store, projection, config };
 }
 
 test("controlled updates retain exact native runs and preserve disabled continuation, decisions and holds", (t) => {
@@ -110,6 +112,14 @@ test("controlled updates retain exact native runs and preserve disabled continua
     false,
   );
   f.config.settings.projectSettingsOverrides = {};
+  f.projection.thread.settledOverride = "settled";
+  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /thread to reach its hold/);
+  const run = f.projection.runs[0];
+  run.status = "interrupted";
+  assert.deepEqual(updatePauseRuns(f.store, [f.projection], f.config), []);
+  assert.equal(f.projection.thread.settledOverride, "settled");
+  run.status = "running";
+  f.projection.thread.settledOverride = null;
   f.store.set("stop:request", { completed: false } as never);
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /held work/);
   f.store.set("stop:request", null);
@@ -118,10 +128,81 @@ test("controlled updates retain exact native runs and preserve disabled continua
     kind: "approval",
     responseCapability: { type: "response" },
   } as never);
-  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /provider decision/);
-  f.projection.runtimeRequests = [];
+  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /pending provider decision/);
+  assert.equal(f.projection.runtimeRequests[0].status, "pending");
+  f.projection.runtimeRequests = [{
+    status: "pending",
+    kind: "user_input",
+    responseCapability: { type: "message" },
+  } as never];
+  assert.deepEqual(updatePauseRuns(f.store, [f.projection], f.config), [
+    { threadId: "thread", runId: "cut" },
+  ]);
   f.projection.providerThreads[0].nativeThreadRef = null;
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /resumable/);
+  run.status = "preparing";
+  assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /resumable/);
+});
+
+test("a cross-project update reveals only the exact pending decision to an authorized reviewer", async (t) => {
+  const { directory, store, projection: main, config } = fixture(t);
+  main.runtimeRequests = [{
+    id: "older-message",
+    kind: "user_input",
+    status: "pending",
+    responseCapability: { type: "message" },
+  } as never];
+  const bbp = structuredClone(main);
+  Object.assign(bbp.thread, { id: "bbp-worker", projectId: "bbp", title: "Check the roster" });
+  bbp.runtimeRequests = [{
+    id: "bbp-live-question",
+    kind: "user_input",
+    status: "pending",
+    responseCapability: { type: "live" },
+    questions: ["private payload is not part of the update receipt"],
+  } as never];
+  let blocker: HostUpdateBusyError | undefined;
+  assert.throws(() => updatePauseRuns(store, [main, bbp], config), (error) => {
+    if (!(error instanceof HostUpdateBusyError)) return false;
+    blocker = error;
+    return true;
+  });
+  const decision = blocker?.decision;
+  assert.ok(decision);
+  assert.equal(decision.threadId, "bbp-worker");
+  await recordHostUpdateDecision(directory, "attempt", decision);
+  let reads = 0;
+  const input = {
+    dataDir: directory,
+    attemptId: "attempt",
+    canReview: true,
+    environmentId: "owned",
+    project: (id: string) => id === "bbp" ? { id: "bbp-bot", name: "BBP" } : undefined,
+    projection: async (id: string) => {
+      assert.equal(id, "bbp-worker");
+      reads++;
+      return bbp;
+    },
+  };
+  assert.equal(await readHostUpdateDecision({ ...input, canReview: false }), null);
+  assert.equal(await readHostUpdateDecision({ ...input, attemptId: "new-attempt" }), null);
+  assert.equal(await readHostUpdateDecision({ ...input, environmentId: "another-host" }), null);
+  assert.equal(await readHostUpdateDecision({ ...input, project: () => undefined }), null);
+  assert.equal(reads, 0);
+  assert.deepEqual(await readHostUpdateDecision(input), {
+    environmentId: "owned",
+    projectId: "bbp",
+    projectTitle: "BBP",
+    botId: "bbp-bot",
+    threadId: "bbp-worker",
+    threadTitle: "Check the roster",
+    requestId: "bbp-live-question",
+    kind: "user_input",
+  });
+  assert.equal(bbp.runtimeRequests[0].status, "pending");
+  assert.throws(() => updatePauseRuns(store, [main, bbp], config), HostUpdateBusyError);
+  bbp.runtimeRequests[0].status = "resolved";
+  assert.equal(await readHostUpdateDecision(input), null);
 });
 
 test("native restart edges rebind one original request and worker once without dispatching or completing it", (t) => {
@@ -180,6 +261,34 @@ test("native restart edges rebind one original request and worker once without d
   assert.equal(f.store.get("chat-retained-request:request")?.status, "pending");
   assert.equal(f.store.get("chat-retained-request:request")?.runId, "continued");
   assert.equal(f.store.all("work")[0].result, null);
+});
+
+test("a saved background send with a lost acknowledgement follows its exact native continuation", (t) => {
+  const { store, projection } = fixture(t);
+  const session = {
+    id: "main", epoch: "epoch", environmentId: "owned", threadId: "thread",
+    backend: "tot-t3", state: "unverified", activeInputId: "notification",
+  } as Parameters<typeof adoptRestartedRun>[3];
+  const [work] = store.all("work");
+  store.put("work", { ...work, run_id: null, status: "recovering" });
+  store.set("work-source:request", {
+    backend: "tot-t3", sessionId: "main", epoch: "epoch", environmentId: "owned", threadId: "thread",
+  });
+  store.set("chat-run:main:cut", { id: "cut", userMessageId: "original", status: "cancelled" });
+  store.set("chat-message-work:main:original", "request");
+  store.set("chat-message-input:main:original", "notification");
+  store.set("provider-input:notification", {
+    id: "notification", workId: "request", sessionId: "main", kind: "tool-result",
+    phase: "uncertain", recovery: "observe-only", messageId: "original", createdAt: "2026-11-01",
+  });
+  const resumed = {
+    ...projection.runs[0], id: "continued", restartContinuationOfRunId: "cut",
+    userMessageId: "message:restart-continuation:cut",
+  };
+  adoptRestartedRun(store, "owned", resumed, session);
+  assert.equal(store.all("work", "id=?", "request")[0].run_id, "continued");
+  assert.equal(store.get("provider-input:notification")?.phase, "accepted");
+  assert.equal(store.get("chat-message-input:main:message:restart-continuation:cut"), "notification");
 });
 
 test("unrelated runs, foreign environments and user stops never replace a paused owner", (t) => {

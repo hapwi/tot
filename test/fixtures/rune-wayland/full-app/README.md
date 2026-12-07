@@ -1,9 +1,15 @@
 # Full Tot GTK host experiment
 
-This is the source used for the full-app GPU and accessibility checks in
-[Linux browser embedding](../../../../docs/linux-browser-embedding.md). Nothing here is linked into
-Tot's build. The experimental GTK host is unsuitable for a real browser profile or an ordinary
-desktop session.
+This is the source used for the pre-production GPU and accessibility checks. Nothing here is
+linked into Tot's build. The experimental GTK host is unsuitable for a real browser profile or
+an ordinary desktop session. Use [Linux browser embedding](../../../../docs/linux-browser-embedding.md)
+to test the production host introduced by #1649.
+
+The historical run found three failures that shaped the production host. A synchronous browser
+command during Rune's draw reentered the focus handler and aborted. Hiding a focused WebKit
+widget left a stale visible entry in AT-SPI. Early input masks could send a trusted click to
+the page under a Rune menu. The fixture demonstrates deferred commands, slot detachment without
+discarding the WebView, and matching visual and input cutouts under a settled layout.
 
 ## Build in disposable source directories
 

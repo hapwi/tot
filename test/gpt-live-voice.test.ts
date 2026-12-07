@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { VoiceCallThreads } from "../src/voice/call-thread.ts";
+import { mainVoiceChat } from "../src/voice/main-chat.ts";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
+import type { WorkRow } from "../src/shared/records.ts";
+import { rememberFact } from "../src/personal-memory.ts";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
@@ -50,7 +58,7 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
   assert.equal(start.session.safety_identifier, "f".repeat(64));
   assert.match(start.session.instructions, /saved name is "Pete"/);
   assert.match(start.session.instructions, /who you are, answer directly on the call without delegating/);
-  assert.match(start.session.instructions, /stable general knowledge.*Don't send these to Main Tot/);
+  assert.match(start.session.instructions, /stable general knowledge.*Don't delegate these/);
   assert.match(start.session.instructions, /Stay silent while the caller speaks.*No 'mm-hmm'/);
   assert.match(start.session.instructions, /I’m Tot, your personal assistant\. I can help with your projects\./);
   assert.equal(start.session.instructions.includes("x".repeat(321)), false, "context is bounded");
@@ -62,7 +70,7 @@ test("session.start keeps the marin voice, stores nothing and feeds only bounded
 });
 
 test("backchannels are acknowledgements, not answers", () => {
-  for (const text of ["Mm-hmm.", "Okay.", "Sure", "Got it.", "Go on.", "Yeah"]) assert.equal(backchannel(text), true, text);
+  for (const text of ["Mm-hmm.", "mm.", "Okay.", "Sure", "Got it.", "Go on.", "Yeah"]) assert.equal(backchannel(text), true, text);
   for (const text of ["You're Pete.", "It's 55 degrees.", "Okay, here's what I found."]) assert.equal(backchannel(text), false, text);
 });
 
@@ -234,8 +242,8 @@ async function listen(server: Server) {
   return (server.address() as AddressInfo).port;
 }
 
-async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; setup?: (chat: FakeChat, startTime: number) => void } = {}) {
-  const startTime = Date.now();
+async function harness(t: test.TestContext, options: { resultStartMs?: number; snooze?: { announce: boolean }; manualClock?: boolean; startTime?: number; timeZone?: string; setup?: (chat: FakeChat, startTime: number) => void; wrapChat?: (chat: FakeChat, socket: WebSocket) => VoiceChat } = {}) {
+  const startTime = options.startTime ?? Date.now();
   let offset = 0;
   const chat = new FakeChat();
   chat.exchanges[0]!.at = startTime - 100;
@@ -258,13 +266,14 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
     host.close();
   });
   const ticket = sockets.ticket((client, closed) => {
-    const call = new LiveVoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), chat, {
+    const call = new LiveVoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), options.wrapChat?.(chat, client) ?? chat, {
       identity: { assistant: "Tot", caller: "Pete" },
       safetyIdentifier: "a".repeat(64),
       retryMs: 5, finishMs: 400, settleMs: 30, totIdleMs: 150, gapMs: 40, yieldMs: 80, tickMs: 10,
       resultStartMs: options.resultStartMs ?? 10_000,
       announceQuietMs: 60, announceStartMs: 300,
       now: () => (options.manualClock ? startTime : Date.now()) + offset,
+      timeZone: options.timeZone,
       onClose: closed,
     });
     calls.push(call);
@@ -297,6 +306,340 @@ async function harness(t: test.TestContext, options: { resultStartMs?: number; s
   return { chat, client, inbox, upstream, upstreams, start, send, latest, caller, tot, audio, calls, advance };
 }
 
+test("Live Voice asks Main for the same saved weather location even without provider delegation", async (t) => {
+  const { store, coordinator, session, main } = mainVoiceFixture(t);
+  rememberFact(store, {
+    key: "weather.location", category: "preference", value: "Boise",
+    source: { kind: "user", reference: "fixture-preference" },
+  });
+  const threads = new VoiceCallThreads(store, () => coordinator.session(), async () => undefined);
+  const h = await harness(t, { wrapChat: (_, client) => mainVoiceChat(coordinator, threads,
+    (turns) => client.send(JSON.stringify({ type: "transcript", turns })), () => true)! });
+  h.caller("What’s my saved weather location?", 1_000);
+  h.tot("What city are you in?", 1_300);
+  const work = await until(() => main[0], "saved location request reached Main");
+  assert.equal(work.request, "What’s my saved weather location?");
+  store.put("work", { ...work, run_id: "recall-run", status: "running" });
+  store.set(`provider-input:${work.id}`, { id: work.id, workId: work.id, phase: "accepted", kind: "user" });
+  coordinator.saveSession({ ...session, activeInputId: work.id, activeRunId: "recall-run", state: "running" });
+  t.mock.method(coordinator, "source", () => ({ assertCurrent() {}, verify: async () => ({}) }));
+  const { profile } = await coordinator.tool(session.id, "tot_context", {
+    kind: "memory", query: "weather.location",
+  }) as { profile: { facts: { value: string }[] } };
+  assert.equal(profile.facts[0]?.value, "Boise");
+  store.put("messages", {
+    id: "recall-answer", project_id: work.project_id, work_id: work.id, role: "assistant",
+    text: `Your saved weather location is ${profile.facts[0]!.value}.`, created_at: new Date().toISOString(),
+  });
+  store.put("work", { ...work, status: "completed" });
+  await until(() => h.upstream.inbox.of("session.commentary.append").some(({ content }) =>
+    /saved weather location is Boise/.test(content)), "saved location read back");
+  assert.equal(main.length, 1);
+});
+
+test("Live Voice uses the current host date and explicit UTC, not stale model speech", async (t) => {
+  const h = await harness(t, {
+    manualClock: true, startTime: Date.parse("2026-12-07T06:59:59Z"), timeZone: "America/Phoenix",
+  });
+  const commentary = () => h.upstream.inbox.of("session.commentary.append");
+  h.caller("Hey, what's today's date?", 1_000);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text?.includes("today"), "date question");
+  h.tot("Today's Tuesday, September 30th, 2025.", 1_250);
+  h.audio(20);
+  const pong = once(h.upstream.socket, "pong");
+  h.upstream.socket.ping();
+  await pong;
+  h.advance(300);
+  await until(() => commentary().some(({ content }) => /Sunday, December 6, 2026.*America\/Phoenix/.test(content)),
+    "host-local date commentary");
+  assert.equal(h.inbox.binaries(), 0, "unverified date speech was suppressed");
+  assert.equal(commentary()[0].delegation_id, null, "the host did not invent a provider delegation ID");
+  assert.match(JSON.stringify(h.start.session.input), /Sunday, December 6, 2026.*America\/Phoenix/);
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "verified date audio forwarded");
+  h.advance(1_000);
+  h.caller("What is today's date in UTC?", 3_000);
+  h.send({ type: "session.delegation.created", offset_ms: 3_420, delegation: { id: "utc-date", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append").some((event) => event.delegation_id === "utc-date"),
+    "acknowledgement suppressed for the real delegation");
+  h.advance(300);
+  await until(() => commentary().some(({ content, delegation_id }) =>
+    delegation_id === "utc-date" && /Monday, December 7, 2026.*UTC/.test(content)), "UTC date commentary");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 2, "UTC date audio forwarded");
+  h.advance(100);
+  h.caller("What is the current date?", 5_000);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text?.includes("current date"), "next host-local question");
+  h.advance(300);
+  await until(() => commentary().some(({ content }) => /Monday, December 7, 2026.*America\/Phoenix/.test(content)),
+    "host date refreshed after midnight");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 3, "refreshed date audio forwarded");
+  h.advance(100);
+  h.caller("What time is it in America/New_York?", 7_000);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text?.includes("New_York"), "explicit IANA zone question");
+  h.advance(300);
+  await until(() => commentary().some(({ content }) => /2:00 AM.*America\/New_York/.test(content)), "explicit IANA zone time");
+  assert.deepEqual(h.chat.submits, [], "clock reads do not wake Main or a provider tool");
+});
+
+test("one call overview is posted after a provider reconnect, repeated End and a lost receipt", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
+  t.after(() => db.close());
+  const binding = { id: "main", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture" };
+  const posts: { id: string; text: string }[] = [];
+  const facts = new Map<string, string>();
+  let receiptLost = true;
+  let overviewClock = 0;
+  const store = {
+    db,
+    set: (key: string, value: unknown) => db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, JSON.stringify(value)),
+    delete: (key: string) => db.prepare("DELETE FROM settings WHERE key = ?").run(key),
+  };
+  const synthesis: unknown[] = [];
+  const makeThreads = () => new VoiceCallThreads(store, () => binding, async (_binding, id, text) => {
+    posts.push({ id, text });
+    facts.set(id, text);
+    if (receiptLost) throw new Error("Fixture lost the receipt after commit");
+    return { id };
+  }, async (_id, target, transcript, assertGrant) => {
+    assertGrant();
+    assert.deepEqual(target, binding);
+    synthesis.push(JSON.parse(transcript));
+    return {
+      summary: "The release discussion settled the deployment scope, but not its timing.",
+      decisions: ["Use staging for the release candidate."],
+      takeaways: ["Production is outside the rollout scope."],
+      openItems: ["Confirm the rollout window."],
+    };
+  });
+  const threads = makeThreads();
+  const h = await harness(t, {
+    snooze: { announce: false },
+    wrapChat: (chat) => {
+      const call = threads.open(binding, () => {}, () => overviewClock);
+      return {
+        submit: chat.submit.bind(chat), reply: chat.reply.bind(chat), subscribe: chat.subscribe.bind(chat),
+        observe: call.put, end: call.end,
+      };
+    },
+  });
+  h.caller("Should we use the staging target?", 100, 300);
+  h.tot("Yes. Staging is our agreed target.", 450, 700);
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "first audio");
+  h.upstream.socket.close();
+  await until(() => phases(h).at(-1) === "snoozed", "provider disconnected");
+  assert.equal(posts.length, 0, "provider reconnect does not finalize the call");
+  h.client.send(JSON.stringify({ type: "wake" }));
+  await until(() => h.upstreams.length === 2, "Wake started another provider connection");
+  h.latest({ type: "session.started", session: { id: "resumed" } });
+  await until(() => phases(h).at(-1) === "listening", "call resumed");
+  h.latest({ type: "session.input_transcript.delta", delta: "Keep production unchanged. When should the rollout happen?", start_ms: 0, end_ms: 200 });
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text.startsWith("Keep production unchanged."), "final words");
+  overviewClock = 75_000;
+  h.client.send(JSON.stringify({ type: "end" }));
+  h.client.send(JSON.stringify({ type: "end" }));
+  await until(() => h.inbox.of("ended").length === 1, "call ended once");
+  assert.equal(posts.length, 1);
+  assert.deepEqual(h.chat.submits, [], "words before End are not sent as a new lookup");
+  assert.deepEqual(h.inbox.of("summarizing"), [{ type: "summarizing" }]);
+  assert.match(h.inbox.of("ended")[0]!.reason, /retry posting the overview/);
+  assert.equal(synthesis.length, 1);
+  assert.match(JSON.stringify(synthesis), /Staging is our agreed target.*Keep production unchanged.*When should the rollout happen/);
+  assert.equal(posts[0]!.text, [
+    "**Voice call overview** · 1m 15s",
+    "The release discussion settled the deployment scope, but not its timing.",
+    "**Decisions**\n- Use staging for the release candidate.",
+    "**Takeaways**\n- Production is outside the rollout scope.",
+    "**Open items**\n- Confirm the rollout window.",
+  ].join("\n\n"));
+  assert.doesNotMatch(posts[0]!.text, /Staging is our agreed target|Keep production unchanged/);
+  receiptLost = false;
+  const restored = makeThreads();
+  await Promise.all([restored.flush(), restored.flush()]);
+  await restored.flush();
+  assert.equal(synthesis.length, 1, "delivery retry never sends the transcript again");
+  assert.deepEqual(posts, [posts[0], posts[0]]);
+  assert.equal(facts.size, 1);
+});
+
+test("an interrupted call reports unavailable synthesis without posting or retrying its transcript", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
+  t.after(() => db.close());
+  const store = {
+    db,
+    set: (key: string, value: unknown) => db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, JSON.stringify(value)),
+    delete: (key: string) => db.prepare("DELETE FROM settings WHERE key = ?").run(key),
+  };
+  const binding = { id: "main", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture" };
+  const facts: string[] = [];
+  const transcripts: string[] = [];
+  const model = Promise.withResolvers<never>();
+  let canPost = false;
+  const makeThreads = () => new VoiceCallThreads(store, () => binding, async (_binding, _id, text) => {
+    if (!canPost) return null;
+    facts.push(text);
+    return true;
+  }, async (_id, _binding, transcript) => {
+    transcripts.push(transcript);
+    return model.promise;
+  });
+  const threads = makeThreads();
+  const visible: unknown[] = [];
+  let now = 0;
+  const call = threads.open(binding, (turns) => visible.push(turns), () => now);
+  call.put({ id: "private", caller: "My password is secret-call-fixture.", tot: "I heard secret-call-fixture." });
+  call.put({ id: "safe", caller: "Could we move the rehearsal to Friday?" });
+  now = 31_000;
+  const ended = call.end(true);
+  assert.equal(call.end(false), ended);
+  assert.match(JSON.stringify(visible), /secret-call-fixture/);
+  assert.equal(transcripts.length, 1);
+  assert.match(transcripts[0]!, /move the rehearsal to Friday/);
+  assert.doesNotMatch(transcripts[0]!, /secret-call-fixture/);
+  assert.doesNotMatch(JSON.stringify(db.prepare("SELECT value FROM settings").all()), /rehearsal|secret-call-fixture/);
+  model.reject(new Error("Provider unavailable. Private diagnostics must not appear in Main."));
+  assert.equal(await ended, "failed");
+  assert.deepEqual(facts, []);
+  canPost = true;
+  const restored = makeThreads();
+  await restored.flush();
+  await restored.flush();
+  assert.equal(transcripts.length, 1);
+  assert.deepEqual(facts, [
+    "**Voice call overview** · Call interrupted · 31s\n\nThe overview could not be generated.",
+  ]);
+});
+
+function mainVoiceFixture(t: test.TestContext) {
+  const { store, coordinator } = coordinatorFixture(t, T3ChatCoordinator);
+  const session: ChatProviderSession = {
+    id: "fixture", backend: "tot-t3", epoch: "epoch", environmentId: "host", threadId: "tot-chat:fixture",
+    projectId: "scratch", state: "idle", activeInputId: null, activeRunId: null,
+    createdAt: "2026-12-06", updatedAt: "2026-12-06",
+    selection: { providerId: "fixture", providerTitle: "Fixture", modelId: "fixture", modelTitle: "Fixture" },
+  };
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", session.id);
+  store.set(`chat-session:${session.id}`, session);
+  store.set("chat-t3-runtime", { environmentId: "host" });
+  coordinator.synchronized = true;
+  const main: WorkRow[] = [];
+  t.mock.method(coordinator, "dispatch", async (work: WorkRow) => { main.push(work); });
+  return { store, coordinator, session, main };
+}
+
+test("Live Voice hands work to Main, speaks progress and results, and posts requested content once", async (t) => {
+  const { store, coordinator, session, main } = mainVoiceFixture(t);
+  const facts = new Map<string, string>();
+  const displayAttempts: string[] = [];
+  t.mock.method(coordinator, "recordFact", async ({ messageId, text }, guard, targetThreadId) => {
+    guard?.();
+    assert.equal(targetThreadId, session.threadId);
+    facts.set(messageId, text);
+    if (messageId.startsWith("voice-display:")) {
+      displayAttempts.push(messageId);
+      if (displayAttempts.length === 1) throw new Error("Fixture lost the saved display receipt");
+    }
+    return { messageId };
+  });
+  const threads = new VoiceCallThreads(store, () => coordinator.session(),
+    (binding, id, text) => coordinator.recordFact({ messageId: id, text, attempt: 1 }, undefined, binding.threadId),
+    async () => ({
+      summary: "The caller asked about composer cards and a Phoenix forecast.",
+      decisions: [],
+      takeaways: ["The iOS audit confirmed the composer supports blur."],
+      openItems: [],
+    }));
+  const h = await harness(t, { wrapChat: (_, client) => mainVoiceChat(coordinator, threads,
+    (turns) => client.send(JSON.stringify({ type: "transcript", turns })), () => true)! });
+
+  const callRequest = (text: string, id: string, start: number) => {
+    h.caller(text, start);
+    h.send({ type: "session.delegation.created", offset_ms: start + 420, delegation: { id, target: "client" } });
+  };
+  callRequest("In the iOS project, can the composer cards use the platform blur? Just check its current code.", "main", 1_000);
+  const work = await until(() => main[0], "Main work admitted");
+  const report = (work: WorkRow, id: string, text: string, status: WorkRow["status"]) => {
+    store.put("work", { ...work, status });
+    store.put("messages", { id, work_id: work.id, project_id: "__workspace__", role: "assistant", text,
+      created_at: new Date().toISOString() });
+  };
+  report(work, "main-progress", "The iOS project accepted the read-only audit.", "running");
+  const commentary = () => h.upstream.inbox.of("session.commentary.append");
+  await until(() => commentary().some((event) => /accepted the read-only audit/.test(event.content)), "spoken progress");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 1, "progress audio forwarded");
+  report(work, "main-final", "The composer card supports the platform blur without changing its layout.", "completed");
+  await until(() => commentary().some((event) => /supports the platform blur/.test(event.content)), "spoken Main result");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 2, "result audio forwarded");
+  assert.equal(facts.size, 0, "no automatic posting of the call or its transcript");
+
+  callRequest("Check the weather in Phoenix.", "weather", 3_000);
+  const weather = await until(() => main[1], "weather admitted to the same Main intake");
+  report(weather, "weather-card", weatherReply, "completed");
+  await until(() => commentary().some((event) => /55°F.*Phoenix/.test(event.content)), "spoken weather card");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 3, "weather audio forwarded");
+  assert.equal(weather.thread_id, session.threadId);
+  callRequest("Can you put that weather in Main chat?", "show-weather", 5_000);
+  await until(() => commentary().some((event) => /results are in Main chat/.test(event.content)), "already displayed");
+  assert.equal(facts.size, 0, "a result already in Main is not reposted");
+  h.audio(20);
+  await until(() => h.inbox.binaries() === 4, "display status audio forwarded");
+
+  h.caller("Which approach would keep the chat tidy?", 7_000);
+  h.tot("Keep the full details in a separate note.", 7_350);
+  await until(() => h.inbox.of("transcript").at(-1)?.turns.at(-1)?.tot === "Keep the full details in a separate note.",
+    "call-only exchange saved");
+  callRequest("Can you put that answer in Main chat?", "display", 9_000);
+  h.send({ type: "session.delegation.created", offset_ms: 9_450, delegation: { id: "display", target: "client" } });
+  await until(() => commentary().some((event) => /I put that in Main chat/.test(event.content)), "confirmed display");
+  assert.deepEqual([...facts.values()], ["Keep the full details in a separate note."]);
+  assert.equal(displayAttempts.length, 2);
+  assert.equal(displayAttempts[0], displayAttempts[1]);
+  assert.equal(main.length, 2, "a passive share never starts or repeats Main work");
+  assert.deepEqual(store.all("messages", "role='user'").map(({ text }) => text).sort(),
+    [weather.request, work.request].sort(), "only delegated requests enter Main, not the call transcript");
+
+  h.client.send(JSON.stringify({ type: "end" }));
+  await until(() => h.inbox.of("ended").length === 1, "call ended");
+  assert.deepEqual(h.inbox.of("ended"), [{ type: "ended", reason: null }]);
+  assert.equal(h.inbox.of("summarizing").length, 1);
+  const summary = [...facts.entries()].find(([id]) => id.startsWith("voice-call-overview:"))?.[1];
+  assert.match(summary ?? "", /Voice call overview\*\* · \d+s.*Phoenix forecast.*Takeaways.*confirmed the composer supports blur/s);
+  assert.doesNotMatch(summary ?? "", /Check the weather in Phoenix|```tot-result/);
+  assert.equal(main.length, 2, "posting never wakes Main");
+  assert.equal(h.upstreams.length, 1, "display retry and end summary don't reconnect the provider");
+});
+
+test("voice captions show both speakers before settlement and preserve a separate repeated reply", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  const words = "Wait, my thought about the location request is not finished yet. ".repeat(10).trim();
+  h.caller(words, 200, 850);
+  h.tot("You’re Pete.", 790, 940);
+  const state = () => h.inbox.of("state").at(-1);
+  await until(() => state()?.captions?.length === 2, "simultaneous live captions without advancing the clock");
+  assert.deepEqual(state().captions, [{ speaker: "you", text: words }, { speaker: "tot", text: "You’re Pete." }]);
+  assert.equal(h.chat.records.length, 0, "live captions don't wait for final transcript settlement");
+  h.tot("You’re Pete.", 790, 940);
+  h.advance(200);
+  await until(() => h.chat.records.length === 1, "first settled reply");
+  assert.equal(h.chat.records[0]!.tot, "You’re Pete.");
+  assert.deepEqual(state().captions, [], "settled words don't remain in the live caption rows");
+
+  h.caller("What did you say my name was?", 2_000, 2_500);
+  h.tot("You’re Pete.", 2_700, 3_000);
+  await until(() => state()?.captions?.some((caption) => caption.text === "You’re Pete."), "a distinct repeated reply is visible");
+  h.advance(200);
+  await until(() => h.chat.records.length === 2, "second settled reply");
+  assert.deepEqual(h.chat.records.map((record) => record.tot), ["You’re Pete.", "You’re Pete."]);
+});
+
 test("a GPT-Live call starts with marin and its own instructions, and relays audio both ways", async (t) => {
   const h = await harness(t);
   assert.equal(h.start.session.model, "gpt-live-1.1");
@@ -312,18 +655,18 @@ test("a GPT-Live call starts with marin and its own instructions, and relays aud
   assert.equal(h.upstream.inbox.of("response.create").length, 0, "no Realtime events");
 });
 
-test("after caller words, GPT-Live shows waiting rather than listening until reply audio", async (t) => {
+test("GPT-Live listens through pauses and shows speaking only for audible reply audio", async (t) => {
   const h = await harness(t, { manualClock: true });
   h.caller("Can you hear me?", 0, 200);
   await until(() => phases(h).at(-1) === "hearing", "caller heard");
   h.advance(700);
   await until(() => phases(h).at(-1) !== "hearing", "after caller pause");
-  assert.equal(phases(h).at(-1), "waiting");
+  assert.equal(phases(h).at(-1), "listening", "a caller pause does not promise a reply");
 
   h.tot("Yes.", 900, 950);
   await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Yes.", "reply transcript");
   h.send({ type: "session.output_audio.delta", delta: Buffer.alloc(960).toString("base64") });
-  assert.equal(phases(h).at(-1), "waiting", "text and zero PCM are not audible speech");
+  assert.equal(phases(h).at(-1), "listening", "text and zero PCM are not audible speech");
   h.audio(20);
   await until(() => phases(h).at(-1) === "speaking", "audible reply");
   assert.equal(h.inbox.binaries(), 1);
@@ -333,7 +676,7 @@ test("after caller words, GPT-Live shows waiting rather than listening until rep
   h.caller("Are you still there?", 1_100, 1_300);
   await until(() => phases(h).at(-1) === "hearing", "new caller words");
   h.advance(700);
-  await until(() => phases(h).at(-1) === "waiting", "waiting on a second reply");
+  await until(() => phases(h).at(-1) === "listening", "still listening after a second pause");
   h.advance(10_000);
   await until(() => phases(h).at(-1) === "listening", "provider never spoke, no permanent waiting state");
 });
@@ -372,14 +715,16 @@ test("a stale call gets one warm opening without old chat, and a quick reconnect
     chat.exchanges = [];
     chat.lastLiveStart = () => now - 1_000;
   } });
-  assert.equal(resumed.start.session.input, undefined);
+  assert.equal(resumed.start.session.input.length, 1);
+  assert.match(resumed.start.session.input[0].content[0].text, /Tot host clock/);
   assert.doesNotMatch(resumed.start.session.instructions, /Recent exchanges/);
   assert.equal(stale.chat.submits.length + resumed.chat.submits.length, 0);
 });
 
 test("a recent call has grounded context and no forced greeting", async (t) => {
   const recent = await harness(t);
-  assert.equal(recent.start.session.input, undefined);
+  assert.equal(recent.start.session.input.length, 1);
+  assert.match(recent.start.session.input[0].content[0].text, /Tot host clock/);
   assert.match(recent.start.session.instructions, /The build passed/);
   assert.match(recent.start.session.instructions, /Never assume it's still active/);
 });
@@ -410,7 +755,7 @@ test("GPT-Live answers the caller's name and small talk natively without waking 
   await until(() => h.chat.records.length === 1, "saved exchange");
   assert.deepEqual(h.chat.records.map(({ caller, tot }) => ({ caller, tot })),
     [{ caller: "What's my name?", tot: "You're Pete." }]);
-  await wait(250);
+  await until(() => h.chat.records.length >= 2, "second saved exchange");
   assert.equal(h.chat.records.length, 2, "Tot's answer is saved once its speech goes quiet");
   assert.deepEqual(h.chat.submits, [], "Main Tot never ran");
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0, "no second reply is inserted");
@@ -420,7 +765,7 @@ test("one spoken thought with a pause, an acknowledgement, a late fragment and r
   const h = await harness(t);
   h.caller("Can you check", 0);
   await wait(120);
-  h.tot("Mm-hmm.", 2_600);
+  h.tot("mm.", 2_600);
   h.caller(" if I need a jacket", 3_600);
   h.send({ type: "session.delegation.created", offset_ms: 4_000, delegation: { id: "del_1", type: "delegation", target: "client" } });
   // The slow fragment from before the pause arrives after the delegation; a replay follows.
@@ -481,17 +826,82 @@ test("Main Tot intake stays quiet until the project bot accepts the request", as
   assert.match(accepted.content, /accepted.*Field Notes.*doesn't mean a worker started or finished/);
 });
 
-test("a slow direct send stays quiet until it can report the actual blocker", async (t) => {
+test("a slow direct send speaks one neutral acknowledgement before its actual blocker", async (t) => {
   const gate = Promise.withResolvers<{ answer: string }>();
-  const h = await harness(t, { setup: (chat) => { chat.projectRequest = () => gate.promise; } });
+  const h = await harness(t, { manualClock: true, setup: (chat) => { chat.projectRequest = () => gate.promise; } });
   h.caller("Ask Calendar to fix the date picker.", 0);
+  await until(() => phases(h).at(-1) === "hearing", "caller caption reaches the client");
   h.send({ type: "session.delegation.created", offset_ms: 900, delegation: { id: "del_project", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append")[0], "delegation received");
+  h.advance(100);
   await until(() => phases(h).at(-1) === "thinking", "host is routing");
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 0);
+  h.advance(1_200);
+  const ack = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "acknowledgement before project delivery");
+  assert.match(ack.content, /"Let me take a look\."/);
+  h.tot("Let me take a look.", 1_400);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 1, "acknowledgement PCM reaches the client");
+  h.advance(100);
   gate.resolve({ answer: "The project bot’s queue is held." });
-  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[0], "actual blocker");
+  const blocked = await until(() => h.upstream.inbox.of("session.commentary.append")[1], "actual blocker");
   assert.match(blocked.content, /The project bot’s queue is held/);
+  h.tot("The project bot’s queue is held.", 1_650);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 2, "blocker PCM reaches the client");
   assert.equal(h.chat.submits.length, 0);
+});
+
+test("slow lookup sends captions, acknowledgement, meaningful progress and result audio in order", async (t) => {
+  const h = await harness(t, { manualClock: true });
+  const commentary = () => h.upstream.inbox.of("session.commentary.append");
+  h.caller("Look up the preview status.", 0, 200);
+  await until(() => h.inbox.of("state").at(-1)?.caption?.text === "Look up the preview status.", "partial caption");
+  assert.equal(h.chat.submits.length, 0, "caption alone cannot dispatch");
+  h.send({ type: "session.delegation.created", offset_ms: 300, delegation: { id: "slow-lookup", target: "client" } });
+  await until(() => h.upstream.inbox.of("session.thinking.append")[0], "provider delegation");
+  h.advance(100);
+  const [[, id]] = await until(() => h.chat.submits.length && h.chat.submits, "lookup dispatched");
+  h.advance(1_199);
+  await wait(30);
+  assert.equal(commentary().length, 0, "a quick result has time to bypass an acknowledgement");
+  h.advance(1);
+  const ack = await until(() => commentary()[0], "acknowledgement at fixture clock +1300ms");
+  assert.match(ack.content, /"Let me take a look\."/);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 1, "acknowledgement audio");
+  h.advance(100);
+  h.chat.set(id, { status: "running", messages: [{ text: "The build passed. I’m checking the deploy now.", done: true }] });
+  const progress = await until(() => commentary()[1], "meaningful progress");
+  assert.match(progress.content, /The build passed/);
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 2, "progress audio");
+  h.advance(100);
+  h.chat.set(id, { status: "completed", messages: [{ text: "The preview is live.", done: true }] });
+  const result = await until(() => commentary()[2], "final result");
+  assert.equal(result.content, "The preview is live.");
+  h.audio(40);
+  await until(() => h.inbox.binaries() === 3, "result audio");
+  assert.equal(h.chat.submits.length, 1);
+});
+
+test("background overview keeps the receipt channel open beyond the old two-second cutoff", async (t) => {
+  const overview = Promise.withResolvers<"posted" | "failed">();
+  const h = await harness(t, { wrapChat: (chat) => Object.assign(chat, { end: () => overview.promise }) });
+  h.client.send(JSON.stringify({ type: "end", backgroundOverview: true }));
+  await until(() => h.inbox.of("summarizing")[0], "background summary starts");
+  await until(() => h.upstream.inbox.of("session.close")[0], "provider billing session closes");
+  await wait(2_050);
+  assert.equal(h.inbox.of("ended").length, 0, "a slow overview is not a failed call");
+  assert.equal(h.client.readyState, WebSocket.OPEN);
+  overview.resolve("failed");
+  const ended = await until(() => h.inbox.of("ended")[0], "actual overview error reaches the client");
+  assert.match(ended.reason, /couldn’t generate an overview/);
+
+  const queued = await harness(t, { wrapChat: (chat) => Object.assign(chat, { end: async () => "queued" as const }) });
+  queued.client.send(JSON.stringify({ type: "end", backgroundOverview: true }));
+  assert.deepEqual(await until(() => queued.inbox.of("ended")[0], "durable overview delivery pending"),
+    { type: "ended", reason: null, overviewPending: true });
 });
 
 test("a project bot's later result is spoken once at a gap while ordinary conversation continues", async (t) => {
@@ -1134,6 +1544,10 @@ test("a silent accepted result doesn't block the next answer or trigger an autom
   assert.equal(h.upstream.inbox.of("session.commentary.append").length, 1);
 
   h.caller("Is the Notes preview live?", 2000);
+  const resumed = await until(() => h.inbox.of("state").find((state) =>
+    state.caption?.text === "Is the Notes preview live?"), "new caller caption");
+  assert.equal(resumed.notice, null);
+  assert.equal(resumed.retryReply, undefined, "a previous missed reply must not follow the caller into the next turn");
   h.send({ type: "session.delegation.created", delegation: { id: "second" }, offset_ms: 2300 });
   const [, second] = await until(() => h.chat.submits[1], "next request");
   h.chat.set(second, { status: "completed", messages: [{ text: "The preview is not live.", done: true }] });

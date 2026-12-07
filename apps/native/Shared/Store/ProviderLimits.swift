@@ -25,7 +25,6 @@ final class ProviderLimits {
     private var feed: DesktopLimitsFeed?
     private var read: Task<Void, Never>?
     private var lastRead: Date?
-    private var lastAttempt: Date?
     private var restored = false
     private var closed = false
     private let api: BackendClient
@@ -34,6 +33,7 @@ final class ProviderLimits {
         return api.record.fullControl && (api.record.expiresAt.map { $0 > Date.now.timeIntervalSince1970 * 1000 } ?? true)
     }
     var canRedeem: Bool { authorized && feed == nil && lastRead != nil && notice == nil && !busy }
+    var isLastKnown: Bool { lastRead == nil }
 
     init(api: BackendClient) {
         self.api = api
@@ -68,8 +68,7 @@ final class ProviderLimits {
         }
         if let read { return read }
         guard !busy else { return nil }
-        if !fresh, let lastAttempt, Date.now.timeIntervalSince(lastAttempt) < (notice == nil ? 60 : 10) { return nil }
-        lastAttempt = .now; busy = true
+        busy = true
         read = Task {
             defer { busy = false; read = nil }
             do {
@@ -96,6 +95,7 @@ final class ProviderLimits {
                 }
             } catch {
                 guard !Task.isCancelled, !closed else { return }
+                lastRead = nil
                 if case let .http(code, _) = error as? TotError, [401, 403].contains(code) { erase() }
                 if case .http(403, _) = error as? TotError {
                     notice = "On your host, open Settings → Machines and create a Chat and control pairing code for this iPhone."
@@ -114,7 +114,7 @@ final class ProviderLimits {
         do {
             let result: Receipt = try await api.postResult("/api/usage/redeem", ["account": account.id, "creditId": credit])
             guard !closed else { return }
-            busy = false; lastAttempt = nil
+            busy = false
             await load()?.value
             if notice == nil {
                 let outcomes = ["reset": "Limits reset.", "nothingToReset": "Limits are already full.", "noCredit": "No reset credits available.", "alreadyRedeemed": "This credit was already used."]

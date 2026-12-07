@@ -77,15 +77,21 @@ export class Store {
   private listeners: Set<ChangeListener>;
   private pendingChanges: Change[] | null;
   private savepointCounter = 0;
-  constructor(directory: string) {
+  constructor(directory: string, { readOnly = false } = {}) {
     this.statements = new Map();
     this.listeners = new Set();
     this.pendingChanges = null;
     this.directory = directory;
+    if (readOnly) {
+      this.db = new DatabaseSync(join(directory, "tot.sqlite"), { readOnly: true });
+      return;
+    }
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "tot.sqlite"));
     chmodSync(join(directory, "tot.sqlite"), 0o600);
-    this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+    // WAL with NORMAL avoids synchronous main-thread fsync() on every commit, matching the backend.
+    this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+      PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, project_id TEXT NOT NULL, role TEXT NOT NULL,

@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -209,20 +208,4 @@ test("web act-as setProjectPinned enforces chat:write scope, handles refresh rac
   const countBefore = posts.length;
   await assert.rejects(() => actAs.setProjectPinned({ id: "alpha" }, false), /Read-only/);
   assert.equal(posts.length, countBefore);
-});
-
-test("ChannelNavigation wires secondary click, keyboard menu, iPhone touch long-press, quiet pin icon, and retry UI", () => {
-  const source = readFileSync(
-    resolve("web/src/components/chat/channel-navigation.tsx"),
-    "utf8",
-  );
-  assert.match(source, /onContextMenu=\{/);
-  assert.match(source, /event\.key === "ContextMenu"/);
-  assert.match(source, /event\.shiftKey && event\.key === "F10"/);
-  assert.match(source, /onTouchStart=\{/);
-  assert.match(source, /suppressClickRef\.current === bot\.id/);
-  assert.match(source, /data-slot="project-pin-icon"/);
-  assert.match(source, /data-slot="project-context-menu"/);
-  assert.match(source, /data-slot="pin-error-banner"/);
-  assert.match(source, /data-slot="retry-pin"/);
 });

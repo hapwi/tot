@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile, readFile, rm, readdir, access } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm, readdir, access, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -55,18 +55,29 @@ test("each AppImage version unpacks once, atomically, and later launches reuse i
   await access(join(extracted, `appimage_extracted_${digest}`, "AppRun"));
   assert.ok(!(await readdir(extracted)).some((name) => name.startsWith("prepare.")));
   // New versions unpack once each; only the two newest stay.
+  await utimes(join(extracted, `appimage_extracted_${digest}`), 1, 1);
   for (const version of ["v2", "v3"]) {
     await writeFile(image, fakeImage(version, count), { mode: 0o755 });
     await launch();
-    await new Promise((resolve) => setTimeout(resolve, 1100));
+    if (version === "v2") {
+      const v2Digest = (await exec("md5sum", [image])).stdout.split(" ")[0];
+      await utimes(join(extracted, `appimage_extracted_${v2Digest}`), 2, 2);
+    }
   }
   await launch();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  const deadline = Date.now() + 2000;
+  while (
+    (await readdir(extracted)).filter((name) => name.startsWith("appimage_extracted_")).length > 2 &&
+    Date.now() < deadline
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   assert.equal((await readFile(count, "utf8")).trim().split("\n").length, 3);
   assert.equal(
     (await readdir(extracted)).filter((name) => name.startsWith("appimage_extracted_")).length,
     2,
   );
+  await assert.rejects(access(join(extracted, `appimage_extracted_${digest}`)));
 });
 
 test("launcher migration repairs only the exact managed legacy image and leaves no copies", async (t) => {

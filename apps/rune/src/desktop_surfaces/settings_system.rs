@@ -1156,6 +1156,34 @@ fn desktop_update_channel_row<S: 'static>(
     )
 }
 
+pub(super) fn host_update_decision<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+) -> Option<El> {
+    if !s.scopes().can_manage_limits {
+        return None;
+    }
+    let host = s.updates_data.as_ref()?.host_update.as_ref()?;
+    if host.request.as_ref()?.phase != "error" {
+        return None;
+    }
+    let decision = host.blocking_decision.clone()?;
+    let kind = match decision.kind.as_str() {
+        "user_input" => "Pending question",
+        "command" | "file_change" | "approval" => "Pending approval",
+        _ => "Pending provider decision",
+    };
+    Some(col().w_full().gap(5.)
+        .child(txt(kind, LABEL, c.waiting).w_full().wrap())
+        .child(txt(&format!("{} · {}", decision.project_title, decision.thread_title), META, c.secondary)
+            .w_full().wrap())
+        .child(row().child(secondary_button(
+            "host-update-review-decision".into(), "Review decision", false, false, c,
+            move |root: &mut S| write(root).review_update_decision = Some(decision.clone()),
+        ))))
+}
+
 pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -> El {
     use super::self_update::{ClientUpdateOffer, ClientUpdatePhase, DownloadStage};
 
@@ -1702,6 +1730,7 @@ pub fn settings_updates_body<S: 'static>(
                 move |root: &mut S| write(root).prepare_fleet(None)))), c, 10.));
     }
     let local = s.updates_data.as_ref().and_then(|d| d.host_update.as_ref());
+    body = body.children(host_update_decision(s, write, c).map(|decision| card_box(decision.padding(14.), c, 10.)));
     let release_check = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref());
     let next = release_check.and_then(|r| r.as_ref().ok()).filter(|r| r.available).and_then(|r| r.version.as_deref());
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {

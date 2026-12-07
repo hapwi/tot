@@ -89,7 +89,10 @@ export async function verifyReleaseAssets({
   )
     throw new Error("Mac differential metadata does not match the archive.");
 
-  execFileSync("unzip", ["-tq", artifact.archive], { stdio: "inherit" });
+  // Linux's full unzip below already checks each entry's CRC. On Mac keep the
+  // separate archive test and the updater's ditto extraction.
+  if (target === "darwin-arm64")
+    execFileSync("unzip", ["-tq", artifact.archive], { stdio: "inherit" });
   const archiveEntries = execFileSync("unzip", ["-Z1", artifact.archive], { encoding: "utf8" })
     .trim()
     .split("\n")

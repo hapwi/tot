@@ -1093,10 +1093,14 @@ fn agent_terminals_show_running_worker_and_its_output() {
     };
     click_app(&mut rt, "chrome-agent-terminals");
     wait_for_text(&mut rt, "Web preview");
-    assert!(visible_text(&rt, "worktree-demo · Build demo"));
-    assert!(visible_text(&rt, "Running"));
+    assert!(!visible_text(&rt, "worktree-demo · Build demo"));
+    assert!(!visible_text(&rt, "Running"));
     click_app(&mut rt, "agent-terminal-output/delegated-worker/worker-preview");
     wait_for_text(&mut rt, "Worker server listening");
+    assert!(on(&rt, "agent-terminal-console/delegated-worker/worker-preview"));
+    click_app(&mut rt, "agent-terminal-output/delegated-worker/worker-preview");
+    assert!(!on(&rt, "agent-terminal-console/delegated-worker/worker-preview"));
+    assert!(on(&rt, "stop-agent-terminal/delegated-worker/worker-preview"));
 }
 
 fn settle_app(rt: &mut Runtime<crate::State>) {
@@ -1407,6 +1411,40 @@ fn click_app(rt: &mut Runtime<crate::State>, key: &str) {
 }
 
 #[test]
+fn mini_chat_restores_the_same_row_after_hiding_or_minimizing() {
+    for windowed in [true, false] {
+        let mut rt = app(1440.);
+        rt.update(|s, _| {
+            s.messages = (0..50).map(|i| serde_json::from_value(json!({
+                "role": "assistant", "id": format!("reply-{i}"),
+                "text": format!("Reply {i}\n\n{}", "A fixture message with a varying height. ".repeat(3 + i % 4)),
+            })).unwrap()).collect();
+            s.history_loaded = true;
+            s.transcript_windowed = Some(windowed);
+        });
+        rt.key(chord('e', false));
+        settle_app(&mut rt);
+        click_app(&mut rt, "work-area-size-toggle");
+        click_app(&mut rt, "work-area-mini-chat-toggle");
+        let [x, y, w, h] = crate::tests::find(&rt, "transcript").unwrap();
+        for _ in 0..8 {
+            rt.wheel(x + w / 2., y + h / 2., 140.);
+            rt.frame(1. / 60.);
+        }
+        let (key, y) = rt.state.transcript_row.borrow().clone().unwrap();
+        assert!(rt.state.away_from_latest);
+        for button in ["work-area-mini-chat-toggle", "mini-chat-size"] {
+            click_app(&mut rt, button);
+            assert!(!on(&rt, "transcript"));
+            click_app(&mut rt, button);
+            let (restored, restored_y) = rt.state.transcript_row.borrow().clone().unwrap();
+            assert_eq!(restored, key, "{button}, windowed={windowed}");
+            assert!((restored_y - y).abs() <= 1., "{button}: {y} → {restored_y}");
+        }
+    }
+}
+
+#[test]
 fn narrower_windows_show_one_view_at_a_time() {
     // Below the split width the Work area fills the panel; mini chat remains opt-in.
     let mut rt = app(900.);
@@ -1637,23 +1675,6 @@ impl Drop for LivePagesServer {
     }
 }
 
-/// Polls until `reads` answers have landed, returning whether any poll asked for a redraw.
-fn land_live_reads(wa: &mut WorkAreaState, catalog: &Catalog, server: &LivePagesServer, reads: usize) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut changed = false;
-    while server.reads() < reads {
-        assert!(Instant::now() < deadline, "live pages were not read");
-        changed |= wa.poll(catalog, true);
-        thread::sleep(Duration::from_millis(5));
-    }
-    // The answer lands on the client thread just after the server counts it.
-    for _ in 0..20 {
-        thread::sleep(Duration::from_millis(5));
-        changed |= wa.poll(catalog, true);
-    }
-    changed
-}
-
 #[test]
 fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
     use crate::work_area_project::state::{LIVE_PAGES_NEW_TAB, LIVE_PAGES_PROJECT};
@@ -1661,6 +1682,15 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
     let server = LivePagesServer::start("[]");
     let catalog = Catalog::default();
     let mut wa = make_state(&server.endpoint);
+    let (wake, answers) = std::sync::mpsc::channel();
+    wa.project_jobs.set_waker(Arc::new(move || {
+        let _ = wake.send(());
+    }));
+    let land_live_reads = |wa: &mut WorkAreaState, reads| {
+        answers.recv_timeout(Duration::from_secs(3)).expect("live pages result did not land");
+        assert_eq!(server.reads(), reads);
+        wa.poll(&catalog, true)
+    };
     let t0 = Instant::now();
 
     // Nothing on screen lists live pages: nothing is read.
@@ -1670,7 +1700,7 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
 
     // Showing a New tab reads at once, then waits out the interval.
     assert_eq!(wa.refresh_live_pages(true, false, t0), Some(LIVE_PAGES_NEW_TAB));
-    assert!(!land_live_reads(&mut wa, &catalog, &server, 1), "an unchanged empty list redrew");
+    assert!(!land_live_reads(&mut wa, 1), "an unchanged empty list redrew");
     let half = t0 + LIVE_PAGES_NEW_TAB / 2;
     assert_eq!(wa.refresh_live_pages(true, false, half), Some(LIVE_PAGES_NEW_TAB / 2));
     thread::sleep(Duration::from_millis(30));
@@ -1680,14 +1710,14 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
     server.answer("200 OK", first);
     let t1 = t0 + LIVE_PAGES_NEW_TAB;
     wa.refresh_live_pages(true, false, t1);
-    assert!(land_live_reads(&mut wa, &catalog, &server, 2));
+    assert!(land_live_reads(&mut wa, 2));
     assert_eq!(wa.project_jobs.live_pages.len(), 1);
     assert_eq!(wa.project_jobs.live_pages[0].url, "http://host.example.ts.net:3002/");
 
     // The same list again is not a change.
     let t2 = t1 + LIVE_PAGES_NEW_TAB;
     wa.refresh_live_pages(true, false, t2);
-    assert!(!land_live_reads(&mut wa, &catalog, &server, 3));
+    assert!(!land_live_reads(&mut wa, 3));
 
     // A slow host never gets a second read stacked on the first.
     server.delay_ms.store(300, Ordering::Relaxed);
@@ -1695,7 +1725,7 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
     wa.refresh_live_pages(true, false, t3);
     wa.refresh_live_pages(true, false, t3 + LIVE_PAGES_NEW_TAB);
     wa.refresh_live_pages(true, false, t3 + LIVE_PAGES_NEW_TAB * 2);
-    land_live_reads(&mut wa, &catalog, &server, 4);
+    land_live_reads(&mut wa, 4);
     thread::sleep(Duration::from_millis(350));
     assert_eq!(server.reads(), 4);
     server.delay_ms.store(0, Ordering::Relaxed);
@@ -1704,7 +1734,7 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
     server.answer("500 Internal Server Error", r#"{"error":"scan failed"}"#);
     let t4 = t3 + LIVE_PAGES_NEW_TAB * 3;
     wa.refresh_live_pages(true, false, t4);
-    assert!(!land_live_reads(&mut wa, &catalog, &server, 5));
+    assert!(!land_live_reads(&mut wa, 5));
     assert_eq!(wa.project_jobs.live_pages.len(), 1);
 
     // Leaving stops reads; a project tab reads less often; a New tab again reads at once.
@@ -1715,10 +1745,10 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
     thread::sleep(Duration::from_millis(30));
     assert_eq!(server.reads(), 5);
     assert_eq!(wa.refresh_live_pages(false, true, t5), Some(LIVE_PAGES_PROJECT));
-    land_live_reads(&mut wa, &catalog, &server, 6);
+    land_live_reads(&mut wa, 6);
     let t6 = t5 + Duration::from_secs(1);
     assert_eq!(wa.refresh_live_pages(true, false, t6), Some(LIVE_PAGES_NEW_TAB));
-    land_live_reads(&mut wa, &catalog, &server, 7);
+    land_live_reads(&mut wa, 7);
 }
 
 #[test]

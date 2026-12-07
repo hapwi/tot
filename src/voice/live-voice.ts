@@ -15,6 +15,8 @@ import { LiveVoiceUsage } from "./usage.ts";
  * handles short conversational cues, submits finished transcripts to Tot Chat in spoken order,
  * and relays new results. Clients render the state snapshots below.
  */
+import type { OverviewDelivery } from "./call-thread.ts";
+
 export const VOICE_PROTOCOL = "tot-voice-v1";
 export const VOICE_SOCKET_PATH = "/api/voice/socket";
 const BYTES_PER_SECOND = 24_000 * 2;
@@ -108,6 +110,7 @@ export type VoiceState = {
   type: "state";
   phase: VoicePhase;
   caption: { speaker: "you" | "tot"; text: string } | null;
+  captions?: NonNullable<VoiceState["caption"]>[];
   notice: string | null;
   /** Snoozed with a verified result waiting to be heard. */
   ready?: boolean;
@@ -118,6 +121,7 @@ export type VoiceState = {
  * answer by speaking, which sends the answer as the next chat message.
  */
 export type VoicePending = { kind: "question" | "permission"; prompt: string; voice: boolean };
+export class VoiceRequestBlocked extends Error {}
 /**
  * A project bot handoff accepted for this exact turn. `result` is the bot's final reply once it is
  * posted to the chat, and null while the bot works.
@@ -141,8 +145,9 @@ export type VoiceLatency = {
 };
 /** The Tot Chat operations a call needs. `submit` must be idempotent for a repeated ID. */
 export type VoiceChat = {
-  /** `cue` is the short reply the call already spoke for this turn, if any. */
-  submit(text: string, id: string, cue?: string): Promise<{ id: string }>;
+  submit(text: string, id: string, mayDispatch?: () => boolean): Promise<{ id: string }>;
+  observe?(entry: { id: string; caller: string; tot?: string; status?: string }): void;
+  end?(interrupted: boolean): Promise<OverviewDelivery>;
   /** Up to a few recent exchanges from the same session, read locally without a provider call. */
   recent?(): VoiceExchange[];
   /** Reads live project activity, never a cached chat summary. */
@@ -154,11 +159,41 @@ export type VoiceChat = {
   reply(workId: string): VoiceReply | null;
   subscribe(listener: () => void): () => void;
   /**
-   * Saves one caller bubble, and Tot's own spoken answer when there is one, to the same chat
-   * without starting a Main Tot run. Must be idempotent for a repeated ID.
+   * Records one settled exchange in this call. Must be idempotent for a repeated ID.
    */
-  record?(exchange: { id: string; caller: string; tot?: string }): Promise<void>;
+  record?(exchange: { id: string; caller: string; tot?: string; cue?: true }): Promise<void>;
 };
+export function finishVoiceClient(
+  client: WebSocket,
+  reason: string | null,
+  overview: Promise<OverviewDelivery> | undefined,
+  onClose?: () => void,
+  backgroundOverview = false,
+) {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const complete = (status: OverviewDelivery | "pending") => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    if (client.readyState === WebSocket.OPEN) {
+      const pending = status === "queued" || status === "pending";
+      const detail = status === "queued" && !backgroundOverview ? "Tot will retry posting the overview to Main."
+        : status === "pending" && !backgroundOverview ? "Tot is still finishing the overview. Check Main for the result."
+        : status === "failed" ? "Tot couldn’t generate an overview." : null;
+      client.send(JSON.stringify({ type: "ended", reason: [reason, detail].filter(Boolean).join(" ") || null,
+        ...(backgroundOverview && pending ? { overviewPending: true } : {}) }));
+      client.close(1000);
+    } else if (client.readyState === WebSocket.CONNECTING) client.terminate();
+    onClose?.();
+  };
+  if (!overview) return complete("none");
+  if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: "summarizing" }));
+  timer = setTimeout(() => complete("pending"), backgroundOverview ? 60_000 : 2_000);
+  timer.unref();
+  void overview.then(complete, () => complete("failed"));
+}
+
 /** A running call of either engine. */
 export type VoiceSession = { end(reason: string | null): void };
 type Timing = { connectMs: number; finishMs: number; idleMs: number; retryMs: number; bargeMs: number; acknowledgeMs: number; now: () => number };
@@ -296,6 +331,7 @@ export function pendingSpeech(pending: VoicePending) {
 }
 
 export class VoiceCall {
+  private interrupted = false;
   private phase: "connecting" | "open" | "closing" | "closed" = "connecting";
   private hearing = false;
   private awaitingCommit = false;
@@ -338,6 +374,7 @@ export class VoiceCall {
   /** When each committed input item's speech ended, on the measurement clock. */
   private readonly heard = new Map<string, number>();
   private speechStoppedAt: number | null = null;
+  private backgroundOverview = false;
 
   constructor(
     client: WebSocket,
@@ -383,7 +420,7 @@ export class VoiceCall {
     );
     client.on("message", (data, binary) => this.clientMessage(data, binary));
     client.on("error", () => client.terminate());
-    client.on("close", () => this.finish());
+    client.on("close", () => this.finish(true));
     this.emit();
   }
 
@@ -407,14 +444,17 @@ export class VoiceCall {
       return;
     }
     if (bytes.length > 1024) return;
-    let command: unknown;
+    let command: { type?: unknown; interrupted?: unknown; backgroundOverview?: unknown } | null;
     try {
       command = JSON.parse(bytes.toString("utf8"));
     } catch {
       return;
     }
-    const type = (command as { type?: unknown } | null)?.type;
-    if (type === "end") this.finish();
+    const type = command?.type;
+    if (type === "end") {
+      this.backgroundOverview = command?.backgroundOverview === true;
+      this.finish(command?.interrupted === true);
+    }
     else if (type === "desktop-barge") this.desktopBarge = true;
     else if (type === "interrupt") {
       // The desktop app stops Tot when it hears the caller talk over it. The caller's words
@@ -569,6 +609,8 @@ export class VoiceCall {
       answeredAt: null,
       measured: false,
     };
+    this.chat.observe?.({ id: turn.id, caller: text });
+    if (this.phase === "closing" && this.chat.observe) return;
     this.turns.push(turn);
     this.recentTurns.push(turn);
     if (this.recentTurns.length > CONTEXT_TURNS) this.recentTurns.shift();
@@ -578,13 +620,22 @@ export class VoiceCall {
   }
 
   private async deliver(turn: Turn) {
-    const status = directWorkStatus(this.chat, turn.text);
-    if (status) {
-      const answer = await status;
-      try {
-        await this.chat.record?.({ id: turn.id, caller: turn.text, tot: answer });
-      } catch {
-        this.notice = "This work update couldn’t be saved to the chat.";
+    const cue = turn.cue;
+    const status = cue ? null : directWorkStatus(this.chat, turn.text);
+    if (cue || status) {
+      const answer = cue ?? await status!;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (!this.chat.record) throw new Error("Tot chat is unavailable.");
+          await this.chat.record({ id: turn.id, caller: turn.text, tot: answer, ...(cue ? { cue: true } : {}) });
+          break;
+        } catch {
+          if (attempt >= 2) {
+            this.notice = "This voice reply couldn’t be saved to the chat.";
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, this.timing.retryMs * 2 ** attempt));
+        }
       }
       turn.cue = answer;
       turn.delivery = { type: "answered" };
@@ -593,11 +644,11 @@ export class VoiceCall {
     }
     for (let attempt = 0; ; attempt++) {
       try {
-        const { id: workId } = await this.chat.submit(turn.text, turn.id, turn.cue ?? undefined);
+        const { id: workId } = await this.chat.submit(turn.text, turn.id, () => this.phase === "open");
         turn.delivery = { type: "sent", workId };
         break;
       } catch (error) {
-        if (attempt >= 2) {
+        if (error instanceof VoiceRequestBlocked || attempt >= 2) {
           // Chat intake errors are written for people, such as a pending approval to answer first.
           const reason = error instanceof Error && error.message.length <= 200 ? error.message : "";
           this.notice = reason || "I couldn’t take that request. Try again.";
@@ -875,8 +926,9 @@ export class VoiceCall {
     if (!bySpeech) this.queueAdvance();
   }
 
-  private finish() {
+  private finish(interrupted = false) {
     if (this.phase === "closing" || this.phase === "closed") return;
+    this.interrupted = interrupted;
     if (this.phase === "connecting") return this.close(null);
     this.phase = "closing";
     this.interrupt(true);
@@ -902,12 +954,10 @@ export class VoiceCall {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.unsubscribe();
-    this.clientSend({ type: "ended", reason });
-    if (this.client.readyState === WebSocket.OPEN) this.client.close(1000);
-    else if (this.client.readyState === WebSocket.CONNECTING) this.client.terminate();
+    const overview = this.chat.end?.(this.interrupted || reason !== null);
     if (this.upstream.readyState === WebSocket.OPEN) this.upstream.close(1000);
     else this.upstream.terminate();
-    this.onClose?.();
+    finishVoiceClient(this.client, reason, overview, this.onClose, this.backgroundOverview);
   }
 
   private resetIdle() {

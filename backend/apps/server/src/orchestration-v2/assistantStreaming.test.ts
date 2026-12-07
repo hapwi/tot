@@ -52,16 +52,32 @@ const turnItem = (
 });
 
 describe("V2 assistant streaming", () => {
-  it("delivers completed paragraphs, coalesces rapid updates, and flushes final text", () => {
+  it.each(["codex", "claude"] as const)(
+    "delivers %s assistant partials before paragraph boundaries in the default mode",
+    (driver) => {
+      const filter = makeAssistantStreamingFilter("paragraph");
+      const wholeTurn = makeAssistantStreamingFilter("turn");
+      for (const [index, text] of ["First", "First words", "First words arrive"].entries()) {
+        const turn = { ...turnItem(text), driver: ProviderDriverKind.make(driver) };
+        expect(filter(turn, index * 100)).toBe(turn);
+        expect(wholeTurn(turn, index * 100)).toBeNull();
+      }
+      const final = {
+        ...turnItem("First words arrive before the turn ends.", false),
+        driver: ProviderDriverKind.make(driver),
+      };
+      expect(filter(final, 900)).toBe(final);
+      expect(wholeTurn(final, 900)).toBe(final);
+    },
+  );
+  it("passes cumulative assistant text and the authoritative final snapshot through", () => {
     const filter = makeAssistantStreamingFilter("paragraph");
-    expect(filter(message("First"), 0)).toBeNull();
-    expect(filter(message("First\n\nSec"), 10)).toMatchObject({ message: { text: "First\n\n" } });
-    expect(filter(message("First\n\nSecond\n\nThi"), 100)).toBeNull();
-    expect(filter(message("First\n\nSecond\n\nThird"), 410)).toMatchObject({
-      message: { text: "First\n\nSecond\n\n" },
-    });
-    const final = message("First\n\nSecond\n\nThird", false);
-    expect(filter(final, 420)).toBe(final);
+    const first = message("First");
+    const next = message("First words");
+    const final = message("First words, corrected.", false);
+    expect(filter(first, 0)).toBe(first);
+    expect(filter(next, 100)).toBe(next);
+    expect(filter(final, 110)).toBe(final);
   });
   it("keeps code fences intact", () => {
     expect(splitBufferedAssistantText("Intro\n\n```ts\nx()\n\n")).toEqual({
@@ -82,27 +98,25 @@ describe("V2 assistant streaming", () => {
     expect(buffered(final, 501)).toBe(final);
   });
 
-  it.each(["assistant_message", "reasoning"] as const)(
-    "buffers %s at paragraph boundaries and flushes the final item",
-    (type) => {
-      const item = (text: string, streaming = true) => turnItem(text, streaming, type);
-      const filter = makeAssistantStreamingFilter("paragraph");
-      expect(filter(item("First"), 0)).toBeNull();
-      expect(filter(item("First\n\nSec"), 10)).toMatchObject({
-        turnItem: { text: "First\n\n", streaming: true, type },
-      });
-      expect(filter(item("First\n\nSecond\n\nThi"), 100)).toBeNull();
-      expect(filter(item("First\n\nSecond\n\nThi"), 410)).toMatchObject({
-        turnItem: { text: "First\n\nSecond\n\n", streaming: true },
-      });
-      const final = item("First\n\nSecond\n\nThird", false);
-      expect(filter(final, 420)).toBe(final);
-
-      const buffered = makeAssistantStreamingFilter("turn");
-      expect(buffered(item("First\n\nSecond"), 0)).toBeNull();
-      expect(buffered(final, 1)).toBe(final);
-    },
-  );
+  it("still buffers reasoning at paragraph boundaries", () => {
+    const item = (text: string, streaming = true) => turnItem(text, streaming, "reasoning");
+    const filter = makeAssistantStreamingFilter("paragraph");
+    expect(filter(item("First"), 0)).toBeNull();
+    expect(filter(item("First\n\nSec"), 10)).toMatchObject({
+      turnItem: { text: "First\n\n", streaming: true, type: "reasoning" },
+    });
+    expect(filter(item("First\n\nSecond\n\nThi"), 100)).toBeNull();
+    expect(filter(item("First\n\nSecond\n\nThi"), 410)).toMatchObject({
+      turnItem: { text: "First\n\nSecond\n\n", streaming: true },
+    });
+    const final = item("First\n\nSecond\n\nThird", false);
+    expect(filter(final, 420)).toBe(final);
+    const buffered = makeAssistantStreamingFilter("turn");
+    expect(buffered(item("First\n\nSecond"), 0)).toBeNull();
+    expect(buffered(final, 1)).toBe(final);
+    const partial = turnItem("First words");
+    expect(buffered(partial, 2)).toBeNull();
+  });
 
   it.each(["turn", "paragraph"] as const)(
     "suppresses running assistant nodes in %s mode while delivering tool and completed nodes",

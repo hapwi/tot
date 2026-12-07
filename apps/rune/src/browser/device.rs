@@ -679,7 +679,7 @@ mod tests {
         let mut browser = Browser::new();
         browser.new_tab("https://sign-in.example/verify");
         let id = browser.tab().unwrap().id;
-        let local_id = browser.tab().unwrap().local_id;
+        let local_id = browser.tab().unwrap().local_id.to_string();
         browser.device.session = Some(session.clone());
         let key = json!({"threadId":"thread", "tabId":"existing"});
         let mut open = key.clone();
@@ -715,7 +715,7 @@ mod tests {
         let listed = list["tabs"].as_array().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["url"], "https://unrelated.example/");
-        let local_id = browser.tab().unwrap().local_id;
+        let local_id = browser.tab().unwrap().local_id.to_string();
         let (close, _) = browser.manage_device_tabs(&session, &json!({"operation":"close","localTabId":local_id}), true);
         assert_eq!(close["status"], "already-closed");
         assert_eq!(browser.tabs.len(), 3);

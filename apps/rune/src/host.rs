@@ -32,6 +32,7 @@ pub struct Host {
     pub(crate) cache_identity: String,
     pub(crate) read_receipt_identity: Option<String>,
     client: Client,
+    history_client: reqwest::Client,
     instance: String,
     token: String,
 }
@@ -85,6 +86,8 @@ impl Channel {
 pub struct ProjectModel {
     pub provider_id: String,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub options: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -102,16 +105,32 @@ struct Assignment {
     thread_id: Option<String>,
     run: Option<Run>,
 }
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledWorker {
     pub thread_id: String,
     pub title: String,
+    pub status: Option<String>,
+    pub model: Option<String>,
+    pub driver_kind: Option<String>,
+    pub settled: Option<bool>,
 }
 
 impl SettledWorker {
     pub fn task_title(&self) -> String {
         task_name(&self.title).unwrap_or_else(|| "Untitled task".into())
+    }
+    pub fn status_label(&self) -> &str {
+        match self.status.as_deref() {
+            Some("completed") => "Finished",
+            Some("failed") => "Failed",
+            Some("usage-limit") => "Usage limit",
+            Some("interrupted") => "Interrupted",
+            Some("cancelled") => "Cancelled",
+            Some("rolled_back") => "Rolled back",
+            Some("idle") => "Idle",
+            _ => "Settled",
+        }
     }
 }
 
@@ -134,12 +153,22 @@ pub struct Run {
     pub attention: Option<String>,
     #[serde(default)]
     pub paused: bool,
+    pub snooze: Option<WorkerSnooze>,
     pub driver_kind: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     pub reasoning_label: Option<String>,
     #[serde(default)]
     pub active_subagent_count: Option<usize>,
+}
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerSnooze {
+    pub kind: String,
+    pub until: Option<String>,
+    pub reset_at: Option<String>,
+    #[serde(default)]
+    pub auto_resume: bool,
 }
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -281,6 +310,7 @@ impl Run {
             "waiting" => Some("Waiting"),
             "pending" | "queued" => Some("Queued"),
             "preparing" | "starting" => Some("Starting"),
+            _ if self.snooze.is_some() => Some("Snoozed"),
             _ => None,
         }
     }
@@ -727,6 +757,11 @@ impl Host {
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| e.to_string())?;
+        let history_client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| e.to_string())?;
         // Keep cached sidebar data local to the endpoint and pairing that supplied it.
         let cache_identity = format!("{}\n{}\n{}", origin.origin().ascii_serialization(),
             connection.instance_id, sha2::Sha256::digest(connection.access_token.as_bytes()).iter()
@@ -738,6 +773,7 @@ impl Host {
             origin,
             request_origin,
             client,
+            history_client,
             instance: connection.instance_id,
             token: connection.access_token,
         })
@@ -988,32 +1024,6 @@ impl Host {
             message, clear_snapshot: !trusted || matches!(status, 401 | 403),
         })?;
         response.json().map_err(|_| transient("The host returned unreadable attention items.".into()))
-    }
-
-    pub(crate) fn group_snapshot(&self, room: Option<&str>, cursor: Option<i64>) -> Result<crate::groups::Snapshot, crate::groups::ReadError> {
-        use crate::groups::ReadError;
-        let mut url = self.origin.join("/api/groups").unwrap();
-        if let Some(room) = room { url.query_pairs_mut().append_pair("id", room); }
-        if let Some(before) = cursor { url.query_pairs_mut().append_pair("before", &before.to_string()); }
-        let request = self.client.get(url).header("accept", "application/json");
-        let response = self.send_request(request).map_err(|message| ReadError { message, revoked: false })?;
-        let revoked = !self.instance_matches(&response) || matches!(response.status().as_u16(), 401 | 403 | 404);
-        let response = self.validate_response(response).map_err(|message| ReadError { message, revoked })?;
-        response.json().map_err(|_| ReadError {
-            message: "Couldn’t read the group snapshot.".into(), revoked: false,
-        })
-    }
-
-    pub(crate) fn group_write(&self, input: Value) -> Result<crate::groups::Receipt, crate::groups::WriteError> {
-        use crate::groups::WriteError;
-        let req = self.client.post(self.origin.join("/api/groups").unwrap())
-            .header("x-tot-request", "1").header("accept", "application/json").json(&input);
-        let response = self.send_request(req).map_err(|message| WriteError { message, uncertain: true })?;
-        let uncertain = !response.status().is_client_error();
-        let response = self.validate_response(response).map_err(|message| WriteError { message, uncertain })?;
-        response.json().map_err(|_| WriteError {
-            message: "Couldn’t confirm the group update.".into(), uncertain: true,
-        })
     }
 
     pub fn manage_attention(&self, action: &str, id: &str, revision: &str, environment: &str) -> Result<AttentionReceipt, String> {

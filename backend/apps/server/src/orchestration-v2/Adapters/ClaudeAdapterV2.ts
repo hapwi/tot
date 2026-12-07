@@ -1,4 +1,3 @@
-import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
 import { isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1100,12 +1099,11 @@ export function makeClaudeQueryOptions(input: {
   readonly allowDangerouslySkipPermissions?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection);
-  const group = isTotGroupThread(input.threadId);
   const {
     "permission-mode": launchArgPermissionMode,
     "dangerously-skip-permissions": launchArgSkipPermissions,
     ...extraArgs
-  } = group || input.settings === undefined ? {} : parseCliArgs(input.settings.launchArgs).flags;
+  } = input.settings === undefined ? {} : parseCliArgs(input.settings.launchArgs).flags;
   const requestThinkingSummaries =
     compiledSelection.settings.alwaysThinkingEnabled !== false &&
     extraArgs["thinking-display"] !== "omitted";
@@ -1116,7 +1114,7 @@ export function makeClaudeQueryOptions(input: {
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
   const projectLead = isTotProjectLead(input.threadId);
-  const selectedTools = group || projectLead && input.permissionMode !== "bypassPermissions" ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const selectedTools = projectLead && input.permissionMode !== "bypassPermissions" ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined
@@ -1149,7 +1147,7 @@ export function makeClaudeQueryOptions(input: {
     model: compiledSelection.apiModelId,
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
     permissionMode:
-      group ? "default" : (launchArgPermissionMode as PermissionMode | null | undefined) ??
+      (launchArgPermissionMode as PermissionMode | null | undefined) ??
       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
         ? "bypassPermissions"
         : (input.permissionMode ?? "default")),
@@ -1162,11 +1160,10 @@ export function makeClaudeQueryOptions(input: {
         }),
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
-    ...(!group && input.allowedTools !== undefined ? { allowedTools: [...input.allowedTools] } : {}),
+    ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
     ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
-    ...(group ? { canUseTool: async () => ({ behavior: "deny" as const, message: "Group replies use shared chat only." }) }
-      : input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
-    ...(!group && input.allowDangerouslySkipPermissions === true
+    ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
+    ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
       : {}),
     ...(requestThinkingSummaries
@@ -1191,7 +1188,7 @@ export function makeClaudeQueryOptions(input: {
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
     ...(input.environment === undefined ? {} : { env: input.environment }),
-    ...(!group && input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
+    ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -1203,7 +1200,7 @@ export function makeClaudeQueryOptions(input: {
         }) + (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
-    ...(group || projectLead ? { settingSources: [], strictMcpConfig: true } : coordinator
+    ...(projectLead ? { settingSources: [], strictMcpConfig: true } : coordinator
       ? {
           settingSources: [...TOT_COORDINATOR_CLAUDE_ISOLATION.settingSources],
           strictMcpConfig: TOT_COORDINATOR_CLAUDE_ISOLATION.strictMcpConfig,
@@ -2881,6 +2878,8 @@ function providerFailureFromApiRetry(message: SDKAPIRetryMessage): Orchestration
   });
 }
 
+type ClaudeAssistantTerminalStatus = "completed" | "interrupted" | "failed" | "cancelled";
+
 function buildAssistantArtifacts(input: {
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
@@ -2890,6 +2889,8 @@ function buildAssistantArtifacts(input: {
   readonly ordinal: number;
   readonly startedAt: DateTime.Utc;
   readonly completedAt: DateTime.Utc;
+  readonly status?: "running" | ClaudeAssistantTerminalStatus;
+  readonly createdAt?: DateTime.Utc;
 }): {
   readonly node: OrchestrationV2ExecutionNode;
   readonly message: OrchestrationV2ConversationMessage;
@@ -2912,6 +2913,8 @@ function buildAssistantArtifacts(input: {
     nativeId: input.nativeItemId,
     strength: "strong" as const,
   };
+  const status = input.status ?? "completed";
+  const streaming = status === "running";
 
   return {
     node: {
@@ -2921,7 +2924,7 @@ function buildAssistantArtifacts(input: {
       parentNodeId: input.turnInput.rootNodeId,
       rootNodeId: input.turnInput.rootNodeId,
       kind: "assistant_message",
-      status: "completed",
+      status,
       countsForRun: false,
       providerThreadId: input.turnInput.providerThread.id,
       providerTurnId: input.providerTurnId,
@@ -2929,7 +2932,7 @@ function buildAssistantArtifacts(input: {
       runtimeRequestId: null,
       checkpointScopeId: null,
       startedAt: input.startedAt,
-      completedAt: input.completedAt,
+      completedAt: streaming ? null : input.completedAt,
     },
     message: {
       createdBy: "agent",
@@ -2941,8 +2944,8 @@ function buildAssistantArtifacts(input: {
       role: "assistant",
       text: input.text,
       attachments: [],
-      streaming: false,
-      createdAt: input.completedAt,
+      streaming,
+      createdAt: input.createdAt ?? input.completedAt,
       updatedAt: input.completedAt,
     },
     turnItem: {
@@ -2955,15 +2958,15 @@ function buildAssistantArtifacts(input: {
       nativeItemRef,
       parentItemId: null,
       ordinal: input.ordinal,
-      status: "completed",
+      status,
       title: null,
       startedAt: input.startedAt,
-      completedAt: input.completedAt,
+      completedAt: streaming ? null : input.completedAt,
       updatedAt: input.completedAt,
       type: "assistant_message",
       messageId,
       text: input.text,
-      streaming: false,
+      streaming,
     },
   };
 }
@@ -3023,6 +3026,11 @@ interface ActiveClaudeTurnContext {
     fallbackText: string;
     fallbackNativeItemId: string;
     emittedNativeItemIds: Set<string>;
+    readonly streamBlocks: Map<number, string>;
+    readonly pendingBlocks: Map<string, DateTime.Utc>;
+    readonly textPositions: Map<string, { nextStream: number; nextSnapshot: number }>;
+    latestTextBlock: string | null;
+    terminatingStatus?: Exclude<ClaudeAssistantTerminalStatus, "completed">;
   };
   readonly reasoning: {
     messageId: string | null;
@@ -5628,6 +5636,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   parentItemId: null,
                   ordinal: block.ordinal,
                   type: "reasoning",
+                  workerReasoning: "thinking",
                   title: "Thinking",
                   text: update.text,
                   streaming: !update.completed,
@@ -5638,6 +5647,88 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 },
               });
             }),
+        });
+
+        const publishAssistantArtifacts = Effect.fnUntraced(function* (input: {
+          readonly context: ActiveClaudeTurnContext;
+          readonly nativeItemId: string;
+          readonly text: string;
+          readonly startedAt?: DateTime.Utc;
+          readonly status?: "running" | ClaudeAssistantTerminalStatus;
+        }) {
+          const now = yield* DateTime.now;
+          const artifacts = buildAssistantArtifacts({
+            idAllocator,
+            turnInput: input.context.input,
+            providerTurnId: input.context.providerTurnId,
+            nativeItemId: input.nativeItemId,
+            text: input.text,
+            ordinal: yield* resolveItemOrdinal(input.context, input.nativeItemId),
+            startedAt: input.startedAt ?? now,
+            completedAt: now,
+            ...(input.startedAt === undefined ? {} : { createdAt: input.startedAt }),
+            ...(input.status === undefined ? {} : { status: input.status }),
+          });
+          if (!artifacts.turnItem.streaming) {
+            yield* emitProviderEvent({
+              type: "node.updated",
+              driver: CLAUDE_PROVIDER,
+              node: artifacts.node,
+            });
+            yield* emitProviderEvent({
+              type: "message.updated",
+              driver: CLAUDE_PROVIDER,
+              message: artifacts.message,
+            });
+          }
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CLAUDE_PROVIDER,
+            turnItem: artifacts.turnItem,
+          });
+        });
+
+        const assistantDeltas = yield* makeProviderTextDeltaCoalescer({
+          flushIntervalMs: 50,
+          emit: Effect.fnUntraced(function* (update) {
+            const context = yield* Ref.get(activeTurn);
+            if (context === null || context.nativeTurnId !== update.turnId) return;
+            const startedAt = context.assistant.pendingBlocks.get(update.itemId);
+            if (startedAt === undefined || update.text.length === 0) return;
+            if (update.completed) context.assistant.emittedNativeItemIds.add(update.itemId);
+            yield* publishAssistantArtifacts({
+              context,
+              nativeItemId: update.itemId,
+              text: update.text,
+              startedAt,
+              status: update.completed
+                ? (context.assistant.terminatingStatus ?? "completed")
+                : "running",
+            });
+          }),
+        });
+
+        const flushAssistantTurn = Effect.fnUntraced(function* (
+          context: ActiveClaudeTurnContext,
+          status: ClaudeAssistantTerminalStatus,
+          resultText?: string,
+        ) {
+          const assistant = context.assistant;
+          if (status !== "completed") assistant.terminatingStatus = status;
+          for (const itemId of assistant.pendingBlocks.keys()) {
+            yield* assistantDeltas.complete({
+              turnId: context.nativeTurnId,
+              itemId,
+              ...(itemId === assistant.latestTextBlock && resultText
+                ? { finalText: resultText }
+                : {}),
+              emitEmpty: false,
+            });
+          }
+          delete assistant.terminatingStatus;
+          assistant.streamBlocks.clear();
+          assistant.pendingBlocks.clear();
+          assistant.latestTextBlock = null;
         });
 
         const endToolCalls = Effect.fnUntraced(function* (input: {
@@ -5700,6 +5791,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
         }) {
+          yield* flushAssistantTurn(
+            input.context,
+            input.status,
+            input.status === "completed" && input.result?.subtype === "success"
+              ? input.result.result
+              : undefined,
+          );
           if (input.status !== "completed") input.context.reasoning.terminatingStatus = input.status;
           yield* reasoningDeltas.flushTurn(input.context.nativeTurnId);
           delete input.context.reasoning.terminatingStatus;
@@ -5971,38 +6069,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           }
           input.context.assistant.emittedNativeItemIds.add(input.nativeItemId);
-          const now = yield* DateTime.now;
-          const ordinal = yield* resolveItemOrdinal(input.context, input.nativeItemId);
-          const artifacts = buildAssistantArtifacts({
-            idAllocator,
-            turnInput: input.context.input,
-            providerTurnId: input.context.providerTurnId,
-            nativeItemId: input.nativeItemId,
-            text: input.text,
-            ordinal,
-            startedAt: now,
-            completedAt: now,
-          });
-          yield* Effect.all(
-            [
-              emitProviderEvent({
-                type: "node.updated",
-                driver: CLAUDE_PROVIDER,
-                node: artifacts.node,
-              }),
-              emitProviderEvent({
-                type: "message.updated",
-                driver: CLAUDE_PROVIDER,
-                message: artifacts.message,
-              }),
-              emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CLAUDE_PROVIDER,
-                turnItem: artifacts.turnItem,
-              }),
-            ],
-            { concurrency: 1 },
-          );
+          yield* publishAssistantArtifacts(input);
         });
 
         const finalizeActiveTurnAfterQueryExit = Effect.fnUntraced(function* (
@@ -6672,9 +6739,43 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (message.type === "stream_event" && !message.parent_tool_use_id) {
             const event = message.event;
             const reasoning = context.reasoning;
+            const assistant = context.assistant;
             if (event.type === "message_start") {
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
+              assistant.streamBlocks.clear();
+            } else if (
+              event.type === "content_block_start" &&
+              event.content_block.type === "text" &&
+              reasoning.messageId !== null
+            ) {
+              const messageId = reasoning.messageId;
+              const positions = assistant.textPositions.get(messageId) ?? {
+                nextStream: 0,
+                nextSnapshot: 0,
+              };
+              const index = Math.max(positions.nextStream, positions.nextSnapshot);
+              positions.nextStream = index + 1;
+              assistant.textPositions.set(messageId, positions);
+              const itemId = `${messageId}:text:${index}`;
+              assistant.streamBlocks.set(event.index, itemId);
+              assistant.pendingBlocks.set(itemId, yield* DateTime.now);
+              assistant.latestTextBlock = itemId;
+              yield* resolveItemOrdinal(context, itemId);
+              yield* assistantDeltas.append({
+                turnId: context.nativeTurnId,
+                itemId,
+                delta: event.content_block.text,
+              });
+            } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+              const itemId = assistant.streamBlocks.get(event.index);
+              if (itemId !== undefined && assistant.pendingBlocks.has(itemId)) {
+                yield* assistantDeltas.append({
+                  turnId: context.nativeTurnId,
+                  itemId,
+                  delta: event.delta.text,
+                });
+              }
             } else if (
               event.type === "content_block_start" &&
               event.content_block.type === "thinking" &&
@@ -6703,6 +6804,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 });
               }
             } else if (event.type === "content_block_stop") {
+              assistant.streamBlocks.delete(event.index);
               const itemId = reasoning.streamBlocks.get(event.index);
               if (itemId !== undefined) {
                 yield* reasoningDeltas.complete({
@@ -6715,6 +6817,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return;
           }
+          let rootTextHandled =
+            message.type === "assistant" &&
+            !message.parent_tool_use_id && context.reasoning.snapshots.has(message.uuid);
           if (
             message.type === "assistant" &&
             !message.parent_tool_use_id &&
@@ -6722,8 +6827,39 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             context.reasoning.snapshots.add(message.uuid);
             // The SDK emits one assistant snapshot per completed content block.
-            // Count thinking blocks separately so snapshots share the streamed ID.
+            // Count only blocks of the same kind so snapshots share the streamed ID.
+            const assistant = context.assistant;
+            const messageId = message.message.id;
+            const positions = assistant.textPositions.get(messageId) ?? {
+              nextStream: 0,
+              nextSnapshot: 0,
+            };
+            const textIds = message.message.content.flatMap((block) =>
+              block.type === "text" ? [`${messageId}:text:${positions.nextSnapshot++}`] : [],
+            );
+            if (textIds.length > 0) assistant.textPositions.set(messageId, positions);
+            rootTextHandled = textIds.some((id) => assistant.pendingBlocks.has(id));
+            if (textIds.length > 0 && !rootTextHandled) assistant.latestTextBlock = null;
+            let textIndex = 0;
             for (const block of message.message.content) {
+              if (block.type === "text" && rootTextHandled) {
+                const itemId = textIds[textIndex++]!;
+                if (assistant.pendingBlocks.has(itemId)) {
+                  yield* assistantDeltas.complete({
+                    turnId: context.nativeTurnId,
+                    itemId,
+                    ...(block.text.length > 0 ? { finalText: block.text } : {}),
+                    emitEmpty: false,
+                  });
+                  assistant.pendingBlocks.delete(itemId);
+                } else if (block.text.length > 0) {
+                  yield* emitAssistantTextArtifacts({
+                    context,
+                    nativeItemId: `${message.uuid}:text:${textIndex - 1}`,
+                    text: block.text,
+                  });
+                }
+              }
               if (block.type !== "thinking") {
                 const update = context.reasoning.lastThinking;
                 context.reasoning.lastThinking = null;
@@ -7434,6 +7570,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     parentItemId: null,
                     ordinal: ++subagent.nextChildItemOrdinal,
                     type: "reasoning",
+                    workerReasoning: "thinking",
                     title: "Thinking",
                     text,
                     streaming: false,
@@ -7478,6 +7615,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           }
           if (assistantText !== null && assistantText.text.length > 0) {
+            if (rootTextHandled) return;
             yield* emitAssistantTextArtifacts({
               context,
               nativeItemId: assistantText.nativeItemId,
@@ -7542,6 +7680,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const interrupted = (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
             const wasSteered = (yield* Ref.get(steeredTurns)).has(context.providerTurnId);
             if (!interrupted && wasSteered && isClaudeActiveSteeringAbortResult(message)) {
+              if (message.terminal_reason === "aborted_streaming") {
+                yield* flushAssistantTurn(context, "interrupted");
+              }
               context.steeredSegmentUsage.push(message.usage);
               return;
             }
@@ -8403,6 +8544,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 fallbackText: "",
                 fallbackNativeItemId: `assistant:${turnInput.runId}`,
                 emittedNativeItemIds: new Set(),
+                streamBlocks: new Map(),
+                pendingBlocks: new Map(),
+                textPositions: new Map(),
+                latestTextBlock: null,
               },
               reasoning: {
                 messageId: null,

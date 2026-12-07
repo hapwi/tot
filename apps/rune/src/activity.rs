@@ -2,7 +2,7 @@
 //! motion/visibility-aware animation for Rune.
 //!
 //! Renders a restrained tapered-sweep glyph on a fine inset circular track (distinct from
-//! Tot's canonical astral marble in `orb.rs`) for the active conversation. Pending, queued, paused, waiting, finished, and stopped states never show working.
+//! Tot's canonical astral marble in `orb.rs`) for the active conversation.
 
 use crate::{
     Page,
@@ -64,6 +64,18 @@ pub fn coordinator_needs_attention(decisions: &DecisionState) -> bool {
             && card.blocking
             && card.availability.is_live_pending()
     })
+}
+
+pub(crate) fn main_bot_is_working(s: &crate::State) -> bool {
+    coordinator_is_working(s.activity.coordinator_session(), &s.decisions)
+        || s.main_send_phase() == Some(crate::host::SendPhase::Working)
+}
+
+pub(crate) fn project_bot_status(s: &crate::State, channel: &Channel) -> Option<&'static str> {
+    if s.catalog_error.is_some() { return None; }
+    channel.thread_id.as_deref().and_then(|id| s.decisions.live_attention_for_thread(id))
+        .or_else(|| channel_bot_is_working(channel, &s.decisions).then_some("Working"))
+        .or_else(|| channel.queued.then_some("Queued"))
 }
 
 /// Resolves the sidebar trailing status for a project row.
@@ -142,13 +154,7 @@ impl ComposerActivity {
 
     pub fn spinning(&self) -> bool {
         use crate::host::SendPhase;
-        (self.prompt_pending() || matches!(self.reply, Some(SendPhase::Starting | SendPhase::Working)))
-            || self.has_workers()
-    }
-
-    pub fn prompt_pending(&self) -> bool {
-        use crate::host::SendPhase;
-        matches!(self.reply, Some(SendPhase::Sending | SendPhase::Received))
+        matches!(self.reply, Some(SendPhase::Starting | SendPhase::Working)) || self.has_workers()
     }
 
     pub fn reply_label(&self) -> Option<&'static str> {
@@ -157,13 +163,14 @@ impl ComposerActivity {
             SendPhase::Queued => "Queued",
             SendPhase::Starting => "Starting",
             SendPhase::Working => "Working",
+            SendPhase::Unconfirmed => "Delivery unconfirmed",
             SendPhase::Sending | SendPhase::Received | SendPhase::Unknown => return None,
         })
     }
 
     pub fn worker_label(&self) -> Option<String> {
         match self.workers {
-            None => Some("Checking workers…".into()),
+            None => Some("Worker status unavailable".into()),
             Some(0) => None,
             Some(1) => Some("1 worker in progress".into()),
             Some(count) => Some(format!("{count} workers in progress")),
@@ -187,8 +194,10 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
         }),
         _ => None,
     };
-    let working = (catalog_current || matches!(page, Page::Main))
-        && active_thread_working(page, catalog, decisions, s.activity.coordinator_session());
+    let working = match page {
+        Page::Main => main_bot_is_working(s),
+        _ => catalog_current && active_thread_working(page, catalog, decisions, s.activity.coordinator_session()),
+    };
     let worker_scope = matches!(page, Page::Main) || project.is_some() || thread.is_some();
     let workers = if !worker_scope {
         Some(0)
@@ -206,7 +215,15 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
             .filter(|w| run_is_working(&w.thread_id, &w.run, decisions))
             .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len())
     };
-    let reply = s.main_send_phase().or(working.then_some(crate::host::SendPhase::Working));
+    use crate::host::SendPhase;
+    let reply = match s.main_send_phase() {
+        phase @ Some(SendPhase::Queued | SendPhase::Unconfirmed) => phase,
+        _ if working => Some(SendPhase::Working),
+        Some(SendPhase::Starting) => Some(SendPhase::Working),
+        Some(SendPhase::Sending | SendPhase::Received) if s.main_send_optimistically_working() =>
+            Some(SendPhase::Working),
+        _ => None,
+    };
     ComposerActivity { reply, workers }
 }
 

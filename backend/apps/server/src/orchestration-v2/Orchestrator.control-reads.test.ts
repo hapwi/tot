@@ -1,4 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { totFactProof } from "../totFact.ts";
+import { readMainPublicFacts } from "./MainPublicFacts.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
@@ -963,7 +965,97 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("worker notes are searchable and replayable without creating lead runs", () =>
+it.effect.each(process.env.TOT_QUEUE_PROMOTION_TIMING === "compare"
+  ? Array.from({ length: 6 }).flatMap(() => ["legacy", "bounded"])
+  : ["bounded"]
+)("promotes queued input without hydrating obsolete user history (%s)", (mode) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("tot-chat:queued-history-fixture");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-queued-history"),
+      threadId,
+      projectId: ProjectId.make("project:queue-history"),
+      title: "Queue history fixture",
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    for (const [index, id] of ["finished-input", "first-queued", "second-queued"].entries()) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        messageId: MessageId.make(id),
+        threadId,
+        text: id,
+        attachments: [],
+        dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }
+    const [previous, first, second] = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("terminal-before-queue-promotion"),
+      type: "run.updated",
+      threadId,
+      runId: previous!.id,
+      occurredAt: now,
+      payload: { ...previous!, status: "completed", startedAt: now, completedAt: now },
+    });
+
+    const rows = process.env.TOT_QUEUE_PROMOTION_TIMING ? 6_000 : 20;
+    yield* sql`
+      WITH RECURSIVE history(i) AS (
+        VALUES (1) UNION ALL SELECT i + 1 FROM history WHERE i < ${rows}
+      )
+      INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+      SELECT 'obsolete-' || i, thread_id, 'obsolete-run', node_id, role, streaming,
+        created_at, updated_at, json_set(payload_json, '$.id', 'obsolete-' || i,
+          '$.runId', 'obsolete-run', '$.text', ${"x".repeat(2_048)})
+      FROM orchestration_v2_projection_messages CROSS JOIN history
+      WHERE message_id = 'finished-input'
+    `;
+    const read = projections.getThreadRecords;
+    let obsoleteInputs = 0;
+    const reads = vi.spyOn(projections, "getThreadRecords").mockImplementation((id, fields, filter) =>
+      read(id, fields, mode === "legacy" && filter?.sinceLastCompaction !== undefined
+        ? { ...filter, sinceLastCompaction: undefined }
+        : filter).pipe(Effect.tap((records) => Effect.sync(() => {
+        obsoleteInputs += records.messages.filter((row) => row.id.startsWith("obsolete-")).length;
+      }))),
+    );
+    const started = performance.now();
+    try {
+      assert.equal(yield* orchestrator.resumeQueuedRuns, 1);
+    } finally {
+      reads.mockRestore();
+    }
+    const promotionMs = performance.now() - started;
+    const after = yield* projections.getThreadRecords(threadId, ["runs", "turnItems"], {
+      turnItemRunId: first!.id,
+    });
+    assert.equal(after.runs.find(({ id }) => id === first!.id)?.status, "starting");
+    assert.equal(after.runs.find(({ id }) => id === second!.id)?.status, "queued");
+    assert.deepEqual(after.turnItems.flatMap((item) => item.type === "user_message" ? [
+      [item.messageId, item.inputIntent],
+    ] : []), [["first-queued", "queued_turn"]]);
+    if (process.env.TOT_QUEUE_PROMOTION_TIMING)
+      process.stdout.write(`Queue promotion ${mode}: ${promotionMs.toFixed(1)} ms; obsolete inputs hydrated: ${obsoleteInputs}/${rows}\n`);
+    assert.equal(obsoleteInputs, mode === "legacy" ? rows : 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("worker notes and progress are replayable without creating lead runs", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make("tot-project-bot:note-fixture");
@@ -1026,7 +1118,8 @@ it.effect("worker notes are searchable and replayable without creating lead runs
         : ["run.created", "run-attempt.created", "node.updated", "checkpoint-scope.created", "message.updated"]);
       return { commandId, messageId };
     });
-    for (let n = 0; n < 5; n++) {
+    const sampleCount = process.env.TOT_WAKE_MEASUREMENT ? 5 : 1;
+    for (let n = 0; n < sampleCount; n++) {
       yield* sample("old", n);
       yield* sample("note", n);
     }
@@ -1037,13 +1130,30 @@ it.effect("worker notes are searchable and replayable without creating lead runs
     assert.deepEqual(replay.storedEvents.map(({ event }) => event.type), ["message.updated", "turn-item.updated"]);
     assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
     const records = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
-    assert.equal(records.runs.length, 6);
+    assert.equal(records.runs.length, sampleCount + 1);
     const stored = records.messages.filter((message) => message.id === note.messageId);
     assert.deepEqual(stored.map((message) => [message.runId, message.text]), [[null, recovered]]);
     const activity = yield* orchestrator.getTimelinePage(threadId, { view: "activity", limit: 40 });
     assert.include(activity.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
     const project = yield* orchestrator.getTimelinePage(threadId, { view: "project-conversation", limit: 40 });
     assert.notInclude(project.items.flatMap(({ item }) => item.type === "user_message" ? [item.text] : []), recovered);
+    const progress = (id: string, text: string) => ({
+      ...attempted, display: true as const, commandId: CommandId.make(id), messageId: MessageId.make(id), text,
+    });
+    const first = progress("zz-worker-progress", "Test setup is ready.");
+    const second = progress("aa-worker-progress", "The tests are running.");
+    yield* orchestrator.dispatch(first);
+    yield* orchestrator.dispatch(second);
+    yield* orchestrator.dispatch(first);
+    const afterProgress = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
+    assert.lengthOf(afterProgress.runs, sampleCount + 1);
+    const visible = yield* orchestrator.getTimelinePage(threadId, { view: "project-conversation", limit: 40 });
+    assert.deepEqual(visible.items.flatMap(({ item }) =>
+      item.type === "user_message" && item.title === "Worker progress"
+        ? [[item.messageId, item.text, item.senderThreadId, item.runId]] : []), [
+      [first.messageId, first.text, senderThreadId, null],
+      [second.messageId, second.text, senderThreadId, null],
+    ]);
     const search = yield* orchestrator.searchThread({ threadId, query: "exact retry returned" });
     assert.equal(search.totalMatches, 1);
     if (process.env.TOT_WAKE_MEASUREMENT) console.log(JSON.stringify({ type: "project", oldMeasurements, noteMeasurements }));
@@ -1617,4 +1727,87 @@ it.effect("a receipt committed after the initial read belongs only to its origin
     assert.ok(shell);
     assert.isNull(shell.autoSettleDisabledAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("signed Main acknowledgment and voice cue facts commit once without reading history or starting runs", () =>
+  Effect.scoped(Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const folder = yield* fs.makeTempDirectoryScoped();
+    const keyPath = path.join(folder, "gateway.key");
+    const key = "test-gateway-key";
+    yield* fs.writeFileString(keyPath, key);
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const before = process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
+        process.env.TOT_CHAT_GATEWAY_SECRET_FILE = keyPath;
+        return before;
+      }),
+      (before) => Effect.sync(() => {
+        if (before === undefined) delete process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
+        else process.env.TOT_CHAT_GATEWAY_SECRET_FILE = before;
+      }),
+    );
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("tot-chat:voice-cue");
+    const projectId = ProjectId.make("project:voice-cue");
+    yield* orchestrator.dispatch({
+      type: "thread.create", commandId: CommandId.make("voice-thread"), threadId,
+      projectId, modelSelection, title: "Main", runtimeMode: "approval-required",
+      interactionMode: "default", branch: null, worktreePath: null, createdBy: "user", creationSource: "web",
+    });
+    const claim = {
+      threadId, messageId: MessageId.make("voice-fixture:caller"), text: "What's my name?",
+      role: "user" as const,
+      context: { version: 1 as const, records: [], totVoice: true as const, totVoiceCue: "You’re Pete." },
+    };
+    const command = {
+      ...claim, type: "tot.fact.record" as const, commandId: CommandId.make("voice-fact"),
+      proof: totFactProof(claim, key),
+    };
+    yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("forged-voice-cue"),
+      context: { ...claim.context, totVoiceCue: "Someone else." },
+    }).pipe(Effect.flip);
+    const acknowledgment = {
+      threadId, messageId: MessageId.make("act-as-handoff:fixture"),
+      text: "Sent to the Calendar project bot.",
+    };
+    const handoffCommand = {
+      ...acknowledgment, type: "tot.fact.record" as const, commandId: CommandId.make("handoff-fact"),
+      proof: totFactProof(acknowledgment, key),
+    };
+    const reads = vi.spyOn(projections, "getThreadRecords");
+    const accepted = yield* Effect.gen(function* () {
+      const voice = yield* orchestrator.dispatch(command);
+      yield* orchestrator.dispatch(handoffCommand);
+      return voice;
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => {
+        const selected = reads.mock.calls.filter(([id]) => id === threadId);
+        reads.mockRestore();
+        assert.isFalse(selected.some(([, fields, filter]) =>
+          fields.some((field) => field !== "messages") || !filter?.messageIds?.length,
+        ), "appending a public fact must not read unrelated history");
+      })),
+    );
+    assert.deepEqual(accepted.storedEvents.map(({ event }) => event.type),
+      ["message.updated", "turn-item.updated", "message.updated", "turn-item.updated"]);
+    yield* orchestrator.dispatch(command);
+    const replay = yield* orchestrator.dispatch({ ...command, commandId: CommandId.make("voice-fact-new-receipt") });
+    assert.lengthOf(replay.storedEvents, 0);
+    const handoffReplay = yield* orchestrator.dispatch({
+      ...handoffCommand, commandId: CommandId.make("handoff-fact-new-receipt"),
+    });
+    assert.lengthOf(handoffReplay.storedEvents, 0);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.lengthOf(projection.runs, 0);
+    assert.deepEqual(projection.turnItems.map((item) => item.type), ["user_message", "assistant_message", "assistant_message"]);
+    assert.equal(projection.turnItems[1]!.ordinal, projection.turnItems[0]!.ordinal + 1);
+    const { messages } = yield* readMainPublicFacts(sql, { threadId, after: null });
+    assert.deepEqual(messages.map(({ text, role, runId }) => [role, runId, text]),
+      [["assistant", null, acknowledgment.text], ["user", null, claim.text], ["assistant", null, claim.context.totVoiceCue]]);
+    assert.equal(messages.find(({ id }) => id === claim.messageId)?.context?.totVoiceCue, undefined);
+  })).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer)),
 );

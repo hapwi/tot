@@ -78,19 +78,19 @@ test("context and ignore never wake; per-task daily ceiling persists and resets 
     maxReactionsPerDay: 1,
   });
   assert.equal(
-    observeTaskEvents(store, "task", "pr", ["review"], "Review arrived", at).react,
-    false,
+    observeTaskEvents(store, "task", "pr", ["review"], "Review arrived", at).reactKinds.length,
+    0,
   );
   observeTaskEvents(store, "task", "pr", ["conflict"], "Conflict", at);
   assert.equal(taskEventSettings(store, "task").observations.length, 1);
-  assert.equal(observeTaskEvents(store, "task", "pr", ["checks"], "CI failed", at).react, true);
+  assert.deepEqual(observeTaskEvents(store, "task", "pr", ["checks"], "CI failed", at).reactKinds, ["checks"]);
   assert.deepEqual(
     observeTaskEvents(store, "task", "other-pr", ["checks"], "CI failed again", at),
-    { react: false, limited: true },
+    { reactKinds: [], limited: true },
   );
-  assert.equal(
-    observeTaskEvents(store, "task", "pr", ["checks"], "CI failed tomorrow", at + 86400000).react,
-    true,
+  assert.deepEqual(
+    observeTaskEvents(store, "task", "pr", ["checks"], "CI failed tomorrow", at + 86400000).reactKinds,
+    ["checks"],
   );
   assert.throws(
     () => configureTaskEvents(store, "task", { responses: {}, maxReactionsPerDay: 0 }),

@@ -121,7 +121,7 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
 }
 
 #[test]
-fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
+fn worker_thread_keeps_status_in_header_without_a_composer_card() {
     use crate::{HistoryNotice, host::DecisionsSnapshot};
     use serde_json::json;
 
@@ -133,7 +133,7 @@ fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
 
-        assert!(find(&rt, "composer-activity-slot").is_none(), "worker transcript has no composer inset");
+        assert!(find(&rt, "composer-activity").is_none(), "worker transcript has no composer activity card");
         let status = |rt: &Runtime<super::State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("worker-header-status") && !e.exiting).unwrap();
         let running = status(&rt);
@@ -164,7 +164,7 @@ fn worker_thread_keeps_status_in_header_without_a_composer_slot() {
         assert_eq!(status(&rt).label.as_deref(), Some("Needs your response"));
         assert!(find(&rt, "decision-drawer").is_some(), "the pending question keeps its dock");
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Worker history is unavailable")));
-        assert!(find(&rt, "composer-activity-slot").is_none());
+        assert!(find(&rt, "composer-activity").is_none());
     }
 }
 
@@ -182,18 +182,19 @@ fn worker_mini_chat_keeps_status_in_its_header() {
         .find(|e| e.key.as_deref() == Some("worker-header-status") && !e.exiting).unwrap();
     assert_eq!(status.label.as_deref(), Some("Working"));
     assert!(status.rect[1] >= header[1] && status.rect[1] + status.rect[3] <= header[1] + header[3]);
-    assert!(find(&rt, "composer-activity-slot").is_none());
+    assert!(find(&rt, "composer-activity").is_none());
 }
 
 #[test]
-fn composer_activity_combines_live_work_and_preserves_layout() {
+fn composer_activity_separates_live_work_and_preserves_layout() {
     use crate::host::{Catalog, CoordinatorSession};
 
     for size in [(1040., 740.), (430., 840.)] {
         let mut s = state("http://127.0.0.1:1", false);
         s.rail_hidden = true;
         s.catalog = serde_json::from_value::<Catalog>(serde_json::json!({
-            "projectBots": [{"id":"project", "name":"Calendar", "threadId":"project-thread"}],
+            "projectBots": [{"id":"project", "name":"Calendar", "threadId":"project-thread",
+                "workers":[{"threadId":"w1","title":"Check Calendar","status":"running"}]}],
             "personas": [{"id":"scout", "name":"Scout", "threadId":"scout-thread",
                 "threads":[{"threadId":"scout-thread","working":true,"executing":false}]}],
             "activityWorkers": []
@@ -214,23 +215,35 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
         settle(&mut rt);
         let indicator = |rt: &Runtime<super::State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("composer-activity") && !e.exiting).unwrap();
-        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress, Working. Inspect work in flight"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress. Inspect work in flight"));
+        assert_eq!(indicator(&rt).fill.a, 1.);
         let card = find(&rt, "composer-activity").unwrap();
         assert!(card[1] + card[3] <= compose[1]);
         assert_eq!(card[0], compose[0]);
         assert!(card[2] < compose[2] - 32. && card[3] == 28., "{size:?}: {card:?}");
         let workers_only = find(&rt, "project-workers-indicator").unwrap();
 
+        press(&mut rt, "composer-activity");
+        settle(&mut rt);
+        let bot = find(&rt, "flight-main-bot").unwrap();
+        let first_worker = find(&rt, "flight-worker/w2").unwrap();
+        assert!(bot[1] + bot[3] <= first_worker[1]);
+        press(&mut rt, "close-flight-inspector");
+        settle(&mut rt);
+
         for running in [false, true, false, true] {
             rt.update(|s, _| s.activity.set_coordinator_session_for_test(running.then(|| CoordinatorSession {
                 state: "running".into(), ..Default::default()
             })));
-            rt.frame(0.);
-            assert_eq!(indicator(&rt).label.as_deref(), Some(if running {
-                "2 workers in progress, Working. Inspect work in flight"
-            } else {
-                "2 workers in progress. Inspect work in flight"
-            }));
+            settle(&mut rt);
+            assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress. Inspect work in flight"));
+            let bot = rt.elements().into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity"));
+            assert_eq!(bot.as_ref().and_then(|e| e.label.as_deref()), running.then_some("Tot is working"));
+            if let Some(bot) = bot {
+                assert_eq!(bot.fill.a, 1.);
+                assert!(bot.rect[0] >= card[0] + card[2]);
+            }
             assert_eq!(find(&rt, "project-workers-indicator").unwrap(), workers_only);
             assert_eq!(find(&rt, "composer").unwrap(), compose);
             assert_eq!(find(&rt, "transcript-stage").unwrap(), transcript);
@@ -241,7 +254,7 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
             s.catalog.activity_workers_current = Some(false);
         });
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("Checking workers…, Working"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable"));
         assert_eq!(indicator(&rt).role, "status");
         rt.update(|s, _| {
             s.catalog.activity_workers = workers();
@@ -252,13 +265,22 @@ fn composer_activity_combines_live_work_and_preserves_layout() {
         assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress. Open project team"));
         rt.update(|s, _| s.catalog.project_bots[0].working = true);
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress, Working. Open project team"));
-        assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Working")).count(), 1);
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress. Open project team"));
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Calendar is working")));
+        press(&mut rt, "composer-activity");
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("team-chat")
+            && e.label.as_deref() == Some("Calendar, Working. Open project chat")));
+        let [_, y, _, h] = find(&rt, "team-chat").unwrap();
+        assert!(y + h <= find(&rt, "team/w1").unwrap()[1]);
+        rt.update(super::close_team);
+        settle(&mut rt);
 
         rt.update(|s, _| s.catalog_error = Some("Disconnected".into()));
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("Checking workers…"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable"));
         assert_eq!(indicator(&rt).role, "status");
+        assert!(!rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Calendar is working")));
         rt.update(|s, _| {
             s.catalog_error = None;
             s.page = Page::Persona { id: "scout".into(), thread: None };
@@ -331,7 +353,7 @@ fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
             settle(&mut rt);
         }
         for (in_flight, prefix) in [(false, "team"), (true, "worker")] {
-            rt.state.in_flight = in_flight;
+            rt.state.show_flight_inspector = in_flight;
             rt.invalidate();
             settle(&mut rt);
 
@@ -426,9 +448,10 @@ fn composer_activity_opens_workers_from_the_spinner() {
             }));
         });
         settle(&mut rt);
-        let status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-activity")).unwrap();
-        assert_eq!((status.role, status.label.as_deref()), ("status", Some("Working")));
-        press(&mut rt, "composer-activity");
+        let status = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-bot-activity")).unwrap();
+        assert_eq!(status.role, "status");
+        assert!(status.label.as_deref().unwrap().ends_with("is working"));
+        press(&mut rt, "composer-bot-activity");
         assert!(find(&rt, destination).is_none());
         assert_ne!(focused(&rt).as_deref(), Some("composer-activity"));
     }
@@ -498,7 +521,7 @@ fn unfinished_fixture() -> super::State {
                 "retry":{"kind":"unavailable","reason":"Continue the review from its pull request or worker."}}}
         ]
     })).unwrap();
-    s.in_flight = true;
+    s.show_flight_inspector = true;
     s.can_operate = true;
     s
 }
@@ -519,7 +542,7 @@ fn in_flight_regular_catalog_keeps_the_settled_scope_without_duplicate_attention
     });
     let mut s = state(&endpoint, false);
     s.page = Page::Project("project".into());
-    s.in_flight = true;
+    s.show_flight_inspector = true;
     s.refresh_catalog();
     assert_eq!(request.recv_timeout(Duration::from_secs(3)).unwrap(),
         "GET /api/act-as?settledProject=project HTTP/1.1\r\n");
@@ -561,7 +584,11 @@ fn in_flight_does_not_report_empty_while_attention_is_unresolved() {
     let mut rt = Runtime::new(s, view, (1050., 740.), Env::new(true, 1.));
     settle(&mut rt);
     let navigation = Instant::now();
-    press(&mut rt, "open-flight");
+    rt.update(|s, _| {
+        s.show_flight_inspector = true;
+        crate::in_flight::refresh_on_open(s);
+    });
+    rt.frame(0.);
     assert!(rt.state.refresh.is_pending());
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No work in flight")));
     let responded = served.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -576,11 +603,12 @@ fn in_flight_does_not_report_empty_while_attention_is_unresolved() {
         responded.duration_since(navigation), responded.elapsed());
     assert!(rt.state.refresh.is_pending(), "attention rendered before the regular catalog answered");
     rt.update(|s, _| {
-        s.in_flight = false;
+        s.show_flight_inspector = false;
         assert!(s.refreshed(Ok(serde_json::from_value(serde_json::json!({
             "environmentId":"env", "projectBots":[]
         })).unwrap())) || s.catalog_loaded);
-        crate::in_flight::enter(s);
+        s.show_flight_inspector = true;
+        crate::in_flight::refresh_on_open(s);
         crate::in_flight::poll(s, 0.2);
     });
     settle(&mut rt);
@@ -734,7 +762,7 @@ fn in_flight_confirm_dismiss_targets_only_the_selected_attention() {
     }
     server.join().unwrap();
     settle(&mut rt);
-    assert!(rt.state.in_flight && rt.state.attention.action_error.is_none());
+    assert!(rt.state.show_flight_inspector && rt.state.attention.action_error.is_none());
     assert!(find(&rt, "unfinished/held").is_some());
     assert!(find(&rt, "worker/paused").is_some());
 }
@@ -808,6 +836,7 @@ fn team_inset_fixture() -> super::State {
                 {"threadId":"build", "title":"Check desktop update channels", "status":"running", "activeRunId":"run-a", "timing":{"startMs":26000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
                 {"threadId":"review", "title":"Review the merged pull request display", "status":"running", "activeRunId":"run-b", "timing":{"startMs":615000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
                 {"threadId":"paused", "title":"Redesign Rune settings", "status":"running", "paused":true},
+                {"threadId":"starting", "title":"Make message sending feel immediate", "status":"starting", "activeRunId":"run-c", "driverKind":"codex", "model":"GPT-6.1 Sol"},
                 {"threadId":"queued", "title":"Verify the dictation controls", "status":"queued"},
                 {"threadId":"done", "title":"Show held work in In flight", "status":"completed"}
             ]
@@ -827,6 +856,26 @@ fn team_inset_fixture() -> super::State {
 }
 
 #[test]
+fn team_starting_worker_keeps_identity_without_a_visual_status() {
+    for (size, split) in [((1271., 768.), true), ((390., 740.), false)] {
+        let mut s = team_inset_fixture();
+        s.show_team = true;
+        s.work_area = split;
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        let card = find(&rt, "team/starting").unwrap();
+        let elements = rt.elements();
+        let within_card = |text| elements.iter().any(|e| !e.exiting
+            && e.rect[1] >= card[1] && e.rect[1] + e.rect[3] <= card[1] + card[3]
+            && e.text.as_deref() == Some(text));
+        assert!(within_card("Make message sending feel immediate"));
+        assert!(within_card("6.1 Sol"));
+        assert!(!within_card("Starting"));
+        assert!(find(&rt, "team-stop/starting").is_some());
+    }
+}
+
+#[test]
 fn team_inset_counts_only_confirmed_running_roster_workers() {
     let mut rt = Runtime::new(team_inset_fixture(), view, (390., 740.), Env::new(true, 1.));
     settle(&mut rt);
@@ -837,7 +886,8 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     settle(&mut rt);
     let elements = rt.elements();
     let text = |value| elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(value));
-    assert!(text("2 running") && !text("Working") && text("Paused") && text("Queued"));
+    assert!(!text("2 running"), "the roster heading should not repeat the running count");
+    assert!(text("Working") && text("Paused") && text("Queued"));
     assert!(find(&rt, "team-working/build").is_some());
     assert!(find(&rt, "elapsed/build").is_some());
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("team/build")
@@ -859,7 +909,7 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     assert!(find(&rt, "team-running-count").is_none());
     let elements = rt.elements();
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("Worker status unavailable")));
-    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Working")));
+    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("team-working/build")));
     assert!(find(&rt, "team/build").is_some(), "cached worker remains reachable");
     press(&mut rt, "close-team");
     settle(&mut rt);
@@ -928,6 +978,7 @@ fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() 
         s.show_team = size.0 < 1000.;
         s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
             thread_id: "saved".into(), title: "Verify earlier layout".into(),
+            ..Default::default()
         }]);
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
@@ -949,6 +1000,144 @@ fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() 
             assert!(find(&rt, "team-working/build").is_some());
             assert_eq!(focused(&rt).as_deref(), Some("team-settled-toggle"));
         }
+    }
+}
+
+#[test]
+fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
+    for (size, dims) in [("390x740", (390., 740.)), ("1050x740", (1050., 740.))] {
+        for flight in [false, true] {
+            let mut s = team_inset_fixture();
+            s.catalog.project_bots[0].workers = serde_json::from_value(serde_json::json!([
+                {"threadId":"build","title":"Check desktop update channels","status":"running","activeRunId":"run-a","driverKind":"codex","model":"GPT-6.2 Sol"},
+                {"threadId":"pause","title":"Manually paused work","status":"interrupted","paused":true,"driverKind":"codex","model":"GPT-6.2 Sol"},
+                {"threadId":"neon","title":"Tune cold thread opening","status":"failed","driverKind":"antigravity","model":"gemini-4-neon","snooze":{"kind":"usage-limit","autoResume":false,"until":"2026-12-06T13:00:00Z"}},
+                {"threadId":"reset","title":"Check update downloads","status":"failed","driverKind":"codex","model":"GPT-6.2 Sol","snooze":{"kind":"usage-limit","autoResume":true,"until":"2026-12-06T12:30:00Z","resetAt":"2026-12-06T12:30:00Z"}}
+            ])).unwrap();
+            s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
+                thread_id: "stopped-neon".into(), title: "Make Tot interactions faster".into(),
+                model: Some("gemini-4-neon".into()), driver_kind: Some("antigravity".into()),
+                status: Some("interrupted".into()), settled: Some(true),
+            }]);
+            s.expanded_settled.insert("project".into());
+            s.show_team = !flight;
+            s.show_flight_inspector = flight;
+            if flight {
+                s.page = Page::Main;
+                s.catalog.unfinished_work = Some(vec![]);
+            }
+            let mut rt = Runtime::new(s, view, dims, Env::new(true, 1.));
+            settle(&mut rt);
+            let y = |key| find(&rt, key).unwrap()[1];
+            if flight {
+                assert!(y("worker/pause") < y("flight-snoozed"));
+                assert!(find(&rt, "worker/neon").is_some());
+                assert!(find(&rt, "team-settled/stopped-neon").is_none());
+            } else {
+                assert!(y("team/build") < y("team/neon"));
+                assert!(y("team/neon") < y("team-settled-toggle"));
+                assert!(rt.elements().iter().any(|e| e.label.as_deref()
+                    == Some("Open Make Tot interactions faster · gemini-4-neon · Interrupted")));
+            }
+            let unknown = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("snooze-detail/neon")).unwrap();
+            assert!(unknown.text.as_deref().unwrap().contains("reset unknown"));
+            assert!(unknown.rect[0] >= 0. && unknown.rect[0] + unknown.rect[2] <= dims.0);
+            if let Ok(dir) = std::env::var("TOT_SNOOZE_SNAP_DIR") {
+                let surface = if flight { "flight" } else { "team" };
+                let out = format!("{dir}/{surface}-{size}.png");
+                let fixture = rt.state;
+                let spec = rune::AppSpec {
+                    fonts: crate::APP_FONTS, families: crate::APP_FAMILIES,
+                    ..rune::AppSpec::new("Snoozed workers fixture", dims, || unreachable!(), view)
+                };
+                rune::App::new(spec).init(move || fixture)
+                    .args(["--snap", &out, "--size", size, "--theme", "dark", "--settle"].map(String::from))
+                    .try_run().unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn composer_flight_popover_fits_and_scrolls_to_the_last_snoozed_worker() {
+    let output = std::env::var_os("TOT_SNOOZE_SNAP_DIR");
+    let mut render = output.as_ref().map(|_| {
+        let gpu = rune::Gpu::headless();
+        let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        (gpu, renderer)
+    });
+    for dims in [(390., 460.), (1280., 760.)] {
+        let mut s = team_inset_fixture();
+        s.page = Page::Main;
+        s.catalog.unfinished_work = Some(vec![]);
+        s.catalog.activity_workers = Some(serde_json::from_value(serde_json::json!([
+            {"threadId":"build","rootThreadId":"bot-thread","title":"Check desktop update channels"}
+        ])).unwrap());
+        s.catalog.project_bots[0].workers = serde_json::from_value(serde_json::json!([
+            {"threadId":"build","title":"Check desktop update channels","status":"running","activeRunId":"run-a","driverKind":"codex","model":"GPT-6.2 Sol"},
+            {"threadId":"neon","title":"Tune cold thread opening","status":"failed","driverKind":"antigravity","model":"gemini-4-neon","snooze":{"kind":"usage-limit","autoResume":false}}
+        ])).unwrap();
+        let last = serde_json::from_value(serde_json::json!({
+            "threadId":"last","title":"Verify the last retry","status":"failed","driverKind":"codex","model":"GPT-6.2 Sol",
+            "snooze":{"kind":"usage-limit","autoResume":true,"until":"2026-12-06T12:30:00Z","resetAt":"2026-12-06T12:30:00Z"}
+        })).unwrap();
+        for i in 0..14 {
+            s.catalog.project_bots[0].workers.push(serde_json::from_value(serde_json::json!({
+                "threadId":format!("queued-{i}"),"title":format!("Queued worker {}", i + 1),"status":"queued"
+            })).unwrap());
+        }
+        s.catalog.project_bots[0].workers.push(last);
+        s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
+            thread_id: "settled".into(), title: "Finished history".into(), ..Default::default()
+        }]);
+        let mut rt = Runtime::new(s, view, dims, Env::new(true, 1.));
+        for font in crate::APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families(crate::APP_FAMILIES.0, crate::APP_FAMILIES.1);
+        let mut snapshot = |rt: &mut Runtime<super::State>, name| {
+            if let (Some(dir), Some((gpu, renderer))) = (&output, &mut render) {
+                let (w, h) = (dims.0 as u32, dims.1 as u32);
+                let target = rune::render::Offscreen::new(&gpu.device, w, h);
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+                let path = std::path::Path::new(dir).join(format!("popover-{w}-{name}.png"));
+                rune::render::write_png(&path, w, h, &target.read(&gpu.device)).unwrap();
+            }
+        };
+        settle(&mut rt);
+        assert!(find(&rt, "open-flight").is_none());
+        press(&mut rt, "composer-activity");
+        settle(&mut rt);
+        let [x, y, w, h] = find(&rt, "flight-inspector").unwrap();
+        assert!(h > 300. && x >= 0. && x + w <= dims.0 && y >= 0. && y + h <= dims.1);
+        assert!(find(&rt, "worker/build").is_some());
+        let done = find(&rt, "close-flight-inspector");
+        let [lx, ly, lw, lh] = find(&rt, "flight-list").unwrap();
+        assert_eq!(rt.scroll_at_bottom("flight-list"), Some(false));
+        snapshot(&mut rt, "top");
+        rt.wheel(lx + lw / 2., ly + lh / 2., -10_000.);
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom("flight-list"), Some(true));
+        assert_eq!(find(&rt, "close-flight-inspector"), done);
+        let [last_x, last_y, last_w, last_h] = find(&rt, "flight-snoozed").unwrap();
+        assert!(last_x >= lx && last_x + last_w <= lx + lw);
+        assert!(ly + lh - last_y - last_h >= -0.5, "the final card must be fully visible");
+        assert!(y + h - last_y - last_h >= 11.5, "the final card needs breathing room");
+        assert!(find(&rt, "team-settled/settled").is_none());
+        snapshot(&mut rt, "bottom");
+        press(&mut rt, "close-flight-inspector");
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Main);
+        assert!(find(&rt, "flight-inspector").is_none());
+
+        rt.update(|s, _| {
+            s.catalog.activity_workers = Some(vec![]);
+            s.catalog.project_bots[0].workers.retain(|worker| worker.thread_id == "neon");
+        });
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-activity") &&
+            e.label.as_deref() == Some("1 worker snoozed. Inspect work in flight")));
+        press(&mut rt, "composer-activity");
+        settle(&mut rt);
+        assert!(find(&rt, "worker/neon").is_some());
     }
 }
 
@@ -1011,6 +1200,7 @@ fn team_inset_native_snapshots() {
             s.show_team = show_team;
             s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
                 thread_id: "saved".into(), title: "Verify earlier layout".into(),
+                ..Default::default()
             }]);
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,

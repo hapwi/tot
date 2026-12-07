@@ -18,6 +18,7 @@ import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import { Store } from "../src/store.ts";
 import { pairingCommand } from "../src/pairing.ts";
 import { PushNotifications, checkedSubscription } from "../src/push.ts";
+import { stopIsolatedHost } from "./fixtures/stop-isolated-host.ts";
 
 const keys = webpush.generateVAPIDKeys();
 const env = {
@@ -405,6 +406,7 @@ test("real subscription routes preserve auth, origin, request-header and paired-
     env: {
       ...process.env,
       ...env,
+      TOT_APP_SERVICE_LEASE: "",
       TOT_DATA_DIR: directory,
       TOT_PORT: String(port),
       TOT_PUBLIC_ORIGIN: origin,
@@ -414,10 +416,7 @@ test("real subscription routes preserve auth, origin, request-header and paired-
     stdio: ["ignore", "pipe", "pipe"],
   });
   t.after(async () => {
-    await new Promise<void>((resolve) => {
-      child.once("exit", resolve);
-      child.kill();
-    });
+    await stopIsolatedHost(child);
     rmSync(directory, { recursive: true, force: true });
   });
   await new Promise<void>((resolve, reject) => {

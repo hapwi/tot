@@ -216,27 +216,6 @@ function makeClaudeTestTurnInput(input: {
 }
 
 describe("ClaudeAdapterV2 runtime query policy", () => {
-  it("starts group replies without built-in tools, inherited tool grants or MCP servers", () => {
-    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
-      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-      threadId: "tot-group:fixture",
-      nativeThreadId: "fixture-group",
-      resume: false,
-      cwd: "/fixture/neutral",
-      permissionMode: "bypassPermissions",
-      allowDangerouslySkipPermissions: true,
-      allowedTools: ["Read"],
-      mcpServers: { fixture: { type: "http", url: "https://fixture.invalid/mcp" } },
-    });
-    assert.deepEqual(options.tools, []);
-    assert.deepEqual(options.settingSources, []);
-    assert.isTrue(options.strictMcpConfig);
-    assert.equal(options.permissionMode, "default");
-    assert.isUndefined(options.allowDangerouslySkipPermissions);
-    assert.isUndefined(options.mcpServers);
-    assert.isUndefined(options.allowedTools);
-  });
-
   it("restricts project leads to supplied MCP servers when resuming", () => {
     const previous = process.env.TOT_CHAT_GATEWAY_URL;
     process.env.TOT_CHAT_GATEWAY_URL = "http://tot.test";
@@ -2810,6 +2789,130 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer),
           ),
         ),
+      ),
+  );
+
+  it.effect.each(["completed", "interrupted", "result-only"] as const)(
+    "streams Claude root text before the SDK snapshot (%s)",
+    (end) =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("text-stream-attempt"),
+            text: "Check the queue",
+            attachments: [],
+          }),
+        );
+        let ordinal = 0;
+        const frame = (event: unknown, parent: string | null = null) =>
+          harness.offerAndWait(claudeSdkFrame({
+            type: "stream_event",
+            event,
+            parent_tool_use_id: parent,
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: `stream-frame-${++ordinal}`,
+          }));
+        const items = () => harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+            ? [event.turnItem]
+            : [],
+        );
+        const started = yield* Clock.currentTimeMillis;
+        yield* frame({ type: "message_start", message: { id: "msg_root" } });
+        yield* frame({ type: "content_block_start", index: 2, content_block: { type: "text", text: "" } });
+        yield* frame({ type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "Checking " } });
+        yield* frame({ type: "message_start", message: { id: "child" } }, "child-tool");
+        yield* frame({ type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "child" } }, "child-tool");
+        yield* frame({ type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "queue" } });
+        yield* TestClock.adjust("50 millis");
+        const partial = items()[0];
+        yield* frame({
+          type: "content_block_delta",
+          index: 2,
+          delta: { type: "text_delta", text: " now" },
+        });
+        yield* TestClock.adjust("50 millis");
+        const nextPartial = items()[1];
+        yield* TestClock.adjust("200 millis");
+        if (end === "completed") {
+          const snapshot = claudeSdkFrame({
+            type: "assistant",
+            uuid: "root-snapshot",
+            parent_tool_use_id: null,
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              id: "msg_root",
+              model: "claude-sonnet-4-6",
+              content: [{ type: "text", text: "Checked the queue." }],
+            },
+          });
+          yield* harness.offerAndWait(snapshot);
+          yield* frame({ type: "content_block_stop", index: 2 });
+          yield* harness.offerAndWait(snapshot);
+          yield* harness.offerAndWait(claudeSdkFrame({
+            ...snapshot,
+            uuid: "tool-snapshot",
+            message: {
+              id: "msg_root",
+              model: "claude-sonnet-4-6",
+              content: [{ type: "tool_use", id: "toolu_queue", name: "Read", input: { file_path: "/fixture" } }],
+            },
+          }));
+          yield* frame({ type: "content_block_start", index: 4, content_block: { type: "text", text: "Tool done." } });
+          yield* frame({ type: "content_block_stop", index: 4 });
+          yield* harness.offerAndWait(claudeSdkFrame({
+            ...snapshot,
+            uuid: "second-snapshot",
+            message: {
+              id: "msg_root",
+              model: "claude-sonnet-4-6",
+              content: [{ type: "text", text: "Tool done." }],
+            },
+          }));
+        }
+        yield* Queue.offer(harness.sdkMessages, makeResultFrame({
+          uuid: "root-result",
+          result: end === "result-only" ? "Checked the queue." : "",
+          ...(end === "interrupted" ? { terminalReason: "aborted_streaming" as const } : {}),
+        }));
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        const first = items()[0];
+        assert.exists(first);
+        const firstMs = DateTime.toEpochMillis(first!.updatedAt) - started;
+        assert.equal(terminal.status, end === "interrupted" ? "interrupted" : "completed");
+        assert.equal(firstMs, 50, "first text must arrive before the snapshot at 300 ms");
+        assert.equal(partial?.text, "Checking queue");
+        assert.isTrue(partial?.streaming);
+        assert.equal(nextPartial?.id, partial?.id);
+        assert.equal(nextPartial?.text, "Checking queue now");
+        assert.isTrue(nextPartial?.streaming);
+        const completed = items().filter((item) => !item.streaming);
+        const expected = end === "completed"
+          ? ["Checked the queue.", "Tool done."]
+          : end === "result-only" ? ["Checked the queue."] : ["Checking queue now"];
+        assert.deepEqual(completed.map((item) => item.text), expected);
+        assert.equal(completed[0]?.id, partial?.id);
+        assert.equal(completed[0]?.status, terminal.status);
+        if (end === "completed") {
+          const tool = harness.events.find((event) =>
+            event.type === "turn_item.updated" && event.turnItem.nativeItemRef?.nativeId === "toolu_queue",
+          );
+          assert.isTrue(tool?.type === "turn_item.updated" &&
+            completed[0]!.ordinal < tool.turnItem.ordinal &&
+            tool.turnItem.ordinal < completed[1]!.ordinal);
+        }
+        assert.deepEqual(harness.events.flatMap((event) =>
+          event.type === "message.updated" && event.message.role === "assistant"
+            ? [event.message.text]
+            : [],
+        ), expected);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer)),
       ),
   );
 

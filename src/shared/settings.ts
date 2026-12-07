@@ -21,6 +21,7 @@ import type { ChatCatalog, SavedChatRequest, ChatCommand, ChatMessage } from "..
 import type {
   Discovery,
   Preferences,
+  ProjectBotModel,
   Selection,
   Photo,
   ReleaseEvent,
@@ -196,6 +197,7 @@ export interface InputReceipt {
   messageId?: string;
   commandId?: string;
   commandSequence?: number;
+  recovery?: "observe-only";
   runId?: string;
   delivery?: string;
   targetRunId?: string;
@@ -472,6 +474,7 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `project-evidence:${string}`]: import("../project-evidence.ts").ProjectEvidence;
   "tot-host-links": import("./host-links.ts").TotHostLink[];
   [key: `chat-thread-watches:${string}`]: import("../chat/thread-watches.ts").ThreadWatchState;
   "host-app-update": HostAppUpdateState;
@@ -723,7 +726,7 @@ export interface Settings {
   [key: `chat-message-input:${string}`]: string;
   [key: `chat-draft-context:${string}`]: NonNullable<ChatMessage["context"]>;
   [key: `project-last-reply:${string}`]: { id: string; at: string };
-  [key: `project-bot-model:${string}`]: { selection: { providerId: string; modelId: string } | null };
+  [key: `project-bot-model:${string}`]: { selection: ProjectBotModel | null };
   [key: `chat-intake:${string}`]: {
     delivery: "steer" | "start" | "pending";
     afterWorkId?: string;

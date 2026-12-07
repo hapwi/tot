@@ -912,6 +912,53 @@ describe("V2 history materialization", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("preserves older history cursor ranks, prefix facts, and interrupt dependencies", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      const first = item("old-user", 0, "start", "user_message");
+      const notification = (id: string, ordinal: number, wake: RunId) => ({
+        ...item(id, ordinal, ""),
+        type: "notification" as const, runId: wake,
+        source: { kind: "monitor" as const }, outcome: "completed" as const, summary: id,
+      });
+      const stopRequest = {
+        ...item("old-request", 1, ""),
+        type: "run_interrupt_request" as const, message: "Stopping",
+      };
+      const stopResult = {
+        ...item("later-result", 648, ""),
+        type: "run_interrupt_result" as const, message: "Stopped",
+      };
+      const wake = RunId.make("earlier-wake");
+      yield* putItems([
+        first, stopRequest, notification("first-wake", 2, wake),
+        ...Array.from({ length: 645 }, (_, n) =>
+          n % 3 === 0
+            ? notification(`wake:${n}`, n + 3, wake)
+            : n % 3 === 1
+              ? { ...item(`command:${n}`, n + 3, ""), type: "command_execution" as const, input: "pwd" }
+              : item(`answer:${n}`, n + 3, "reply"),
+        ),
+        stopResult,
+        item("a:tie", 649, "before anchor"),
+        item("b:anchor", 649, "anchor"),
+        item("c:tie", 649, "after anchor"),
+      ]);
+      const cursor = encodeThreadHistoryCursor({
+        snapshotSequence: 0, sourceThreadId: threadId, sourceItemId: "b:anchor", position: 0,
+      });
+      for (const conversationOnly of [false, true]) {
+        const bounded = yield* projection.getThreadHistoryPage(threadId, cursor, undefined, conversationOnly);
+        const canonical = yield* projection.getThreadHistoryPage(threadId, cursor, "missing-target", conversationOnly);
+        assert.deepEqual(bounded, canonical);
+        assert.equal(bounded.items[0]?.sourceItemId, "old-request");
+        assert.equal(bounded.items.at(-1)?.sourceItemId, "a:tie");
+        assert.isTrue(bounded.hasMoreHistory);
+        assert.equal(bounded.items.some(({ item }) => item.type === "command_execution"), !conversationOnly);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("pages complete turns without duplicating or skipping messages", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

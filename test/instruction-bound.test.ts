@@ -193,6 +193,8 @@ test("the default chat prompt fits the 7500-byte budget with bundled and install
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
   assert.ok(policy.workflow.enabled);
+  assert.match(policy.text, /Match checks to risk.*Keep required checks and acceptance criteria/);
+  assert.match(policy.guides.workers, /Project verification.*exercise the affected behavior through its real entry point/);
   assert.ok(Buffer.byteLength(policy.text) <= 7500, `${Buffer.byteLength(policy.text)} bytes`);
   store.set("hapstack-effective", {
     ...policy.workflow.bundle,

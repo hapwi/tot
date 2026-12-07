@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { createServer, request, Agent } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { Socket } from "node:net";
 import { keepIdleConnections } from "../src/http-keepalive.ts";
 
 const get = (port: number, agent: Agent) =>
@@ -15,17 +16,37 @@ const get = (port: number, agent: Agent) =>
     req.end();
   });
 
-test("a tool call after a pause reuses its open connection instead of hitting a closed one", async (t) => {
-  const server = keepIdleConnections(createServer((_req, res) => res.end("ok")));
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-  t.after(() => {
-    agent.destroy();
-    server.close();
-  });
-  const { port } = server.address() as AddressInfo;
-  assert.deepEqual(await get(port, agent), { reused: false, body: "ok" });
-  // Longer than Node's default (5 seconds plus a 1 second buffer), after which the host used to close it.
-  await new Promise((resolve) => setTimeout(resolve, 7_000));
-  assert.deepEqual(await get(port, agent), { reused: true, body: "ok" });
+test("the host reuses a tool connection after an unconfigured listener would close it", { timeout: 5000 }, async (t) => {
+  async function listen(configure: boolean) {
+    const server = createServer(
+      { keepAliveTimeout: 50, keepAliveTimeoutBuffer: 0 },
+      (_req, res) => {
+        // Let the control server, not the HTTP agent, retire the short-lived socket.
+        res.setHeader("Keep-Alive", "timeout=120");
+        res.end("ok");
+      },
+    );
+    if (configure) keepIdleConnections(server);
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    t.after(() => {
+      agent.destroy();
+      server.close();
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return { server, request: () => get(address.port, agent) };
+  }
+
+  const host = await listen(true);
+  assert.ok(host.server.keepAliveTimeout > 90_000, "the host must outlast the tool client");
+  assert.ok(host.server.headersTimeout > host.server.keepAliveTimeout);
+  assert.deepEqual(await host.request(), { reused: false, body: "ok" });
+
+  const control = await listen(false);
+  const peer = once(control.server, "connection");
+  const expired = peer.then(([socket]: [Socket]) => once(socket, "timeout"));
+  await control.request();
+  await expired;
+  assert.deepEqual(await host.request(), { reused: true, body: "ok" });
 });

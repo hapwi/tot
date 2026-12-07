@@ -104,8 +104,9 @@ fn site_matches(host: &str, record: &str) -> bool {
 
 /// Ordered masks for mini chat, browser menu, composer, voice and app chrome popovers.
 pub(crate) type ViewportCuts = [Option<[i32; 4]>; 5];
+pub(crate) const MINI_CHAT_RADIUS: i32 = 16;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const CUT_RADII: [i32; 5] = [16, 11, 12, 12, 11];
+const CUT_RADII: [i32; 5] = [MINI_CHAT_RADIUS, 11, 12, 12, 11];
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Cmd {
@@ -332,7 +333,7 @@ const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/60
 fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out: &Outbox,
     popup: impl Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse + 'static,
 ) -> wry::WebViewBuilder<'a> {
-    let (load, title, nav) = (out.clone(), out.clone(), out.clone());
+    let (load, title) = (out.clone(), out.clone());
     let base = base.with_user_agent(BROWSER_USER_AGENT);
     let base = if let Some(url) = url { base.with_url(url) } else { base };
     #[cfg(target_os = "linux")]
@@ -353,13 +354,8 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out:
         .with_focused(false)
         .with_accept_first_mouse(true)
         .with_bounds(bounds(PARKED))
-        .with_navigation_handler(move |url| {
-            let ok = allowed(&url);
-            if !ok {
-                nav.post(Event::Notice("This browser can only open web addresses.".into()));
-            }
-            ok
-        })
+        // Wry supplies only a URL here, including for page-initiated subframe loads.
+        .with_navigation_handler(|url| allowed(&url))
         .with_on_page_load_handler(move |event, url| {
             let loading = matches!(event, wry::PageLoadEvent::Started);
             let has_page = url != "about:blank";
@@ -408,8 +404,42 @@ fn artifact_builder(html: String) -> wry::WebViewBuilder<'static> {
         .with_bounds(bounds(PARKED)).with_visible(false).with_focused(false)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const VIEWPORT_RADIUS: i32 = 11; // 12pt panel corner, inside its 1pt border.
+
+#[cfg(target_os = "linux")]
+pub(crate) struct ViewportBottom {
+    width: i32,
+    height: i32,
+    radius: i32,
+}
+
+#[cfg(target_os = "linux")]
+impl ViewportBottom {
+    pub(crate) fn new(width: i32, height: i32, scale: i32) -> Self {
+        Self { width, height, radius: (VIEWPORT_RADIUS * scale).min(width / 2).min(height / 2) }
+    }
+
+    fn row_inset(&self, y: i32) -> i32 {
+        let dy = f64::from((y - (self.height - self.radius)).max(0)) + 0.5;
+        let radius = f64::from(self.radius);
+        (radius - (radius * radius - dy * dy).sqrt()).round() as i32
+    }
+
+    pub(crate) fn bands(&self) -> impl Iterator<Item = [i32; 4]> + '_ {
+        let top = self.height - self.radius;
+        std::iter::once([0, 0, self.width, top]).chain((top..self.height).map(|y| {
+            let inset = self.row_inset(y);
+            [inset, y, self.width - 2 * inset, 1]
+        }))
+    }
+
+    pub(crate) fn contains(&self, x: i32, y: i32) -> bool {
+        if !(0..self.height).contains(&y) { return false; }
+        let inset = if y < self.height - self.radius { 0 } else { self.row_inset(y) };
+        (inset..self.width - inset).contains(&x)
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
@@ -440,6 +470,65 @@ mod imp {
     use webkit2gtk::WebViewExt;
     use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 
+    #[derive(Clone)]
+    struct GtkOwner {
+        overlay: gtk::Overlay,
+        rect: Rc<Cell<Option<crate::gtk_host::WebClip>>>,
+        presented: Rc<Cell<Option<crate::gtk_host::WebClip>>>,
+        slot: gtk::EventBox,
+        stack: gtk::Stack,
+        canvas: gtk::DrawingArea,
+        drawable: Rc<Cell<bool>>,
+    }
+
+    impl GtkOwner {
+        fn update_input_shape(&self) {
+            let input = match (self.rect.get(), self.presented.get()) {
+                (Some(current), Some(presented)) if self.drawable.get() => current.intersection(presented),
+                _ => gtk::cairo::Region::create(),
+            };
+            self.slot.input_shape_combine_region(Some(&input));
+        }
+    }
+
+    thread_local! { static OWNER: RefCell<Option<GtkOwner>> = const { RefCell::new(None) }; }
+
+    pub(crate) fn gtk_begin(overlay: gtk::Overlay, rect: Rc<Cell<Option<crate::gtk_host::WebClip>>>, presented: Rc<Cell<Option<crate::gtk_host::WebClip>>>, slot: gtk::EventBox, stack: gtk::Stack, canvas: gtk::DrawingArea) {
+        let (tx, inbox) = channel();
+        let context = Box::leak(Box::new(wry::WebContext::new(Some(data_dir()))));
+        GTK.with_borrow_mut(|g| *g = Some(Gtk { inbox, context, current: None }));
+        OWNER.with_borrow_mut(|g| *g = Some(GtkOwner { overlay, rect, presented, slot, stack, canvas, drawable: Rc::new(Cell::new(false)) }));
+        *SENDER.lock().unwrap() = Some(tx);
+    }
+
+    pub(crate) fn gtk_input_shape() {
+        if let Some(owner) = OWNER.with_borrow(Clone::clone) {
+            owner.update_input_shape();
+        }
+    }
+
+    pub(crate) fn gtk_drawable(visible: bool) {
+        let owner = OWNER.with_borrow(|owner| owner.clone());
+        let Some(owner) = owner else { return; };
+        if owner.drawable.replace(visible) == visible { return; }
+        owner.update_input_shape();
+        if visible && owner.rect.get().is_some() {
+            owner.overlay.add_overlay(&owner.slot);
+            owner.slot.show();
+            owner.overlay.queue_resize();
+        } else if owner.slot.parent().is_some() {
+            owner.canvas.grab_focus();
+            owner.slot.hide();
+            owner.overlay.remove(&owner.slot);
+        }
+    }
+
+    pub(crate) fn gtk_end() {
+        GTK.with_borrow_mut(|g| { g.take(); });
+        OWNER.with_borrow_mut(|g| { g.take(); });
+        SENDER.lock().unwrap().take();
+    }
+
     enum Msg {
         Attach(Option<XParent>, Outbox),
         Run(Cmd),
@@ -467,12 +556,14 @@ mod imp {
     enum Container {
         Embedded(XParent),
         Native(gtk::Stack),
+        Hosted(GtkOwner),
     }
     impl Container {
         fn build(&self, builder: wry::WebViewBuilder<'_>) -> wry::Result<wry::WebView> {
             match self {
                 Self::Embedded(parent) => builder.build_as_child(parent),
                 Self::Native(stack) => builder.build_gtk(stack),
+                Self::Hosted(owner) => builder.build_gtk(&owner.stack),
             }
         }
     }
@@ -610,6 +701,11 @@ mod imp {
 
     impl Engine {
         pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
+            if OWNER.with_borrow(Option::is_some) {
+                let engine = Self { gtk: gtk_thread(false)?, out: out.clone() };
+                engine.post(Msg::Attach(None, out));
+                return Ok(engine);
+            }
             let window = parent.with_raw_handle(|raw| match raw.as_raw() {
                 RawWindowHandle::Xlib(x) => Ok(Some(XParent(x.window))),
                 RawWindowHandle::Xcb(x) => Ok(Some(XParent(x.window.get() as std::ffi::c_ulong))),
@@ -628,7 +724,11 @@ mod imp {
         /// state on this thread and leaves the queue for the GTK thread's first idle.
         fn post(&self, msg: Msg) {
             if self.gtk.send(msg).is_ok() {
-                gtk::glib::MainContext::default().invoke(drain);
+                if OWNER.with_borrow(Option::is_some) {
+                    gtk::glib::idle_add_local_once(drain);
+                } else {
+                    gtk::glib::MainContext::default().invoke(drain);
+                }
             } else {
                 self.out.post(Event::Stopped("The native WebKit browser couldn’t start.".into()));
             }
@@ -653,6 +753,8 @@ mod imp {
                     Msg::Attach(parent, out) => {
                         let (native, container) = if let Some(parent) = parent {
                             (None, Container::Embedded(parent))
+                        } else if let Some(owner) = OWNER.with_borrow(Clone::clone) {
+                            (None, Container::Hosted(owner))
                         } else {
                             let (window, container) = NativeWindow::new(out.clone());
                             (Some(window), container)
@@ -713,8 +815,7 @@ mod imp {
         })
     }
 
-    // The X11 child paints above the Rune panel. Shape its own window so the panel
-    // is visible around the corners and pointer hits there fall through as well.
+    // The X11 child paints above Rune. Its bounding and input shapes leave room for Rune.
     fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: ViewportCuts) {
         use x11_dl::xfixes;
         let Some(window) = view.toplevel().and_then(|top| top.window()) else { return };
@@ -724,27 +825,31 @@ mod imp {
         let width = rect[2].clamp(1, i16::MAX.into());
         let height = rect[3].clamp(1, i16::MAX.into());
         let scale = view.scale_factor();
-        let radius = (super::VIEWPORT_RADIUS * scale).min(width / 2).min(height / 2);
-        let mut rows = rounded_bands([0, 0, width, height], radius);
-        // The toolbar shares the top edge. Only the panel's bottom corners are exposed.
-        if radius > 0 {
-            rows.push(x11_dl::xlib::XRectangle { x: 0, y: 0, width: width as u16, height: radius as u16 });
-        }
+        let to_xrect = |[x, y, w, h]: [i32; 4]| x11_dl::xlib::XRectangle {
+            x: x as i16, y: y as i16, width: w as u16, height: h as u16,
+        };
+        let bottom = super::ViewportBottom::new(width, height, scale);
+        let mut rows = bottom.bands().map(to_xrect).collect::<Vec<_>>();
         // GDK does not apply widget shapes to wry's foreign X window. Set its
-        // bounding region on the owning GTK thread, in X11 physical pixels.
+        // regions on the owning GTK thread, in X11 physical pixels.
         unsafe {
             let dpy = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.as_ptr().cast()).cast();
-            let mask = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
+            let visual = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
+            let input = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
+            let subtract = |mask, bands: &mut [x11_dl::xlib::XRectangle]| {
+                let cut = (fixes.XFixesCreateRegion)(dpy, bands.as_mut_ptr(), bands.len() as i32);
+                (fixes.XFixesSubtractRegion)(dpy, mask, mask, cut);
+                (fixes.XFixesDestroyRegion)(dpy, cut);
+            };
             for (hole, radius) in cuts.into_iter().zip(super::CUT_RADII) {
-                if let Some(hole) = hole {
-                    let mut inner = rounded_bands(hole, radius * scale);
-                    let cut = (fixes.XFixesCreateRegion)(dpy, inner.as_mut_ptr(), inner.len() as i32);
-                    (fixes.XFixesSubtractRegion)(dpy, mask, mask, cut);
-                    (fixes.XFixesDestroyRegion)(dpy, cut);
-                }
+                let Some(hole) = hole else { continue };
+                subtract(visual, &mut rounded_bands(hole, radius * scale));
+                subtract(input, &mut [to_xrect(hole)]);
             }
-            (fixes.XFixesSetWindowShapeRegion)(dpy, window.xid(), 0, 0, 0, mask);
-            (fixes.XFixesDestroyRegion)(dpy, mask);
+            (fixes.XFixesSetWindowShapeRegion)(dpy, window.xid(), 2, 0, 0, input); // ShapeInput
+            (fixes.XFixesSetWindowShapeRegion)(dpy, window.xid(), 0, 0, 0, visual); // ShapeBounding
+            (fixes.XFixesDestroyRegion)(dpy, input);
+            (fixes.XFixesDestroyRegion)(dpy, visual);
         }
     }
 
@@ -1029,9 +1134,9 @@ mod imp {
                 if let Some(v) = gtk_view(t, id) { actions::find(&v, &query, backwards); }
             }
             Cmd::Password { id, page, action } => {
-                if t.native.is_some() {
+                if t.native.is_some() || matches!(t.container, Container::Hosted(_)) {
                     return t.out.post(Event::Notice(
-                        "Password autofill needs an embedded Work tab. Native Wayland isn’t supported yet.".into(),
+                        "Password autofill isn’t supported on native Wayland yet.".into(),
                     ));
                 }
                 let Some(view) = gtk_view(t, id).filter(|_| t.shown == Some(id) && t.floating.is_none()) else { return; };
@@ -1087,6 +1192,10 @@ mod imp {
                     if active { t.out.post(Event::Notice("This page already has a native window.".into())); }
                     return;
                 }
+                if matches!(t.container, Container::Hosted(_)) {
+                    if active { t.out.post(Event::Notice("Floating pages aren’t supported on native Wayland yet.".into())); }
+                    return;
+                }
                 if active { float(t, id); }
                 else if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
             }
@@ -1094,6 +1203,30 @@ mod imp {
                 let previous = t.shown;
                 t.shown = id;
                 if previous != id { t.password_epoch.set(t.password_epoch.get().wrapping_add(1)); }
+                if let Container::Hosted(owner) = &t.container {
+                    if let Some(view) = id.and_then(|id| gtk_view(t, id)) {
+                        let scale = owner.canvas.scale_factor().max(1);
+                        let clip = crate::gtk_host::WebClip::new(rect, cuts, scale);
+                        owner.rect.set(Some(clip));
+                        owner.update_input_shape();
+                        owner.stack.set_visible_child(&view);
+                        owner.stack.show();
+                        if owner.drawable.get() {
+                            if owner.slot.parent().is_none() { owner.overlay.add_overlay(&owner.slot); }
+                            owner.slot.show();
+                            owner.overlay.queue_resize();
+                        }
+                        owner.canvas.queue_draw();
+                    } else {
+                        if previous.is_some() { owner.canvas.grab_focus(); }
+                        owner.rect.set(None);
+                        owner.update_input_shape();
+                        owner.slot.hide();
+                        if owner.slot.parent().is_some() { owner.overlay.remove(&owner.slot); }
+                        owner.canvas.queue_draw();
+                    }
+                    return;
+                }
                 if let (Some(native), Container::Native(stack)) = (&t.native, &t.container) {
                     if let Some((id, view)) = id.and_then(|id| t.views.get(&id).map(|view| (id, view))) {
                         let web = view.webview();
@@ -1187,6 +1320,8 @@ mod imp {
                     && let Some(view) = t.shown.and_then(|id| gtk_view(t, id))
                 {
                     focus_embedded(&view, Some(parent), 0);
+                } else if let Container::Hosted(owner) = &t.container {
+                    owner.canvas.grab_focus();
                 } else if let Some(native) = &t.native {
                     native.address.grab_focus();
                     native.address.select_region(0, -1);
@@ -1349,8 +1484,8 @@ mod imp {
         }
     }
 
-    /// X routes keys by pointer position when the focus is an ancestor of the pointer window.
-    /// Give an embedded page its own focus, and only take back focus that it still owns.
+    /// X can route keys to WebKit under the pointer even after focus returns to its parent.
+    /// Select guest key events only while giving the page keyboard ownership.
     fn focus_embedded(view: &webkit2gtk::WebView, return_to: Option<XParent>, time: u32) {
         let Some(top) = view.toplevel() else { return };
         if matches!(top.widget_name().as_str(), "tot-floating-browser" | "tot-native-browser") { return; }
@@ -1365,11 +1500,16 @@ mod imp {
             let target = if let Some(parent) = return_to {
                 let (mut current, mut revert) = (0, 0);
                 (xlib.XGetInputFocus)(raw, &mut current, &mut revert);
-                if current != child { return; }
+                if current != child && current != parent.0 { return; }
                 parent.0
             } else { child };
-            // The compositor can unmap Rune while a GTK command is queued.
+            let gdk_window = window.upcast_ref::<gtk::gdk::Window>();
             x11.error_trap_push();
+            let events = gdk_window.events();
+            let keys = gtk::gdk::EventMask::KEY_PRESS_MASK | gtk::gdk::EventMask::KEY_RELEASE_MASK;
+            let next = if return_to.is_some() { events - keys } else { events | keys };
+            if next != events { gdk_window.set_events(next); }
+            // The compositor can unmap Rune while a GTK command is queued.
             (xlib.XSetInputFocus)(raw, target, x11_dl::xlib::RevertToParent, time.into());
             x11.error_trap_pop_ignored();
             (xlib.XFlush)(raw);
@@ -1799,3 +1939,6 @@ mod imp {
         pub(super) fn send(&self, _: Cmd) {}
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use imp::{gtk_begin, gtk_drawable, gtk_end, gtk_input_shape};

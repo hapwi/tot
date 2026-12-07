@@ -2,44 +2,6 @@ import XCTest
 
 @MainActor
 final class BrowserOverlayTests: XCTestCase {
-    func testSafariMobileReference() throws {
-        guard ProcessInfo.processInfo.environment["TOT_TEST_SAFARI_REFERENCE"] == "1" else {
-            throw XCTSkip("Explicit read-only public-site Safari comparison only")
-        }
-        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        safari.activate()
-        let address = safari.textFields["TabBarItemTitle"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        guard (address.value as? String ?? "").contains("httpbingo.org") else { throw XCTSkip("Prepare the public user-agent reference tab first") }
-        let result = safari.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Mozilla/5.0")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 20))
-        XCTAssertTrue(result.label.contains("iPhone") && result.label.contains("Mobile/"))
-        print("TOT_SAFARI_BROWSER_METRICS serverUA=\(result.label) webViewFrame=\(safari.webViews.firstMatch.frame)")
-        print("TOT_SAFARI_MOBILE_MODE \(safari.otherElements.matching(NSPredicate(format: "identifier CONTAINS 'IsLoadedUsingDesktopUserAgent=false'")).count)")
-        capture("safari-public-reference")
-    }
-
-    func testSafariViewportReference() throws {
-        guard ProcessInfo.processInfo.environment["TOT_TEST_SAFARI_REFERENCE"] == "1" else {
-            throw XCTSkip("Explicit public-site viewport comparison only")
-        }
-        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        safari.activate()
-        guard (safari.textFields["TabBarItemTitle"].value as? String ?? "").contains("browserleaks.com") else { throw XCTSkip("Prepare the public viewport reference tab first") }
-        let more = safari.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == 'more'")).firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 10))
-        more.tap()
-        let width = safari.webViews.staticTexts["window.innerWidth"]
-        XCTAssertTrue(width.waitForExistence(timeout: 25))
-        let lines = safari.webViews.firstMatch.debugDescription.components(separatedBy: "\n")
-        for key in ["window.devicePixelRatio", "window.innerWidth", "window.innerHeight", "div.clientWidth", "userAgent"] {
-            if let index = lines.firstIndex(where: { $0.contains("label: '\(key)'") }) {
-                print("TOT_SAFARI_VIEWPORT_ROW " + lines[index..<min(lines.count, index + 5)].joined(separator: "\n"))
-            }
-        }
-        capture("safari-viewport-reference")
-    }
-
     func testNativeMobileViewportMetrics() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -3,13 +3,15 @@ mod attachments;
 mod appearance;
 mod browser;
 mod browser_engine;
+#[cfg(target_os = "linux")]
+mod gtk_host;
 mod decisions;
 #[cfg(not(target_os = "ios"))]
 mod dictation;
 mod desktop_surfaces;
 mod host;
 mod in_flight;
-mod groups;
+mod host_quit;
 mod hugeicons;
 mod icons;
 mod local_startup;
@@ -36,15 +38,20 @@ pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
+use host::chat_updates::{ACTIVITY, MAIN, MAIN_STATUS, PROJECTS, THREADS};
 mod worker_history;
 mod workspace_view;
 use rune::{App, AppSpec, Key, KeyEvent, Latest, TextEdit, Tx};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    time::Duration,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 use transcript::Message;
-use local_startup::view;
+use host_quit::view;
+
+const MAIN_CHAT_REFRESH_SECONDS: f64 = 0.10;
+const MAX_INLINE_MESSAGE_UNITS: usize = 20_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 enum Page {
@@ -103,9 +110,9 @@ struct CachedHistory {
     worker_page_seams: HashSet<String>,
     cursor: Option<HistoryCursor>,
     job: Latest<Result<HistoryPage, HistoryError>>,
-    prefetch_started_at: Option<std::time::Instant>,
+    prefetch_started_at: Option<Arc<OnceLock<Instant>>>,
     loaded: bool,
-    scroll_y: Option<f32>,
+    position: Option<TranscriptPosition>,
     expanded: HashSet<String>,
 }
 
@@ -120,6 +127,7 @@ struct RecentSend {
     run_seen: bool,
     last_receipt: Option<std::time::Instant>,
     receipt_phase: Option<host::SendPhase>,
+    optimistic_until: Option<Instant>,
 }
 
 /// The read boundary when a conversation was opened, independent of subsequent read receipts.
@@ -128,20 +136,26 @@ enum UnreadVisit {
     Placed { before: String, live: bool },
 }
 
+#[derive(Clone)]
+struct TranscriptPosition {
+    offset: f32,
+    row: Option<(String, f32)>,
+}
+
 struct TranscriptOpening {
-    saved_y: Option<f32>,
+    position: Option<TranscriptPosition>,
     expires: std::time::Instant,
     check_unread: bool,
-    cached_project: bool,
+    cached: bool,
     previewed: bool,
 }
 
 impl TranscriptOpening {
-    fn new(saved_y: Option<f32>, check_unread: bool) -> Self {
+    fn new(position: Option<TranscriptPosition>, check_unread: bool) -> Self {
         Self {
-            saved_y, check_unread,
+            position, check_unread,
             expires: std::time::Instant::now() + Duration::from_secs(8),
-            cached_project: false, previewed: false,
+            cached: false, previewed: false,
         }
     }
 }
@@ -150,6 +164,7 @@ impl TranscriptOpening {
 struct TranscriptScroll {
     offset: f32,
     end: f32,
+    moved_by_hand: bool,
     reached_end_by_hand: bool,
 }
 
@@ -157,8 +172,13 @@ impl TranscriptScroll {
     fn at_end(self) -> bool { self.offset + 1. >= self.end }
 }
 
+fn reply_body_key(row: &str) -> String {
+    format!("result/{row}/")
+}
+
 struct State {
     local_startup: Option<local_startup::Startup>,
+    host_quit: Option<host_quit::HostQuit>,
     host: Host,
     page: Page,
     catalog: Catalog,
@@ -182,6 +202,7 @@ struct State {
     chat_updates: Option<host::chat_updates::ChatUpdates>,
     thread_updates: Option<(History, host::chat_updates::ChatUpdates)>,
     next_chat_update: f64,
+    next_main_chat_update: f64,
     reply_changed: bool,
     startup_cache: Option<startup_cache::StartupCache>,
     /// Project icons fetched from the host this session; cached ones still refresh once.
@@ -198,7 +219,9 @@ struct State {
     history_prefetch_remaining: usize,
     history_loaded: bool,
     transcript_scroll: std::rc::Rc<std::cell::Cell<Option<TranscriptScroll>>>,
+    transcript_row: std::rc::Rc<std::cell::RefCell<Option<(String, f32)>>>,
     transcript_opening: Option<TranscriptOpening>,
+    transcript_windowed: Option<bool>,
     send_started: HashMap<Page, RecentSend>,
     worker_title: String,
     editor: TextEdit,
@@ -223,10 +246,8 @@ struct State {
     show_team: bool,
     expanded_settled: HashSet<String>,
     can_operate: bool,
-    in_flight: bool,
     show_flight_inspector: bool,
     show_personas: bool,
-    groups: groups::Groups,
     desktop_navigation: bool,
     palette: workspace_view::project_palette::Palette,
     visits: HashMap<String, u64>,
@@ -240,7 +261,7 @@ struct State {
     turn_control: workspace_view::turn_control::Control,
     worker_action: Latest<Result<Option<Page>, String>>,
     attention: in_flight::Attention,
-    project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
+    project_model_save: Latest<(String, bool, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
     worker_action_error: Option<String>,
     media: workspace_view::chat_media::Media,
@@ -256,6 +277,7 @@ struct State {
     refresh: worker_history::ForegroundRead<Result<Catalog, String>>,
     history: Latest<Result<HistoryPage, HistoryError>>,
     worker_history: worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>,
+    worker_log: worker_history::WorkerLog,
     worker_history_cached: bool,
     wake: Option<rune::Waker>,
     next_read: f64,
@@ -263,6 +285,7 @@ struct State {
     surfaces: desktop_surfaces::DesktopSurfacesState,
     /// Live questions and approvals, shared by the response drawer and In flight.
     decisions: decisions::DecisionState,
+    update_decision_focus: Option<desktop_surfaces::HostUpdateDecision>,
     /// The native Work area (project tools, launcher, simulator & browser).
     work_area: bool,
     work_area_state: work_area::WorkAreaState,
@@ -270,6 +293,7 @@ struct State {
     window_actions: work_window::WindowActions,
     /// The Live Voice call with the main chat and the state last drawn for it.
     voice: Option<workspace_view::voice_strip::Call>,
+    voice_overview: Option<workspace_view::voice_strip::Overview>,
     #[cfg(not(target_os = "ios"))]
     dictation: dictation::Dictation,
     /// Why the last voice call ended on its own, shown until dismissed or a new call starts.
@@ -323,14 +347,26 @@ impl State {
     fn history_pending(&self) -> bool {
         self.history.is_pending() || self.worker_history.is_pending()
     }
+    fn scoped_history_live(&self) -> bool {
+        self.thread_updates.as_ref().is_some_and(|(scope, feed)| {
+            *scope == self.target() && feed.content_live()
+        })
+    }
+    fn project_history_live(&self) -> bool {
+        matches!(self.page, Page::Project(_)) && self.scoped_history_live()
+    }
+
+    fn history_tracking(&self) -> Option<&str> {
+        self.send_started.get(&self.page).map(|send| send.id.as_str())
+            .or_else(|| {
+                if !matches!(self.page, Page::Main | Page::Project(_)) { return None; }
+                self.outbox.entries(&self.page).iter().find(|entry| entry.is_failed())
+                    .map(|entry| entry.id.as_str())
+            })
+    }
 
     fn load(&mut self) {
-        let tracking = self.send_started.get(&self.page).map(|send| send.id.clone())
-            .or_else(|| {
-                if !matches!(self.page, Page::Project(_)) { return None; }
-                self.outbox.entries(&self.page).iter().find(|entry| entry.is_failed())
-                    .map(|entry| entry.id.clone())
-            });
+        let tracking = self.history_tracking().map(str::to_owned);
         let host = self.host.clone();
         match self.target() {
             History::Main if self.embedded || self.history_loaded => {
@@ -338,21 +374,29 @@ impl State {
             }
             target @ (History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) => {
                 if !self.worker_history.is_pending() {
-                    let (thread, project, environment) = match target {
-                        History::Main => (None, false, None),
-                        History::Thread(thread) => (Some(thread), true, None),
-                        History::OwnedWorker { thread, .. } => (Some(thread), false, None),
-                        History::WorkerReference(thread, environment) => (Some(thread), false, environment),
+                    if matches!(target, History::Thread(_)) { self.history.cancel(); }
+                    let (thread, project, environment, messages_first) = match target {
+                        History::Main => (None, false, None, false),
+                        History::Thread(thread) => (Some(thread), true, None, false),
+                        History::OwnedWorker { thread, .. } => (Some(thread), false, None, true),
+                        History::WorkerReference(thread, environment) => (Some(thread), false, environment, false),
                         _ => unreachable!(),
                     };
-                    self.worker_history.request(move || {
-                        host.history_with_receipt(thread.as_deref(), project, None, environment.as_deref(), tracking.as_deref())
-                    }, self.wake.clone());
+                    if let Some(thread) = thread {
+                        self.worker_history.request_async(async move {
+                            host.read_thread(&thread, project, None, environment.as_deref(), tracking.as_deref(), messages_first).await
+                        }, self.wake.clone());
+                    } else {
+                        self.worker_history.request(move || {
+                            host.history_with_receipt(None, false, None, None, tracking.as_deref())
+                        }, self.wake.clone());
+                    }
                 }
             }
             target => {
                 self.history.cancel();
                 self.worker_history.cancel();
+                self.worker_log.close();
                 self.messages.clear();
                 self.forget_earlier();
                 self.history_error = (target == History::Unavailable)
@@ -370,6 +414,8 @@ impl State {
     fn clear_thread_history(&mut self) {
         self.history.cancel();
         self.worker_history.cancel();
+        self.worker_log.close();
+        self.thread_updates = None;
         self.messages.clear();
         self.recent.clear();
         self.forget_earlier();
@@ -384,14 +430,18 @@ impl State {
             return;
         };
         let host = self.host.clone();
-        let (thread, project, environment) = match self.target() {
-            History::Main => (None, false, None),
-            History::Thread(thread) => (Some(thread), true, None),
-            History::OwnedWorker { thread, .. } => (Some(thread), false, None),
-            History::WorkerReference(thread, environment) => (Some(thread), false, environment),
+        let (thread, project, environment, messages_first) = match self.target() {
+            History::Main => (None, false, None, false),
+            History::Thread(thread) => (Some(thread), true, None, false),
+            History::OwnedWorker { thread, .. } => (Some(thread), false, None, true),
+            History::WorkerReference(thread, environment) => (Some(thread), false, environment, false),
             _ => return,
         };
         self.earlier.request(cursor, move |cursor| {
+            if messages_first && let Some(thread) = thread.as_deref() {
+                return worker_history::history_runtime().ok_or_else(|| "Could not start the history reader.".to_owned())?
+                    .block_on(host.read_thread(thread, false, Some(&cursor), None, None, true));
+            }
             host.history_with_receipt(thread.as_deref(), project, Some(&cursor), environment.as_deref(), None)
         });
     }
@@ -402,13 +452,13 @@ impl State {
         self.history_loaded = true;
         changed |= std::mem::take(&mut self.worker_history_cached);
         if let Some(receipt) = page.tracked_send.as_ref()
-            && matches!(self.page, Page::Project(_)) {
-            changed |= self.outbox.confirm_project_receipt(&self.page, &receipt.id);
+            && matches!(self.page, Page::Main | Page::Project(_)) {
+            changed |= self.outbox.confirm_receipt(&self.page, &receipt.id);
         }
         if let Some(receipt) = page.tracked_send
             && let Some(send) = self.send_started.get_mut(&self.page)
             && receipt.id == send.id {
-            if receipt.working {
+            if receipt.working || receipt.phase == Some(host::SendPhase::Unconfirmed) {
                 changed |= send.last_receipt.is_none() || send.receipt_phase != receipt.phase;
                 send.last_receipt = Some(std::time::Instant::now());
                 send.receipt_phase = receipt.phase;
@@ -451,13 +501,33 @@ impl State {
             self.messages = page.messages;
             return changed;
         }
+        if matches!(self.page, Page::Project(_)) {
+            let start = self.older_messages.iter().chain(&self.messages)
+                .position(|row| row.id.as_ref().is_some_and(|id| ids.contains(id)));
+            let Some(start) = start else {
+                self.forget_earlier();
+                self.messages = page.messages;
+                self.older = page.older;
+                return true;
+            };
+            let older_count = self.older_messages.len();
+            if start < older_count {
+                self.older_messages.truncate(start);
+                self.messages = page.messages;
+                return true;
+            }
+            let start = start - older_count;
+            if self.messages[start..] != page.messages {
+                self.messages.splice(start.., page.messages);
+                changed = true;
+            }
+            return changed;
+        }
         // Refreshes are frequent while a reply streams. Index this bounded update by ID,
         // not by repeatedly searching the entire retained tail for each incoming row.
         let mut incoming: std::collections::HashMap<&str, usize> = page.messages.iter().enumerate()
             .filter_map(|(i, m)| Some((m.id.as_deref()?, i))).collect();
-        let ordered_project_refresh = matches!(self.page, Page::Project(_))
-            && page.messages.iter().any(|message| !message.merged_pull_requests.is_empty());
-        let older_count = if self.page == Page::Main || ordered_project_refresh {
+        let older_count = if self.page == Page::Main {
             self.older_messages.len()
         } else {
             0
@@ -486,25 +556,8 @@ impl State {
                 self.messages[to - older_count] = message;
             }
         }
-        if ordered_project_refresh {
-            // Verification can arrive after its reply. Use the fresh window's retained rows
-            // as insertion anchors without replacing messages from earlier pages.
-            let mut before = older_count + self.messages.len();
-            for (message, retained) in messages.into_iter().zip(positions).rev() {
-                if let Some(index) = retained {
-                    before = index;
-                } else if let Some(message) = message {
-                    if before < older_count {
-                        self.older_messages.insert(before, message);
-                    } else {
-                        self.messages.insert(before - older_count, message);
-                    }
-                }
-            }
-        } else {
-            self.messages.extend(messages.into_iter().zip(positions).filter_map(|(message, retained)|
-                if retained.is_some() { None } else { message }));
-        }
+        self.messages.extend(messages.into_iter().zip(positions).filter_map(|(message, retained)|
+            if retained.is_some() { None } else { message }));
         if added && self.page == Page::Main && self.older_messages.iter().chain(&self.messages)
             .all(|message| message.chronology().is_some())
         {
@@ -515,16 +568,21 @@ impl State {
         }
         changed
     }
-    /// An earlier page goes above the shown history, keeping the first shown row in place.
+    /// An earlier page goes above the shown history without moving the reader's reply.
     fn earlier_loaded(&mut self, page: HistoryPage, tx: &mut Tx) {
-        if let Some(first) = self.older_messages.first().or(self.messages.first()) {
-            if self.transcript_opening.is_none() {
-                tx.keep_on_screen(workspace_view::entry_key(first, 0));
-            }
+        if self.transcript_opening.is_none()
+            && self.transcript_scroll.get().is_some_and(|scroll| !scroll.at_end())
+            && let Some((row, _)) = self.transcript_row.borrow().as_ref()
+        {
+            tx.keep_on_screen(row.as_str());
+            // Hold the body itself so a regrouped sender heading cannot move the text.
+            tx.keep_on_screen(reply_body_key(row));
+        }
+        if let Some(first) = self.older_messages.first().or(self.messages.first())
+            && first.worker_activity.is_some() && let Some(id) = &first.id
+        {
             // An earlier group from the same run must not steal the mounted group's key.
-            if first.worker_activity.is_some() && let Some(id) = &first.id {
-                self.worker_page_seams.insert(id.clone());
-            }
+            self.worker_page_seams.insert(id.clone());
         }
         let mut shown: HashSet<_> = self
             .older_messages
@@ -548,7 +606,8 @@ impl State {
     // Project timelines contain tool events as well as chat. Fill the first screenful of
     // conversation in the background, without delaying the first response from the host.
     fn prefetch_history(&mut self) {
-        if self.transcript_opening.is_none()
+        if !matches!(self.page, Page::Worker { .. })
+            && self.transcript_opening.is_none()
             && self.history_prefetch_remaining > 0
             && self.older.is_some()
             && self.messages.len() + self.older_messages.len() < 14
@@ -558,8 +617,7 @@ impl State {
             self.load_earlier();
         }
     }
-    // Warm only the first few sidebar threads, one request at a time. A click
-    // takes ownership of the same job, even if its response hasn't arrived.
+    // Warm only the first few sidebar threads, one request at a time.
     fn warm_recent_project(&mut self) {
         if !self.catalog_loaded || !self.history_loaded || self.history_error.is_some()
             || self.history_pending() || self.earlier.is_pending()
@@ -575,14 +633,19 @@ impl State {
         let job = Latest::default();
         if let Some(wake) = &self.wake { job.set_waker(wake.clone()); }
         let host = self.host.clone();
-        job.request(thread, move |id| host.history_with_receipt(Some(&id), true, None, None, None));
+        let started_at = Arc::new(OnceLock::new());
+        let prefetch_started_at = started_at.clone();
+        job.request(thread, move |id| {
+            let _ = started_at.set(Instant::now());
+            host.history_with_receipt(Some(&id), true, None, None, None)
+        });
         // Keep prefetched pages behind conversations the reader actually visited.
         self.recent.push_front(CachedHistory {
             target, messages: Vec::new(), earlier: Vec::new(), cursor: None, loaded: false,
             earlier_conversation: None,
             worker_page_seams: HashSet::new(),
-            scroll_y: None, expanded: HashSet::new(), job,
-            prefetch_started_at: Some(std::time::Instant::now()),
+            position: None, expanded: HashSet::new(), job,
+            prefetch_started_at: Some(prefetch_started_at),
         });
     }
 
@@ -819,9 +882,31 @@ impl State {
             && !(self.narrow.get() && (self.sidebar || self.show_team))
     }
 
+    fn restore_transcript(&self, position: Option<&TranscriptPosition>, tx: &mut Tx) {
+        let Some(position) = position else {
+            tx.scroll_to_bottom_instant("transcript");
+            return;
+        };
+        if let Some((key, y)) = &position.row
+            && self.older_messages.iter().chain(&self.messages).enumerate()
+                .any(|(index, message)| workspace_view::entry_key(message, index) == *key)
+        {
+            self.transcript_row.replace(Some((key.clone(), *y)));
+            tx.scroll_key_to(key, *y);
+        } else {
+            tx.scroll_to_y("transcript", position.offset);
+        }
+    }
+
     fn land_transcript(&mut self, tx: &mut Tx) -> bool {
         let Some(opening) = &self.transcript_opening else { return false; };
         if !self.transcript_shown() { return false; }
+        let cached_project = opening.cached && matches!(self.page, Page::Project(_));
+        if !self.history_loaded && (matches!(self.history_error, Some(HistoryNotice::Reconnecting))
+            || self.history_error.is_none() && !matches!(self.target(), History::Empty | History::Unavailable))
+        {
+            return false;
+        }
         let expired = std::time::Instant::now() >= opening.expires;
         if opening.check_unread && !expired && self.history_error.is_none() {
             let needs_live_catalog = self.read_receipt_store.is_some()
@@ -836,40 +921,49 @@ impl State {
                         || self.worker_history_boundary() != Some(after)
                 });
             if needs_live_catalog || needs_worker_history
-                || (!self.history_loaded && self.history_pending())
                 || matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
-                if opening.cached_project && !opening.previewed
+                let fresh_worker = matches!(self.page, Page::Worker { .. })
+                    && self.history_loaded && !self.worker_history_cached;
+                if !opening.previewed
                     && let Some(UnreadVisit::Waiting { after, live: false, .. }) = &self.unread_visit
-                    && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after)) {
+                    && (fresh_worker || cached_project
+                        && self.older_messages.iter().chain(&self.messages).any(|m| m.matches_reply(after))) {
                     let opening = self.transcript_opening.as_mut().unwrap();
                     opening.previewed = true;
+                    let position = opening.position.clone();
+                    self.transcript_windowed.get_or_insert(false);
                     tx.instant();
-                    if let Some(y) = opening.saved_y {
-                        tx.scroll_to_y("transcript", y);
-                    } else {
-                        tx.scroll_to_bottom_instant("transcript");
-                    }
+                    self.restore_transcript(position.as_ref(), tx);
                     return true;
                 }
                 return false;
             }
         }
         let Some(opening) = self.transcript_opening.take() else { return false; };
-        if opening.cached_project && !opening.previewed { tx.instant(); }
-        if expired && !self.history_loaded && self.history_pending() && self.history_error.is_none() {
-            self.history_error = Some(HistoryNotice::Reconnecting);
-        }
+        // Pick the layout before the first transcript frame. Changing it later
+        // would discard measured row heights and move the reader's scroll anchor.
+        self.transcript_windowed.get_or_insert(
+            !self.embedded && matches!(self.page, Page::Main | Page::Project(_))
+                && self.history_loaded && self.history_error.is_none()
+                && opening.position.is_none() && self.unread_visit.is_none()
+                && self.messages.len() >= 32,
+        );
+        if cached_project && !opening.previewed { tx.instant(); }
         let reader_moved = opening.previewed && self.away_from_latest
             && self.transcript_scroll.get().is_some_and(|scroll| {
-                opening.saved_y.is_none_or(|saved| (scroll.offset - saved).abs() > 1.)
+                opening.position.as_ref().is_none_or(|saved| {
+                    if saved.row.is_some() { scroll.moved_by_hand }
+                    else { (scroll.offset - saved.offset).abs() > 1. }
+                })
             });
         if !reader_moved {
             if opening.check_unread && let Some(UnreadVisit::Placed { live: false, .. }) = self.unread_visit {
                 tx.scroll_key_to("unread-divider", 16.);
-            } else if let Some(y) = opening.saved_y {
-                tx.scroll_to_y("transcript", y);
             } else {
-                tx.scroll_to_bottom_instant("transcript");
+                if opening.cached && !opening.previewed && !self.embedded && self.page == Page::Main {
+                    tx.instant();
+                }
+                self.restore_transcript(opening.position.as_ref(), tx);
             }
         }
         if matches!(self.unread_visit, Some(UnreadVisit::Waiting { live: false, .. })) {
@@ -942,12 +1036,15 @@ impl State {
                 if changed_environment || self.target() != previous_target {
                     self.unread_visit = None;
                     self.transcript_scroll = Default::default();
+                    self.transcript_row = Default::default();
                     self.transcript_opening = Some(TranscriptOpening::new(None, true));
+                    self.transcript_windowed = None;
                     self.history_loaded = false;
                     self.history_error = None;
                     self.history_retry = None;
                     self.worker_history_cached = false;
                     self.worker_history.cancel();
+                    self.worker_log.close();
                     self.history.cancel();
                     self.messages.clear();
                     self.media.history_changed();
@@ -1135,10 +1232,8 @@ impl State {
         self.pins.close_menu();
         self.sidebar = false;
         self.show_team = false;
-        self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.groups.open = false;
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
@@ -1155,7 +1250,7 @@ impl State {
         let already_placed = self.unread_visit.is_some();
         self.capture_unread_visit();
         if self.transcript_opening.is_none() && (reopens || (!already_placed && self.unread_visit.is_some())) {
-            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_y(), true));
+            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_position(), true));
         }
     }
     fn open_worker_reference(&mut self, worker: work_area_record::RecordWorker) -> Page {
@@ -1176,9 +1271,12 @@ impl State {
         page
     }
 
-    fn saved_transcript_y(&self) -> Option<f32> {
+    fn saved_transcript_position(&self) -> Option<TranscriptPosition> {
         if !self.away_from_latest { return None; }
-        self.transcript_scroll.get().map(|scroll| scroll.offset)
+        self.transcript_scroll.get().map(|scroll| TranscriptPosition {
+            offset: scroll.offset,
+            row: self.transcript_row.borrow().clone(),
+        })
     }
 
     fn jump_to_latest(&mut self, tx: &mut Tx) {
@@ -1193,7 +1291,7 @@ impl State {
     fn close_project_pulls(&mut self) {
         self.work_area_state.inset_pulls_open = false;
         if self.transcript_opening.is_none() {
-            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_y(), false));
+            self.transcript_opening = Some(TranscriptOpening::new(self.saved_transcript_position(), false));
         }
     }
 
@@ -1203,7 +1301,7 @@ impl State {
         }
         self.work_area_state.inset_pulls_open = false;
         self.unread_visit = None;
-        let scroll_y = self.saved_transcript_y();
+        let position = self.saved_transcript_position();
         self.away_from_latest = false;
         #[cfg(not(target_os = "ios"))]
         self.dictation.cancel();
@@ -1238,7 +1336,7 @@ impl State {
                 loaded: self.history_loaded,
                 job: std::mem::take(&mut self.history),
                 prefetch_started_at: None,
-                scroll_y,
+                position,
                 expanded: std::mem::take(&mut self.expanded_messages),
             });
             if self.recent.len() > 48 {
@@ -1250,6 +1348,7 @@ impl State {
         self.expanded_messages.clear();
         self.forget_earlier();
         self.worker_history.cancel();
+        self.worker_log.close();
         self.page = page;
         self.media.history_changed();
         let target = self.target();
@@ -1258,21 +1357,24 @@ impl State {
             .iter()
             .position(|cached| cached.target == target)
             .and_then(|i| self.recent.remove(i));
-        let fresh_prefetch = cached.as_ref().and_then(|slot| slot.prefetch_started_at)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        let fresh_prefetch = cached.as_ref().and_then(|slot| slot.prefetch_started_at.as_ref()?.get())
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            && self.history_tracking().is_none();
         self.history_prefetch_remaining = if cached.as_ref().is_some_and(|slot| slot.loaded) { 0 } else { 3 };
         self.history_loaded = false;
         self.transcript_scroll = Default::default();
+        self.transcript_row = Default::default();
         self.transcript_opening = Some(TranscriptOpening::new(None, true));
+        self.transcript_windowed = None;
         self.history_error = None;
         self.history_retry = None;
         self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
-            let mut opening = TranscriptOpening::new(cached.scroll_y, true);
-            opening.cached_project = cached.loaded && matches!(self.page, Page::Project(_));
+            self.away_from_latest = cached.position.is_some();
+            let mut opening = TranscriptOpening::new(cached.position, true);
+            opening.cached = cached.loaded;
             self.transcript_opening = Some(opening);
-            self.away_from_latest = cached.scroll_y.is_some();
             self.expanded_messages = cached.expanded;
             self.history_loaded = cached.loaded;
             self.worker_history_cached = cached.loaded && self.page.is_worker();
@@ -1285,16 +1387,19 @@ impl State {
         if let Some(wake) = &self.wake { self.history.set_waker(wake.clone()); }
         // A project may have finished loading while another tab was in front.
         // Consume that result before the first frame of this conversation.
-        let used_prefetch = if let Some(Ok(page)) = self.history.take() {
+        let prefetch_running = fresh_prefetch && self.history.is_pending();
+        let prefetched = self.history.take();
+        let awaiting_prefetch = prefetch_running && prefetched.is_none();
+        let used_prefetch = if let Some(Ok(page)) = prefetched {
             self.recent_loaded(page);
             self.prefetch_history();
             true
         } else { false };
         self.reconcile();
-        if matches!(self.target(), History::Thread(_)) && self.history.is_pending() {
+        if matches!(target, History::Thread(_)) && !awaiting_prefetch {
             self.history.cancel();
         }
-        if !(used_prefetch && fresh_prefetch) && !self.history_pending() { self.load(); }
+        if !awaiting_prefetch && !(used_prefetch && fresh_prefetch) && !self.history_pending() { self.load(); }
     }
     fn composed_text(&self) -> String {
         std::iter::once(self.editor.text.trim())
@@ -1401,7 +1506,7 @@ impl State {
             return false;
         }
         if (text.is_empty() && !with_files)
-            || text.chars().count() > 20000
+            || text.encode_utf16().count() > MAX_INLINE_MESSAGE_UNITS
         {
             return false;
         }
@@ -1443,12 +1548,18 @@ impl State {
             || (self.catalog.ordered_persona_delivery && matches!(target, outbox::DeliveryTarget::Persona { .. }));
         self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
         self.outbox.ordered_persona_delivery = self.catalog.ordered_persona_delivery;
+        let anchor = outbox::TranscriptAnchor {
+            confirmed: self.messages.last().or(self.older_messages.last())
+                .and_then(workspace_view::message_row_id).map(str::to_owned),
+            pending: self.outbox.entries(&self.page).last().map(|entry| entry.id.clone()),
+        };
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
             text,
             files,
             self.reply_drafts.remove(&self.page),
+            (self.history_loaded || anchor.confirmed.is_some()).then_some(anchor),
             baseline,
             &self.host,
             self.wake.as_ref(),
@@ -1460,9 +1571,13 @@ impl State {
         true
     }
     fn track_send(&mut self, id: String) {
+        let at = Instant::now();
+        let optimistic_until = (self.page == Page::Main && !self.thread_starting()
+            && self.activity.coordinator_session().is_none_or(|session| session.state == "idle"))
+            .then(|| at + Duration::from_secs(15));
         self.next_history_read = 0.;
         self.send_started.insert(self.page.clone(), RecentSend {
-            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
+            id, at, run_seen: false, last_receipt: None, receipt_phase: None, optimistic_until,
         });
     }
     /// User messages in the loaded history with this text.
@@ -1483,6 +1598,7 @@ impl State {
     }
     fn thread_starting(&self) -> bool {
         let Some(send) = self.send_started.get(&self.page) else { return false };
+        if send.receipt_phase == Some(host::SendPhase::Unconfirmed) { return false; }
         let blocked = match &self.page {
             Page::Main => activity::coordinator_needs_attention(&self.decisions),
             Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
@@ -1518,6 +1634,9 @@ impl State {
             Some(EntryStatus::Queued) => return Some(SendPhase::Queued),
             _ => {}
         }
+        if send.receipt_phase == Some(SendPhase::Unconfirmed) {
+            return Some(SendPhase::Unconfirmed);
+        }
         if !self.thread_starting() {
             return None;
         }
@@ -1537,6 +1656,14 @@ impl State {
         } else {
             None
         }
+    }
+    fn main_send_optimistically_working(&self) -> bool {
+        let Some(send) = self.send_started.get(&Page::Main) else { return false };
+        send.optimistic_until.is_some_and(|until| Instant::now() < until)
+            && self.activity.coordinator_session().is_none_or(|session| {
+                session.state == "idle" || (session.state == "sending"
+                    && session.active_work_id.as_ref() == Some(&send.id))
+            })
     }
     fn worker_response_status(&self) -> Option<&'static str> {
         let worker = match &self.page {
@@ -1575,7 +1702,8 @@ impl State {
             return persona_working;
         }
         if self.flight_activity_shown() {
-            return persona_working || (self.catalog_error.is_none() && self.catalog.activity_workers.as_ref()
+            return activity::main_bot_is_working(self) || persona_working
+                || (self.catalog_error.is_none() && self.catalog.activity_workers.as_ref()
                 .is_some_and(|workers| !workers.is_empty())) || self.catalog.project_bots.iter().any(|c| {
                 activity::channel_bot_is_working(c, &self.decisions)
                     || c.workers
@@ -1632,6 +1760,24 @@ impl State {
             self.open(page);
         }
     }
+    fn review_host_update_decision(&mut self, decision: desktop_surfaces::HostUpdateDecision) {
+        let project = self.catalog.project_bots.iter().find(|bot|
+            self.catalog.environment_id.as_ref() == Some(&decision.environment_id)
+            && bot.id == decision.bot_id
+            && bot.project_id.as_ref() == Some(&decision.project_id));
+        let Some(project) = project else {
+            self.refresh_catalog();
+            return;
+        };
+        let page = if project.thread_id.as_ref() == Some(&decision.thread_id) {
+            Page::Project(project.id.clone())
+        } else {
+            Page::Worker { project: project.id.clone(), thread: decision.thread_id.clone() }
+        };
+        self.open(page);
+        self.update_decision_focus = Some(decision);
+        self.decisions.refresh_if_idle();
+    }
     /// Shows Settings or Usage in place of the conversation.
     fn open_surface(&mut self, surface: desktop_surfaces::DesktopSurface) {
         self.leave_for_surface();
@@ -1654,10 +1800,8 @@ impl State {
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
-        self.in_flight = false;
         self.show_flight_inspector = false;
         self.show_personas = false;
-        self.groups.open = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
@@ -1747,12 +1891,8 @@ impl State {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
-        } else if self.groups.open {
-            self.groups.back();
         } else if self.show_personas {
             self.show_personas = false;
-        } else if self.in_flight {
-            self.in_flight = false;
         } else if let Page::Worker { project, .. } = &self.page {
             let project = Page::Project(project.clone());
             self.open(project);
@@ -1766,16 +1906,12 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.local_startup.is_some() {
-        if ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
-            tx.quit();
-            return true;
-        }
-        return false;
-    }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
-        tx.quit();
+        host_quit::request(s, tx);
         return true;
+    }
+    if s.local_startup.is_some() {
+        return false;
     }
     if !s.embedded && s.media.viewer.is_some() {
         return false;
@@ -1797,7 +1933,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
-        && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && !s.groups.open && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
+        && s.surfaces.active().is_none() && !s.show_flight_inspector && !s.show_personas
+        && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
         return true;
@@ -1871,7 +2008,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let mut unread_inputs_changed = false;
+    let sends = s.send_started.len();
     s.send_started.retain(|page, send| send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15) || s.outbox.sending_message(page, &send.id));
+    changed |= s.send_started.len() != sends;
+    if let Some(send) = s.send_started.get_mut(&Page::Main)
+        && send.optimistic_until.is_some_and(|until| Instant::now() >= until) {
+        send.optimistic_until = None;
+        changed |= s.page == Page::Main;
+    }
     if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
         s.activity.watch_startup(s.page.clone(), now);
     }
@@ -1880,7 +2024,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         unread_inputs_changed = true;
     }
     changed |= in_flight::poll(s, now);
-    changed |= groups::poll(s, now);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
     if pins_changed {
@@ -1890,7 +2033,36 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.refresh_catalog();
     }
     let worker_page = s.worker_history.take(|| Err(HistoryError::Other("The conversation read could not start.".into())));
-    if let Some(result) = worker_page.or_else(|| s.history.take()) {
+    let mut fetched = worker_page.or_else(|| s.history.take());
+    let (streamed, reset) = s.thread_updates.as_ref()
+        .filter(|(scope, _)| *scope == s.target() && workspace_view::conversation_shown(s))
+        .map(|(_, feed)| feed.history()).unwrap_or_default();
+    let streamed = match (streamed, reset) {
+        _ if matches!(fetched, Some(Err(HistoryError::ThreadAccessLost))) => None,
+        (page, true) => {
+            s.reply_changed |= fetched.take().is_some() || s.history_pending() || page.is_none();
+            s.history.cancel();
+            s.worker_history.cancel();
+            s.worker_log.close();
+            let target = s.target();
+            s.recent.retain(|slot| slot.target != target);
+            s.forget_earlier();
+            s.messages.clear();
+            s.history_loaded = false;
+            changed = true;
+            page
+        }
+        (Some(page), false) if matches!(fetched, Some(Err(HistoryError::BackendUnavailable))) && !s.history_pending() => {
+            fetched = None;
+            Some(page)
+        }
+        (Some(_), false) if fetched.is_some() || s.history_pending() => {
+            s.reply_changed = true;
+            None
+        }
+        (page, false) => page,
+    };
+    if let Some(result) = fetched.or_else(|| streamed.map(Ok)) {
         match result {
             Ok(page) => {
                 if s.history_retry.take().is_some()
@@ -1913,14 +2085,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let cleared_error = !matches!(s.history_error, Some(HistoryNotice::EarlierFailed(_)))
                     && s.history_error.take().is_some();
                 if updated && previous_worker_reply.is_some() {
-                    s.capture_live_unread(previous_worker_reply.clone());
-                    if matches!(s.unread_visit, Some(UnreadVisit::Waiting { live: true, .. }))
-                        && let Some(previous) = previous_worker_reply
-                        && let Some((index, anchor)) = s.older_messages.iter().chain(&s.messages).enumerate()
-                            .find(|(_, row)| s.matches_read_boundary(row, &previous))
-                    {
-                        tx.keep_on_screen(workspace_view::entry_key(anchor, index));
-                    }
+                    s.capture_live_unread(previous_worker_reply);
                 }
                 changed |= updated || cleared_error || was_pending != s.earlier.is_pending();
                 changed |= s.reconcile();
@@ -1973,6 +2138,48 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         unread_inputs_changed = true;
         changed = true;
     }
+    let activity_seam = s.worker_log.before.as_ref().and_then(|cursor| s.worker_log.segments.iter()
+        .find(|segment| segment.older.as_ref() == Some(cursor))?.rows.first())
+        .filter(|row| row.worker_activity.is_some()).and_then(|row| row.id.clone());
+    let activity_result = {
+        let row = s.transcript_row.borrow();
+        let reading = row.as_ref().filter(|_| s.away_from_latest)
+            .and_then(|(key, _)| key.strip_prefix("entry/"));
+        let expanded = &s.expanded_messages;
+        s.worker_log.poll(|message| workspace_view::message_row_id(message).is_some_and(|id|
+            reading == Some(id) || expanded.iter().any(|key| key
+                .strip_prefix(workspace_view::WORKER_ACTIVITY_DISCLOSURE_PREFIX)
+                .and_then(|key| key.strip_prefix("entry/")) == Some(id))))
+    };
+    if let Some(result) = activity_result {
+        if let Some(seam) = activity_seam { s.worker_page_seams.insert(seam); }
+        if s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
+            tx.keep_on_screen(row.as_str());
+            tx.keep_on_screen(reply_body_key(row));
+        }
+        if let Err(error @ HistoryError::ThreadAccessLost) = result {
+            s.clear_thread_history();
+            s.history_error = Some(HistoryNotice::Failed(error.message()));
+            tx.instant();
+        }
+        changed = true;
+    }
+    if let Some(detail) = s.worker_log.poll_detail() {
+        match detail {
+            Ok(updated) => {
+                if updated && s.away_from_latest && let Some((row, _)) = s.transcript_row.borrow().as_ref() {
+                    tx.keep_on_screen(row.as_str());
+                }
+                changed |= updated;
+            }
+            Err(error) => {
+                s.clear_thread_history();
+                s.history_error = Some(HistoryNotice::Failed(error.message()));
+                tx.instant();
+                changed = true;
+            }
+        }
+    }
     if let Some((owner, mark)) = s.loading_mark.take() {
         s.cache_mark(owner, mark);
         s.load_next_mark();
@@ -2002,11 +2209,30 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.add_project.poll();
     changed |= s.terminals_menu.poll(s.work_area_state.client(), s.wake.as_ref(), !s.embedded);
     changed |= s.surfaces.poll(now);
+    if let Some(decision) = s.surfaces.review_update_decision.take() {
+        s.review_host_update_decision(decision);
+        changed = true;
+    }
     if s.surfaces.take_pending_quit() || desktop_surfaces::hosting::relaunch_requested() {
         tx.quit();
         return true;
     }
     changed |= s.decisions.poll(&s.catalog);
+    if let Some(target) = &s.update_decision_focus {
+        if !matches!(s.target(), History::Thread(thread) | History::OwnedWorker { thread, .. }
+            if thread == target.thread_id)
+        {
+            s.update_decision_focus = None;
+        } else if let Some(card) = s.decisions.items.iter().find(|card|
+            card.target.environment_id.as_ref() == Some(&target.environment_id)
+            && card.target.thread_id.as_ref() == Some(&target.thread_id)
+            && card.target.request_id == target.request_id)
+        {
+            s.decisions.focus_decision(&card.id.clone());
+            s.update_decision_focus = None;
+            changed = true;
+        }
+    }
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
     if s.work_area_state.take_close_request() {
         s.close_work_area();
@@ -2136,7 +2362,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             && send.id == outcome.id {
             if outcome.ok {
                 send.at = std::time::Instant::now();
-            } else if send.last_receipt.is_none() && s.outbox.entries(&outcome.page).iter()
+            } else if outcome.page != Page::Main && send.last_receipt.is_none() && s.outbox.entries(&outcome.page).iter()
                 .any(|entry| entry.id == outcome.id && entry.is_failed()) {
                 s.send_started.remove(&outcome.page);
             }
@@ -2145,7 +2371,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             // The host has the message: read that page's run state now and briefly often, so
             // Working shows as soon as the run is confirmed rather than on the next 5s read.
             s.activity.watch_startup(outcome.page.clone(), now);
-            if outcome.page == s.page {
+            let project_echo_visible = s.project_history_live()
+                && s.older_messages.iter().chain(&s.messages).any(|message| {
+                    message.role == "user" && message.delivery_id.as_ref() == Some(&outcome.id)
+                });
+            if outcome.page == s.page && !project_echo_visible {
                 s.load();
             }
         }
@@ -2185,39 +2415,55 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         || s.thread_updates.as_ref().is_some_and(|(scope, _)| scope != &target) {
         s.thread_updates = None;
     }
-    if follow_chat && s.thread_updates.is_none() && workspace_view::conversation_shown(s)
+    let worker_first_window_visible = !matches!(target, History::OwnedWorker { .. })
+        || (s.history_loaded && !s.worker_history_cached
+            && s.transcript_opening.as_ref().is_none_or(|opening| opening.previewed));
+    if follow_chat && worker_first_window_visible && s.thread_updates.is_none() && workspace_view::conversation_shown(s)
         && let Some(wake) = &s.wake {
         let scope = match &target {
-            History::Thread(thread) | History::OwnedWorker { thread, .. } => Some((thread, None)),
-            History::WorkerReference(thread, environment) => Some((thread, environment.clone())),
+            History::Thread(thread) => Some((thread, None, true, false)),
+            History::OwnedWorker { thread, .. } => Some((thread, None, false, true)),
+            History::WorkerReference(thread, environment) => Some((thread, environment.clone(), false, false)),
             _ => None,
         };
-        if let Some((thread, environment)) = scope
-            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment) {
+        if let Some((thread, environment, project, messages_first)) = scope
+            && let Some(updates) = host::chat_updates::ChatUpdates::for_thread(s.host.clone(), wake.clone(), thread.clone(), environment, project, messages_first) {
             s.thread_updates = Some((target, updates));
         }
     }
+    let main_visible = s.page == Page::Main && workspace_view::conversation_shown(s);
+    let scoped_history_live = s.history_loaded && s.scoped_history_live();
+    if let Some(updates) = &s.chat_updates {
+        if !main_visible {
+            updates.take(MAIN);
+        } else if now >= s.next_main_chat_update && !s.history_pending() && updates.take(MAIN) {
+            s.next_main_chat_update = now + MAIN_CHAT_REFRESH_SECONDS;
+            s.load();
+        }
+    }
     if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
-        use host::chat_updates::{ACTIVITY, MAIN, PROJECTS, THREADS};
-        let activity_changed = !s.activity.coordinator_read_pending() && updates.take(ACTIVITY);
-        if activity_changed {
+        let coordinator_idle = !s.activity.coordinator_read_pending();
+        let activity_changed = coordinator_idle && updates.take(ACTIVITY);
+        let main_status = coordinator_idle && updates.take(MAIN_STATUS);
+        if activity_changed || main_status {
             s.activity.refresh_coordinator_if_idle(&s.host);
+        }
+        if activity_changed {
             s.decisions.refresh_if_idle();
         }
-        let (main, threads) = if s.history_pending() {
-            (false, false)
+        let threads = if s.history_pending() {
+            false
         } else {
             // A sidebar/catalog read must not delay a message in the open thread.
             let scoped = s.thread_updates.as_ref().is_some_and(|(_, feed)| feed.take(THREADS));
-            (updates.take(MAIN), updates.take(THREADS) | scoped)
+            let global_threads = updates.take(THREADS);
+            scoped || (global_threads && !scoped_history_live)
         };
         let projects = !s.refresh.is_pending() && updates.take(PROJECTS);
         if activity_changed && s.flight_activity_shown() { in_flight::refresh(s); }
-        if main || threads || projects {
-            if main { s.activity.refresh_coordinator_if_idle(&s.host); }
-            let visible_thread_changed = if s.page == Page::Main { main } else { threads };
-            if visible_thread_changed && workspace_view::conversation_shown(s)
-                && matches!(s.target(), History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) {
+        if main_status || threads || projects {
+            if threads && s.page != Page::Main && workspace_view::conversation_shown(s)
+                && matches!(s.target(), History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) {
                 s.load();
             }
             if projects { s.refresh_catalog(); }
@@ -2234,11 +2480,39 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if history_retry_at.is_some_and(|at| now >= at) && !s.history_pending() {
         s.load();
     }
+    let activity_visible = matches!(s.page, Page::Worker { .. }) && s.window_actions.visible
+        && s.history_loaded && !s.worker_history_cached && s.transcript_opening.is_none()
+        && workspace_view::worker_transcript_shown(s) && s.history_error.is_none();
+    if activity_visible && !s.worker_log.initialized && !s.worker_log.pending()
+        && let Page::Worker { thread, .. } = &s.page {
+        s.worker_log.load(&s.host, thread, None, s.wake.clone());
+        s.worker_log.next_refresh = now + 2.;
+        changed = true;
+    }
+    let mut live_activity = false;
+    if activity_visible && let Page::Worker { thread, .. } = &s.page {
+        let running = matches!(s.worker_response_status(), Some("Working" | "Starting" | "Waiting"));
+        let active_detail = s.worker_log.detail_is_active(&s.messages, &s.older_messages);
+        if let Some(active) = active_detail {
+            s.worker_log.update_detail(&s.host, thread, active, now, s.wake.clone());
+        }
+        live_activity = running || s.worker_log.running || active_detail == Some(true);
+        if live_activity && s.worker_log.initialized && !s.worker_log.pending()
+            && (s.worker_log.before.is_none() || s.worker_log.error.is_none())
+            && now >= s.worker_log.next_refresh
+        {
+            s.worker_log.running = running;
+            s.worker_log.next_refresh = now + if s.worker_log.error.is_some() { 5. } else { 2. };
+            s.worker_log.load(&s.host, thread, None, s.wake.clone());
+        }
+    }
     if now >= s.next_read {
         if !s.refresh.is_pending() {
             s.refresh_catalog();
         }
-        if !s.history_pending() {
+        // The scoped feed checks access on heartbeats and signals gaps. A competing
+        // history read can suppress new text until that slower read finishes.
+        if !s.history_pending() && !scoped_history_live {
             s.load();
         }
         s.decisions.refresh_if_idle();
@@ -2258,7 +2532,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             .is_some_and(|message| message.streaming);
     let worker_running = matches!(s.worker_response_status(), Some("Starting" | "Working"));
     let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s)
-        && (waiting_for_reply || thread_reply_streaming || worker_running);
+        && !scoped_history_live && (waiting_for_reply || thread_reply_streaming || worker_running);
     let reply_interval = if recent.is_some_and(|send| send.at.elapsed().as_secs() < 4) { 0.65 } else { 2.0 };
     if watch_reply && now >= s.next_history_read && !s.history_pending() {
         s.load();
@@ -2311,22 +2585,29 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.outbox.any_in_flight(),
         s.catalog_loaded,
     );
-    let orb_wake = s
-        .orb
-        .poll(now, &evidence, s.surfaces.motion_enabled(), tx.scale());
+    let orb_motion = s.surfaces.motion_enabled();
+    #[cfg(target_os = "linux")]
+    // A decorative animation otherwise keeps submitting whole frames over a static page.
+    let orb_motion = orb_motion
+        && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
+    let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
-    if let Some(d) = s.groups.wake_delay(now) { next_wake = next_wake.min(d); }
-    if let Some(opening) = &s.transcript_opening && s.transcript_shown() {
+    if let Some(opening) = &s.transcript_opening && s.history_loaded && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
-    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending())
-        || s.thread_updates.as_ref().is_some_and(|(_, updates)| updates.pending()) {
+    if main_visible && !s.history_pending() &&
+        s.chat_updates.as_ref().is_some_and(|updates| updates.pending(MAIN)) {
+        next_wake = next_wake.min(Duration::from_secs_f64((s.next_main_chat_update - now).max(0.)));
+    }
+    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending(ACTIVITY | MAIN_STATUS | PROJECTS | THREADS))
+        || s.thread_updates.as_ref().is_some_and(|(_, updates)| updates.pending(THREADS)) {
         next_wake = next_wake.min(Duration::from_millis(250));
     }
     if let Some(at) = history_retry_at && !s.history_pending() {
         next_wake = next_wake.min(Duration::from_secs_f64((at - now).max(0.)));
     }
     if watch_reply { next_wake = next_wake.min(Duration::from_secs_f64(reply_interval)); }
+    if live_activity { next_wake = next_wake.min(Duration::from_secs(1)); }
     if s.surfaces.is_client_update_downloading() {
         next_wake = next_wake.min(Duration::from_millis(150));
     }
@@ -2382,7 +2663,6 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     s.surfaces.set_waker(w.clone());
     s.surfaces.startup_load();
     s.attention.set_waker(w.clone());
-    s.groups.set_waker(w.clone());
     s.decisions.set_waker(w.clone());
     s.decisions.refresh();
     s.activity.set_waker(w.clone());
@@ -2493,6 +2773,7 @@ impl State {
         work_area_state.can_reconcile_work = client.scopes().can_manage_work;
         Self {
             local_startup: None,
+            host_quit: None,
             orb: orb::OrbController::new(),
             activity: activity::ActivityState::new(),
             last_system_dark: std::cell::Cell::new(true),
@@ -2510,6 +2791,7 @@ impl State {
             chat_updates: None,
             thread_updates: None,
             next_chat_update: 0.,
+            next_main_chat_update: 0.,
             reply_changed: false,
             startup_cache: None,
             fresh_marks: HashSet::new(),
@@ -2534,7 +2816,9 @@ impl State {
             history_prefetch_remaining: 3,
             history_loaded: false,
             transcript_scroll: Default::default(),
+            transcript_row: Default::default(),
             transcript_opening: None,
+            transcript_windowed: None,
             send_started: HashMap::new(),
             worker_title: String::new(),
             editor: TextEdit::new(""),
@@ -2551,10 +2835,8 @@ impl State {
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
-            in_flight: false,
             show_flight_inspector: false,
             show_personas: false,
-            groups: Default::default(),
             desktop_navigation: false,
             palette: Default::default(),
             visits: HashMap::new(),
@@ -2583,10 +2865,12 @@ impl State {
             wake: None,
             history: Latest::default(),
             worker_history: Default::default(),
+            worker_log: Default::default(),
             worker_history_cached: false,
             next_read: 5.,
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),
             decisions,
+            update_decision_focus: None,
             work_area: false,
             work_area_state,
             browser: browser::Browser::new(),
@@ -2595,6 +2879,7 @@ impl State {
             #[cfg(not(target_os = "ios"))]
             dictation: Default::default(),
             voice_notice: None,
+            voice_overview: None,
             voice_overlay: Default::default(),
         }
     }
@@ -2692,21 +2977,28 @@ pub fn run_from_reader(reader: impl std::io::Read) -> Result<(), String> {
 }
 
 pub fn run_desktop(reader: impl std::io::Read, hosting_here: bool) -> Result<(), String> {
-    run_desktop_window(reader, hosting_here, None)
+    run_desktop_window(reader, hosting_here, None, None)
 }
 
 /// Opens the desktop window immediately and connects only after the local host starts.
 pub fn run_desktop_starting_host(
     reader: impl std::io::Read,
     start: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    quit: impl Fn() -> Result<(), String> + Send + Sync + 'static,
 ) -> Result<(), String> {
-    run_desktop_window(reader, true, Some(local_startup::Startup::new(start)))
+    run_desktop_window(
+        reader,
+        true,
+        Some(local_startup::Startup::new(start)),
+        Some(std::sync::Arc::new(quit)),
+    )
 }
 
 fn run_desktop_window(
     reader: impl std::io::Read,
     hosting_here: bool,
     mut startup: Option<local_startup::Startup>,
+    quit: Option<std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
 ) -> Result<(), String> {
     let record: PairedConnection =
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
@@ -2717,15 +3009,44 @@ fn run_desktop_window(
     }
     let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here, startup);
     if hosting_here && !rune::is_headless() {
-        run_hosting_window(app)
+        run_hosting_window(app, quit)
     } else {
-        app.try_run()
+        run_desktop_app(app)
     }
 }
 
+fn run_desktop_app(app: App<State>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if !rune::is_headless() && browser::capability() == browser::Capability::NativeWindow {
+        match gtk_host::probe().map_err(|error| error.to_string()).and_then(|gpu| {
+            gtk_host::initialize().map(|()| gpu)
+        }) {
+            Ok(gpu) => return gtk_host::run(app, gpu),
+            Err(error) => eprintln!("tot-rune: Using the native browser companion: {error}"),
+        }
+    }
+    app.try_run()
+}
+
 // Closing the host window must keep the service reachable from paired devices. Quit is explicit.
-fn run_hosting_window(app: App<State>) -> Result<(), String> {
+fn run_hosting_window(
+    app: App<State>,
+    quit_check: Option<std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
+) -> Result<(), String> {
     use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+    let app = if let Some(check) = quit_check {
+        let window = app.handle();
+        app.handle().update(move |s, _| s.host_quit = Some(host_quit::HostQuit::new(window, check)));
+        app.on_quit_request_with_reason(|s, reason, tx| {
+            if reason.is_session_end() {
+                return rune::QuitResponse::Quit;
+            }
+            host_quit::request(s, tx);
+            rune::QuitResponse::Defer
+        })
+    } else {
+        app
+    };
     let quit = app.handle();
     desktop_surfaces::hosting::on_relaunch(move || quit.quit());
     let window = app.handle();
@@ -2738,11 +3059,11 @@ fn run_hosting_window(app: App<State>) -> Result<(), String> {
         TrayEvent::Activate { token: Some(token) } => window.activate(token),
         TrayEvent::Activate { token: None } => window.open(),
         TrayEvent::Menu(id) if id == "open" => window.open(),
-        TrayEvent::Menu(id) if id == "quit" => window.quit(),
+        TrayEvent::Menu(id) if id == "quit" => window.update(host_quit::request),
         _ => {}
     });
     if cfg!(target_os = "linux") || tray.is_ok() {
-        app.keep_running().try_run()
+        run_desktop_app(app.keep_running())
     } else {
         // Keep the app reachable if macOS could not create its tray item.
         app.on_close_request(|_, tx| {

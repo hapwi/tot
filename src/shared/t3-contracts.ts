@@ -647,6 +647,7 @@ export interface T3Tools {
     input: {
       recent?: boolean | null;
       beforePosition?: number | null;
+      beforeItemId?: string | null;
       afterPosition?: number | null;
       itemId?: string | null;
       limit?: number | null;
@@ -654,7 +655,8 @@ export interface T3Tools {
       runLimit?: number | null;
       textOffset?: number | null;
       threadId: string;
-      view?: "messages" | "activity" | "project-conversation" | "worker-progress" | null;
+      workerDetail?: true;
+      view?: "messages" | "activity" | "project-conversation" | "worker-progress" | "worker-messages" | null;
     };
     output: {
       hasMore: boolean;
@@ -678,6 +680,7 @@ export interface T3Tools {
         position: number;
         runId: string | null;
         senderThreadId?: string | null;
+        senderThreadTitle?: string;
         sourceThreadId: string;
         status:
           | "idle"
@@ -699,6 +702,17 @@ export interface T3Tools {
           preview?: string;
           detail?: string;
           outcome?: "no_matches" | "recovered" | "declined";
+          inputHidden?: true;
+          command?: true;
+          thought?: "summary" | "thinking";
+        };
+        workerDetail?: {
+          label: string;
+          state: "visible" | "hidden" | "empty" | "unavailable" | "waiting";
+          text?: string;
+          truncated?: boolean;
+          redacted?: boolean;
+          live?: true;
         };
         visibility: "local" | "inherited" | "synthetic";
         [key: string]: unknown;

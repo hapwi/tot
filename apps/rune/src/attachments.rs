@@ -8,12 +8,12 @@
 //! shared `Latest` workers, so background reads can't hold up what the user just attached.
 
 use crate::{host::Host, transcript::Attachment};
-use rune::Waker;
+use rune::{Image, ImageCache, Waker};
 use std::{
     collections::HashMap,
     hash::Hash,
     path::PathBuf,
-    sync::mpsc::{Receiver, TryRecvError, channel},
+    sync::{Arc, mpsc::{Receiver, TryRecvError, channel}},
 };
 
 /// T3's limit on attachments per message.
@@ -29,15 +29,15 @@ pub enum DraftStatus {
 #[derive(Clone)]
 enum Source {
     File(PathBuf),
-    Screenshot { name: String, bytes: std::sync::Arc<Vec<u8>> },
+    Bytes { name: String, mime: &'static str, bytes: Arc<[u8]> },
 }
 
 impl Source {
     fn upload(self, host: &Host) -> Result<Attachment, String> {
         match self {
             Self::File(path) => host.upload_attachment(&path),
-            Self::Screenshot { name, bytes } => host.upload_attachment_bytes(
-                &name, "image/png", bytes.as_ref().clone(),
+            Self::Bytes { name, mime, bytes } => host.upload_attachment_bytes(
+                &name, mime, bytes.to_vec(),
             ),
         }
     }
@@ -50,7 +50,13 @@ pub struct DraftAttachment {
     pub size: u64,
     /// Where the bytes came from, for a retried upload; empty once restored from a message.
     source: Option<Source>,
+    thumbnail: Option<DraftThumbnail>,
     pub status: DraftStatus,
+}
+
+enum DraftThumbnail {
+    Decoding(Image),
+    Ready(Image),
 }
 
 impl DraftAttachment {
@@ -67,8 +73,23 @@ impl DraftAttachment {
     pub fn local_bytes(&self) -> Option<Result<Vec<u8>, String>> {
         match self.source.as_ref()? {
             Source::File(path) => Some(std::fs::read(path).map_err(|_| "Couldn’t read this file.".to_owned())),
-            Source::Screenshot { bytes, .. } => Some(Ok(bytes.as_ref().clone())),
+            Source::Bytes { bytes, .. } => Some(Ok(bytes.to_vec())),
         }
+    }
+    pub fn local_preview(&self) -> Option<&Image> {
+        match &self.thumbnail {
+            Some(DraftThumbnail::Ready(image)) => Some(image),
+            _ => None,
+        }
+    }
+    pub fn has_local_thumbnail(&self) -> bool {
+        self.thumbnail.is_some()
+    }
+    fn poll_thumbnail(&mut self) -> bool {
+        let Some(DraftThumbnail::Decoding(image)) = &self.thumbnail else { return false; };
+        if !image.is_ready() { return false; }
+        self.thumbnail = image.error().is_none().then(|| DraftThumbnail::Ready(image.clone()));
+        true
     }
     pub fn is_image(&self) -> bool {
         match &self.status {
@@ -110,6 +131,7 @@ fn upload_lane(files: Vec<(String, Source)>, host: &Host, wake: Option<&Waker>) 
 pub struct Drafts<P: Eq + Hash + Clone> {
     pages: HashMap<P, Vec<DraftAttachment>>,
     lanes: Vec<Lane>,
+    thumbnails: Option<ImageCache>,
     /// Host ids of uploads that finished after their file was removed, to release.
     orphans: Vec<String>,
 }
@@ -119,6 +141,7 @@ impl<P: Eq + Hash + Clone> Default for Drafts<P> {
         Self {
             pages: HashMap::new(),
             lanes: Vec::new(),
+            thumbnails: None,
             orphans: Vec::new(),
         }
     }
@@ -164,6 +187,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
                     .unwrap_or_else(|| "file".into()),
                 size: meta.len(),
                 source: Some(Source::File(path.clone())),
+                thumbnail: None,
                 status: DraftStatus::Uploading,
             };
             batch.push((item.id.clone(), Source::File(path.clone())));
@@ -182,17 +206,44 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
     }
 
     pub fn add_png(
-        &mut self, page: P, name: &str, bytes: Vec<u8>, host: &Host, wake: Option<&Waker>,
+        &mut self, page: P, name: &str, bytes: impl Into<Arc<[u8]>>, host: &Host, wake: Option<&Waker>,
+    ) -> Option<String> {
+        self.add_bytes(page, name, "image/png", bytes.into(), host, wake)
+    }
+
+    pub fn add_pasted_text(
+        &mut self, page: P, text: &str, host: &Host, wake: Option<&Waker>,
+    ) -> Result<(), String> {
+        let list = self.entries(&page);
+        let name = (1..).map(|n| if n == 1 { "pasted-text.txt".into() } else {
+            format!("pasted-text-{n}.txt")
+        }).find(|name| !list.iter().any(|item| item.name.eq_ignore_ascii_case(name))).unwrap();
+        let mime = "text/plain;charset=utf-8";
+        crate::host::check_attachment_size(&name, mime, text.len() as u64)?;
+        match self.add_bytes(page, &name, mime, Arc::from(text.as_bytes()), host, wake) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn add_bytes(
+        &mut self, page: P, name: &str, mime: &'static str, bytes: Arc<[u8]>,
+        host: &Host, wake: Option<&Waker>,
     ) -> Option<String> {
         let list = self.pages.entry(page).or_default();
         if list.len() >= MAX_ATTACHMENTS {
             return Some(format!("Tot accepts up to {MAX_ATTACHMENTS} attachments per message."));
         }
         let size = bytes.len() as u64;
-        let source = Source::Screenshot { name: name.into(), bytes: std::sync::Arc::new(bytes) };
+        let thumbnail = (mime == "image/png" && crate::host::check_attachment_size(name, mime, size).is_ok())
+            .then(|| {
+                let cache = self.thumbnails.get_or_insert_with(|| ImageCache::new(wake.cloned().unwrap_or_else(|| Arc::new(|| {}))));
+                DraftThumbnail::Decoding(cache.load_scaled(bytes.clone(), 48., 3.))
+            });
+        let source = Source::Bytes { name: name.into(), mime, bytes };
         let id = uuid::Uuid::new_v4().to_string();
         list.push(DraftAttachment { id: id.clone(), name: name.into(), size,
-            source: Some(source.clone()), status: DraftStatus::Uploading });
+            source: Some(source.clone()), thumbnail, status: DraftStatus::Uploading });
         self.start(vec![(id, source)], host, wake);
         None
     }
@@ -221,9 +272,12 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
         }
     }
 
-    /// Takes finished uploads. Returns whether any draft changed.
+    /// Takes finished uploads and local thumbnails. Returns whether any draft changed.
     pub fn poll(&mut self, host: &Host) -> bool {
         let mut changed = false;
+        for item in self.pages.values_mut().flatten() {
+            changed |= item.poll_thumbnail();
+        }
         let mut finished = Vec::new();
         let mut interrupted = Vec::new();
         self.lanes.retain(|lane| loop {
@@ -344,6 +398,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
             name: attachment.name.clone(),
             size: attachment.size_bytes,
             source: None,
+            thumbnail: None,
             status: DraftStatus::Ready(attachment),
         });
         let later = std::mem::take(list);

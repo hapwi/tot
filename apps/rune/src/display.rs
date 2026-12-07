@@ -105,7 +105,7 @@ pub fn require_window() -> Result<(), String> {
         ),
         Backend::Wayland => {
             eprintln!(
-                "tot-rune: Using Wayland because X11 was unavailable or Wayland was selected. The Work area browser opens pages in a native window on Wayland."
+                "tot-rune: Using native Wayland because X11 was unavailable or Wayland was selected."
             );
             Ok(())
         }

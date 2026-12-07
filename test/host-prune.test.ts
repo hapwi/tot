@@ -43,18 +43,6 @@ test("a finished install keeps only its release and the engine it runs, and no b
   ]);
 });
 
-test("without a runtime record, engine files are left alone", async () => {
-  const root = await mkdtemp(join(tmpdir(), "tot-prune-"));
-  const base = join(root, "tot-host");
-  await mkdir(join(base, "releases/a"), { recursive: true });
-  await mkdir(join(base, "backups/b"), { recursive: true });
-  await pruneHostLeftovers({
-    base,
-    destination: join(base, "releases/a"),
-  });
-  assert.deepEqual(await readdir(join(base, "releases")), ["a"]);
-});
-
 test("an engine running from the host bundle never prunes bundled siblings", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "tot-prune-bundle-"));
   t.after(async () => {

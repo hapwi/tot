@@ -41,9 +41,16 @@ pub struct OutboxEntry {
     /// Files uploaded with the draft, sent by their host ids under this message's id.
     pub attachments: Vec<Attachment>,
     pub reply: Option<crate::workspace_view::message_actions::Reply>,
+    pub anchor: Option<TranscriptAnchor>,
     /// Matching user messages already in history plus earlier pending entries with the same text.
     pub baseline: usize,
     pub status: EntryStatus,
+}
+
+#[derive(Clone, Debug)]
+pub struct TranscriptAnchor {
+    pub confirmed: Option<String>,
+    pub pending: Option<String>,
 }
 
 impl OutboxEntry {
@@ -176,7 +183,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         host: &Host,
         wake: Option<&Waker>,
     ) -> String {
-        self.enqueue_with(page, target, text, Vec::new(), None, history_matching, host, wake)
+        self.enqueue_with(page, target, text, Vec::new(), None, None, history_matching, host, wake)
     }
 
     /// [`Outbox::enqueue`] for a message with attachments already uploaded to the host.
@@ -188,6 +195,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         text: String,
         attachments: Vec<Attachment>,
         reply: Option<crate::workspace_view::message_actions::Reply>,
+        anchor: Option<TranscriptAnchor>,
         history_matching: usize,
         host: &Host,
         wake: Option<&Waker>,
@@ -201,6 +209,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             target,
             attachments,
             reply,
+            anchor,
             baseline: history_matching + earlier_same,
             status: EntryStatus::Queued,
         });
@@ -293,10 +302,10 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         outcomes
     }
 
-    pub fn confirm_project_receipt(&mut self, page: &P, id: &str) -> bool {
+    pub fn confirm_receipt(&mut self, page: &P, id: &str) -> bool {
         let Some(entry) = self.pages.get_mut(page).and_then(|queue| {
             queue.entries.iter_mut().find(|entry| {
-                entry.id == id && matches!(entry.target, DeliveryTarget::Project(_))
+                entry.id == id && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_))
             })
         }) else { return false; };
         if entry.status == EntryStatus::Confirmed { return false; }
@@ -320,7 +329,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                 match result {
                     Ok(()) => entry.status = EntryStatus::Confirmed,
                     Err(_) if entry.status == EntryStatus::Confirmed
-                        && matches!(entry.target, DeliveryTarget::Project(_)) => {}
+                        && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_)) => {}
                     Err(error) => entry.status = EntryStatus::Failed(error),
                 }
             }

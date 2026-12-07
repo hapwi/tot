@@ -1,127 +1,124 @@
 import SwiftUI
 
 struct ComposerActivity {
-    var working = false
+    enum Reply: String {
+        case working = "Working"
+        case queued = "Queued"
+        case unconfirmed = "Delivery unconfirmed"
+    }
+    enum Work {
+        case running(Int), snoozed(Int), inFlight, unavailable
+
+        var title: String {
+            switch self {
+            case .running(1): "1 worker in progress"
+            case .running(let count): "\(count) workers in progress"
+            case .snoozed(1): "1 worker snoozed"
+            case .snoozed(let count): "\(count) workers snoozed"
+            case .inFlight: "Work in flight"
+            case .unavailable: "Worker status unavailable"
+            }
+        }
+
+        var running: Bool { if case .running = self { return true }; return false }
+    }
+    var reply: Reply? = nil
+    var waiting: Work? = nil
     var workers: [WorkerReference] = []
     var children: [ConversationWindow.Child] = []
 
     var count: Int { workers.count + children.count }
-    var visible: Bool { working || count > 0 }
-    var workerCount: String { "\(count) \(count == 1 ? "worker" : "workers")" }
-    var title: String { count > 0 ? "\(workerCount) in progress" : "Working" }
-    var detail: String? { count > 0 && working ? "Working" : nil }
-    var accessibilityTitle: String { detail.map { "\(title), \($0)" } ?? title }
+    var work: Work? { count > 0 ? .running(count) : waiting }
+    var visible: Bool { reply != nil || work != nil }
 }
 
 struct AgentsBar: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(PhoneAppearance.motion) private var motion = true
     var channel: TotStore.PhoneChannel? = nil
     var threadId: String? = nil
     var openActivity: (() -> Void)? = nil
-    @ScaledMetric(relativeTo: .footnote) private var touchHeight: CGFloat = 44
-    @State private var showDetails = false
+    @ScaledMetric(relativeTo: .footnote) private var cardHeight: CGFloat = 28
 
     var body: some View {
         let activity = store.composerActivity(channel: channel, threadId: threadId)
         DockSlot(present: activity.visible,
                  insertion: reduceMotion ? .identity : .opacity,
                  removal: reduceMotion ? .identity : .opacity) {
-            Group {
-                if activity.count > 0 {
-                    Button {
-                        if let openActivity { openActivity() } else { showDetails = true }
-                    } label: { content(activity) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(activity.accessibilityTitle)
-                        .accessibilityHint(channel == nil ? "Opens In flight" :
-                                           channel?.projectId != nil ? "Opens Project team" : "Shows this chat’s workers")
-                } else {
-                    content(activity)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(activity.title)
-                }
-            }
-            .accessibilityIdentifier("tot.composer-activity")
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .sheet(isPresented: $showDetails) {
-            NavigationStack {
-                ActivityDrawerContent {
-                    if activity.workers.isEmpty {
-                        ContentUnavailableView("No work in flight", systemImage: "circle.dotted")
-                    } else {
-                        ActivityDrawerCard {
-                            ForEach(activity.workers) { worker in
-                                NavigationLink(value: worker) {
-                                    ActivityDrawerRow { ProjectWorkerRow(worker) }
-                                }.buttonStyle(.plain)
-                            }
-                        }
+            GlassEffectContainer(spacing: 0) {
+                HStack(spacing: 5) {
+                    if let work = activity.work {
+                        workCard(work)
+                            .accessibilityIdentifier("tot.composer-activity")
+                            .layoutPriority(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
+                    }
+                    if let reply = activity.reply {
+                        statusCard(reply == .working ? "\(channel?.title ?? store.nickname) is working" : reply.rawValue,
+                                   running: reply == .working)
+                            .accessibilityIdentifier("tot.composer-activity.reply")
                     }
                 }
-                .navigationTitle("In flight").inlineNavigationTitle()
-                .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showDetails = false } } }
             }
-            .sheetSizing()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func content(_ activity: ComposerActivity) -> some View {
-        let animate = motion && !reduceMotion
-        return HStack(spacing: 7) {
-            Group {
-                if animate {
-                    ProgressView().controlSize(.mini).tint(theme.settled)
-                } else {
-                    TotIcon.inFlight.image(13).foregroundStyle(theme.settled)
-                }
+    @ViewBuilder private func workCard(_ work: ComposerActivity.Work) -> some View {
+        if let openActivity {
+            Button(action: openActivity) {
+                card(work.title, running: work.running, worker: true,
+                     chevron: channel == nil ? "chevron.up" : "chevron.forward")
             }
-            .frame(width: 16, height: 16)
-            .accessibilityHidden(true)
-            ActivityShimmer(title: activity.title, animate: animate)
-                .layoutPriority(1)
-            if let detail = activity.detail {
-                Text(detail).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).lineLimit(2)
-            }
-            if activity.count > 0 {
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(theme.mutedForeground).accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(theme.card, in: Capsule())
-        .overlay { Capsule().strokeBorder(theme.border).allowsHitTesting(false) }
-        .frame(minWidth: 44, minHeight: max(44, touchHeight), alignment: .leading)
-        .contentShape(Rectangle())
-    }
-}
-
-private struct ActivityShimmer: View {
-    @Environment(\.conversationTheme) private var theme
-    let title: String
-    let animate: Bool
-
-    private var label: some View {
-        Text(title).font(.tot(.footnote, weight: .semibold))
-            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-    }
-
-    var body: some View {
-        if animate {
-            TimelineView(.animation(minimumInterval: 1.0 / 24)) { frame in
-                let x = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.6) / 2.6 * 1.8 - 0.4
-                let base = theme.foreground.opacity(0.82)
-                label.foregroundStyle(LinearGradient(colors: [base, theme.foreground, base],
-                    startPoint: UnitPoint(x: x - 0.22, y: 0.5), endPoint: UnitPoint(x: x + 0.22, y: 0.5)))
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(work.title)
+            .accessibilityHint(channel == nil ? "Opens In flight" : "Opens Project team")
         } else {
-            label.foregroundStyle(theme.foreground)
+            statusCard(work.title, running: work.running, worker: true)
         }
+    }
+
+    private func statusCard(_ title: String, running: Bool, worker: Bool = false) -> some View {
+        card(title, running: running, worker: worker)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+    }
+
+    private func card(_ title: String, running: Bool, worker: Bool, chevron: String? = nil) -> some View {
+        let foreground = reduceTransparency ? theme.foreground : Color.primary
+        let label = HStack(spacing: 6) {
+            if running {
+                Group {
+                    if motion && !reduceMotion { ProgressView().controlSize(.mini).tint(foreground) }
+                    else { TotIcon.inFlight.image(13) }
+                }
+                .frame(width: 15, height: 15)
+                .accessibilityHidden(true)
+            }
+            Text(title).font(.tot(.caption)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .foregroundStyle(worker && reduceTransparency ? theme.mutedForeground : foreground)
+            if let chevron {
+                Image(systemName: chevron).font(.system(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 9)
+        .frame(minHeight: cardHeight)
+
+        return Group {
+            if reduceTransparency {
+                label.background(theme.activityWell, in: .capsule)
+                    .overlay { Capsule().strokeBorder(theme.activityBorder).allowsHitTesting(false) }
+            } else {
+                label.glassEffect(.regular.interactive(chevron != nil && !reduceMotion), in: .capsule)
+            }
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 

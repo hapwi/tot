@@ -1,5 +1,7 @@
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
+import { effortOption } from "../shared/reasoning-effort.ts";
+import type { ProjectBotModel } from "../../web/src/lib/api.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -27,6 +29,7 @@ import { replyPreferences } from "../provider/reply-preferences.ts";
  */
 const FALLBACK_CHECK_MS = 5_000;
 const RELISTEN_MS = 3_000;
+const INITIAL_SHELL_TIMEOUT_MS = 15_000;
 const PROJECT_RELAY_START = "project-bot-relay-started-at";
 const runtimeModes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 import { personaConsultationResults, personaHasConsultation } from "./persona-collaboration.ts";
@@ -55,7 +58,9 @@ type PersonaSendResult = {
 };
 type ThreadOptions = {
   projectConversation?: boolean;
+  voiceReadback?: boolean;
   fromTot?: boolean;
+  acknowledgeInMain?: boolean;
   threadId?: string;
   newThread?: boolean;
   jobKey?: string;
@@ -65,12 +70,13 @@ type ThreadOptions = {
   context?: NonNullable<ChatMessage["context"]>;
   participants?: Persona[];
   workerControlEvidence?: string;
-  workerBriefEvidence?: string;
+  workerBriefEvidence?: string | readonly string[];
   mayDispatch?: (projection?: ChatProjection) => boolean;
 };
 type Pending = {
   observedRunId?: string;
   projectConversation?: boolean;
+  voiceReadback?: boolean;
   threadId: string;
   messageId: string;
   personaName?: string;
@@ -83,7 +89,7 @@ type Pending = {
   runId?: string;
   sourceMessageId?: string;
   sourceWorkId?: string;
-  requestText?: string;
+  mainAcknowledgment?: { threadId: string; environmentId: string };
   continuation?: boolean;
   assignment?: ProjectBotAssignment;
   at: string;
@@ -120,7 +126,7 @@ const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Ru
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
-type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel"> & {
+type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel" | "snooze"> & {
   threadId: string;
   parentThreadId: string;
   activeSubagentCount?: number;
@@ -270,7 +276,7 @@ export class PersonaThreads {
   private readonly unsubscribe: () => void;
   private deferredProjectResults = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private live: { client: T3ChatClient; closed: boolean; environmentId?: string } | null = null;
+  private live: { client: T3ChatClient; abort: AbortController; closed: boolean; environmentId?: string } | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
   private checking = false;
   private closed = false;
@@ -280,6 +286,7 @@ export class PersonaThreads {
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
+  private acknowledging = new Map<string, Promise<boolean>>();
   private attention = new Map<string, "approval" | "question">();
   private projectBotPhases = new Map<string, ProjectBotPhase>();
   private liveProjectBotPhases = new Map<string, ProjectBotPhase>();
@@ -419,7 +426,7 @@ export class PersonaThreads {
       .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
         !this.main.store.get(`dismissed-worker:${environmentId}:${worker.threadId}`))
       .sort((a, b) => b.settledAt.localeCompare(a.settledAt) || a.threadId.localeCompare(b.threadId))
-      .map(({ threadId, title }) => ({ threadId, title }));
+      .map(({ threadId, title, model, status, driverKind, settled }) => ({ threadId, title, model, status, driverKind, settled }));
   }
 
   activity(id: string) {
@@ -646,36 +653,51 @@ export class PersonaThreads {
   setProjectModel(id: unknown, model: unknown) {
     const bot = this.actAs.recipient(id);
     if (!bot.projectBot) throw new Error("Choose a registered project bot.");
-    let selection: ReturnType<PersonaThreads["projectModel"]> = null;
-    if (model !== null) {
-      if (!isRecord(model) ||
-          typeof model.providerId !== "string" || typeof model.modelId !== "string" ||
-          !this.projectModelAvailable(model.providerId, model.modelId))
-        throw new Error("Choose an available project bot model or Follow Tot.");
-      selection = { providerId: model.providerId, modelId: model.modelId };
-    }
+    const selection = this.validateProjectModel(model);
     this.main.store.set(`project-bot-model:${bot.id}`, { selection });
     this.actAs.changed();
     return { model: selection };
   }
 
-  private projectModelAvailable(providerId: string, modelId: string) {
-    return this.main.composerCatalog()?.providers.some((provider) =>
-      provider.canRunChildTask && provider.providerInstanceId === providerId &&
-      provider.models.some((model) => model.id === modelId),
-    ) === true;
+  validateProjectModel(model: unknown): ProjectBotModel | null {
+    if (model === null) return null;
+    if (!isRecord(model) || typeof model.providerId !== "string" || typeof model.modelId !== "string")
+      throw new Error("Choose an available project bot model or Follow Tot.");
+    const available = this.availableProjectModel(model.providerId, model.modelId);
+    if (!available) throw new Error("Choose an available project bot model or Follow Tot.");
+    const selection: ProjectBotModel = { providerId: model.providerId, modelId: model.modelId };
+    if (model.options === undefined) return selection;
+    if (!isRecord(model.options)) throw new Error("Choose a reasoning level advertised by this model.");
+    const advertised = effortOption(available);
+    for (const [id, value] of Object.entries(model.options)) {
+      if (!advertised || id !== advertised.id || typeof value !== "string" ||
+          !advertised.options.some((choice) => choice.id === value))
+        throw new Error("Choose a reasoning level advertised by this model.");
+      selection.options = { [id]: value };
+    }
+    return selection;
+  }
+
+  private availableProjectModel(providerId: string, modelId: string) {
+    return this.main.composerCatalog()?.providers
+      .find((provider) => provider.canRunChildTask && provider.providerInstanceId === providerId)
+      ?.models.find((model) => model.id === modelId);
   }
 
   /** A persona's configured provider and model, or Tot's current selection when none is set. */
-  personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
+  private personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
     if (persona.projectBot) {
       const saved = this.projectModel(persona.id);
       if (saved) {
-        if (!this.projectModelAvailable(saved.providerId, saved.modelId))
+        if (!this.availableProjectModel(saved.providerId, saved.modelId))
           throw new Error(
             "The saved project bot model is unavailable. Choose another model or Follow Tot in the project chat.",
           );
-        return { instanceId: saved.providerId, model: saved.modelId, options: [] };
+        return {
+          instanceId: saved.providerId,
+          model: saved.modelId,
+          options: Object.entries(saved.options ?? {}).map(([id, value]) => ({ id, value })),
+        };
       }
     }
     return persona.provider
@@ -774,6 +796,37 @@ export class PersonaThreads {
         return { ...accepted, awaitingAcceptance: false };
       }),
     );
+  }
+
+  private acknowledgeHandoff(id: string, messageId: string): Promise<boolean> {
+    const inFlight = this.acknowledging.get(messageId);
+    if (inFlight) return inFlight;
+    const pending = this.pending(id).find((entry) => entry.messageId === messageId);
+    if (!pending?.mainAcknowledgment) return Promise.resolve(true);
+    const target = pending.mainAcknowledgment;
+    const isCurrent = () => {
+      const session = this.main.session();
+      return !this.closed && session?.environmentId === target.environmentId &&
+        session.threadId === target.threadId;
+    };
+    if (pending.awaitingAcceptance || !isCurrent()) return Promise.resolve(false);
+    const promise = this.main.recordFact({
+      messageId: `act-as-handoff:${messageId}`,
+      text: `Sent to the ${pending.personaName} project bot.`,
+      attempt: 1,
+    }, () => {
+      if (!isCurrent()) throw new Error("The Main conversation changed before acknowledgment.");
+    }, target.threadId).then((recorded) => {
+      if (!recorded) return false;
+      this.main.store.set(`act-as-pending:${id}`, this.pending(id).map((entry) => {
+        if (entry.messageId !== messageId) return entry;
+        const { mainAcknowledgment: _acknowledgment, ...acknowledged } = entry;
+        return acknowledged;
+      }));
+      return true;
+    }).catch(() => false).finally(() => this.acknowledging.delete(messageId));
+    this.acknowledging.set(messageId, promise);
+    return promise;
   }
 
   private rememberRelay(id: string, threadId: string, messageId: string, workerUpdateDelivered = false) {
@@ -1080,8 +1133,8 @@ export class PersonaThreads {
       const checkoutNote = persona.selfSource
         ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages account usage and routines outside this project in the main conversation."
         : "";
-      const workerGuidance = persona.projectBot
-        ? "For an approved feature, fix, or PR, dispatch the full requested outcome to its project worker now, even for a small edit. Steer the same owner with t3_thread_send for related changes. For a new owner, use Tot’s built-in delegate_task with role implementation. This opens a Tot project worker thread in Team, not a coding-session helper subagent. Use worktreeBase for a requested origin branch, local branch or commit. Otherwise a Git worker starts at local committed HEAD unless shared. Include focused verification and explicitly authorized source integration in the same assignment. A PR request alone is not merge authorization. Keep the owner open for related follow-ups or approvals until the outcome is complete. Use afterCurrent if an authorized next step should wait for the owner's current turn. Reserve integrationTaskIds for combining multiple independent committed results. Do not wait for a separate subagent request or implement the change in this chat. If dispatch fails, report the actual blocker and keep the assignment pending. Dispatch unblocked work before asking the user about a remaining decision. When they answer, use t3_thread_send on that same worker. Carry forward development targets and PR holds. Report work as started only after acceptance. Answer status questions from existing evidence. For explicitly requested independent research, isolated eval runs, or judging, use one focused task per replica, use worktrees only when clean Git isolation was requested, and pass only the evidence the judge may see. Use orchestrator_capabilities for an explicitly requested model. If the user names a specialist for part of an active assignment, steer the owner to route that part on the requested model."
+      const projectEvidence = persona.projectBot
+        ? "For substantive project work, use tot_project_evidence to recall the feature's entry and states. Save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1090,7 +1143,7 @@ export class PersonaThreads {
       const assignmentGuidance = assignment
         ? "This is a project assignment relayed from another registered bot. The message quotes the user's exact instructions in order. Use only the parts that concern your project and preserve every limit. A request to start locally permits local work, not hosting. Work only in your project using your own workers. This route grants no permission to publish, deploy, install, restart, or make production writes. Return the outcome here so Tot can relay it."
         : "";
-      const projectContext = [assignmentGuidance, workerGuidance, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
+      const projectContext = [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??
@@ -1153,6 +1206,7 @@ export class PersonaThreads {
       const pending: Pending = previous ?? {
         ...(observedRunId ? { observedRunId } : {}),
         ...(options.projectConversation ? { projectConversation: true } : {}),
+        ...(options.voiceReadback ? { voiceReadback: true } : {}),
         threadId,
         messageId,
         personaName: persona.name,
@@ -1160,9 +1214,9 @@ export class PersonaThreads {
         dispatch: { command, skillVersion, workflowVersion },
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceWorkId ? { sourceWorkId } : {}),
-        ...(persona.projectBot && sourceMessageId && !options.continuation
-          ? { requestText: text.slice(0, 4000) }
-          : {}),
+        ...(options.acknowledgeInMain ? { mainAcknowledgment: {
+          threadId: session.threadId, environmentId: session.environmentId,
+        } } : {}),
         ...(options.continuation ? { continuation: true } : {}),
         ...(assignment ? { assignment } : {}),
         at: new Date().toISOString(),
@@ -1181,6 +1235,9 @@ export class PersonaThreads {
               dispatch: `act-as-pending:${id}`,
               ...(projectId ? { projectId } : {}),
             });
+          if (options.continuation && sourceMessageId?.startsWith("persona-continuation:"))
+            this.main.store.set(`persona-continuation-parent:${threadId}:${messageId}`,
+              sourceMessageId.slice("persona-continuation:".length));
           if (options.projectConversation) this.main.store.set(`project-conversation:${messageId}`, true);
           if (assignment) this.main.store.set(`project-assignment-target:${messageId}`, assignment.id);
           if (options.fromTot && session.environmentId)
@@ -1194,15 +1251,14 @@ export class PersonaThreads {
         });
       this.watch();
       await this.main.command(command);
+      this.main.store.transaction(() => this.confirm(id, pending));
+      const acknowledged = !pending.mainAcknowledgment || await this.acknowledgeHandoff(id, messageId);
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
-      this.main.store.transaction(() => {
-        this.confirm(id, pending);
-        if (result?.delivered)
-          this.main.store.set(
-            `act-as-pending:${id}`,
-            this.pending(id).filter((item) => item.messageId !== messageId),
-          );
-      });
+      if (result?.delivered && acknowledged)
+        this.main.store.set(
+          `act-as-pending:${id}`,
+          this.pending(id).filter((item) => item.messageId !== messageId),
+        );
       this.actAs.changed();
       return this.receipt({ delivered: true, persona: persona.name, threadId, messageId });
     } finally {
@@ -1374,8 +1430,8 @@ export class PersonaThreads {
   private liveProjectWorker(thread: ShellThread, state: WorkspaceWorker | null, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>): LiveProjectWorker | undefined {
     if (!state || !state.parent.startsWith("tot-project-bot:")) return;
     const { parent: parentThreadId, run } = state;
-    const { status, attention, paused, heldQueueCount } = run;
-    if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused)) return;
+    const { status, attention, paused, heldQueueCount, snooze } = run;
+    if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused && !snooze)) return;
     const owner = ownerOf(parentThreadId);
     if (!owner?.projectBot || owner.projectId !== thread.projectId) return;
     return {
@@ -1389,7 +1445,8 @@ export class PersonaThreads {
       ...(attention ? { attention } : {}),
       ...(paused ? { paused } : {}),
       ...(heldQueueCount ? { heldQueueCount } : {}),
-      runId: thread.activeRunId ?? (paused ? thread.latestRunId : null),
+      ...(snooze ? { snooze } : {}),
+      runId: thread.activeRunId ?? (paused || snooze ? thread.latestRunId : null),
       startedAt: run.startedAt,
       driverKind: run.driverKind ?? this.main.store.get("chat-catalog")?.providers.find(
         (provider) => provider.instanceId === thread.providerInstanceId,
@@ -1451,8 +1508,9 @@ export class PersonaThreads {
         this.main.nativeMcp?.browsers?.workerActivity?.(
           thread.id,
           thread.projectId,
-          !!(thread.activeRunId || ACTIVE.includes(thread.status) || thread.pendingRuntimeRequest ||
-            thread.pendingBackgroundTasks?.length),
+          !!settledWorkerShell(thread) &&
+            !(thread.activeRunId || ACTIVE.includes(thread.status) || thread.pendingRuntimeRequest ||
+              thread.pendingBackgroundTasks?.length),
         );
     };
     if (item.kind === "snapshot") {
@@ -1467,7 +1525,7 @@ export class PersonaThreads {
         observeBrowser(thread);
         const state = workspaceWorkerState(this.main.store, thread);
         if (state) this.workspaceWorkers.set(thread.id, state);
-        const settled = settledWorkerShell(thread);
+        const settled = settledWorkerShell(thread, this.main.store, state?.run);
         if (settled) this.settledWorkerShells.set(thread.id, settled);
         const worker = this.liveProjectWorker(thread, state, ownerOf);
         if (worker) workers.set(worker.threadId, worker);
@@ -1491,7 +1549,9 @@ export class PersonaThreads {
       const state = item.location === "active" ? workspaceWorkerState(this.main.store, item.thread) : null;
       const prior = this.workspaceWorkers?.get(item.thread.id);
       const changedWorker = JSON.stringify(prior ?? null) !== JSON.stringify(state);
-      const settled = item.location === "active" ? settledWorkerShell(item.thread) : null;
+      const settled = item.location === "active"
+        ? settledWorkerShell(item.thread, this.main.store, state?.run)
+        : null;
       const changedSettled = JSON.stringify(this.settledWorkerShells.get(item.thread.id) ?? null) !== JSON.stringify(settled);
       if (changedSettled) {
         if (settled) this.settledWorkerShells.set(item.thread.id, settled);
@@ -1523,15 +1583,19 @@ export class PersonaThreads {
     } catch {
       return; // No backend to follow yet; the fallback check keeps replies moving.
     }
-    const live = { client, closed: false, environmentId: this.main.store.get("chat-t3-runtime")?.environmentId };
+    const abort = new AbortController();
+    const live = { client, abort, closed: false, environmentId: this.main.store.get("chat-t3-runtime")?.environmentId };
     this.live = live;
+    const initialShell = setTimeout(() => abort.abort(), INITIAL_SHELL_TIMEOUT_MS);
+    initialShell.unref?.();
     void live.client
       .request(
         "orchestration.subscribeShell",
         {},
         {
+          signal: abort.signal,
           onItem: (item) => {
-            if (this.live !== live || this.closed) return;
+            if (this.live !== live || this.closed || abort.signal.aborted) return;
             // Repository enrichment snapshots carry project metadata, with no thread inventory.
             if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) return;
             if (this.main.store.get("chat-t3-runtime")?.environmentId !== live.environmentId) return;
@@ -1543,6 +1607,7 @@ export class PersonaThreads {
             this.observeOwnedRecency(item, live.environmentId, ownerOf);
             this.observeProjectWorkerActivity(item, ownerOf);
             if (item.kind === "snapshot") {
+              clearTimeout(initialShell);
               if (this.watchedThreads.size) this.fullCheckPending = true;
               for (const thread of item.snapshot.threads)
                 if (this.needsBackgroundRelay(thread, ownerOf))
@@ -1559,6 +1624,7 @@ export class PersonaThreads {
       )
       .catch(() => {})
       .finally(() => {
+        clearTimeout(initialShell);
         live.client.close();
         // A disconnect says nothing about worker status. The next snapshot reconciles it.
         if (this.live === live) {
@@ -1582,6 +1648,7 @@ export class PersonaThreads {
     this.workspaceWorkers = null;
     this.settledWorkerShells.clear();
     this.live.closed = true;
+    this.live.abort.abort();
     this.projectWork.disconnect(this.live);
     this.live.client.close();
     this.live = null;
@@ -1709,6 +1776,8 @@ export class PersonaThreads {
             this.main.store.transaction(() => this.confirm(id, pending));
             this.actAs.changed();
           }
+          if (pending.mainAcknowledgment && !await this.acknowledgeHandoff(id, pending.messageId))
+            continue;
           if (pending.runId !== run.id) {
             pending.runId = run.id;
             this.main.store.set(
@@ -1833,7 +1902,19 @@ export class PersonaThreads {
             // Replies, progress, files and images are already present in the project transcript.
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) continue;
+            const text = pending.voiceReadback
+              ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
+                .at(-1)?.text.trim()
+              : undefined;
             this.main.store.transaction(() => {
+              if (pending.voiceReadback)
+                this.main.store.set(`act-as-result:${pending.messageId}`, {
+                  text: (text && safeMemoryText(text) ? text.slice(0, 2000) : undefined) ??
+                    (outcome.status === "completed" ? "The result is in the project conversation." : `The project reply ended as ${outcome.status}.`),
+                  delivered: true,
+                  runId: outcome.id,
+                  messageId: pending.messageId,
+                });
               this.main.store.set(`act-as-outcome:${pending.messageId}`, outcome.status);
               this.main.store.set(`act-as-pending:${id}`,
                 this.pending(id).filter((entry) => entry.messageId !== pending.messageId));
@@ -2052,25 +2133,6 @@ export class PersonaThreads {
               result.messageId,
             );
           }
-          // Queue an idempotent continuation before clearing the original request. A
-          // restart can retry either the reply or this check with the same identities.
-          if (
-            names.has(id) &&
-            run.status === "completed" &&
-            !silentCompletion && replyRunId === run.id &&
-            this.main.store.get(`persona-request-kind:${pending.threadId}:${pending.messageId}`) !==
-              "routine"
-          )
-            this.main.personaTot?.followThrough({
-              personaId: id,
-              personaName: name,
-              threadId: pending.threadId,
-              runId: run.id,
-              reply,
-              userRequest: Boolean(pending.sourceMessageId) && !pending.continuation,
-              sourceWorkId: pending.sourceWorkId,
-              requestText: pending.requestText,
-            });
           this.projectWorkers.delete(pending.messageId);
           this.main.store.transaction(() => {
             if (!silentCompletion) this.main.store.set(resultKey, { ...result, delivered: true });
@@ -2115,7 +2177,7 @@ export class PersonaThreads {
     const threadId = projection.thread.id;
     const session = this.main.session();
     if (!session) return;
-    const pending = new Set(this.pending(id).map((item) => item.messageId));
+    const pending = new Map(this.pending(id).map((item) => [item.messageId, item]));
     for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
       if (run.status !== "completed" || this.completedBeforeProjectRelay(run)) continue;
       const input = projection.messages.find((message) => message.id === run.userMessageId);
@@ -2124,6 +2186,7 @@ export class PersonaThreads {
       const anchor = projectBotOriginRun(projection, input.delegatedCompletion.parentRunId);
       const source = anchor?.userMessageId;
       if (!anchor || !source || this.main.store.get(`stopped-run:${anchor.id}`)) continue;
+      if (pending.get(source)?.mainAcknowledgment) continue;
       if (this.main.store.get(`project-assignment-target:${source}`)) continue;
       const lastInput = projection.messages.findLast((message) =>
         message.role === "user" && message.runId === anchor.id && !message.delegatedCompletion);
@@ -2186,22 +2249,6 @@ export class PersonaThreads {
         new Set(projectBotRuns(projection, anchor.id).map((member) => member.id)),
         messageId,
       );
-      if (this.main.store.get(`persona-request-kind:${projection.thread.id}:${source}`) !== "routine") {
-        const sourceWorkId = binding?.originId;
-        const request = sourceWorkId
-          ? this.main.store.all("work", "id=?", sourceWorkId)[0]?.request
-          : undefined;
-        this.main.personaTot?.followThrough({
-          personaId: id,
-          personaName: name,
-          threadId: projection.thread.id,
-          runId: run.id,
-          reply: text,
-          userRequest: false,
-          sourceWorkId,
-          requestText: request?.slice(0, 4000),
-        });
-      }
       this.main.store.set(key, { text, runId: run.id, messageId, delivered: true });
     }
   }

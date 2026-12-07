@@ -26,7 +26,11 @@ export class ThreadSearchError extends Schema.TaggedError<ThreadSearchError>()(
   }
 }
 
-const SearchRequest = Schema.Struct({ pattern: Schema.String, limit: Schema.Int });
+const SearchRequest = Schema.Struct({
+  pattern: Schema.String,
+  prefilterJson: Schema.Boolean,
+  limit: Schema.Int,
+});
 const SearchRow = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
@@ -34,6 +38,10 @@ const SearchRow = Schema.Struct({
   matchText: Schema.String,
   messageCreatedAt: Schema.NullOr(IsoDateTime),
 });
+
+// Plain printable ASCII without quotes or backslashes appears verbatim in JSON strings,
+// so a cheap raw LIKE prefilter avoids invoking SQLite's JSON parser on non-matching rows.
+const PLAIN_JSON_ASCII = /^[\x20-\x21\x23-\x5b\x5d-\x7e]+$/;
 
 function escapeLikePattern(value: string): string {
   return value.replaceAll("!", "!!").replaceAll("%", "!%").replaceAll("_", "!_");
@@ -75,7 +83,7 @@ export const make = Effect.gen(function* () {
   const searchRows = SqlSchema.findAll({
     Request: SearchRequest,
     Result: SearchRow,
-    execute: ({ pattern, limit }) => sql`
+    execute: ({ pattern, prefilterJson, limit }) => sql`
       WITH candidate AS (
         SELECT
           threads.thread_id,
@@ -96,6 +104,7 @@ export const make = Effect.gen(function* () {
           AND projects.deleted_at IS NULL
           AND messages.streaming = 0
           AND messages.role IN ('user', 'assistant')
+          ${prefilterJson ? sql`AND messages.payload_json LIKE ${pattern} ESCAPE '!'` : sql``}
           AND json_extract(messages.payload_json, '$.text') LIKE ${pattern} ESCAPE '!'
       ),
       ranked AS (
@@ -137,6 +146,7 @@ export const make = Effect.gen(function* () {
         .withTransaction(
           searchRows({
             pattern: `%${escapeLikePattern(input.query)}%`,
+            prefilterJson: PLAIN_JSON_ASCII.test(input.query),
             limit: input.limit ?? 50,
           }),
         )

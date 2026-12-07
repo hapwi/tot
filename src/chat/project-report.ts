@@ -28,6 +28,7 @@ export async function deliverProjectReport(
   const receipt = chat.store.get(`provider-input:${inputId}`);
   if (receipt) {
     if (["accepted", "terminal"].includes(receipt.phase)) return true;
+    if (receipt.recovery === "observe-only") return false;
     if (!receipt.command || receipt.phase === "rejected")
       throw new Error("The project report is not accepted.");
     // An uncertain send retries the same persisted command, never a second notification.

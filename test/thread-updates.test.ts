@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -16,6 +16,64 @@ import { StateProjector } from "../src/state-feed.ts";
 import { Store } from "../src/store.ts";
 import { readThreadWindow } from "../src/thread-window.ts";
 
+test("thread updates wake idle readers immediately and coalesce the rest of a burst", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const frames: string[] = [];
+  const response = Object.assign(new EventEmitter(), {
+    writableLength: 0,
+    writeHead() {},
+    write(frame: string) {
+      frames.push(frame);
+    },
+    end() {
+      this.emit("close");
+    },
+  });
+  let emit!: (frame: ChatThreadEvent) => void;
+  const feed = new ThreadUpdates({
+    request: (_method, _payload, options) => {
+      emit = options?.onItem as typeof emit;
+      return new Promise<never>((_, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(options.signal?.reason));
+      });
+    },
+  });
+  t.after(() => feed.close());
+  assert.equal(
+    feed.open("fixture", "worker", {
+      response: response as unknown as ServerResponse,
+      authorized: () => true,
+    }),
+    true,
+  );
+  emit({
+    kind: "snapshot",
+    snapshotSequence: 1,
+    projection: { thread: { id: "worker" } },
+  } as ChatThreadEvent);
+  assert.equal(frames.length, 1);
+
+  const event = (sequence: number) =>
+    emit({ kind: "event", sequence, event: { type: "message.updated", payload: {} } });
+  event(2);
+  assert.equal(frames.length, 2, "the first change does not wait for the coalescing interval");
+  event(3);
+  event(4);
+  t.mock.timers.tick(149);
+  assert.equal(frames.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(frames.length, 3, "the most recent changes get a trailing notification");
+  event(4);
+  t.mock.timers.tick(150);
+  assert.equal(frames.length, 3, "duplicates and a quiet interval do not wake readers");
+  event(5);
+  assert.equal(frames.length, 4, "the next isolated update is immediate too");
+  event(6);
+  feed.close();
+  t.mock.timers.tick(150);
+  assert.equal(frames.length, 4, "closing the feed cancels the trailing notification");
+});
+
 test("paired peers reconcile accepted messages and replies over real HTTP streams", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-thread-updates-"));
   const store = new Store(directory);
@@ -24,6 +82,9 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
   const feed = new ThreadUpdates(rpc);
   const sockets = new WebSocketServer({ noServer: true });
   const rows = new Map<string, { id: string; role: string }[]>();
+  const blocked = Promise.withResolvers<void>();
+  const loading = Promise.withResolvers<void>();
+  let stallPeer = false;
   const upstream = new Map<string, (event: ChatThreadEvent) => void>();
   const opens = new Map<string, number>();
   const mainPhone = new Set<ServerResponse>();
@@ -83,7 +144,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
         beforePosition?: number;
       },
     ) {
-      const items = (rows.get(input.threadId) ?? []).map((row, position) => ({ ...row, position }));
+      const items = (rows.get(input.threadId) ?? []).map((row, position) => ({ ...row, itemId: row.id, position }));
       const from = (input.afterPosition ?? -1) + 1;
       const end = input.beforePosition ?? items.length;
       const first = input.recent ? Math.max(from, end - input.limit) : from;
@@ -151,6 +212,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       } else if (!rows.has(threadId)) {
         res.writeHead(404).end();
       } else if (url.searchParams.has("updates")) {
+        const content = url.searchParams.get("content") === "recent";
         assert.equal(
           feed.open("fixture-env", threadId, {
             response: res,
@@ -158,10 +220,19 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
               pairing.active(
                 pairing.devices().find((device) => device.deviceId === access.device?.deviceId),
               ),
+            ...(content ? { content: { compact: url.searchParams.has("delta"), load: async () => {
+              if (stallPeer && access.device?.deviceId === "peer") {
+                loading.resolve();
+                await blocked.promise;
+              }
+              return readThreadWindow(t3 as never, threadId, { recent: true });
+            } } } : {}),
           }),
           true,
         );
-        pairing.stream(access.device, res);
+        pairing.stream(access.device, content
+          ? { end: () => res.destroy(), once: (event, callback) => res.once(event, callback) }
+          : res);
       } else {
         const after = url.searchParams.get("afterPosition");
         const before = url.searchParams.get("beforePosition");
@@ -271,7 +342,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       close: () => reader.cancel(),
     };
   }
-  const durations = { main: [] as number[], project: [] as number[], worker: [] as number[] };
+  const durations = { main: [] as number[], project: [] as number[], persona: [] as number[], worker: [] as number[] };
   const [ios, desktop, peer] = callers;
   const phoneMain = await subscribe(ios("/api/events?userMessages=1"));
   const desktopMain = await subscribe(desktop("/api/events?chatUpdates=1"));
@@ -312,19 +383,27 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       ).length,
       1,
     );
-  for (const threadId of ["project", "worker"] as const) {
+  const dirty = "event: thread-changed\ndata: threads";
+  const readDirect = (frame: string | null) => {
+    assert.ok(frame);
+    assert.match(frame, /^id: \d+\nevent: thread-history\ndata: /);
+    assert.doesNotMatch(frame, /never on SSE/);
+    const [line, , data] = frame.split("\n");
+    return { sequence: Number(line.slice(4)), ...JSON.parse(data.slice(6)) };
+  };
+  for (const threadId of ["project", "persona", "worker"] as const) {
     rows.set(threadId, []);
     const path = `/api/agent?threadId=${threadId}`;
     const [phone, other] = await Promise.all([
-      subscribe(ios(path + "&updates=1")),
+      subscribe(ios(path + "&updates=1&content=recent")),
       subscribe(desktop(path + "&updates=1")),
     ]);
-    const dirty = "event: thread-changed\ndata: threads";
-    assert.equal(await phone.next(), dirty);
+    let snapshot = readDirect(await phone.next());
+    assert.deepEqual(snapshot.items, []);
     assert.equal(await other.next(), dirty);
     assert.equal(opens.get(threadId), 1, "peers share the exact upstream subscription");
     const intake =
-      (threadId === "project" ? "/api/project-chat/message" : "/api/agent/native-control") +
+      (threadId === "worker" ? "/api/agent/native-control" : `/api/${threadId}-chat/message`) +
       "?threadId=" +
       threadId;
     assert.equal((await peer(intake, { id: "unauthorized" })).status, 403);
@@ -337,7 +416,12 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       assert.equal((await send(intake, { id })).status, 202);
       assert.equal((await send(intake, { id })).status, 202);
       assert.equal(messages.length, (index + 1) * 2);
-      assert.deepEqual(await Promise.all([phone.next(), other.next()]), [dirty, dirty]);
+      let next = readDirect(await phone.next());
+      if (next.items.at(-1)?.id === id) next = readDirect(await phone.next());
+      assert.ok(next.sequence > snapshot.sequence);
+      snapshot = next;
+      assert.equal(snapshot.items.at(-1)?.id, "reply-" + id);
+      assert.equal(await other.next(), dirty);
       const histories = await Promise.all(
         callers.map(async (caller) => (await caller(path + "&window=recent")).json()),
       );
@@ -346,6 +430,7 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
           history.items.map(({ id, role }: { id: string; role: string }) => ({ id, role })),
           messages,
         );
+      assert.deepEqual(snapshot.items, histories[0].items);
       durations[threadId].push(performance.now() - started);
     }
     await phone.close();
@@ -354,13 +439,8 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
     for (let index = 0; index < 55; index++)
       messages.push({ id: "offline-" + index, role: "user" });
     emit(threadId, messages.length);
-    const resumed = await subscribe(ios(path + "&updates=1"));
-    assert.equal(await resumed.next(), dirty);
-    assert.equal(
-      await other.next(),
-      dirty,
-      "the other device stayed live while the phone was away",
-    );
+    const resumed = await subscribe(ios(path + "&updates=1&content=recent"));
+    assert.equal(readDirect(await resumed.next()).items.at(-1)?.id, "offline-54");
     const forward = await (await ios(path + "&afterPosition=" + previous)).json();
     assert.equal(forward.hasMore, true);
     const tail = await (await ios(path + "&afterPosition=" + forward.nextPosition)).json();
@@ -375,21 +455,60 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
       messages.map((row) => row.id),
     );
     for (const socket of sockets.clients) socket.terminate();
-    const buffered = await resumed.next();
-    if (buffered !== null) {
-      assert.equal(buffered, dirty, "the pending invalidation may follow the resume marker");
-      assert.equal(await resumed.next(), null);
-    }
-    assert.equal(await other.next(), null);
+    assert.equal(await resumed.next(), null);
+    while ((await other.next()) !== null) {}
     const replacement = await subscribe(desktop(path + "&updates=1"));
     assert.equal(await replacement.next(), dirty);
     assert.equal(opens.get(threadId), 2, "backend loss forces a fresh bounded subscription");
     await replacement.close();
   }
-  const revoked = await subscribe(peer("/api/agent?threadId=worker&updates=1"));
-  assert.match((await revoked.next())!, /thread-changed/);
+  const workerPath = "/api/agent?threadId=worker&updates=1&content=recent";
+  const compactPath = workerPath + "&delta=1";
+  const revoked = await subscribe(peer(compactPath));
+  const healthy = await subscribe(ios(workerPath));
+  const compactFrame = (frame: string | null) => {
+    assert.ok(frame);
+    assert.match(frame, /^id: \d+\nevent: thread-history-v1\ndata: /);
+    assert.doesNotMatch(frame, /never on SSE/);
+    return JSON.parse(frame.split("\n")[2].slice(6));
+  };
+  const base = compactFrame(await revoked.next());
+  assert.equal(base.v, 1);
+  assert.equal(base.page.items.length, 50);
+  readDirect(await healthy.next());
+  const workerRows = rows.get("worker")!;
+  let sequence = workerRows.length;
+  workerRows.push({ id: "compact-reply", role: "assistant" });
+  emit("worker", ++sequence);
+  const patch = compactFrame(await revoked.next());
+  assert.equal(patch.base, base.sequence);
+  assert.equal(patch.items.at(-1)?.itemId, "compact-reply");
+  assert.equal(patch.drop, 1);
+  assert.equal(patch.keep, 49);
+  assert.equal(readDirect(await healthy.next()).items.at(-1)?.id, "compact-reply");
+  workerRows.pop();
+  emit("worker", ++sequence);
+  const rolledBack = compactFrame(await revoked.next());
+  assert.equal(rolledBack.reset, true);
+  assert.equal(rolledBack.page.items.at(-1).itemId, "offline-54");
+  assert.equal(readDirect(await healthy.next()).items.at(-1)?.id, "offline-54");
+  const reconnected = await subscribe(desktop(compactPath));
+  assert.equal(compactFrame(await reconnected.next()).base, undefined);
+  await reconnected.close();
+  stallPeer = true;
+  workerRows.push({ id: "never-delivered-to-revoked-peer", role: "assistant" });
+  emit("worker", ++sequence);
+  await loading.promise;
+  assert.equal(readDirect(await healthy.next()).items.at(-1)?.id, workerRows.at(-1)?.id);
   pairing.revoke("peer");
-  assert.equal(await revoked.next(), null);
+  blocked.resolve();
+  await assert.rejects(revoked.next(), /terminated/);
+  workerRows.push({ id: "x".repeat(130 * 1024), role: "assistant" });
+  emit("worker", ++sequence);
+  assert.equal(await healthy.next(), dirty, "oversized history falls back to the same authorized GET");
+  const fallbackPage = await (await ios("/api/agent?threadId=worker&window=recent")).json();
+  assert.equal(fallbackPage.items.at(-1)?.id, workerRows.at(-1)?.id);
+  await healthy.close();
   assert.equal((await peer("/api/agent?threadId=worker&updates=1")).status, 401);
   assert.equal((await ios("/api/agent?threadId=other-project&updates=1")).status, 404);
   await phoneMain.close();

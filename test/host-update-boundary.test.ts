@@ -7,6 +7,7 @@ test("the final native update boundary defers busy work without hiding identity 
   let inputs: object[] = [];
   let stopping = false;
   let ownedProjects = false;
+  let intake = "inactive";
   const shell = {
     threads: [] as { activeRunId: string | null; status: string; pendingRuntimeRequest: null }[],
     archivedThreads: [],
@@ -56,7 +57,7 @@ test("the final native update boundary defers busy work without hiding identity 
     }
     close() {}
   }
-  Reflect.set(globalThis, "__totBoundaryFixture", { Client });
+  Reflect.set(globalThis, "__totBoundaryFixture", { Client, intake: () => intake });
   const hook = registerHooks({
     resolve(specifier, context, next) {
       if (context.parentURL?.endsWith("/src/chat/runtime.ts")) {
@@ -64,7 +65,7 @@ test("the final native update boundary defers busy work without hiding identity 
           const module = new URL("../src/host-service.ts", import.meta.url);
           const fake = `
             export * from ${JSON.stringify(module.href)};
-            export const serviceStatus = async () => "inactive";
+            export const serviceStatus = async () => globalThis.__totBoundaryFixture.intake();
             export const serviceStoppedAfterInterrupt = async () => false;
             export const serviceStart = () => { throw new Error("Unexpected service start"); };
             export const serviceStop = () => { throw new Error("Unexpected service stop"); };
@@ -144,4 +145,11 @@ test("the final native update boundary defers busy work without hiding identity 
   await assert.rejects(runtime.updateBoundary(saved), /project and background threads/);
   shell.threads = [];
   assert.equal((await runtime.updateBoundary(saved)).environmentId, "owned");
+  intake = "active";
+  const authorized = renewed;
+  shell.threads.push({ activeRunId: "project-run", status: "running", pendingRuntimeRequest: null });
+  await assert.rejects(runtime.updateBoundary(saved, { forQuit: true }), /project and background threads/);
+  shell.threads = [];
+  assert.deepEqual((await runtime.updateBoundary(saved, { forQuit: true })).retainedMessageQuestions, ["question"]);
+  assert.equal(renewed, authorized, "a quit check does not provision new access");
 });

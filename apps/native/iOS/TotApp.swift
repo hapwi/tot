@@ -3,19 +3,25 @@ import SwiftUI
 @main
 struct TotApp: App {
     @UIApplicationDelegateAdaptor(NotificationsDelegate.self) private var notificationsDelegate
-    @AppStorage(PhoneAppearance.mode) private var mode = "host"
+    @AppStorage(PhoneAppearance.mode, store: PhoneAppearance.storage) private var mode = "host"
     @State private var store = TotStore()
 
     var body: some Scene {
         WindowGroup {
             Group {
                 #if DEBUG
-                if ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
+                if ProcessInfo.processInfo.environment["TOT_UI_USAGE_LIMITS_FIXTURE"] == "1" {
+                    UsageLimitsFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE_SYNC_FIXTURE"] == "1" {
+                    AppearanceSyncFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
                     BrowserFixtureView()
                 } else if ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" {
                     ReconnectionFixtureView()
                 } else if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" {
                     ViewportFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_VOICE_CAPTIONS_FIXTURE"] == "1" {
+                    LiveVoiceFixtureScreen()
                 } else { RootView() }
                 #else
                 RootView()
@@ -34,7 +40,7 @@ struct TotApp: App {
         if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE"] == "light" { return .light }
         if ProcessInfo.processInfo.environment["TOT_UI_APPEARANCE"] == "dark" { return .dark }
         #endif
-        switch mode == "host" ? store.state?.preferences.theme : mode {
+        switch mode == "host" ? PhoneAppearance.host(store.state?.preferences).mode : mode {
         case "light": return .light
         case "dark": return .dark
         default: return nil

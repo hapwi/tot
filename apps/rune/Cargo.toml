@@ -21,6 +21,7 @@ base64 = "0.22"
 time = { version = "0.3", features = ["formatting"] }
 
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 sha2 = "0.11"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std"] }
 uuid = { version = "1", features = ["v4"] }
@@ -52,6 +53,13 @@ webkit2gtk = { version = "3", features = ["v2_38"] }
 javascriptcore-rs = "2"
 x11-dl = "2.21"
 
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = "../../vendor/rune/crates/rune" }
+
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
@@ -60,5 +68,5 @@ sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b2946
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
 accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+accesskit_unix = { path = "../../vendor/rune/vendor/accesskit_unix" }
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }

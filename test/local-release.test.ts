@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { assertReleaseSource } from "../scripts/release-source.ts";
-import { validateLocalProof, assertSourceBundleHead } from "../scripts/release-local.ts";
+import {
+  assertSourceBundleHead,
+  buildLocalPackages,
+  validateLocalProof,
+} from "../scripts/release-local.ts";
 import { releaseAssetNames } from "../scripts/release-draft.ts";
 
 test("local source authorization is exact and cannot replace a GitHub Actions gate", () => {
@@ -49,4 +53,29 @@ test("local publication evidence must match native platform, commit, checks and 
     assert.throws(() => check({ ...proof, assets: proof.assets.slice(1) }), /mismatched/);
     assert.throws(() => check(proof, () => "d".repeat(64)), /mismatched/);
   }
+});
+
+test("the Linux harness overlaps packaging but a failure waits for the package lane to exit", async () => {
+  const harness = Promise.withResolvers<void>();
+  const desktop = Promise.withResolvers<void>();
+  const commands: string[][] = [];
+  const build = buildLocalPackages("linux-x64", async (script, ...args) => {
+    commands.push([script, ...args]);
+    if (script === "scripts/check-local.ts") await harness.promise;
+    if (script === "scripts/desktop-build.ts") await desktop.promise;
+  });
+  assert.deepEqual(commands, [
+    ["scripts/check-local.ts"],
+    ["scripts/desktop-build.ts", "linux-x64"],
+  ]);
+  let failed = false;
+  const rejected = assert.rejects(build, /harness failed/).then(() => {
+    failed = true;
+  });
+  harness.reject(new Error("harness failed"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(failed, false, "the build must not finish with the package lane active");
+  desktop.resolve();
+  await rejected;
+  assert.deepEqual(commands.at(-1), ["scripts/release-build.ts"]);
 });

@@ -1,10 +1,12 @@
 import { checkoutDevCommand } from "./project-files-tool.ts";
+import { workerProjectEvidence } from "../project-evidence.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
 import { projectDevServerTool } from "./project-dev-server-tool.ts";
 import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
 import { resolveResetAuthority, hasPendingProjectDecision, projectDecisionRunId } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { recoveryRunIds } from "./project-limit-recovery.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
 import type { DesktopBrowsers } from "../desktop-browser.ts";
@@ -1409,7 +1411,8 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: projectWorkerBrief(args.task, projection.thread, workflow),
+              task: projectWorkerBrief(args.task, projection.thread, workflow,
+                workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task)),
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
@@ -1591,12 +1594,10 @@ export class NativeMcp {
     const seen = new Set<string>();
     while (!seen.has(current.thread.id) && seen.size < 16) {
       const thread = current.thread;
-      const binding = actingFor(store, {
-        environmentId,
-        threadId: thread.id,
-        runId: acceptedRunId,
-      });
-      if (binding) return binding;
+      for (const runId of recoveryRunIds(current.runs, acceptedRunId)) {
+        const binding = actingFor(store, { environmentId, threadId: thread.id, runId });
+        if (binding) return binding;
+      }
       const delegated = actingFor(store, { environmentId, threadId: thread.id });
       if (delegated?.route === "child" && delegated.projectId === projectId) return delegated;
       if (
@@ -2281,14 +2282,26 @@ export class NativeMcp {
             ),
           ),
       );
-    // Changing task focus keeps explicit access to tabs this turn opened. Opens may also match the
-    // original request's site. Other implicit picks stay task-local.
-    const tabOwner = (tabId: unknown) =>
-      sourceWorkId !== binding.workId &&
-      typeof tabId === "string" &&
-      this.browsers!.ownsCreatedTab(browserId, sessionThread, tabId, sourceWorkId)
-        ? sourceWorkId
-        : binding.workId;
+    // Direct conversation turns can resume their own completed input's tab. Focused work, pinned
+    // routines and unfinished requests keep their separate browser scope.
+    const canResume = sourceWorkId === binding.workId && !route.pinnedByRoutine
+      ? (ownerId: string) => {
+          const work = this.chat.store.all("work", "id=?", ownerId)[0];
+          return work?.thread_id === sessionThread && work.status === "completed" &&
+            this.chat.store.get(`chat-retained-request:${ownerId}`)?.status !== "pending" &&
+            !continuationGate(this.chat.store, ownerId);
+        }
+      : undefined;
+    const tabOwner = (tabId: unknown) => {
+      if (typeof tabId === "string") {
+        if (sourceWorkId !== binding.workId &&
+            this.browsers!.ownsCreatedTab(browserId, sessionThread, tabId, sourceWorkId))
+          return sourceWorkId;
+        if (canResume)
+          this.browsers!.resumeTab?.(browserId, sessionThread, tabId, binding.workId, canResume);
+      }
+      return binding.workId;
+    };
     if (operation === BROWSER_SIGN_IN) {
       const projection = invocation?.projection ??
         (await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: sessionThread }));
@@ -2346,6 +2359,7 @@ export class NativeMcp {
               tabOwner(input.tabId),
               route.binding === "device" ? { scopeId, assertCurrent } : undefined,
               sourceWorkId,
+              canResume,
             )
           : await this.browsers!.callHost(
               sessionThread,
@@ -2354,6 +2368,7 @@ export class NativeMcp {
               invoke,
               tabOwner(input.tabId),
               sourceWorkId,
+              canResume,
             ),
       );
     if (operation === BROWSER_SCREENSHOT)

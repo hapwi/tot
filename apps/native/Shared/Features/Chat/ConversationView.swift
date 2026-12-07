@@ -60,11 +60,10 @@ struct ConversationView: View {
                 if let anchor = bounds.composer {
                     GeometryReader { surface in
                         let composer = surface[anchor]
-                        let glassInset = bounds.glass.map { max(0, surface[$0].minX - composer.minX) } ?? 0
                         Color.clear.allowsHitTesting(false)
                             .overlay(alignment: .topLeading) {
                                 // These controls extend into the transcript, beyond the composer's hit region.
-                                dockCards(height: dockViewport.visibleHeight, glassInset: glassInset)
+                                dockCards(height: dockViewport.visibleHeight, activityInsets: bounds.activityInsets ?? .init())
                                     .frame(width: composer.width)
                                     .alignmentGuide(.top) { $0[.bottom] }
                                     .offset(x: composer.minX, y: composer.minY - Self.cardGap)
@@ -365,7 +364,7 @@ struct ConversationView: View {
     /// Error, activity, request and connection cards above the composer. Their bottom sits a card gap above the
     /// composer and they grow upward over the reserved slot and, when taller, over the transcript.
     /// Empty space around them passes touches to the transcript behind.
-    private func dockCards(height: CGFloat, glassInset: CGFloat) -> some View {
+    private func dockCards(height: CGFloat, activityInsets: EdgeInsets) -> some View {
         let docked = store.dockedRequests(for: nil)
         return VStack(spacing: 8) {
             ErrorBanner()
@@ -382,7 +381,7 @@ struct ConversationView: View {
                          removal: reduceMotion ? .identity : .activityPillExit()) { connectionNotice }
             }
             AgentsBar(openActivity: openActivity)
-                .padding(.horizontal, glassInset)
+                .padding(activityInsets)
         }
         .fixedSize(horizontal: false, vertical: true)
         // Card changes animate locally; nothing outside the cards moves with them.
@@ -770,7 +769,7 @@ struct TranscriptBoundsKey: PreferenceKey {
         var latest: Anchor<CGRect>?
         var dock: Anchor<CGRect>?
         var composer: Anchor<CGRect>?
-        var glass: Anchor<CGRect>?
+        var activityInsets: EdgeInsets?
         var cards: Anchor<CGRect>?
         var voice: Anchor<CGRect>?
     }
@@ -782,7 +781,7 @@ struct TranscriptBoundsKey: PreferenceKey {
         value.latest = next.latest ?? value.latest
         value.dock = next.dock ?? value.dock
         value.composer = next.composer ?? value.composer
-        value.glass = next.glass ?? value.glass
+        value.activityInsets = next.activityInsets ?? value.activityInsets
         value.cards = next.cards ?? value.cards
         value.voice = next.voice ?? value.voice
     }

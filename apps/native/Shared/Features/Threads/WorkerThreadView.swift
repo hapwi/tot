@@ -15,6 +15,7 @@ struct WorkerThreadView: View {
     private static let transcriptTopInset: CGFloat = 8
     let worker: WorkerReference
     var requestKey: String? = nil
+    var decisionRequestID: String? = nil
     var channel: TotStore.PhoneChannel? = nil
     var composerActive = false
     var sentMessageRevision = 0
@@ -22,6 +23,7 @@ struct WorkerThreadView: View {
     var outgoing: [WorkerTranscript.Echo] = []
     var sendMotion: MessageSendTransitionCoordinator? = nil
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
+    var onLatestRow: ((String?) -> Void)? = nil
     @State private var newReplies = UnreadReplyBoundary()
     private enum QuestionLookup: Equatable {
         case checking, noQuestion, unavailable
@@ -53,6 +55,8 @@ struct WorkerThreadView: View {
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
     @State private var openedFromProjectCache = false
+    @State private var historyAccessLost = false
+    @State private var appliedHistoryReset: UUID?
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
     private var cacheKey: String { WorkerThreadCache.key(instance: store.connection?.instanceId ?? "", worker: worker) }
@@ -71,7 +75,9 @@ struct WorkerThreadView: View {
     private var activeRunId: String? { fresh || agent?.isExecuting == true ? page?.thread?.activeRunId : nil }
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
     private var requests: [DockedRequest] {
-        store.dockedRequests(for: worker, projectId: channel?.projectId)
+        let requests = store.dockedRequests(for: worker, projectId: channel?.projectId)
+        guard let decisionRequestID else { return requests }
+        return requests.filter { $0.request.requestId == decisionRequestID }
     }
     private var workerIsWorking: Bool {
         guard requests.isEmpty else { return false }
@@ -169,6 +175,7 @@ struct WorkerThreadView: View {
             if let ids { newReplies.observe(ids) }
         }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
+        .onChange(of: rows.last?.id, initial: true) { _, id in onLatestRow?(id) }
         .onChange(of: outgoing.last?.id) { _, id in
             if id != nil { following = true; position.scrollTo(edge: .bottom) }
         }
@@ -178,7 +185,7 @@ struct WorkerThreadView: View {
             if !Task.isCancelled { await read() }
         }
         .task(id: scenePhase) {
-            if scenePhase == .active, channel == nil, worker.expectsQuestion,
+            if scenePhase == .active, channel == nil, worker.expectsQuestion || decisionRequestID != nil,
                requests.isEmpty {
                 await checkWorkerQuestion()
             }
@@ -190,8 +197,16 @@ struct WorkerThreadView: View {
             guard scenePhase == .active, let api = store.api else { return }
             let feed = api.threadRefreshes(query: threadQuery, working: { activelyUpdating })
             defer { feed.stop() }
-            for await _ in feed.updates {
-                await reconcileUpdate(from: api)
+            for await update in feed.updates {
+                if case .history(let page, let reset) = update, store.api === api {
+                    if reading {
+                        let replacement = reset ?? (page.replacesTimeline(items) ? UUID() : nil)
+                        await reconcileUpdate(from: api, reset: replacement)
+                    }
+                    else { await read(delivered: page, reset: reset) }
+                } else if case .reload(let reset) = update {
+                    await reconcileUpdate(from: api, reset: reset)
+                }
             }
         }
         .task(id: SentKey(scene: scenePhase, revision: sentMessageRevision)) {
@@ -200,13 +215,13 @@ struct WorkerThreadView: View {
         }
     }
 
-    private func reconcileUpdate(from api: BackendClient) async {
+    private func reconcileUpdate(from api: BackendClient, reset: UUID? = nil) async {
         // Keep the dirty signal until a first read, earlier page, or expanded item finishes.
         while reading, !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
         }
         guard !Task.isCancelled, store.api === api else { return }
-        await read()
+        await read(reset: reset)
     }
 
     // Rows are measured while hidden, then shown at the final offset in one paint.
@@ -222,16 +237,15 @@ struct WorkerThreadView: View {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
-                    let observed = outgoing.isEmpty ? [] : Set(items.lazy.filter(\.isUser).compactMap(\.clientRequestId))
-                    let tail = outgoing.filter { !observed.contains($0.id) }.map(WorkerTranscript.Row.outgoing)
-                    ForEach(Array(rows[start...]) + tail) { row in
+                    let visible = WorkerTranscript.insertEchoes(outgoing, in: Array(rows[start...]), items: items)
+                    ForEach(visible) { row in
                         transcriptRow(row)
                     }
                     ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
                         InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
                             .padding(.bottom, rowSpacing)
                     }
-                    Color.clear.frame(height: TranscriptEnd.trailingSpace + (rows.isEmpty && tail.isEmpty ? 0 : rowSpacing))
+                    Color.clear.frame(height: TranscriptEnd.trailingSpace + (visible.isEmpty ? 0 : rowSpacing))
                         .accessibilityHidden(true)
                         .onScrollVisibilityChange(threshold: 0.5) { visible in
                             latestReadable = visible
@@ -444,7 +458,8 @@ struct WorkerThreadView: View {
         if item.isUser, !item.isTaskUpdate, item.nextTextOffset == nil {
             let body = text.isEmpty ? echo?.text ?? "" : text
             if !body.isEmpty || !displayedPhotos.isEmpty {
-                ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos, motion: sendMotion)
+                ChannelMessageBubble(id: item.clientRequestId ?? item.id, text: body, photos: displayedPhotos,
+                                     motion: sendMotion, questionAnswers: item.questionAnswers)
             }
         } else if item.isUser, !text.isEmpty || !displayedPhotos.isEmpty || item.nextTextOffset != nil {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
@@ -564,14 +579,16 @@ struct WorkerThreadView: View {
 
     /// The first read takes the recent window; later reads continue after the last position seen, so
     /// polls never leave a gap and never drop older pages or text the reader already expanded.
-    private func read(older: Bool = false) async {
+    private func read(older: Bool = false, delivered eventPage: WorkerTranscript.Page? = nil, reset: UUID? = nil) async {
         guard !reading else { return }
         reading = true; defer { reading = false }
         if older { readingOlder = true }
         defer { if older { readingOlder = false } }
         let key = cacheKey
         let api = store.api
-        let window = WorkerTranscript.ReadWindow(older: older, fresh: fresh,
+        let replacing = (reset != nil && reset != appliedHistoryReset) ||
+            (eventPage?.replacesTimeline(items) == true)
+        let window = replacing ? .recent : WorkerTranscript.ReadWindow(older: older, fresh: fresh,
             keepReadingPosition: loaded && (!following || userScrolling), before: before, after: after)
         guard let api else {
             if !loaded, let cached = await WorkerThreadCache.restore(key),
@@ -581,9 +598,31 @@ struct WorkerThreadView: View {
             return
         }
         do {
-            let next = try await WorkerThreadCache.readPage(worker, window: window, api: api)
+            let delivered = historyAccessLost ? nil : eventPage
+            let next: WorkerTranscript.Page
+            if let delivered, window == .recent {
+                next = delivered
+            } else if let delivered, case .after(let cursor) = window,
+                      let first = delivered.items.first?.position, first - 1 <= cursor,
+                      let last = delivered.items.last?.position, last >= cursor {
+                next = delivered
+            } else {
+                next = try await WorkerThreadCache.readPage(worker, window: window, api: api)
+            }
             try Task.checkCancellation()
             guard store.api === api else { return }
+            historyAccessLost = false
+            if replacing || (window == .recent && fresh && next.replacesTimeline(items)) {
+                let replacement = WorkerThreadCache.Entry.opening(next, cached: nil)
+                appliedHistoryReset = reset
+                firstDisplayedID = nil
+                historyAnchor = nil
+                fresh = true
+                error = nil
+                restore(replacement)
+                WorkerThreadCache.store(replacement, key: key, verifiedBy: api)
+                return
+            }
             if window == .recent && !fresh {
                 let cached = loaded ? cacheEntry : await WorkerThreadCache.restore(key)
                 try Task.checkCancellation()
@@ -615,7 +654,13 @@ struct WorkerThreadView: View {
         } catch {
             guard !Task.isCancelled, store.api === api else { return }
             let cacheAllowed = Self.canReadCache(after: error)
-            if openedFromProjectCache && !cacheAllowed {
+            let accessLost = switch error as? TotError {
+            case .http(let status, _): [401, 403, 404].contains(status)
+            case .message(let message): message == BackendClient.wrongInstance
+            default: false
+            }
+            if accessLost || (openedFromProjectCache && !cacheAllowed) {
+                historyAccessLost = accessLost
                 WorkerThreadCache.forget(key)
                 openedFromProjectCache = false
                 fresh = false
@@ -704,6 +749,7 @@ struct PhoneChannelView: View {
     private var sending: Bool { sendingMessageId != nil }
     @AppStorage private var savedAttempt: Data
     @State private var outgoing: [WorkerTranscript.Echo] = []
+    @State private var latestTranscriptRow: String?
     @State private var error: String?
     @State private var dictation = ComposerDictation()
     @State private var composerFocused = false
@@ -753,7 +799,8 @@ struct PhoneChannelView: View {
                 WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
                                  sentMessageRevision: sentMessageRevision, sendingMessageId: sendingMessageId, outgoing: outgoing,
                                  sendMotion: sendMotion,
-                                 onObservedMessages: observeMessages)
+                                 onObservedMessages: observeMessages,
+                                 onLatestRow: { latestTranscriptRow = $0 })
                     .id(reference.id)
             } else if !outgoing.isEmpty {
                 ScrollView {
@@ -789,8 +836,8 @@ struct PhoneChannelView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if channel.projectId != nil {
+            if channel.projectId != nil {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { openTeam(channel) } label: {
                         Label {
                             Text("Project team")
@@ -823,6 +870,9 @@ struct PhoneChannelView: View {
         .measureComposerViewport(dockViewport)
         .background { theme.background.ignoresSafeArea() }
         .modifier(ComposerDictationLifecycle(dictation: dictation))
+        .task(id: store.phoneTeamKey(for: channel)) {
+            if let key = store.phoneTeamKey(for: channel) { store.warmPhoneTeam(key) }
+        }
         .onDisappear { sendMotion.cancel() }
         .onAppear { if !sending { restoreAttempt() } }
         .onChange(of: scene) { _, phase in
@@ -843,24 +893,28 @@ struct PhoneChannelView: View {
     }
 
     private var channelComposerDock: some View {
-        VStack(spacing: 0) {
+        let expansion = needsExpandedComposerLayout || (composerFocused && GCKeyboard.coalesced != nil)
+            ? 1 : dockViewport.keyboardExpansion
+        let progress = ComposerInputLayout.morphProgress(at: expansion)
+        return VStack(spacing: 0) {
             Color.clear.frame(height: activitySlot)
                 .accessibilityHidden(true).allowsHitTesting(false)
                 .overlay(alignment: .bottom) {
                     AgentsBar(channel: channel, threadId: reference?.threadId,
                               openActivity: channel.projectId.map { _ in { openTeam(channel) } })
-                        .padding(.horizontal, 24).padding(.bottom, 3)
-                        .frame(maxWidth: 760)
+                        .padding(ComposerInputLayout.activityInsets(at: progress))
+                        .frame(maxWidth: 736).frame(maxWidth: .infinity)
+                        .padding(.horizontal, 12).padding(.bottom, 3)
                 }
-            composer
+            composer(progress: progress)
         }
     }
 
-    private var composer: some View {
-        let needsExpandedLayout = !text.isEmpty || !pendingFiles.isEmpty || uploading || dynamicTypeSize.isAccessibilitySize
-        let expansion = needsExpandedLayout || (composerFocused && GCKeyboard.coalesced != nil)
-            ? 1 : dockViewport.keyboardExpansion
-        let progress = ComposerInputLayout.morphProgress(at: expansion)
+    private var needsExpandedComposerLayout: Bool {
+        !text.isEmpty || !pendingFiles.isEmpty || uploading || dynamicTypeSize.isAccessibilitySize
+    }
+
+    private func composer(progress: CGFloat) -> some View {
         let maxLines = dockViewport.editorLines(at: editorLineHeight)
         let compactLines = min(3, maxLines)
         let lineLimit = compactLines + (maxLines - compactLines)
@@ -924,7 +978,7 @@ struct PhoneChannelView: View {
             .dropDestination(for: DroppedAttachment.self) { items, _ in
                 dropAttachments(items)
             } isTargeted: { dropTargeted = $0 }
-            .padding(.horizontal, 12 * (1 - progress))
+            .padding(.horizontal, ComposerInputLayout.glassInset(at: progress))
             .overlayPreferenceValue(ComposerControlSlots.self) { slots in
                 GeometryReader { proxy in
                     if let slot = slots.attachment {
@@ -947,7 +1001,7 @@ struct PhoneChannelView: View {
                     }
                 }
             }
-            .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
+            .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedComposerLayout)
         }
         .frame(maxWidth: 736).frame(maxWidth: .infinity)
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
@@ -1014,7 +1068,8 @@ struct PhoneChannelView: View {
         defer { sendingMessageId = nil }
         if !reduceMotion, !message.isEmpty { _ = sendMotion.begin(id: submission.id) }
         outgoing.removeAll { $0.id == submission.id }
-        outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files))
+        outgoing.append(WorkerTranscript.Echo(id: submission.id, text: bodyText, photos: files,
+                                              afterItem: latestTranscriptRow, afterPending: outgoing.last?.id))
         text = ""
         pendingFiles = []
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
@@ -1044,11 +1099,12 @@ struct PhoneChannelView: View {
 
     private func observeMessages(_ items: [WorkerTranscript.Item]) {
         guard let api = store.api, let thread = reference else { return }
+        let conversation = thread.environmentId.map { ConversationTarget(environmentId: $0, threadId: thread.threadId) }
         let received = Dictionary(items.compactMap { item in item.clientRequestId.map { ($0, item) } },
                                   uniquingKeysWith: { _, next in next })
         outgoing.removeAll { echo in
             guard let item = received[echo.id], echo.isAcknowledged(by: item) else { return false }
-            AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api)
+            AttachmentImage.carryPreviews(from: echo.photos, to: item.previews(in: thread), api: api, conversation: conversation)
             return true
         }
         guard let saved = try? JSONDecoder().decode(Submission.self, from: savedAttempt),
@@ -1156,14 +1212,21 @@ private struct ChannelMessageBubble: View {
     let photos: [Photo]
     let motion: MessageSendTransitionCoordinator?
     var sending = false
+    var questionAnswers: [QuestionAnswer]? = nil
 
     var body: some View {
         let flight = motion.flatMap { $0.isFlying(id: id) ? $0 : nil }
         VStack(alignment: .trailing, spacing: 6) {
             MessageAttachments(photos: photos, trailingImages: true)
             if !text.isEmpty {
-                SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
-                                         sendDestination: flight.map { ($0, id) })
+                Group {
+                    if let questionAnswers, !questionAnswers.isEmpty {
+                        QuestionAnswerContent(answers: questionAnswers)
+                    } else {
+                        SelectableTranscriptText(text: AttributedString(text), color: theme.foreground, fitWidth: true,
+                                                 sendDestination: flight.map { ($0, id) })
+                    }
+                }
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background {
                         if let flight { SentBubbleSurface(fill: theme.transcriptBubble, motion: flight, messageID: id) }

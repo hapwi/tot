@@ -27,14 +27,24 @@ pub(super) fn section(s: &State, project: &Channel, c: &Colors) -> Option<El> {
         let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
         let selected = s.page == page;
         let title = worker.task_title();
+        let status = worker.status_label();
+        let model = worker.model.as_deref().unwrap_or("Model unavailable");
+        let glyph_shape = if status == "Finished" { &icons::CHECK } else { &icons::STATUS_IDLE };
+        let mut detail = row().gap(5.).min_w(0.).items_center();
+        if let Some(driver) = &worker.driver_kind {
+            detail = detail.child(provider_mark(s, Some(driver), 13., c));
+        }
+        detail = detail.child(label(&format!("{model} · {status}"), META, c.muted).shrink().min_w(0.).max_lines(2));
         let item = row().key(format!("team-settled/{}", worker.thread_id))
             .w_full().min_h(if s.embedded { 48. } else { 40. })
             .px(9.).py(7.).gap(8.).items_center().radius(7.)
-            .role("button").label(format!("Open settled thread {title}"))
+            .role("button").label(format!("Open {title} · {model} · {status}"))
             .focusable(true).press_on_return().cursor(Cursor::Pointer)
             .hover_fill(c.well_hover).focus_fill(c.hover)
-            .child(glyph(&icons::CHECK, 14., c.secondary))
-            .child(label(&title, LABEL, c.text).grow(1.).min_w(0.).max_lines(2))
+            .child(glyph(glyph_shape, 14., c.secondary))
+            .child(col().grow(1.).min_w(0.).gap(4.)
+                .child(label(&title, LABEL, c.text).w_full().max_lines(2))
+                .child(detail))
             .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted))
             .on_press_tx(move |s: &mut State, tx| {
                 s.open(page.clone());

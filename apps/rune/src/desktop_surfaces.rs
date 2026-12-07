@@ -26,6 +26,8 @@ mod usage;
 
 pub use client::{AccessScopes, DesktopClient};
 pub use models::DesktopSurface;
+pub(crate) use models::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
+pub(crate) use models::HostUpdateDecision;
 #[cfg(test)]
 pub(crate) use models::SettingsTab;
 
@@ -280,6 +282,7 @@ pub struct DesktopSurfacesState {
     installing_offer: Option<self_update::ClientUpdateOffer>,
     client_download_after_check: Option<(self_update::ClientUpdateOffer, bool)>,
     pub(crate) client_update_download: Latest<Result<self_update::StagedUpdate, String>>,
+    pub(crate) review_update_decision: Option<HostUpdateDecision>,
     pub(crate) mutation: Latest<Result<MutationOutcome, String>>,
 
     next_sync: f64,
@@ -497,6 +500,7 @@ impl DesktopSurfacesState {
             installing_offer: None,
             client_download_after_check: None,
             client_update_download: Latest::default(),
+            review_update_decision: None,
             client_update_install: Latest::default(),
             mutation: Latest::default(),
             next_sync: 15.0,
@@ -3269,6 +3273,15 @@ impl DesktopSurfacesState {
             return;
         }
         self.client_update_confirm_install = false;
+        if !staged.staged_payload.exists() {
+            self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                context: self_update::ErrorContext::Download,
+                message: "The verified update files are no longer available. Download the update again.".into(),
+                retained_offer: Some(offer),
+                retained_staged: None,
+            };
+            return;
+        }
         self.installing_offer = Some(offer.clone());
         if offer.returning_to_stable {
             let scope = self.stable_switch_scope();

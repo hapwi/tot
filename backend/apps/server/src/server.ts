@@ -710,6 +710,19 @@ const layerMakeRoutes = Layer.mergeAll(
 
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
+    if (process.env.TOT_APP_SERVICE_LEASE === "1") {
+      const stop = () => process.emit("SIGTERM");
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          process.stdin.once("end", stop);
+          process.stdin.resume();
+        }),
+        () => Effect.sync(() => {
+          process.stdin.off("end", stop);
+          process.stdin.pause();
+        }),
+      );
+    }
     const config = yield* ServerConfig.ServerConfig;
     // Before anything opens the database: one server per T3 home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);

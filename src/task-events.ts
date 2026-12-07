@@ -68,8 +68,9 @@ export function observeTaskEvents(
   const day = new Date(at).toISOString().slice(0, 10);
   const saved = store.get<{ day: string; count: number }>(`task-event-budget:${taskId}`);
   const count = saved?.day === day ? saved.count : 0;
-  const react = kinds.some((kind) => policy.responses[kind] === "react");
-  const limited = react && count >= policy.maxReactionsPerDay;
+  const reacting = kinds.filter((kind) => policy.responses[kind] === "react");
+  const limited = reacting.length > 0 && count >= policy.maxReactionsPerDay;
+  const reactKinds = limited ? [] : reacting;
   const next = kinds
     .filter((kind) => policy.responses[kind] !== "ignore")
     .map((kind) => ({
@@ -82,6 +83,6 @@ export function observeTaskEvents(
     }));
   if (next.length)
     store.set(`task-event-context:${taskId}`, [...next, ...observations].slice(0, 20));
-  if (react && !limited) store.set(`task-event-budget:${taskId}`, { day, count: count + 1 });
-  return { react: react && !limited, limited };
+  if (reactKinds.length) store.set(`task-event-budget:${taskId}`, { day, count: count + 1 });
+  return { reactKinds, limited };
 }

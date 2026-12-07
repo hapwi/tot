@@ -101,23 +101,28 @@ export function makeAssistantStreamingFilter(mode: ResponseStreamingMode) {
           ? event.turnItem
           : null;
     if (!message) return event;
-    const key = `${event.type}:${message.id}`;
-    if (!message.streaming) {
+    const { id, streaming, text } = message;
+    const key = `${event.type}:${id}`;
+    if (!streaming) {
       delivered.delete(key);
       return event;
     }
     if (mode === "turn") return null;
+    // These adapters coalesce assistant text by item before it reaches persistence.
+    if (
+      (event.driver === "codex" || event.driver === "claude") &&
+      (event.type === "message.updated" ||
+        (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"))
+    ) return event;
     const previous = delivered.get(key);
     if (previous && now - previous.at < 400) return null;
-    const { ready } = splitBufferedAssistantText(message.text);
+    const { ready } = splitBufferedAssistantText(text);
     if (!ready || ready === previous?.text) return null;
     delivered.set(key, { text: ready, at: now });
     if (event.type === "message.updated")
       return { ...event, message: { ...event.message, text: ready } };
-    if (
-      event.type === "turn_item.updated" &&
-      (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning")
-    )
+    if (event.type === "turn_item.updated" &&
+      (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning"))
       return { ...event, turnItem: { ...event.turnItem, text: ready } };
     return event;
   };

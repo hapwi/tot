@@ -9,6 +9,11 @@ import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 
 test("a persona's reply is checked the moment its thread changes, not on the next poll", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const advanceCheck = async () => {
+    t.mock.timers.tick(100);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-live-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -78,7 +83,7 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
     location: "active",
     thread: { id: "unrelated-thread" },
   });
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await advanceCheck();
   assert.equal(reads.length, before, "another thread's change is ignored");
   onItem!({
     kind: "thread.updated",
@@ -92,7 +97,7 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
     location: "active",
     thread: { id: sent.threadId },
   });
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await advanceCheck();
   assert.equal(
     reads.length,
     before + 1,
@@ -111,15 +116,17 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
   });
   const updated = (id: string) => onItem!({ kind: "thread.updated", thread: { id } });
   updated(sent.threadId);
+  await advanceCheck();
   await started;
   updated(other.threadId);
   release();
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await advanceCheck();
   assert.deepEqual(reads.slice(before), [sent.threadId, sent.threadId, other.threadId]);
 
   store.set("act-as-pending:designer", []);
   monitor = true;
   onItem!({ kind: "thread.updated", thread: { id: sent.threadId, pullRequests: [{ number: 7 }] } });
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await advanceCheck();
   assert.deepEqual(relays, ["designer"], "a linked PR's update reaches chat after the persona's request has ended");
 });

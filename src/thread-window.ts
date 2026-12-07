@@ -4,8 +4,11 @@ export type ThreadWindowOptions = {
   recent?: boolean;
   messagesOnly?: boolean;
   workerProgress?: boolean;
+  workerMessages?: boolean;
+  workerDetail?: boolean;
   projectConversation?: boolean;
   beforePosition?: number;
+  beforeItemId?: string;
   afterPosition?: number;
 };
 import type { T3 } from "./t3.ts";
@@ -26,21 +29,28 @@ export async function readThreadWindow(
     return t3.call("t3_thread_read", {
       ...base,
       ...projectView,
+      ...(options.workerDetail ? { view: "worker-progress" as const, limit: 1, runLimit: 1, workerDetail: true as const } : {}),
       threadId,
       itemId: options.itemId,
       textOffset: options.textOffset ?? 0,
     });
   // Tot's bundled runtime can read the tail and preceding message pages in one
   // snapshot. External environments retain their original forward-cursor contract.
-  if (t3.connection()?.owner === "tot" && (options.recent || options.beforePosition !== undefined || options.workerProgress)) {
+  if (t3.connection()?.owner === "tot" &&
+      (options.recent || options.beforePosition !== undefined || options.workerProgress || options.workerMessages)) {
     if (options.beforePosition !== undefined && (!Number.isSafeInteger(options.beforePosition) || options.beforePosition < 0))
       throw new Error("Invalid thread position.");
     const data = await t3.call("t3_thread_read", {
       ...base, threadId,
+      ...(options.workerMessages ? { runLimit: 1 } : {}),
+      ...(options.workerMessages && options.beforePosition === undefined ? { limit: 8 } : {}),
       ...(options.recent || options.beforePosition !== undefined ? { recent: true } : {}),
       ...(options.afterPosition === undefined ? {} : { afterPosition: options.afterPosition }),
-      ...(options.workerProgress ? { view: "worker-progress" } : options.messagesOnly ? { view: "messages" } : {}),
+      ...(options.workerMessages ? { view: "worker-messages" } :
+        options.workerProgress ? { view: "worker-progress" } : options.messagesOnly ? { view: "messages" } : {}),
       ...projectView,
+      ...(options.projectConversation && options.beforeItemId
+        ? { beforeItemId: options.beforeItemId } : {}),
       ...(options.beforePosition === undefined ? {} : { beforePosition: options.beforePosition }),
     });
     return { ...data, historyBefore: data.hasMore ? data.items[0]?.position ?? null : null };

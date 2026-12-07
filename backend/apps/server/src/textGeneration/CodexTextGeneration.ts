@@ -118,7 +118,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
   const encodeJsonForOperation = (
-    operation: TextGenerationOperations.Operation,
+    operation: TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation,
     value: unknown,
   ): Effect.Effect<string, TextGenerationError> =>
     encodeJsonString(value).pipe(
@@ -189,15 +189,15 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         { concurrency: "unbounded" },
       );
       if (exitCode !== 0) {
-        yield* Effect.logWarning("codex mcp list failed; text generation keeps its MCP servers", {
+        yield* Effect.logWarning("codex mcp list failed during text generation", {
           reason: "exit",
           exitCode,
         });
-        return [];
+        return null;
       }
       const servers = yield* decodeCodexMcpServers(stdout).pipe(
         Effect.tapError(() =>
-          Effect.logWarning("codex mcp list failed; text generation keeps its MCP servers", {
+          Effect.logWarning("codex mcp list failed during text generation", {
             reason: "decode",
           }),
         ),
@@ -209,13 +209,13 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     Effect.flatMap(
       Option.match({
         onNone: () =>
-          Effect.logWarning("codex mcp list failed; text generation keeps its MCP servers", {
+          Effect.logWarning("codex mcp list failed during text generation", {
             reason: "timeout",
-          }).pipe(Effect.as<ReadonlyArray<string>>([])),
+          }).pipe(Effect.as(null)),
         onSome: (names) => Effect.succeed(names),
       }),
     ),
-    Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    Effect.orElseSucceed((): ReadonlyArray<string> | null => null),
   );
 
   const runCodexJson = Effect.fn("runCodexJson")(function* <S extends Schema.Top>({
@@ -226,7 +226,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     modelSelection,
     attachments,
     investigate,
-  }: TextGenerationOperations.Request<S>): Effect.fn.Return<
+  }: TextGenerationOperations.Request<S, TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
     S["DecodingServices"]
@@ -277,13 +277,17 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           : {}),
       };
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
-      const mcpServersOff = yield* listEnabledMcpServers({
+      const voiceOverview = operation === "generateVoiceOverview";
+      const enabledMcpServers = yield* listEnabledMcpServers({
         binary,
         cwd,
         env,
         // `codex mcp` rejects --strict-config; the overrides still apply.
         launchArgs: execLaunchArgs.filter((arg) => arg !== "--strict-config"),
-      }).pipe(Effect.map(codexMcpServersOff));
+      });
+      if (voiceOverview && enabledMcpServers === null)
+        return yield* new TextGenerationError({ operation, detail: "Could not isolate Codex tools." });
+      const mcpServersOff = codexMcpServersOff(enabledMcpServers ?? []);
       const spawnCommand = yield* resolveSpawnCommand(
         binary,
         [
@@ -294,6 +298,14 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           // prevents for Claude.
           ...CODEX_NO_PLUGIN_ARGS,
           ...(mcpServersOff ? ["--config", mcpServersOff] : []),
+          ...(voiceOverview ? [
+            "--config", 'web_search="disabled"',
+            "--disable", "shell_tool",
+            "--disable", "unified_exec",
+            "--disable", "multi_agent",
+            "--disable", "multi_agent_v2",
+            "--disable", "remote_plugin",
+          ] : []),
           "--ephemeral",
           "--skip-git-repo-check",
           "-s",
@@ -401,5 +413,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson);
+  return {
+    ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson),
+    generateVoiceOverview: TextGenerationOperations.voiceOverviewFromRunner(runCodexJson),
+  };
 });

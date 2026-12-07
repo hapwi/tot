@@ -1,17 +1,17 @@
-use super::{Channel, Colors, META, State, Worker, glyph, icons, label, turn_control};
+use super::{Channel, Colors, META, State, Worker, label, turn_control, well};
 use rune::{Cursor, El, row};
 
-pub(super) fn action(key: &str, accessible: &str, compact: bool, disabled: bool, c: &Colors) -> El {
+pub(super) fn action(key: &str, accessible: &str, touch: bool, disabled: bool, c: &Colors) -> El {
     row()
         .key(key.to_owned())
-        .h(if compact { 44. } else { 30. })
-        .min_w(if compact { 44. } else { 0. })
-        .px(if compact { 6. } else { 9. })
+        .h(if touch { 44. } else { 26. })
+        .min_w(if touch { 44. } else { 0. })
+        .px(9.)
         .gap(5.)
         .items_center()
         .justify_center()
-        .radius(7.)
-        .border(1., c.edge_soft)
+        .radius(6.)
+        .continuous_corners()
         .hover_fill(c.hover)
         .cursor(if disabled {
             Cursor::Default
@@ -20,7 +20,6 @@ pub(super) fn action(key: &str, accessible: &str, compact: bool, disabled: bool,
         })
         .role("button")
         .label(accessible.to_owned())
-        .help(accessible.to_owned())
         .focusable(true)
         .press_on_return()
         .disabled(disabled)
@@ -30,17 +29,17 @@ pub(super) fn actions(
     s: &State,
     project: Option<&Channel>,
     worker: Option<&Worker>,
-    compact: bool,
     c: &Colors,
 ) -> Option<El> {
-    let stop = turn_control::button(s, compact, c);
+    let touch = s.embedded;
+    let stop = turn_control::button(s, touch, c);
     let delete = s.can_operate.then(|| project.zip(worker)).flatten();
     if stop.is_none() && delete.is_none() {
         return None;
     }
-    let mut actions = row()
-        .key("worker-header-actions")
-        .gap(5.)
+    let mut actions = well(row().key("worker-header-actions"), c, 8.)
+        .padding(2.)
+        .gap(2.)
         .items_center()
         .children(stop);
     if let Some((project, worker)) = delete {
@@ -53,30 +52,26 @@ pub(super) fn actions(
                 .child(
                     action(
                         "worker-header-delete-confirm",
-                        "Confirm delete worker",
-                        compact,
+                        "Confirm delete worker thread",
+                        touch,
                         busy,
                         c,
                     )
                     .border(1., c.error.alpha(0.5))
+                    .help("Delete this worker thread. Active or pending work blocks deletion.")
                     .on_press(move |s: &mut State| {
                         s.dismiss_worker_thread(project.clone(), thread.clone())
                     })
-                    .child(label(
-                        if busy {
-                            "Deleting…"
-                        } else {
-                            "Confirm delete"
-                        },
-                        META,
-                        if busy { c.muted } else { c.error },
-                    )),
+                    .child(
+                        label("Confirm delete", META, if busy { c.muted } else { c.error })
+                            .a11y_hidden(),
+                    ),
                 )
                 .child(
                     action(
                         "worker-header-delete-cancel",
                         "Cancel deletion",
-                        compact,
+                        touch,
                         false,
                         c,
                     )
@@ -84,18 +79,30 @@ pub(super) fn actions(
                         s.confirm_delete_worker = None;
                         tx.focus_when_shown("worker-header-delete", false);
                     })
-                    .child(glyph(&icons::CLEAR, 12., c.secondary))
-                    .child(label("Cancel", META, c.secondary)),
+                    .child(label("Cancel", META, c.secondary).a11y_hidden()),
                 );
         } else {
-            actions = actions.child(action("worker-header-delete", "Delete worker", compact, busy, c)
-                .help("Delete this worker, clean up leftovers, and tell the project bot to forget it")
+            actions = actions.child(
+                action(
+                    "worker-header-delete",
+                    "Delete worker thread",
+                    touch,
+                    busy,
+                    c,
+                )
+                .help(if busy {
+                    "Another worker action is in progress"
+                } else {
+                    "Review deletion of this worker thread"
+                })
                 .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                     s.confirm_delete_worker = Some(thread.clone());
                     tx.focus_when_shown("worker-header-delete-cancel", false);
                 })
-                .child(glyph(&icons::CLEAR, 12., tint))
-                .child(label(if busy { "Deleting…" } else { "Delete" }, META, tint)));
+                .child(
+                    label(if busy { "Please wait…" } else { "Delete" }, META, tint).a11y_hidden(),
+                ),
+            );
         }
     }
     Some(actions)

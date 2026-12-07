@@ -3,6 +3,8 @@ import { expect, it } from "@effect/vitest";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
   type AntigravitySettings,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -33,6 +35,7 @@ import * as ModelManifest from "../ModelManifest.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 
 const hostPlatform = HostProcess.Platform.defaultValue();
@@ -57,7 +60,11 @@ function shellQuote(value: string): string {
 }
 
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
-  options: { readonly config?: Partial<AntigravitySettings>; readonly enabled?: boolean } = {},
+  options: {
+    readonly config?: Partial<AntigravitySettings>;
+    readonly enabled?: boolean;
+    readonly antigravityThinking?: boolean;
+  } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -192,6 +199,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     environment: [
       { name: "PATH", value: instancePath },
       { name: "T3_ACP_ANTIGRAVITY", value: "1" },
+      ...(options.antigravityThinking ? [{ name: "T3_ACP_ANTIGRAVITY_THINKING", value: "1" }] : []),
       { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
       { name: "GEMINI_API_KEY", value: "must-not-be-used" },
       { name: "google_api_key", value: "must-not-be-used" },
@@ -366,9 +374,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           "initialize",
           "auth/login",
           "session/new",
+          "session/set_config_option",
           "initialize",
           "auth/login",
           "session/new",
+          "session/set_config_option",
         ]);
         expect(
           requests
@@ -382,6 +392,49 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         ).toEqual([[], []]);
         yield* h.assertClosed;
       }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(windowsHost)("discovers and applies Neon thinking on its own ACP model", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ antigravityThinking: true });
+      yield* h.refresh();
+      const snapshot = yield* h.instance.snapshot.getSnapshot;
+      const neon = snapshot.models.find((model) => model.slug === "gemini-4-neon");
+      expect(neon?.capabilities?.optionDescriptors).toEqual([{
+        type: "select",
+        id: "thought_level",
+        label: "Thinking level",
+        currentValue: "low",
+        options: [{ id: "low", label: "Low" }, { id: "high", label: "High" }],
+      }]);
+      expect(snapshot.models.find((model) => model.isDefault)?.slug).toBe("gemini-test-low");
+      expect(snapshot.models.find((model) => model.isDefault)?.capabilities?.optionDescriptors).toEqual([]);
+      const discovery = yield* h.readRequests;
+      expect(discovery.some((request) => request.method === "session/prompt")).toBe(false);
+
+      const instanceId = h.instance.instanceId;
+      const threadId = ThreadId.make("project-bot-thinking");
+      const modelSelection = {
+        instanceId, model: "gemini-4-neon", options: [{ id: "thought_level", value: "high" }],
+      };
+      yield* Effect.scoped(Effect.gen(function* () {
+        const cwd = yield* h.fs.makeTempDirectoryScoped({ prefix: "tot-neon-thinking-" });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          cwd, runtimeMode: "approval-required", interactionMode: "default",
+        });
+        const session = yield* h.instance.orchestrationAdapter.openSession({
+          threadId, providerSessionId: ProviderSessionId.make("project-bot-thinking"), modelSelection, runtimePolicy,
+        });
+        yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+      }));
+
+      expect((yield* h.readRequests).slice(discovery.length)
+        .filter((request) => request.method === "session/set_config_option")
+        .map((request) => [request.params?.configId, request.params?.value]))
+        .toEqual([["model", "gemini-4-neon"], ["thought_level", "high"]]);
+      const after = yield* h.instance.snapshot.getSnapshot;
+      expect(after.models).toEqual(snapshot.models);
+    }).pipe(Effect.scoped),
   );
 
   it.effect.skipIf(windowsHost)(
@@ -565,9 +618,36 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
         );
         const agyPath = path.join(root, "agy");
+        const quota = JSON.stringify({
+          status: "SUCCESS",
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  name: "Gemini Models",
+                  buckets: [
+                    {
+                      id: "gemini-weekly",
+                      name: "Weekly Limit Remaining",
+                      window: "weekly",
+                      remaining_fraction: 0.75,
+                      reset_time: "2099-01-02T00:00:00Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        });
         yield* fs.writeFileString(
           agyPath,
-          `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"\n`,
+          [
+            "#!/bin/sh",
+            `if [ "$1" = usage ] && [ "$2" = --json ]; then printf '%s\\n' ${shellQuote(quota)}; exit 0; fi`,
+            `exec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"`,
+            "",
+          ].join("\n"),
           { mode: 0o755 },
         );
         const cliExecutable = {
@@ -604,6 +684,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           environment: [
             { name: "PATH", value: `${root}:${baseEnv.PATH ?? ""}`, sensitive: false },
             { name: "T3_ACP_ANTIGRAVITY", value: "1", sensitive: false },
+            { name: "GEMINI_API_KEY", value: "unused-test-value", sensitive: true },
           ],
         }).pipe(
           Effect.provide(
@@ -633,7 +714,16 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           expect(ready.value.installed).toBe(true);
           expect(ready.value.status).toBe("ready");
           expect(ready.value.models.length).toBeGreaterThan(0);
-          expect(ready.value.usageLimits).toBeUndefined();
+          expect(ready.value.usageLimits?.windows).toEqual([
+            {
+              id: "gemini-weekly",
+              label: "Gemini · Weekly",
+              kind: "weekly",
+              usedPercent: 25,
+              resetsAt: "2099-01-02T00:00:00.000Z",
+              windowDurationMins: 10_080,
+            },
+          ]);
         }
         const cliLaunches = launches.filter((launch) => launch.args[0] === "acp");
         expect(cliLaunches).toHaveLength(1);
@@ -647,6 +737,22 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(cliLaunches[0]?.env?.SSH_CONNECTION).toBeUndefined();
         expect(cliLaunches[0]?.env?.ANTIGRAVITY_HARNESS_PATH).toBeUndefined();
         expect(cliLaunches[0]?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        const quotaLaunches = () => launches.filter((launch) => launch.args[0] === "usage");
+        const quotaLaunch = quotaLaunches()[0];
+        expect(quotaLaunch?.args).toEqual(["usage", "--json"]);
+        expect(quotaLaunch?.env?.HOME).toBeDefined();
+        expect(quotaLaunch?.env?.HOME).not.toBe(baseEnv.HOME);
+        expect(quotaLaunch?.env?.GEMINI_API_KEY).toBeUndefined();
+        expect(quotaLaunch?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        const quotaLaunchCount = quotaLaunches().length;
+        yield* fs.writeFileString(
+          path.join(directories.profile, "antigravity-acp", "antigravity-oauth-token"),
+          "fixture profile token",
+        );
+        const isolated = yield* instance.snapshot.refresh;
+        expect(isolated.usageLimits?.windows).toEqual([]);
+        expect(isolated.usageLimits?.unavailable?.message).toMatch(/separate sign-in/);
+        expect(quotaLaunches()).toHaveLength(quotaLaunchCount);
       }).pipe(Effect.scoped),
   );
 

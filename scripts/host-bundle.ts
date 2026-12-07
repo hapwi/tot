@@ -23,6 +23,7 @@ export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGui
 
 export const bundledWorkspaceContracts = [
   bundledProjectGuidance,
+  "backend/apps/server/src/totProjectRecovery.ts",
   "backend/packages/contracts/src/projectWorkerUpdate.ts",
   "backend/packages/shared/src/retiredProjectSession.ts",
   "backend/packages/shared/src/repositoryGroup.ts",
@@ -34,6 +35,7 @@ export const bundledWorkspaceContracts = [
   "backend/packages/shared/src/idleThreadDeletion.ts",
   "backend/packages/shared/src/projectWorkerQuestion.ts",
   "backend/packages/shared/src/totGroupThread.ts",
+  "backend/packages/shared/src/workerActivityText.ts",
 ];
 
 /** The exact tracked source inventory copied into every released host. */
@@ -167,6 +169,7 @@ export async function stageHostBundle(root: string, output: string) {
         sourceDigest: sourceIdentity(output).sourceDigest,
         platform: process.platform,
         arch: process.arch,
+        runeHostRelaunch: 1,
       },
       null,
       2,

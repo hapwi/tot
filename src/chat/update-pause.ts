@@ -1,7 +1,8 @@
 import { ownerRequestId } from "../request-owner.ts";
 import { HostUpdateBusyError } from "../shared/host-update.ts";
-import type { ChatProjection } from "./contracts.ts";
+import type { ChatProjection, ChatRuntimeRequest } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { ChatProviderSession, InputReceipt } from "../shared/settings.ts";
 import type { Store } from "../store.ts";
 
 export type UpdatePause = {
@@ -17,6 +18,66 @@ export type UpdatePause = {
   runs: { threadId: string; runId: string }[];
 };
 
+export function blockingUpdateDecision(request: ChatRuntimeRequest) {
+  return request.status === "pending" &&
+    request.kind !== "dynamic_tool_call" &&
+    !(request.kind === "user_input" && request.responseCapability.type === "message");
+}
+
+export function updateDecisionError(
+  projection: ChatProjection,
+  environmentId: string,
+  request: ChatRuntimeRequest,
+) {
+  return new HostUpdateBusyError(
+    "Waiting for a pending provider decision in an active thread before updating.",
+    { environmentId, projectId: projection.thread.projectId, threadId: projection.thread.id, requestId: request.id },
+  );
+}
+
+/** A stopped intake can preserve a send only if its original payload and target are still bound. */
+export function canRetainUpdateInput(
+  store: Store,
+  session: ChatProviderSession,
+  input: InputReceipt,
+) {
+  if (
+    !input.id ||
+    !input.workId ||
+    !input.commandId ||
+    !input.messageId ||
+    (input.epoch && input.epoch !== session.epoch) ||
+    !["user", "tool-result"].includes(input.kind)
+  )
+    return false;
+  const command = input.command;
+  if (
+    command &&
+    (command.type !== "message.dispatch" ||
+      command.commandId !== input.commandId ||
+      command.threadId !== session.threadId ||
+      command.messageId !== input.messageId)
+  )
+    return false;
+  if (input.kind === "tool-result" && command?.type === "message.dispatch") return true;
+
+  // Older foreground receipts kept their payload in the saved work and message rows.
+  const source = store.get(`work-source:${input.workId}`);
+  return (
+    source?.backend === "tot-t3" &&
+    source.sessionId === session.id &&
+    source.environmentId === session.environmentId &&
+    source.epoch === session.epoch &&
+    source.threadId === session.threadId &&
+    store.get(`chat-message-work:${session.id}:${input.messageId}`) === input.workId &&
+    store.get(`chat-message-input:${session.id}:${input.messageId}`) === input.id &&
+    store.all("work", "id=?", input.workId).length === 1
+  );
+}
+
+export const updateSendUnconfirmed =
+  "Message saved. Backend delivery is unconfirmed. Tot did not resend it.";
+
 /** A shutdown may continue only work the native runtime can durably recover. */
 export function updatePauseRuns(
   store: Store,
@@ -31,7 +92,7 @@ export function updatePauseRuns(
   for (const projection of projections) {
     const { thread } = projection;
     const live = projection.runs.filter((run) =>
-      ["running", "waiting", "starting", "queued"].includes(run.status),
+      ["running", "waiting", "preparing", "starting", "queued"].includes(run.status),
     );
     if (!live.length) continue;
     const override = config.settings.projectSettingsOverrides?.[thread.projectId];
@@ -46,17 +107,13 @@ export function updatePauseRuns(
       thread.archivedAt ||
       thread.deletedAt ||
       thread.settledOverride === "settled" ||
-      (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now()) ||
-      projection.runtimeRequests.some(
-        (request) =>
-          request.status === "pending" &&
-          request.kind !== "dynamic_tool_call" &&
-          !(request.kind === "user_input" && request.responseCapability.type === "message"),
-      )
+      (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now())
     )
       throw new HostUpdateBusyError(
-        "Waiting for an active thread's hold or provider decision before updating.",
+        "Waiting for an active thread to reach its hold before updating.",
       );
+    const decision = projection.runtimeRequests.find(blockingUpdateDecision);
+    if (decision) throw updateDecisionError(projection, config.environment.environmentId, decision);
     for (const work of store.all("work")) {
       const source = store.get(`work-source:${work.id}`);
       const belongs =
@@ -97,6 +154,7 @@ export function updatePauseRuns(
         projection.providerSessions.find((session) => session.id === provider.providerSessionId);
       if (
         run.status === "starting" ||
+        run.status === "preparing" ||
         !provider ||
         provider.ownerNodeId !== null ||
         !provider.nativeThreadRef?.nativeId ||

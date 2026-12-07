@@ -951,7 +951,6 @@ describe("ServerSettingsPatch.providerInstances", () => {
         codex_personal: { driver: "codex", config: { homePath: "~/.codex" } },
       },
     });
-    expect(replacement.providerInstances).toBeDefined();
     expect(replacement.providerInstances?.[ProviderInstanceId.make("codex_personal")]?.driver).toBe(
       "codex",
     );

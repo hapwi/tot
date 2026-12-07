@@ -543,6 +543,7 @@ export const OrchestrationV2Run = Schema.Struct({
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   restartContinuationOfRunId: Schema.optional(RunId),
+  usageLimitContinuationOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
@@ -1124,7 +1125,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
 );
 export type OrchestrationV2NotificationSource = typeof OrchestrationV2NotificationSource.Type;
 
-export const ProjectWorkerUpdate = Schema.Literals(["coordination", "report", "note"]);
+export const ProjectWorkerUpdate = Schema.Literals(["coordination", "report", "note", "progress"]);
 
 export const OrchestrationV2Notification = Schema.Struct({
   source: OrchestrationV2NotificationSource,
@@ -1411,6 +1412,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("reasoning"),
+    workerReasoning: Schema.optional(Schema.Literals(["summary", "thinking"])),
     text: Schema.String,
     streaming: Schema.Boolean,
   }),
@@ -1610,6 +1612,7 @@ const projectedTurnItemArray = <Row extends Schema.Top, Item extends Schema.Top>
 
 export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
   position: NonNegativeInt,
+  workerOrder: Schema.optional(NonNegativeInt),
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
   sourceItemId: TurnItemId,
@@ -1866,6 +1869,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   latestRunId: Schema.NullOr(RunId),
+  displayedRunModel: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  displayedRunProviderInstanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2119,6 +2124,11 @@ export const OrchestrationV2ConversationMessageJson = OrchestrationV2Conversatio
 export type OrchestrationV2ConversationMessageJson =
   typeof OrchestrationV2ConversationMessageJson.Type;
 
+export const OrchestrationV2MainPublicFact = OrchestrationV2ConversationMessageJson.mapFields(
+  ({ id, threadId, runId, role, text, streaming, attachments, createdAt, createdBy, creationSource, context }) =>
+    ({ id, threadId, runId, role, text, streaming, attachments, createdAt, createdBy, creationSource, context }),
+);
+
 export const OrchestrationV2CheckpointJson = OrchestrationV2Checkpoint.mapFields((fields) => ({
   ...fields,
   capturedAt: Schema.DateTimeUtcFromString,
@@ -2167,6 +2177,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("reasoning"),
+    workerReasoning: Schema.optional(Schema.Literals(["summary", "thinking"])),
     text: Schema.String,
     streaming: Schema.Boolean,
   }),
@@ -3077,6 +3088,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     taskId: NodeId,
     messageId: MessageId,
     text: TrimmedNonEmptyString,
+    display: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request-watch.sync"),
@@ -3154,6 +3166,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   searchThreadStream: "orchestration.searchThreadStream",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadProjection: "orchestration.getThreadProjection",
+  mainPublicFacts: "orchestration.mainPublicFacts",
   projectActivity: "orchestration.projectActivity",
   handoffRuns: "orchestration.handoffRuns",
   getWorkflowScript: "orchestration.getWorkflowScript",
@@ -3325,6 +3338,7 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   acceptBoundedSnapshot: Schema.optionalKey(Schema.Boolean),
   acceptCompactTurnItems: Schema.optionalKey(Schema.Boolean),
+  acceptMinimalSnapshot: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -3722,6 +3736,14 @@ export const OrchestrationV2RpcSchemas = {
       count: Schema.Number,
       summary: Schema.NullOr(Schema.String),
     })),
+  },
+  mainPublicFacts: {
+    input: Schema.Struct({ threadId: ThreadId, after: Schema.NullOr(MessageId) }),
+    output: Schema.Struct({
+      threadId: ThreadId,
+      messages: Schema.Array(OrchestrationV2MainPublicFact),
+      next: Schema.NullOr(MessageId),
+    }),
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,

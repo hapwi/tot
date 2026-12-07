@@ -50,6 +50,8 @@ enum WorkerTranscript {
         var clientRequestId: String?
         var attachments: [Attachment]? = nil
         var projectActivityOnly: Bool? = nil
+        var timelineAt: String? = nil
+        var questionAnswers: [QuestionAnswer]? = nil
 
         func previews(in worker: WorkerReference) -> [Photo] {
             guard let itemId else { return [] }
@@ -59,6 +61,7 @@ enum WorkerTranscript {
         }
         mutating func preserveContent(from previous: Item) {
             clientRequestId = clientRequestId ?? previous.clientRequestId
+            questionAnswers = questionAnswers ?? previous.questionAnswers
             if (attachments?.count ?? 0) < (previous.attachments?.count ?? 0) {
                 attachments = previous.attachments
             }
@@ -107,6 +110,8 @@ enum WorkerTranscript {
         let id: String
         let text: String
         let photos: [Photo]
+        var afterItem: String? = nil
+        var afterPending: String? = nil
 
         func isAcknowledged(by item: Item) -> Bool {
             let files = photos.count(where: \.isFile)
@@ -154,6 +159,20 @@ enum WorkerTranscript {
         func continueAfter(_ position: Int) -> Int? {
             guard hasMore, let nextPosition, nextPosition > position else { return nil }
             return nextPosition
+        }
+
+        func replacesTimeline(_ current: [Item]) -> Bool {
+            guard let prior = current.last?.position else { return false }
+            guard let first = items.first?.position, let last = items.last?.position else { return items.isEmpty }
+            if last < prior { return true }
+            let positions = Dictionary(items.compactMap { item in item.position.map { ($0, item.id) } },
+                uniquingKeysWith: { _, last in last })
+            for item in current.reversed() {
+                guard let position = item.position else { continue }
+                if position < first { break }
+                if position <= last && positions[position] != item.id { return true }
+            }
+            return false
         }
 
         @MainActor
@@ -227,6 +246,23 @@ enum WorkerTranscript {
         }
     }
 
+    static func insertEchoes(_ outgoing: [Echo], in rows: [Row], items: [Item]) -> [Row] {
+        guard !outgoing.isEmpty else { return rows }
+        let saved = Dictionary(items.filter(\.isUser).compactMap { item in item.clientRequestId.map { ($0, item.id) } },
+                               uniquingKeysWith: { first, _ in first })
+        var result = rows
+        var earliest = 0
+        for echo in outgoing where saved[echo.id] == nil {
+            let afterItem = echo.afterItem.flatMap { id in result.lastIndex { $0.id == id } }
+            let afterPending = echo.afterPending.flatMap { id in result.lastIndex { $0.id == (saved[id] ?? id) } }
+            let anchor = [afterItem, afterPending].compactMap { $0 }.max()
+            let at = max(earliest, anchor.map { $0 + 1 } ?? result.count)
+            result.insert(.outgoing(echo), at: at)
+            earliest = at + 1
+        }
+        return result
+    }
+
     private static func live(_ status: String?) -> Bool {
         ["preparing", "queued", "starting", "running", "waiting", "in_progress", "inProgress", "started", "streaming", "pending"].contains(status ?? "")
     }
@@ -241,7 +277,11 @@ enum WorkerTranscript {
 
     /// Prompt boundaries, one stable fold for each run's intermediate work, terminal reply outside it.
     @MainActor
-    static func rows(_ items: [Item], runs: [Run], activeRunId: String?, artifacts: [Publication] = [], projectBot: Bool = false) -> [Row] {
+    static func rows(_ source: [Item], runs: [Run], activeRunId: String?, artifacts: [Publication] = [], projectBot: Bool = false) -> [Row] {
+        let firstDated = projectBot ? (source.lastIndex { $0.timelineAt == nil }.map { $0 + 1 } ?? 0) : source.count
+        let items = Array(source[..<firstDated]) + source[firstDated...].sorted {
+            ($0.timelineAt ?? "", $0.position ?? 0) < ($1.timelineAt ?? "", $1.position ?? 0)
+        }
         var rows: [Row] = []
         let publications = Dictionary(grouping: artifacts, by: \.itemId)
         if projectBot {

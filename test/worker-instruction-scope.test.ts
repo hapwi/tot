@@ -47,7 +47,6 @@ test("private children sharing Tot's workspace receive an execution role rather 
     "apps/server/src/totChat.ts",
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
-    "packages/shared/src/totGroupThread.ts",
     "packages/shared/src/totResultCard.ts",
     "packages/shared/src/totProjectGuidance.ts",
   ];

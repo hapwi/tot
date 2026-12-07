@@ -2157,6 +2157,8 @@ pub(super) fn stage_desktop_update(
     create_private_dir(&work)?;
 
     let parent_dir = target_parent_dir(&env.target)?;
+    // Settings and the host controller can each hold a verified update here.
+    // Only the owner of a stage can discard it.
     let stage_dir = parent_dir.join(format!("{STAGE_PREFIX}{}", uuid::Uuid::new_v4()));
 
     let result = (|| -> Result<StagedUpdate, String> {
@@ -2241,7 +2243,7 @@ pub(super) fn stage_desktop_update(
             })
         }).transpose()?;
         if matches!(env.target, InstallTarget::LinuxAppImage { .. }) {
-            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, &work, &parent_dir, &stage_dir, prepare_host, progress);
+            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, &work, &stage_dir, prepare_host, progress);
         }
 
         progress.set(0, DownloadStage::Authorizing);
@@ -2292,7 +2294,6 @@ pub(super) fn stage_desktop_update(
         }
 
         progress.set(100, DownloadStage::Unpacking);
-        remove_stale_stages(&parent_dir);
         create_private_dir(&stage_dir)?;
         let stage_str = stage_dir.to_string_lossy().into_owned();
 
@@ -2404,7 +2405,6 @@ fn stage_appimage(
     stable_return: Option<StableReturn>,
     manifest: &ReleaseManifest,
     work: &Path,
-    parent_dir: &Path,
     stage_dir: &Path,
     prepare_host: bool,
     progress: &DownloadProgressTracker,
@@ -2416,7 +2416,6 @@ fn stage_appimage(
         .ok_or_else(|| "The update manifest is missing executableSha256.".to_owned())?;
 
     progress.set(0, DownloadStage::Authorizing);
-    remove_stale_stages(parent_dir);
     create_private_dir(stage_dir)?;
     let staged = stage_dir.join(&name);
     let (actual_sha256, actual_size) = download_asset_to_file(
@@ -2886,21 +2885,6 @@ pub fn consume_last_update_result(work_dir: &Path) -> Option<LastUpdateOutcome> 
         Some(LastUpdateOutcome::Succeeded(crate::APP_VERSION.to_owned()))
     } else {
         None
-    }
-}
-
-pub fn remove_stale_stages(parent: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name.starts_with(STAGE_PREFIX) {
-            let _ = fs::remove_dir_all(entry.path());
-        }
     }
 }
 

@@ -1,4 +1,4 @@
-import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
+import { isRetiredTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { retiredProjectSession } from "@t3tools/shared/retiredProjectSession";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -46,7 +46,6 @@ import {
 } from "../observability/Metrics.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { isTotGroupWorkspace } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -462,7 +461,7 @@ export const layerWithOptions = (
         runtimeProviderSessionId: ProviderSessionId,
         workspace?: string | null,
       ): Effect.Effect<PreparedMcpCredential> =>
-        (options.configureMcp === false || isTotGroupThread(threadId))
+        options.configureMcp === false
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
@@ -1405,6 +1404,12 @@ export const layerWithOptions = (
           // thread's lock: a concurrent attach of the same thread waits, so it
           // never sees an attachment that this call is about to roll back.
           const attach = Effect.gen(function* () {
+            if (isRetiredTotGroupThread(input.threadId)) {
+              return yield* new ProviderSessionActivityError({
+                providerSessionId: input.providerSessionId,
+                cause: "This retired conversation cannot run.",
+              });
+            }
             if (retiredProjectSession(input.threadId, input.runtimePolicy?.cwd)) {
               return yield* new ProviderSessionActivityError({
                 providerSessionId: input.providerSessionId,
@@ -2141,6 +2146,13 @@ export const layerWithOptions = (
             input.providerSessionId,
             Effect.gen(function* () {
               const cwd = input.runtimePolicy.cwd;
+              if (isRetiredTotGroupThread(input.threadId)) {
+                return yield* new ProviderSessionOpenError({
+                  providerSessionId: input.providerSessionId,
+                  instanceId: input.modelSelection.instanceId,
+                  cause: "This retired conversation cannot run.",
+                });
+              }
               if (retiredProjectSession(input.threadId, cwd)) {
                 return yield* new ProviderSessionOpenError({
                   providerSessionId: input.providerSessionId,
@@ -2161,12 +2173,10 @@ export const layerWithOptions = (
                 }
               }
               const key = sessionKey(input.providerSessionId);
-              const group = isTotGroupThread(input.threadId);
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
-                const isolated = group || Array.from(existing.attachedThreadIds).some(isTotGroupThread);
-                if (!attached && (isolated || !existing.supportsMultipleProviderThreads)) {
+                if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
                     instanceId: input.modelSelection.instanceId,
                     providerSessionId: input.providerSessionId,
@@ -2193,14 +2203,6 @@ export const layerWithOptions = (
                     }),
                 ),
               );
-              if (group &&
-                  (!isTotGroupWorkspace(input.runtimePolicy.cwd) ||
-                    (adapter.driver !== "codex" && adapter.driver !== "claudeAgent")))
-                return yield* new ProviderSessionOpenError({
-                  instanceId: input.modelSelection.instanceId,
-                  providerSessionId: input.providerSessionId,
-                  cause: "Group replies need an isolated workspace and supported provider.",
-                });
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,

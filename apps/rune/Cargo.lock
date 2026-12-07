@@ -78,7 +78,6 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.24.1"
-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -3988,7 +3987,6 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=e598e8f9b29460df2595942e1da8cd5388531740#e598e8f9b29460df2595942e1da8cd5388531740"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -5234,6 +5232,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
+ "cc",
  "cpal",
  "ed25519-dalek",
  "flate2",
@@ -5246,6 +5245,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-web-kit",
+ "pkg-config",
  "pulldown-cmark",
  "raw-window-handle",
  "reqwest",
@@ -5255,6 +5255,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "time",
+ "tokio",
  "tungstenite",
  "uuid",
  "webkit2gtk",

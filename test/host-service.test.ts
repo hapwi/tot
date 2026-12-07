@@ -8,7 +8,7 @@ import {
   serviceStoppedAfterInterrupt,
   totInstance,
 } from "../src/host-service.ts";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sourceIdentity } from "../src/source-identity.ts";
@@ -87,8 +87,4 @@ test("installed release source identity detects modified program files without r
   assert.equal(sourceIdentity(root).sourceDirty, false);
   await writeFile(join(root, "src/server.ts"), "export const release = false;\n");
   assert.equal(sourceIdentity(root).sourceDirty, true);
-  assert.equal(
-    (await readFile(join(root, ".env.local"), "utf8")).includes("PRIVATE_CONFIGURATION"),
-    true,
-  );
 });

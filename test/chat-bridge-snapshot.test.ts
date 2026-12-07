@@ -12,6 +12,7 @@ test("editing a development wrapper creates a separate snapshot and leaves the i
     owned = join(directory, "private");
   for (const file of [
     "chat/browser-runtime.ts",
+    "service-lease.ts",
     "shared/browser-transport.ts",
     "shared/browser-duplex.ts",
   ]) {

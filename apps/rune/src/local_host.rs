@@ -1,10 +1,7 @@
 //! The Tot host installed on this computer: its receipt, identity and service lifecycle.
 //!
-//! This reuses the installed host's own lifecycle. If a Tot app already supervises the host, the
-//! window asks that supervisor to start it. Otherwise the window supervises the same installed
-//! service specs for as long as it runs, and stops them, server first, when it closes. It never
-//! installs, migrates, updates or selects a host version.
-use crate::supervisor::{self, Supervisor};
+use crate::host_session::{HostSession, Operation, RelaunchTarget};
+use crate::supervisor;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -77,36 +74,21 @@ pub fn receipt() -> Result<Option<Receipt>, &'static str> {
     }))
 }
 
-/// The supervisor this process runs, if it supervises the host itself. Closing the window
-/// can race the background startup, so stop accepting ownership before quitting the app.
-struct Ownership {
-    supervisor: Option<Supervisor>,
-    exiting: bool,
+enum Ownership {
+    Unclaimed,
+    Hosting(HostSession),
+    Exiting,
 }
-static OWNED: std::sync::Mutex<Ownership> = std::sync::Mutex::new(Ownership {
-    supervisor: None,
-    exiting: false,
-});
-
-fn own(supervisor: Supervisor) -> Result<(), String> {
-    let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
-    if owned.exiting || owned.supervisor.is_some() {
-        // No services have been started by this new supervisor.
-        supervisor.close(ORDER);
-        return Err("Tot is already hosting or shutting down.".into());
-    }
-    owned.supervisor = Some(supervisor);
-    Ok(())
-}
+static OWNED: std::sync::Mutex<Ownership> = std::sync::Mutex::new(Ownership::Unclaimed);
 
 fn stop_owned(exiting: bool) {
-    let owned = {
-        let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
-        owned.exiting |= exiting;
-        owned.supervisor.take()
-    };
-    if let Some(supervisor) = owned {
-        supervisor.close(ORDER);
+    let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+    if exiting || !matches!(*owned, Ownership::Exiting) {
+        *owned = if exiting {
+            Ownership::Exiting
+        } else {
+            Ownership::Unclaimed
+        };
     }
 }
 
@@ -115,7 +97,6 @@ pub fn shutdown() {
     stop_owned(true);
 }
 
-const ORDER: &[&str] = &["tot-local.service", "tot-chat.service"];
 const HOST_UNIT: &str = "tot-local.service";
 const CHANGED: &str = "This computer’s Tot host no longer matches the saved connection. Its data was preserved. Reopen Tot with --host to select the installed host.";
 
@@ -155,39 +136,69 @@ pub fn selected_receipt(instance: &str) -> Result<Receipt, String> {
     Ok(receipt)
 }
 
+pub fn requires_setup() -> bool {
+    host_base().is_ok_and(|base| !base.join("supervisor/tot-local.service.json").is_file())
+}
+
 // Older windows may stop accepting requests before they release the socket. A status
 // request never waits for a service to start, so keep this probe short.
 fn supervisor_status(directory: &Path) -> Result<(), supervisor::RequestError> {
-    supervisor::request_with_timeout(directory, "status", HOST_UNIT, Duration::from_secs(1))
+    let query = |action| {
+        supervisor::request_with_timeout(directory, action, HOST_UNIT, Duration::from_secs(1))
+    };
+    match query(supervisor::OWNER_STATUS) {
+        Err(supervisor::RequestError::Refused(error)) if error == supervisor::UNKNOWN_ACTION => {
+            query("status")
+        }
+        result => result,
+    }
 }
 
 /// Waits through a previous window's shutdown without taking over a live supervisor.
-fn start_supervised(directory: &Path, grace: Duration) -> Result<bool, String> {
+fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result<bool, String> {
     use supervisor::{ListenError, RequestError};
 
     let deadline = Instant::now() + grace;
     loop {
-        let request = supervisor_status(directory)
-            .and_then(|()| supervisor::request(directory, "start", HOST_UNIT));
-        match request {
-            Ok(()) => return Ok(false),
+        {
+            let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*owned, Ownership::Unclaimed)
+                && let Some(session) = HostSession::adopt(directory, instance)
+            {
+                *owned = Ownership::Hosting(session);
+                return Ok(true);
+            }
+        }
+        match supervisor_status(directory) {
+            Ok(()) => {
+                return Ok(matches!(
+                    *OWNED.lock().unwrap_or_else(|e| e.into_inner()),
+                    Ownership::Hosting(_)
+                ));
+            }
             Err(RequestError::Refused(error)) => return Err(error),
             Err(RequestError::Unavailable) => {}
-            Err(RequestError::NotRunning) => match Supervisor::listen(directory.to_owned()) {
-                Ok(supervisor) => {
-                    own(supervisor)?;
-                    return supervisor::request(directory, "start", HOST_UNIT).map(|()| true)
-                        .map_err(|error| {
-                            stop_owned(false);
-                            match error {
-                                RequestError::Refused(error) => error,
-                                _ => "Tot’s service supervisor didn’t answer. Try starting the host again.".into(),
-                            }
-                        });
+            Err(RequestError::NotRunning) => {
+                let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(*owned, Ownership::Exiting) {
+                    return Err("Tot is shutting down.".into());
                 }
-                Err(ListenError::Owned) => {}
-                Err(error) => return Err(error.to_string()),
-            },
+                match HostSession::listen(directory) {
+                    Ok(session) => {
+                        *owned = Ownership::Hosting(session);
+                        return supervisor::request(directory, "start", HOST_UNIT).map(|()| true)
+                            .map_err(|error| {
+                                *owned = Ownership::Unclaimed;
+                                match error {
+                                    RequestError::Refused(error) => error,
+                                    _ => "Tot’s service supervisor didn’t answer. Try starting the host again.".into(),
+                                }
+                            });
+                    }
+                    Err(ListenError::Owned) => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
         }
         if Instant::now() >= deadline {
             return Err(
@@ -199,23 +210,14 @@ fn start_supervised(directory: &Path, grace: Duration) -> Result<bool, String> {
 }
 
 /// Starts or reuses the installed host and waits for its exact identity.
-pub fn ensure_running(receipt: &Receipt) -> Result<(), String> {
+pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
     let client = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| e.to_string())?;
     let directory = receipt.base.join("supervisor");
-    let mut owned = if directory.join(format!("{HOST_UNIT}.json")).is_file() {
-        start_supervised(&directory, Duration::from_secs(65))?
-    } else {
-        // A host still on its legacy system service runs without a Tot app.
-        return match identity(&client, &receipt.origin, &receipt.instance_id) {
-            Identity::Matches => Ok(()),
-            Identity::Other => Err(CHANGED.into()),
-            Identity::Unreachable => Err("This host still runs as a system service and is stopped. Open Tot’s host setup once to move it under the app. Its data is preserved.".into()),
-        };
-    };
+    let mut owned = start_supervised(&directory, &receipt.instance_id, Duration::from_secs(75))?;
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         let identity = identity(&client, &receipt.origin, &receipt.instance_id);
@@ -230,11 +232,11 @@ pub fn ensure_running(receipt: &Receipt) -> Result<(), String> {
                 Ok(()) => {}
                 Err(supervisor::RequestError::Refused(error)) => return Err(error),
                 Err(_) if Instant::now() < deadline => {
-                    // The old app accepted "start" but began quitting before the host was
-                    // ready. Wait for the same supervisor handoff rather than loading chat
-                    // against a service that's about to disappear.
+                    // Do not connect to a service whose owner is retiring.
                     owned = start_supervised(
-                        &directory, deadline.saturating_duration_since(Instant::now()),
+                        &directory,
+                        &receipt.instance_id,
+                        deadline.saturating_duration_since(Instant::now()),
                     )?;
                     continue;
                 }
@@ -242,7 +244,7 @@ pub fn ensure_running(receipt: &Receipt) -> Result<(), String> {
             }
         }
         if matches!(identity, Identity::Matches) {
-            return Ok(());
+            return Ok(owned);
         }
         if Instant::now() >= deadline {
             break;
@@ -293,16 +295,76 @@ pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
 }
 
 fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<(), String> {
-    use std::process::{Command, Stdio};
     if !is_host_bundle(bundle) {
         return Err("This copy of Tot has no host program files to set up this computer.".into());
     }
     let directory = host_base()?.join("supervisor");
-    if matches!(
-        supervisor::request(&directory, "status", "tot-local.service"),
-        Err(supervisor::RequestError::NotRunning)
-    ) {
-        own(Supervisor::listen(directory.clone()).map_err(|error| error.to_string())?)?;
+    let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(*owned, Ownership::Unclaimed) {
+        *owned =
+            Ownership::Hosting(HostSession::listen(&directory).map_err(|error| error.to_string())?);
+    }
+    let Ownership::Hosting(session) = &mut *owned else {
+        return Err("Tot is shutting down.".into());
+    };
+    session.request(Operation::Install {
+        bundle: bundle.into(),
+        diagnostic: diagnostic.into(),
+        stable_return,
+    })
+}
+
+pub fn quit_when_idle(instance: &str) -> Result<(), String> {
+    let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ownership::Hosting(session) = &mut *owned
+        && !session.has_exited()
+        && !host_base().is_ok_and(|base| matches!(
+            supervisor_status(&base.join("supervisor")),
+            Err(supervisor::RequestError::NotRunning),
+        ))
+    {
+        let bundle = bundled_host()
+            .ok_or("Tot couldn’t verify that the host is idle without its bundled host files.")?;
+        session.request(Operation::PrepareQuit {
+            bundle,
+            instance: instance.into(),
+        })?;
+    }
+    *owned = Ownership::Exiting;
+    Ok(())
+}
+
+pub(crate) fn prepare_quit(bundle: &Path, directory: &Path, instance: &str) -> Result<(), String> {
+    let output = std::process::Command::new(bundle.join("bin/node"))
+        .args([
+            bundle.join("scripts/host-install.ts").as_os_str(),
+            "--prepare-quit".as_ref(),
+            instance.as_ref(),
+        ])
+        .current_dir(bundle)
+        .env("TOT_SUPERVISOR", directory)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|_| "Tot couldn’t check whether the host is idle.")?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let error = String::from_utf8_lossy(&output.stdout);
+        Err(serde_json::from_str::<String>(&error).unwrap_or_else(|_| {
+            "Tot couldn’t verify that the host is idle. It is still running.".into()
+        }))
+    }
+}
+
+pub(crate) fn run_installer(
+    bundle: &Path,
+    directory: &Path,
+    diagnostic: &Path,
+    stable_return: bool,
+) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    if !is_host_bundle(bundle) {
+        return Err("This copy of Tot has no host program files to set up this computer.".into());
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -321,7 +383,8 @@ fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<
     if stable_return {
         command.arg("--stable-return");
     }
-    let output = command.current_dir(bundle)
+    let output = command
+        .current_dir(bundle)
         .env("TOT_SUPERVISOR", &directory)
         .env(
             "PATH",
@@ -335,14 +398,19 @@ fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<
         .lines()
         .last()
         .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok());
-    let reported = result.as_ref().and_then(|result| result["origin"].as_str().and_then(loopback_origin));
+    let reported = result
+        .as_ref()
+        .and_then(|result| result["origin"].as_str().and_then(loopback_origin));
     if !output.status.success() || reported.is_none() {
         return Err(format!(
             "Tot could not set up this computer's host. Its existing files were preserved. Details are in {}.",
             diagnostic.display()
         ));
     }
-    if let Some(reason) = result.as_ref().and_then(|result| result["deferred"]["reason"].as_str()) {
+    if let Some(reason) = result
+        .as_ref()
+        .and_then(|result| result["deferred"]["reason"].as_str())
+    {
         return Err(reason.into());
     }
     match receipt()? {
@@ -354,21 +422,70 @@ fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<
     }
 }
 /// Only an exact on-host coordinated update may activate a different bundled release.
-pub fn install_update(bundle: &Path, version: &str, instance: &str, stable_return: bool) -> Result<(), String> {
+pub fn install_update(
+    bundle: &Path,
+    version: &str,
+    instance: &str,
+    stable_return: bool,
+    relaunch: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<(), String> {
     let current = receipt()?.ok_or("The local host installation was removed.")?;
-    if current.instance_id != instance { return Err("The local host identity changed.".into()); }
-    let metadata: serde_json::Value = std::fs::read(bundle.join("tot-host-release.json")).ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Missing host release metadata.")?;
-    if metadata["version"] != version { return Err("The bundled host version does not match the requested update.".into()); }
-    set_up_host(bundle, &current.base.join("supervisor/host-update.log"), stable_return)?;
-    let installed: serde_json::Value = std::fs::read(current.base.join("installation.json")).ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Could not verify the updated host receipt.")?;
-    if installed["version"] != version || installed["instanceId"] != instance
-        || installed["origin"] != current.origin || installed["sourceCommit"] != metadata["sourceCommit"]
+    if current.instance_id != instance {
+        return Err("The local host identity changed.".into());
+    }
+    let metadata: serde_json::Value = std::fs::read(bundle.join("tot-host-release.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or("Missing host release metadata.")?;
+    if metadata["version"] != version {
+        return Err("The bundled host version does not match the requested update.".into());
+    }
+    set_up_host(
+        bundle,
+        &current.base.join("supervisor/host-update.log"),
+        stable_return,
+    )?;
+    let installed: serde_json::Value = std::fs::read(current.base.join("installation.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or("Could not verify the updated host receipt.")?;
+    if installed["version"] != version
+        || installed["instanceId"] != instance
+        || installed["origin"] != current.origin
+        || installed["sourceCommit"] != metadata["sourceCommit"]
     {
         return Err("The host restarted without the requested version and identity.".into());
     }
-    Ok(())
+    let Some(relaunch) = relaunch else { return Ok(()) };
+    if !supports_host_relaunch(&metadata) {
+        return relaunch();
+    }
+    // A systemd service can kill its whole cgroup when this app exits. Keep the
+    // existing restart path there, regardless of whether the swap helper is detached.
+    #[cfg(target_os = "linux")]
+    if !std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|groups| {
+        !groups.lines().any(|line| line.rsplit('/').next().is_some_and(|unit| {
+            unit.ends_with(".service") && !unit.starts_with("user@")
+        }))
+    }) {
+        return relaunch();
+    }
+    let target = serde_json::from_value::<RelaunchTarget>(installed)
+        .map_err(|_| "Could not verify the updated host receipt.")?;
+    let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+    let Ownership::Hosting(session) = &mut *owned else {
+        return Err("Tot is shutting down.".into());
+    };
+    let prepared = session.prepare_relaunch(target).is_ok();
+    let result = relaunch();
+    if prepared && result.is_err() {
+        session.cancel_relaunch();
+    }
+    result
+}
+
+fn supports_host_relaunch(metadata: &serde_json::Value) -> bool {
+    metadata["runeHostRelaunch"].as_u64() == Some(1)
 }
 fn open_private(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -394,10 +511,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_compatible_replacement_may_hold_host_ownership() {
+        use serde_json::json;
+        for (capability, supported) in [(json!(null), false), (json!("1"), false), (json!(2), false), (json!(1), true)] {
+            assert_eq!(supports_host_relaunch(&json!({ "runeHostRelaunch": capability })), supported);
+        }
+        assert!(!supports_host_relaunch(&json!({})));
+    }
+
+    #[test]
     fn local_host_startup_recovers_after_previous_supervisor_stops_answering() {
         use std::io::{BufRead, BufReader};
         use std::os::unix::net::UnixListener;
-        let tmp = if cfg!(target_os = "macos") { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+        let tmp = if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
         let dir = tmp.join(format!(
             "tot-reopen-{}",
             &uuid::Uuid::new_v4().simple().to_string()[..8]
@@ -421,18 +551,20 @@ mod tests {
             let (peer, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&peer).read_line(&mut line).unwrap();
-            assert!(line.contains("status"));
+            assert!(line.contains(supervisor::OWNER_STATUS));
             // Model an older window with a socket still bound during shutdown.
             std::thread::sleep(Duration::from_millis(1050));
             std::fs::remove_file(socket).unwrap();
         });
-        let started = start_supervised(&dir, Duration::from_secs(4));
+        let started = supervisor_status(&dir);
         closing.join().unwrap();
-        let active = dir.join("tot-local.service.pid").is_file();
-        stop_owned(false);
-        assert!(started.unwrap(), "the new window should take ownership");
-        assert!(active);
-        assert!(!dir.join("tot-local.service.pid").exists());
+        assert!(matches!(
+            started,
+            Err(supervisor::RequestError::Unavailable)
+        ));
+        let next = supervisor::Supervisor::listen(dir.clone()).unwrap();
+        assert!(supervisor_status(&dir).is_ok());
+        next.close(&[HOST_UNIT]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

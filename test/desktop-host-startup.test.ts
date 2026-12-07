@@ -30,6 +30,7 @@ test("released host source loads host links without the development checkout", a
     "backend/packages/shared/src/idleThreadDeletion.ts",
     "backend/packages/shared/src/projectWorkerQuestion.ts",
     "backend/packages/shared/src/totGroupThread.ts",
+    "backend/packages/shared/src/workerActivityText.ts",
     "vendor/hapstack/LICENSE",
   ])
     assert.ok(files.includes(name), name);
@@ -45,12 +46,20 @@ test("released host source loads host links without the development checkout", a
     await mkdir(dirname(join(output, name)), { recursive: true });
     await cp(join(root, name), join(output, name));
   }
+  const { workerActivityText } = await import(
+    pathToFileURL(join(output, "backend/packages/shared/src/workerActivityText.ts")).href
+  );
+  assert.equal(workerActivityText("TOKEN=fixture-secret").text, "TOKEN=[redacted]");
   const host = await import(pathToFileURL(join(output, "src/host-links.ts")).href);
   assert.equal(typeof host.TotHostLinks, "function");
   const { personaMessageId } = await import(
     pathToFileURL(join(output, "src/chat/persona-threads.ts")).href
   );
   assert.equal(typeof personaMessageId, "function");
+  const { authorizeProjectRecovery } = await import(
+    pathToFileURL(join(output, "src/chat/project-limit-recovery.ts")).href
+  );
+  assert.equal(typeof authorizeProjectRecovery, "function");
   const { speechUnits } = await import(pathToFileURL(join(output, "src/voice/speakable.ts")).href);
   assert.deepEqual(speechUnits("The build passed.", true), ["The build passed."]);
   const { callShadcnTool } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);

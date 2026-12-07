@@ -40,6 +40,7 @@ describe("readOpenCodeUsage", () => {
           "INSERT INTO message (rowid, id, session_id, data, time_created) VALUES (?, ?, ?, ?, ?)",
           [rowId, id, "session-1", payload, created],
         );
+      yield* db.unsafe("BEGIN");
       for (let index = 0; index < 130; index++) {
         yield* insert(index * 2 - 10, `msg-${index}`, data);
       }
@@ -47,6 +48,7 @@ describe("readOpenCodeUsage", () => {
       yield* insert(301, "user", JSON.stringify({ ...message, role: "user" }));
       yield* insert(302, "invalid", "{invalid");
       yield* insert(303, "msg-0", data);
+      yield* db.unsafe("COMMIT");
 
       let largestRawResult = 0;
       const originalAll = NodeSqlite.StatementSync.prototype.all;

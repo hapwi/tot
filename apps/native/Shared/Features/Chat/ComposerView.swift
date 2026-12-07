@@ -45,9 +45,6 @@ struct ComposerView: View {
         return store.sendAvailability.reason
     }
 
-    /// The compact glass sits this far inside the dock; expanded, it spans the dock's full width.
-    private static let compactInset: CGFloat = 12
-
     /// A quote can choose the reply route without removing the separately attached recipients.
     private var showsRecipientChips: Bool {
         (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil
@@ -157,8 +154,7 @@ struct ComposerView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.glass = $1 }
-        .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
+        .padding(.horizontal, ComposerInputLayout.glassInset(at: morphProgress))
         // Mount both edge controls on their layout slots, outside the glass content that shrinks after a send.
         .overlayPreferenceValue(ComposerControlSlots.self) { slots in
             GeometryReader { proxy in
@@ -177,6 +173,7 @@ struct ComposerView: View {
                 }
             }
         }
+        .transformPreference(TranscriptBoundsKey.self) { $0.activityInsets = ComposerInputLayout.activityInsets(at: morphProgress) }
         // Keyboard geometry already follows the native transition. Spring only discrete draft changes.
         .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
     }

@@ -19,6 +19,29 @@ struct LiveVoiceButton: View {
     }
 }
 
+struct LiveVoiceOverviewStatus: View {
+    @Environment(\.conversationTheme) private var theme
+    let voice: LiveVoice
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if voice.overviewWorking { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            Text(voice.overviewWorking ? "Preparing the call overview for Tot chat…" : voice.overviewNotice ?? "")
+                .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                .accessibilityIdentifier("tot.voice.overview.status")
+            if !voice.overviewWorking {
+                Button { voice.overviewNotice = nil } label: {
+                    Label("Dismiss call overview notice", totIcon: .close).labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 34)
+    }
+}
+
 /// The call while it runs, or why it ended. Tot's replies and approvals stay in the chat.
 struct LiveVoiceBar: View {
     @Environment(\.conversationTheme) private var theme
@@ -59,7 +82,7 @@ struct LiveVoiceBar: View {
                             .font(.tot(.footnote, weight: .semibold))
                             .frame(width: 44, height: 44)
                             .accessibilityIdentifier("tot.voice.wake")
-                    } else if voice.phase != .connecting && voice.phase != .closing {
+                    } else if voice.phase != .connecting && !voice.phase.ending {
                         icon(voice.muted ? "Unmute" : "Mute", voice.muted ? .micOff : .mic,
                              id: "tot.voice.mute") { voice.toggleMute() }
                     } else {
@@ -73,7 +96,7 @@ struct LiveVoiceBar: View {
                             .frame(width: 44, height: 44).contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .disabled(voice.phase == .closing)
+                    .disabled(voice.phase.ending)
                     .accessibilityIdentifier("tot.voice.end")
                 }
                 .padding(.trailing, 5)
@@ -181,22 +204,25 @@ struct LiveVoiceCallScreen: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("tot.voice.identity")
             LiveVoiceStatus(voice: voice, compact: false)
-            Text(startedAt, style: .timer)
+            Group {
+                if let end = voice.summaryStartedAt {
+                    let elapsed = Duration.seconds(max(0, Int(end.timeIntervalSince(startedAt))))
+                    Text("Call ended · \(elapsed.formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)))")
+                } else {
+                    Text(startedAt, style: .timer)
+                }
+            }
                 .font(.tot(.footnote)).monospacedDigit()
                 .foregroundStyle(theme.mutedForeground)
                 .opacity(voice.phase == .connecting ? 0 : 1)
                 .accessibilityHidden(voice.phase == .connecting)
-            // Keep the same footprint before and after connection and as captions stream.
-            ZStack(alignment: .top) {
-                Color.clear.accessibilityHidden(true)
-                if voice.notice != nil || voice.retryReplyAvailable {
+            VStack(spacing: 8) {
+                if let notice = voice.notice {
                     VStack(spacing: 4) {
-                        if let notice = voice.notice {
-                            Text(notice).font(.tot(.footnote)).foregroundStyle(.orange)
-                                .multilineTextAlignment(.center).lineLimit(4)
-                        }
-                        if voice.retryReplyAvailable && voice.phase != .closing {
-                            Button("Try reading again") { voice.retryReply() }
+                        Text(notice).font(.tot(.footnote)).foregroundStyle(.orange)
+                            .multilineTextAlignment(.center).lineLimit(4)
+                        if voice.retryReplyAvailable && !voice.phase.ending {
+                            Button("Retry audio") { voice.retryReply() }
                                 .font(.tot(.footnote, weight: .semibold))
                                 .frame(minHeight: 44)
                                 .accessibilityIdentifier("tot.voice.retry-reply")
@@ -204,27 +230,49 @@ struct LiveVoiceCallScreen: View {
                     }
                 } else if voice.isSnoozed && voice.resultReady {
                     Text("Result ready").font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-                } else if let caption = voice.caption {
-                    VStack(spacing: 5) {
+                }
+                if !voice.transcript.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(voice.transcript) { turn in
+                                transcriptLine("You", turn.caller)
+                                if let response = turn.tot { transcriptLine(store.nickname, response) }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .defaultScrollAnchor(.bottom)
+                    .accessibilityIdentifier("tot.voice.caption")
+                }
+                ForEach(voice.captions) { caption in
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(caption.fromTot ? store.nickname : "You")
                             .font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
                         ScrollView {
-                            Text(caption.text)
-                                .font(.tot(.callout)).foregroundStyle(theme.foreground)
-                                .multilineTextAlignment(.leading)
+                            Text(caption.text).font(.tot(.callout)).foregroundStyle(theme.foreground)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .scrollBounceBehavior(.basedOnSize)
-                        .scrollIndicators(.hidden)
                         .defaultScrollAnchor(.bottom)
                     }
-                    .accessibilityIdentifier("tot.voice.caption")
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
-                    .onDisappear { captionFrame = .null }
+                    .frame(maxHeight: 94)
+                    .layoutPriority(1)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(caption.fromTot ? store.nickname : "You")
+                    .accessibilityValue(caption.text)
+                    .accessibilityIdentifier(caption.fromTot ? "tot.voice.caption.tot" : "tot.voice.caption.you")
+                }
+                if voice.transcript.isEmpty && voice.captions.isEmpty && !voice.phase.ending {
+                    Text("This call stays separate. A summary goes to Main when you end it.")
+                        .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
+                        .multilineTextAlignment(.center)
                 }
             }
             .frame(maxWidth: 440)
-            .frame(height: 112)
+            .frame(height: 208)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.surface)) } action: { captionFrame = $0 }
             Spacer(minLength: 8)
             HStack(spacing: 34) {
                 if voice.isSnoozed {
@@ -232,10 +280,10 @@ struct LiveVoiceCallScreen: View {
                 } else {
                     callControl(voice.muted ? "Unmute" : "Mute", icon: voice.muted ? .micOff : .mic,
                                 id: "tot.voice.mute") { voice.toggleMute() }
-                    .disabled(voice.phase == .connecting || voice.phase == .closing)
+                    .disabled(voice.phase == .connecting || voice.phase.ending)
                 }
                 callControl("End", icon: .callEnd, id: "tot.voice.end", destructive: true, action: end)
-                    .disabled(voice.phase == .closing)
+                    .disabled(voice.phase.ending)
             }
             .padding(.bottom, 24)
         }
@@ -251,6 +299,16 @@ struct LiveVoiceCallScreen: View {
             minimize()
         })
         .accessibilityAction(.escape, minimize)
+    }
+
+    private func transcriptLine(_ speaker: String, _ words: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(speaker).font(.tot(.caption, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+            Text(words).font(.tot(.callout)).foregroundStyle(theme.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func callControl(_ label: String, icon: TotIcon, id: String,
@@ -272,6 +330,43 @@ struct LiveVoiceCallScreen: View {
         .accessibilityIdentifier(id)
     }
 }
+
+#if DEBUG
+struct LiveVoiceFixtureScreen: View {
+    @State private var voice = LiveVoice()
+    @State private var showOverview = false
+    @Namespace private var motion
+
+    var body: some View {
+        let width = ProcessInfo.processInfo.environment["TOT_UI_VOICE_WIDTH"].flatMap { Double($0) } ?? 390
+        Group {
+            if !voice.overviewWorking && voice.active {
+                LiveVoiceCallScreen(voice: voice, startedAt: .now.addingTimeInterval(-75), motion: motion,
+                                    minimize: {}, end: voice.end)
+            } else {
+                VStack(alignment: .leading) {
+                    if voice.overviewWorking || voice.overviewNotice != nil { LiveVoiceOverviewStatus(voice: voice) }
+                    if voice.overviewWorking {
+                        Button("Deliver fixture overview") {
+                            voice.finishFixtureOverview(failed: false)
+                            showOverview = true
+                        }
+                        Button("Fail fixture overview") { voice.finishFixtureOverview(failed: true) }
+                    }
+                    if showOverview {
+                        PublishedMessageBody(message: ChatMessage(id: "voice-call-overview:fixture", role: "assistant",
+                            text: "**Voice call overview** · Call ended · 1m 7s\n\nThe build finished.",
+                            work_id: nil, run_id: nil, created_at: ""))
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .frame(width: CGFloat(width), height: 680)
+        .task { voice.showFixture() }
+    }
+}
+#endif
 /// The same orb travels between the full call and the compact dock.
 private struct CallMotionOrb: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -297,7 +392,7 @@ private struct LiveVoiceStatus: View {
         switch voice.phase {
         case .snoozed: voice.resultReady ? "Result ready" : "Snoozed · Mic off"
         case .needsInput: compact ? "Check chat" : voice.phase.label(muted: voice.muted)
-        case .waiting: voice.phase.label(muted: voice.muted)
+        case .summarizing: voice.phase.label(muted: voice.muted)
         default: nil
         }
     }
@@ -310,7 +405,7 @@ private struct LiveVoiceStatus: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 18, paused: reduceMotion || voice.phase == .closing)) { frame in
+                TimelineView(.animation(minimumInterval: 1.0 / 18, paused: reduceMotion || voice.phase.ending)) { frame in
                     signal(at: frame.date.timeIntervalSinceReferenceDate)
                 }
             }
@@ -327,7 +422,7 @@ private struct LiveVoiceStatus: View {
         let receiving = !speaking && (voice.phase == .listening || voice.phase == .hearing)
         let busy = !speaking && (voice.phase == .connecting || voice.phase == .thinking)
         let level = speaking ? output : voice.signalLevel(input: true)
-        let silent = (receiving && voice.muted) || voice.phase == .closing
+        let silent = (receiving && voice.muted) || voice.phase.ending
         let meter = silent ? 0 : (receiving || speaking) ? level : 0
         let height: CGFloat = 28
         let resting: CGFloat = 3
@@ -357,7 +452,7 @@ struct LiveVoiceOrb: View {
     let size: CGFloat
     var motionPaused = false
 
-    private var connected: Bool { ![.connecting, .snoozed, .closing].contains(phase) }
+    private var connected: Bool { phase != .connecting && phase != .snoozed && !phase.ending }
 
     var body: some View {
         let cyan = Color(hex: 0x22D3EE)

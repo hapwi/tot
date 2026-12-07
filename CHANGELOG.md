@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Main and Live Voice
+
+- Main can save a preference you give while it’s replying and find the saved preference even when older notes match. Live Voice can ask Main for your saved weather city.
+
+### Desktop
+
+- The Electron desktop client can still stop a leftover host process after a quick service restart and crash.
+
 ### Development and packaging
 
 - Linux AppImage validation builds can supply MP4 video and audio playback in Tot’s embedded browser without system codec setup. Bundling is not enabled in published builds.
@@ -9,6 +17,11 @@
 
 ### iPhone development build
 
+- Appearance can update the host and synced devices or stay on this iPhone. The phone offers the same bundled themes as desktop.
+- Main and project chat show worker activity and reply status in separate Liquid Glass cards aligned with the composer's plus button. The cards are opaque when Reduce Transparency is on. Main also shows when work is waiting or workers are snoozed.
+- Main shows Working immediately when you send from idle, and Queued when the host queues your message. Unconfirmed delivery still appears on the message itself.
+- Updates shows which project conversation is blocking a host update and lets you open it to review the decision.
+- Follow-ups retain their place in Main and project chats as replies stream and queued messages start.
 - Project chats no longer show worker traces or internal update markers. Worker threads still show their activity.
 - Tap a draft photo or file to preview it before sending. Tap its X to remove it.
 - Project, persona and worker threads open at the latest activity instead of replaying pages from an old cached position. Revisiting a project chat shows its recent messages while the latest page refreshes. Earlier activity remains available on request.
@@ -18,7 +31,7 @@
 - In flight shows held and blocked tasks with their reasons, even when no worker is running.
 - Chat no longer shows a reconnect notice when the conversation is live and another host request fails. If chat stops updating, it says whether Tot is reconnecting or the conversation is syncing.
 - The iPhone screen stays awake while Tot records dictation in chat. Normal auto-lock returns when recording stops or you leave the composer.
-- Question cards show the prompt first, with compact choices, room to type, and a glass Send answer button.
+- Question cards show the prompt first, with compact choices and room to type.
 - Tot chat shows the transcript when it reaches the latest message instead of leaving it behind a loading spinner.
 - Project and persona chats accept photos from Photos, Files, paste, or drag and drop without reporting an image-format mismatch. Documents still attach as files.
 - Photo drafts show compact thumbnails with a remove button. Sent and received images appear individually in Tot, project and persona chats and in read-only worker transcripts.
@@ -63,6 +76,236 @@
 - Worker threads open without a composer, and show a spinner beside the title while working. Questions and retry controls stay below the transcript. Project and Persona chats stay writable.
 - Channels and the project toolbar show live activity in green. Personas open their own chat, and Settings uses the same Hugeicons as Channels.
 - Minimized calls have a distinct control strip that reserves space above the composer. New replies in Tot, project and Persona chats stay marked until you focus the composer.
+
+## 2.1.2 - 2026-12-07
+
+### Desktop
+
+- Rune's Send answer button is more compact, and transcripts separate submitted questions from your answers.
+- Live Voice keeps the waveform visible through pauses and acknowledges slow lookups or handoffs before speaking verified updates. Retry audio appears only when a reply was missed.
+- Ending a call closes the panel immediately. Tot chat shows when the overview is being prepared, then displays a phone icon, duration, and summary.
+
+### iPhone development source
+
+- Idle Main and project chats no longer show an empty work card. Project Team is still available from the top-right icon.
+- Closing In flight during a refresh no longer shows a red cancellation error.
+- The Send answer button is centered, and transcripts show submitted questions and answers separately.
+- Live Voice acknowledges slow work and finishes the call overview in the background.
+
+The desktop installers do not update the separate iPhone development build.
+
+<!--
+Verified private Stable release 471731159, source 8f7c6d82611a23ea36ddbd77ad3ca75f3bd746ae, 12 assets.
+-->
+
+## 2.1.1 - 2026-12-07
+
+### Chat
+
+- Tot creates PDFs in its configured scratch storage so a full shared temp quota no longer blocks the export.
+
+### Desktop
+
+- PDFs in chat open directly in Tot’s viewer when you click the attachment.
+
+### Project work
+
+- Tot snoozes unfinished Antigravity work when the provider reports a quota reset. It resumes the work once at that reset unless it was stopped or remains on hold.
+
+### iPhone development build
+
+- Open Project Team from the top-right icon or the card above the composer, even when no workers are running. Project Team opens with Settled visible and keeps your place when you return from a worker. In flight updates automatically.
+- Chat attachments open on the first tap. Screenshot previews can open while chat syncs, and failed previews offer **Try again**.
+- Provider limits refreshes Antigravity quota and distinguishes unknown quota from zero remaining.
+
+The desktop installers do not update the separate iPhone development build.
+
+<!--
+Verified private Stable release 471695243, source 217c989b624e0925631ce3216cb3a93a3dc202b0, 12 assets.
+-->
+
+## 2.1.0 - 2026-12-06
+
+### Chat
+
+- On iPhone and Rune desktop, ask Live Voice to hand work to Main or show a finished answer in chat. The call reads updates back, keeps its transcript separate, and posts a synthesized overview with the duration, decisions, takeaways, and open items when it ends. If the configured model cannot generate one, Main shows that it is unavailable.
+- Live Voice shows each speaker’s captions separately, so Tot’s reply no longer replaces the caller’s words while they are both speaking.
+- Live Voice uses Main Tot’s authorized tools for project questions and lookups without needing a handoff phrase. Date and time questions use the Tot host’s clock instead of a model guess.
+- Project handoffs lead with the assignment and pass along only the exact user wording needed for approvals or constraints. Corrections stay with the existing worker and checkout.
+
+### Desktop
+
+- Host updates keep unconfirmed sends without replaying them. Tot confirms messages it finds after restart and leaves other sends marked as unconfirmed.
+
+<!--
+Verified private Stable release 471235868, source 619bce9b18b8f0c867727e21eca6a14347f95b53, 12 assets.
+-->
+
+## 2.0.0 - 2026-12-06
+
+### Removed
+
+- Shared Groups is no longer available. Existing group data stays on the host.
+
+### Chat
+
+- GPT Live calls have their own conversation. When a call ends, Main receives one overview for the next conversation without starting a reply.
+- Main shows “Tot is working” as soon as a request starts. Queued requests and unconfirmed deliveries have distinct statuses.
+- Expanded worker activity stays open and holds your reading position as messages and activity arrive. At the bottom, the thread still follows the latest updates.
+- Large conversations open faster over slower connections. Pasted images preview in the composer before their upload finishes.
+- Reduced intermittent reconnect banners caused by busy host reads.
+
+### Desktop
+
+- When a pending decision blocks a host update, Updates names the project and thread and lets you open it for review. A worker still pausing is shown separately.
+- Preparing another Linux update keeps an already verified AppImage available. If its files are missing, Settings offers to download them again.
+- Project Team shows workers and their models under Working, Snoozed, and Settled. Eligible workers resume in the same thread at a verified provider reset. Unknown resets, pauses, and holds do not start work.
+- Open In flight from the Main composer activity card. The standalone view is gone, and the card still opens the scrollable popover.
+
+<!--
+Verified private Stable release 471171876, source 9f31bf7f14c655dce66f5f72d8211c06a0206bb7, 12 assets.
+-->
+
+## 1.22.0 - 2026-12-06
+
+### Chat
+
+- Switching chats, opening worker threads, and sending messages take less time in long conversations and busy projects. Live replies refresh faster.
+- Main Tot confirms when it sends a request to a project bot, without waiting for that bot to start.
+- Project bots can use a model’s advertised reasoning or thinking level, including Antigravity models that report one. Follow Tot still inherits the lead model and its settings.
+
+### Desktop
+
+- The Work browser no longer shows a warning over a loaded page when the page tries to open a blocked address. You still get an explanation if you enter an unsupported address yourself.
+- Queued worker messages use a compact layout with readable previews and accessible Cancel controls.
+- Rune worker threads show expandable live activity with clearer command, tool, failure, and provider reasoning details where available. Earlier work stays in the timeline.
+- Returning to Tot chat from a project no longer scrolls older text into view as the conversation opens.
+
+### Browser
+
+- Tot reuses its own browser tabs across follow-ups. Idle project workers keep their tabs, and other workers open separate tabs even on the same site.
+
+<!--
+Verified private Stable release 471123412, source 915cc412f366939e34a46054d5f5f608c7912906, 12 assets.
+-->
+
+## 1.21.0 - 2026-12-06
+
+### Native chat
+
+- Agent messages show who sent them and use their existing avatar or project icon when Tot can verify the sender.
+
+### Desktop
+
+- Worker controls align in a responsive header. Work activity appears between messages in the transcript, with expandable summaries and earlier activity on demand.
+- The send button slides a short distance inside the composer. Long clipboard text attaches as a text file, while short pastes stay inline.
+- Main and project chats show bot activity separately from worker activity on solid inset cards. The bot appears first in its activity list while working.
+
+### Project work
+
+- Tot can reuse project-specific feature maps and recurring corrections when it briefs workers. Reconciled checks keep the original command when the provider records it through a shell launcher.
+- Tot now tells workers when a quick fix only needs a small check, while keeping required checks and stronger verification for consequential changes.
+
+<!--
+Verified private Stable release 471043265, source 3834f155e45663e8a8d06dc16e1c3c89214a5f86, 12 assets.
+-->
+
+## 1.20.1 - 2026-12-06
+
+### Chat
+
+- Replies start sooner in long conversations. Open project and worker chats on desktop show new text without waiting for a background history refresh.
+- Queued follow-ups in long conversations no longer need to reload old messages before they can start on the same model.
+- Project chats show routine worker progress without starting another reply. Decisions, blockers, and results still reach the project lead.
+- Tot follows up on concrete pending work and looks up earlier reports when they matter, instead of rechecking finished replies.
+- Live Voice saves the exact greeting, audio check, or name answer in Main without asking Tot to answer it again.
+
+### Desktop
+
+- Pull request files show added, removed and unchanged code with line numbers. Open Raw diff to inspect or copy the original patch.
+- Main and project chats keep room above the composer for the worker activity card, so messages and Jump to latest stay put when it appears or disappears. Scrolling messages fade behind the translucent card without an opaque strip.
+- Follow-ups stay in place while replies stream. In Main and project threads, a reply to a different, earlier request is labeled when both requests are visible.
+- Loading earlier messages in desktop chat keeps the reply you were reading in place.
+- Worker threads show recent messages first. Open Activity to load work details when you need them.
+
+<!--
+Verified private Stable release 471011117, source ee41a53ea4cc1dce8fdd926279beb3a7df037c51, 12 assets.
+-->
+
+## 1.20.0 - 2026-12-06
+
+### Chat and work
+
+- Long local and project chats load earlier messages faster. Worker catch-up reads skip unrelated history, and Main restores published replies without loading a full conversation projection.
+- Main Tot waits for its own project controls when starting a Codex session. If the connection fails, it reports the connection error instead of answering without those controls.
+- Project bots can carry your original approval into the next step on the same worker after it reports completion.
+- Pull request routines wake only for event types allowed by the task. Project routines ignore pull request activity from other projects.
+- You can rename a routine even when its project is unavailable.
+- Main and project chats show Codex replies as they arrive, even within a single paragraph. Provider startup and project transcript reads no longer wait on an unrelated SQLite writer.
+- Claude replies start appearing before each block finishes. On desktop, Main chat updates more often during replies.
+- Project routines can watch specific local files without running a bot until their contents or presence change. Signed GitHub webhooks can trigger project routines for matching pushes and issues.
+
+### Desktop
+
+- Mouse wheels and trackpads scroll Mini Chat when it floats over a web page on Linux Wayland.
+- Mini Chat keeps your reading position when you hide or minimize it and reopen it.
+- Worker chat aligns inset Stop and Delete controls with the title. The Project team header no longer repeats the running count.
+- Tot chat keeps the same messages in view when you switch to another conversation and back.
+- Project chats open sooner when Tot has already started loading them. A slow first open no longer looks like a lost connection.
+- Pending work cards in Project Team keep the worker and model without the extra Starting label and dot.
+- The Linux Work browser has rounded bottom corners again.
+- On X11, typing after attaching a browser screenshot goes to chat even if the pointer is still over the page.
+
+<!--
+Verified private Stable release 470958341, source 550e9532eaf92888f76e38a18881746b158e321e, 12 assets.
+-->
+
+## 1.19.1 - 2026-12-06
+
+### Chat and work
+
+- Tot retries when worker status stops loading and shows when that status is unavailable. This does not pause or restart workers.
+- Project chat shows your message immediately without a delivery caption under it. Queued and held messages have a small status icon, and unconfirmed sends still offer Retry and Edit.
+- Open project chats avoid repeat history reads while their live feed is current. Read-only send checks no longer wait on the SQLite writer when a reader is available.
+
+### Desktop
+
+- Use less side padding around the project name and Pull requests button in compact chats. Wide chats keep their existing alignment.
+- On Linux, the Wayland Work browser skips idle redraws and an unused full-frame graphics copy. Tot’s decorative avatar pauses while a web page is visible. The browser has square lower edges, and web pages show through Mini Chat’s rounded corners.
+- Use the refresh icon in the Project changes popover and in Settings → Projects.
+- Mouse wheels and trackpads scroll chats and thread lists again on Linux Wayland.
+- Agent terminals keep Output and Stop separate, even in narrow windows. Output opens a scrollable console that follows new lines.
+- When both desktop versions support host handoff, the verified new local host keeps running as Tot reopens. Interrupted work no longer has to resume twice.
+
+The first update from 1.19.0 still uses the older restart path. Host handoff requires support in both desktop versions. Linux hosts managed by systemd still use the restart path. This release restores scroll input but does not change how long chats restore a saved position.
+
+<!--
+Verified private Stable release 470902826, source ab3e3b97263952c14ffa27fc588bca2b35245cd0, 12 assets.
+-->
+
+## 1.19.0 - 2026-12-06
+
+### Action needed
+
+- If your Tot host still uses an older system service, choose **Set up this computer** to move it under the app and keep the same host data and device connections.
+
+### Chat and work
+
+- New messages reach open project, persona, and worker chats sooner, especially on slow connections.
+- Long desktop chats that open at the latest message can show the transcript sooner.
+
+### Desktop
+
+- On supported native Wayland sessions, the Work browser opens inside Tot. Touchscreen sessions and systems that cannot host the embedded view still use a separate window.
+- **Quit Tot** keeps hosting if work or a decision is pending. If the host app crashes, its services shut down with it.
+
+### Usage
+
+- Usage shows the remaining Antigravity quota and reported reset times for the default shared Google sign-in on hosts with a supported Antigravity CLI.
+
+<!--
+Verified private Stable release 470876674, source 8bcfcaa15cce1e13cd5e5c9e11bbc12e8e2f5c68, 12 assets.
+-->
 
 ## 1.18.0 - 2026-12-06
 

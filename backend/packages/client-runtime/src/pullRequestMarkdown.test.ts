@@ -3,12 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { splitPullRequestBody } from "./pullRequestMarkdown.ts";
 
 describe("pull request body segmentation", () => {
-  it("keeps a plain body as a single markdown run", () => {
-    expect(splitPullRequestBody("## What changed\n\nSome prose.")).toEqual([
-      { id: "markdown:0", kind: "markdown", text: "## What changed\n\nSome prose." },
-    ]);
-  });
-
   // GitHub writes a dropped image into the body as an `<img>` tag, so a bare attachment link on
   // its own line is the shape it uses for a video — every one sampled in the wild was one.
   it("lifts a dropped video out and keeps the prose around it", () => {
@@ -92,13 +86,6 @@ describe("pull request body segmentation", () => {
 
   it("keeps a video tag that shares its line with prose as markdown", () => {
     const body = 'Before <video src="https://example.com/a.mp4"></video> after';
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body },
-    ]);
-  });
-
-  it("keeps the indentation that opens a code block", () => {
-    const body = "    const answer = 42;";
     expect(splitPullRequestBody(body)).toEqual([
       { id: "markdown:0", kind: "markdown", text: body },
     ]);

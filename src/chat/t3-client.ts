@@ -2,7 +2,7 @@ import { resolveProjectScripts } from "../../backend/packages/shared/src/project
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import { MAX_PHOTO_BYTES } from "../photo-limits.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
-import type { ChatProjection } from "./contracts.ts";
+import type { ChatProjection, PublicChatMessage } from "./contracts.ts";
 import type { ProjectPullRequestListInput, ProjectPullRequestListPage } from "./project-pull-requests.ts";
 import type { PluginSessionRefresh } from "../shared/provider-plugins.ts";
 import type {
@@ -17,6 +17,21 @@ export type DiscoveredServers = {
   }[];
 };
 type NativeMethods = ChatMethods & {
+  "server.generateVoiceOverview": {
+    input: { threadId: string; callId: string; transcript: string; proof: string };
+    output: unknown;
+    event: never;
+  };
+  "orchestration.subscribeCommandOutput": {
+    input: { threadId: string; itemId: string };
+    output: void;
+    event: { kind: "replace" | "append"; text: string; truncated: boolean; running: boolean };
+  };
+  "orchestration.mainPublicFacts": {
+    input: { threadId: string; after: string | null };
+    output: { threadId: string; messages: PublicChatMessage[]; next: string | null };
+    event: never;
+  };
   "orchestration.projectActivity": {
     input: { projectIds: string[]; from: string; before: string };
     output: {

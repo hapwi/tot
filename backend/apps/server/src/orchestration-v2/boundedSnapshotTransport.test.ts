@@ -71,6 +71,8 @@ const management = Layer.unwrap(
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     return Layer.mock(ThreadManagementService.ThreadManagementService)({
       ensureLegacyTranscript: () => Effect.void,
+      getThreadRecords: (id, fields, filter) =>
+        projections.getThreadRecords(id, fields, filter).pipe(Effect.orDie),
       getThreadSnapshot: (id) => projections.getThreadSnapshot(id).pipe(Effect.orDie),
       getThreadSnapshotWindow: (id, options) =>
         projections.getThreadSnapshotWindow(id, options).pipe(Effect.orDie),
@@ -229,7 +231,9 @@ const TestLayer = Layer.mergeAll(
     getEnvironmentId: Effect.succeed(EnvironmentId.make("compact-transport")),
   }),
   Layer.effectDiscard(seed),
-  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+    latestAgentSequence: () => Effect.succeed(0),
+  }),
   Layer.mock(ProjectStore.ProjectStoreV2)({}),
   Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({}),
 ).pipe(Layer.provideMerge(store));
@@ -268,9 +272,10 @@ const firstSnapshot = (input: Parameters<typeof subscribeOrchestrationV2Thread>[
     Effect.flatMap((stream) => Stream.runHead(stream)),
     Effect.map((head) => {
       if (head._tag !== "Some" || head.value.kind !== "snapshot") throw new Error("No snapshot");
-      const decoded = decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(head.value))));
+      const serialized = JSON.stringify(encodeStreamItem(head.value));
+      const decoded = decodeStreamItem(JSON.parse(serialized));
       if (decoded.kind !== "snapshot") throw new Error("No snapshot");
-      return { raw: head.value, decoded };
+      return { raw: head.value, decoded, bytes: Buffer.byteLength(serialized) };
     }),
   );
 
@@ -362,6 +367,20 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
           },
           { ...legacy.decoded, turnItemsOmitLocalVisible: undefined },
         );
+
+        const minimal = yield* firstSnapshot({
+          threadId,
+          acceptBoundedSnapshot: true,
+          acceptCompactTurnItems: true,
+          acceptMinimalSnapshot: true,
+        });
+        assert.strictEqual(minimal.decoded.projection.thread.id, threadId);
+        assert.strictEqual(minimal.decoded.snapshotSequence, legacy.decoded.snapshotSequence);
+        assert.strictEqual(minimal.decoded.projection.runs.length, 0);
+        assert.strictEqual(minimal.decoded.projection.messages.length, 0);
+        assert.strictEqual(minimal.decoded.projection.turnItems.length, 0);
+        assert.strictEqual(minimal.decoded.projection.visibleTurnItems.length, 0);
+        assert.isBelow(minimal.bytes, compact.bytes);
       }),
     );
   });

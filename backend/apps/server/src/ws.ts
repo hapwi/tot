@@ -1,4 +1,6 @@
-import { isTotGroupThread } from "@t3tools/shared/totGroupThread";
+import { verifyTotFactProof } from "./totFact.ts";
+import { TextGenerationError } from "@t3tools/contracts";
+import { isRetiredTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { OrchestrationDispatchCommandError, ServerSettingsError } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -116,6 +118,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import { readHandoffRuns } from "./orchestration-v2/HandoffRuns.ts";
+import { readMainPublicFacts } from "./orchestration-v2/MainPublicFacts.ts";
 import { readProjectActivity } from "./orchestration-v2/ProjectActivity.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import { includeProjectBotAssignmentInputs, includeProjectBotCompletions } from "./orchestration-v2/ProjectBotCompletionProjection.ts";
@@ -694,6 +697,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly requestCompletionMarker?: boolean;
     readonly acceptBoundedSnapshot?: boolean;
     readonly acceptCompactTurnItems?: boolean;
+    readonly acceptMinimalSnapshot?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -771,6 +775,56 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         : Stream.empty;
 
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+      if (input.acceptMinimalSnapshot === true) {
+        const snapshotSequence = yield* applicationEvents.latestAgentSequence(input.threadId).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2GetThreadProjectionError({
+                threadId: input.threadId,
+                message: `Failed to load orchestration V2 thread ${input.threadId}`,
+                cause,
+              }),
+          ),
+        );
+        const { thread } = yield* threadManagement.getThreadRecords(input.threadId, []).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2GetThreadProjectionError({
+                threadId: input.threadId,
+                message: `Failed to load orchestration V2 thread ${input.threadId}`,
+                cause,
+              }),
+          ),
+        );
+        const snapshotItem = {
+          kind: "snapshot" as const,
+          snapshotSequence,
+          projection: {
+            thread,
+            runs: [],
+            attempts: [],
+            nodes: [],
+            subagents: [],
+            providerSessions: [],
+            providerThreads: [],
+            providerTurns: [],
+            runtimeRequests: [],
+            messages: [],
+            plans: [],
+            turnItems: [],
+            checkpointScopes: [],
+            checkpoints: [],
+            contextHandoffs: [],
+            contextTransfers: [],
+            visibleTurnItems: [],
+            updatedAt: thread.updatedAt,
+          },
+        };
+        return Stream.concat(
+          Stream.concat(rpcInitialItems([snapshotItem]), completionMarker),
+          eventStreamFrom(snapshotSequence),
+        );
+      }
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -926,7 +980,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       const enriched = yield* enrichProjectShells(base.projects);
       return {
         snapshot: { ...base, projects: enriched.projects,
-          threads: base.threads.filter((thread) => !isTotGroupThread(thread.id)),
+          threads: base.threads.filter((thread) => !isRetiredTotGroupThread(thread.id)),
         } as OrchestrationV2ShellSnapshot,
         resolvedRepositoryIdentityRoots: enriched.resolvedRepositoryIdentityRoots,
       };
@@ -966,7 +1020,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             if ("aggregateKind" in stored) {
               return yield* projectItem(stored);
             }
-            if (isTotGroupThread(stored.event.threadId)) return null;
+            if (isRetiredTotGroupThread(stored.event.threadId)) return null;
             const shell = yield* threadManagement.getThreadShell(stored.event.threadId);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
@@ -1061,7 +1115,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const stream = yield* Effect.gen(function* () {
       if (input.projectSnapshot) {
         const { projectId, leadThreadId } = input.projectSnapshot;
-        const threads = yield* threadManagement.listProjectThreads({ projectId, includeSubagents: true });
+        const threads = yield* threadManagement.listProjectThreads({
+          projectId,
+          includeSubagents: true,
+          unsettledOnly: true,
+        });
         const lead = threads.some(thread => thread.id === leadThreadId)
           ? null
           : yield* threadManagement.getThreadShell(leadThreadId);
@@ -1692,7 +1750,7 @@ const layerWsRpc = (
           schemaVersion: threads.schemaVersion,
           snapshotSequence,
           projects,
-          threads: threads.archivedThreads.filter((thread) => !isTotGroupThread(thread.id)),
+          threads: threads.archivedThreads.filter((thread) => !isRetiredTotGroupThread(thread.id)),
         } as const;
       }).pipe(
         Effect.flatMap((snapshot) =>
@@ -1719,7 +1777,7 @@ const layerWsRpc = (
             Stream.groupedWithin(512, Duration.millis(50)),
             Stream.mapEffect((events) =>
               Effect.forEach(
-                coalesceStoredThreadEvents(Array.from(events)).filter((stored) => !isTotGroupThread(stored.event.threadId)),
+                coalesceStoredThreadEvents(Array.from(events)).filter((stored) => !isRetiredTotGroupThread(stored.event.threadId)),
                 (stored) =>
                   threadManagement
                     .getThreadShell(stored.event.threadId)
@@ -1875,6 +1933,16 @@ const layerWsRpc = (
             Effect.mapError((cause) =>
               new OrchestrationV2GetShellSnapshotError({
                 message: "Tot could not read the registered projects' run history.",
+                cause,
+              }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.mainPublicFacts]: (input) =>
+          readMainPublicFacts(sql, input).pipe(
+            Effect.mapError((cause) =>
+              new OrchestrationV2GetThreadProjectionError({
+                threadId: input.threadId,
+                message: "Tot could not restore published Main conversation facts.",
                 cause,
               }),
             ),
@@ -2088,6 +2156,27 @@ const layerWsRpc = (
             ),
             Effect.map((result) => ({ title: result.title.trim() })),
           ),
+        [WS_METHODS.serverGenerateVoiceOverview]: ({ threadId, callId, transcript, proof }) => {
+          const unavailable = () => new TextGenerationError({
+            operation: "generateVoiceOverview",
+            detail: "The selected provider could not generate a voice overview.",
+          });
+          return Effect.gen(function* () {
+            if (!threadId.startsWith("tot-chat:") || !/^tot-voice-call:[\w-]+$/.test(callId) ||
+                !verifyTotFactProof({ threadId: `voice-overview-request:${threadId}`, messageId: callId, text: transcript }, proof) ||
+                !textGeneration.generateVoiceOverview) return yield* unavailable();
+            const thread = yield* threadManagement.getThreadShell(threadId);
+            if (!thread || thread.deletedAt) return yield* unavailable();
+            const fs = yield* FileSystem.FileSystem;
+            const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "tot-voice-overview-" });
+            return yield* textGeneration.generateVoiceOverview({ cwd, transcript, modelSelection: thread.modelSelection });
+          }).pipe(
+            Effect.scoped,
+            Effect.timeoutOption(25_000),
+            Effect.flatMap(Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed })),
+            Effect.catchCause(() => Effect.fail(unavailable())),
+          );
+        },
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)

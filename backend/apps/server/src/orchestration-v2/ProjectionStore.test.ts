@@ -35,11 +35,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import ConversationHistoryIndexes from "../persistence/Migrations/066_ConversationHistoryIndexes.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { readMainPublicFacts } from "./MainPublicFacts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
+  encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
@@ -76,10 +79,10 @@ const traceSqlStatements = () => {
 
 const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate")(function* (
   suffix: string,
+  threadId = ThreadId.make(`thread:${suffix}:rolled-back`),
 ) {
   const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
   const now = yield* DateTime.now;
-  const threadId = ThreadId.make(`thread:${suffix}:rolled-back`);
   const runId = RunId.make(`run:${suffix}:rolled-back`);
   const rootNodeId = NodeId.make(`node:${suffix}:rolled-back`);
   const run = {
@@ -1062,19 +1065,32 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           payload_json = json_set(payload_json, '$.status', ${status}) WHERE thread_id = ${threadId}`;
       };
       const count = Number(process.env.TOT_WORKER_HISTORY_ROWS ?? 600);
+      const tail = Number(process.env.TOT_WORKER_FIRST_OPEN_TAIL ?? 90);
       const stamped = "2026-12-05T03:00:00.000Z";
+      const runs = Number(process.env.TOT_WORKER_FIRST_OPEN_RUNS ?? 0);
+      if (runs > 0) {
+        yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${runs})
+          INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json)
+          SELECT 'fixture-run-' || n, thread_id, n + 1, provider, provider_thread_id, 'completed',
+            requested_at, ${stamped}, json_set(payload_json, '$.id', 'fixture-run-' || n,
+              '$.ordinal', n + 1, '$.status', 'completed', '$.completedAt', ${stamped})
+          FROM seq CROSS JOIN orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND ordinal = 1`;
+      }
       yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${count}),
         fixture AS (SELECT n, 'long-worker-item-' || n AS id,
+          CASE WHEN ${runs} = 0 THEN 'fixture-run' ELSE 'fixture-run-' || (1 + ((n - 1) * ${runs} / ${count})) END AS run,
           CASE WHEN n = 1 THEN 'user_message'
-               WHEN n < ${count} - 90 AND n % 17 = 0 THEN 'assistant_message'
+               WHEN n < ${count} - ${tail} AND n % 17 = 0 THEN 'assistant_message'
                WHEN n % 7 = 0 THEN 'dynamic_tool'
                WHEN n % 5 = 0 THEN 'reasoning'
                ELSE 'command_execution' END AS type FROM seq)
         INSERT INTO orchestration_v2_projection_turn_items
           (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
-        SELECT id, ${threadId}, 'fixture-run', n, type, 'completed', ${stamped}, json_object(
+        SELECT id, ${threadId}, run, n, type, 'completed', ${stamped}, json_object(
           'id', id, 'threadId', ${threadId}, 'ordinal', n, 'type', type, 'status', 'completed',
-          'runId', 'fixture-run', 'nodeId', NULL, 'providerThreadId', NULL, 'providerTurnId', NULL,
+          'runId', run, 'nodeId', NULL, 'providerThreadId', NULL, 'providerTurnId', NULL,
           'nativeItemRef', NULL, 'parentItemId', NULL, 'title', NULL, 'startedAt', ${stamped},
           'updatedAt', ${stamped}, 'completedAt', ${stamped}, 'streaming', json('false'),
           'messageId', id, 'text', 'Visible fixture message ' || n, 'attachments', json('[]'),
@@ -1092,7 +1108,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         return result;
       });
       const rune = process.env.TOT_WORKER_HISTORY_RUNE_BIN;
-      const loopback = rune ? (yield* Effect.promise(() => import("../testUtils/workerHistoryLoopback.ts"))).runWorkerHistoryLoopback : undefined;
+      const candidate = process.env.TOT_WORKER_HISTORY_AFTER_BIN;
+      const loopback = rune || candidate
+        ? (yield* Effect.promise(() => import("../testUtils/workerHistoryLoopback.ts"))).runWorkerHistoryLoopback
+        : undefined;
+      if (process.env.TOT_WORKER_FIRST_OPEN === "1" && loopback) {
+        yield* fallback(false);
+        for (let i = 0; i < 5; ++i) {
+          if (rune) yield* Effect.promise(() => loopback(rune, store, threadId, false));
+          if (candidate) yield* Effect.promise(() => loopback(candidate, store, threadId, false, true));
+        }
+        return;
+      }
       for (let i = 0; i < (process.env.TOT_WORKER_HISTORY_ROWS ? 6 : 1); ++i) {
         let reference: { latest: ProjectionStore.ProjectionTimelinePage; earlier: ProjectionStore.ProjectionTimelinePage } | undefined;
         for (const baseline of [true, false]) {
@@ -1104,11 +1131,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.equal(latest.totalItems, count);
           assert.isTrue(latest.hasMore);
           assert.equal(latest.earlierConversation?.item.type, "assistant_message");
+          const inline = yield* read(Number.MAX_SAFE_INTEGER);
+          assert.deepEqual(inline.items, latest.items);
+          assert.isUndefined(inline.earlierConversation);
           const earlier = yield* timed(`${label} earlier`, read(latest.items[0]?.position));
           assert.lengthOf(earlier.items, 50);
           assert.isTrue(earlier.items.some(({ item }) => item.type === "assistant_message"));
           assert.isBelow(earlier.items.at(-1)!.position, latest.items[0]!.position);
           assert.isTrue(earlier.items.some(({ sourceItemId }) => sourceItemId === latest.earlierConversation?.sourceItemId));
+          const messages = yield* store.getTimelinePage(threadId, {
+            view: "worker-messages", recent: true, limit: 8,
+          });
+          const mixedReply = earlier.items.find(({ sourceItemId }) => sourceItemId === messages.items.at(-1)?.sourceItemId);
+          assert.isDefined(mixedReply);
+          assert.equal(mixedReply?.workerOrder, messages.items.at(-1)?.workerOrder);
+          assert.notEqual(mixedReply?.position, messages.items.at(-1)?.position);
           if (baseline) reference = { latest, earlier };
           else assert.deepEqual({ latest, earlier }, reference);
           if (rune && loopback) yield* Effect.promise(() => loopback(rune, store, threadId, baseline));
@@ -1121,11 +1158,177 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               chunks.unshift(page.items);
             }
             const expected = Array.from({ length: count }, (_, i) => i + 1).filter((n) =>
-              n === 1 || (n < count - 90 && n % 17 === 0) || (n % 7 !== 0 && n % 5 !== 0));
+              n === 1 || (n < count - tail && n % 17 === 0) || (n % 7 !== 0 && n % 5 !== 0));
             assert.deepEqual(chunks.flat().map(({ position }) => position), expected.map((n) => n - 1));
           }
         }
       }
+      yield* fallback(false);
+      const privateItems = [`long-worker-item-${count - 1}`, `long-worker-item-${count}`];
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET type = 'assistant_message',
+        payload_json = json_set(payload_json, '$.type', 'assistant_message', '$.nativeItemRef',
+          json_object('driver', 'claudeAgent', 'nativeId', 'block:thinking:12'))
+        WHERE turn_item_id = ${privateItems[0]!}`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET type = 'user_message',
+        payload_json = json_set(payload_json, '$.type', 'user_message', '$.createdBy', 'system')
+        WHERE turn_item_id = ${privateItems[1]!}`;
+      const messages = (beforePosition?: number) => store.getTimelinePage(threadId, {
+        view: "worker-messages", recent: true, limit: 12,
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+      });
+      const lastMessage = Math.floor((count - tail - 1) / 17) * 17;
+      const recent = yield* messages();
+      assert.deepEqual(recent.items.map(({ sourceItemId }) => sourceItemId),
+        Array.from({ length: 12 }, (_, i) => `long-worker-item-${lastMessage - (11 - i) * 17}`));
+      const earlier = yield* messages(recent.items[0]!.position);
+      assert.equal(earlier.items.at(-1)?.position, recent.items[0]!.position - 1);
+      assert.isTrue(recent.hasMore);
+      yield* fallback(true);
+      yield* sql`UPDATE orchestration_v2_projection_turn_items
+        SET run_id = 'run:long-worker-history:rolled-back'
+        WHERE thread_id = ${threadId} AND ordinal = 2`;
+      assert.deepEqual(yield* messages(), recent, "Fallback preserves message positions and visibility");
+    }),
+  );
+
+  it.effect("seeks local transcript pages and restores only Main public facts", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate("history-pages", ThreadId.make("tot-chat:history-fixture"));
+      const hiddenId = "item:history-pages:rolled-back";
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`;
+      const runId = "history-fixture-run";
+      const count = Number(process.env.TOT_BOUNDED_HISTORY_ROWS ?? 240);
+      const stamp = "2026-12-05T03:00:00.000Z";
+      yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${count}),
+        source AS (SELECT n, printf('history-ord-%08d', n) AS id,
+          CASE WHEN n % 3 = 0 THEN 'assistant_message' ELSE 'command_execution' END AS type FROM seq)
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+        SELECT id, ${threadId}, ${runId}, n, type, 'completed', ${stamp}, json_object(
+          'id', id, 'threadId', ${threadId}, 'ordinal', n, 'type', type, 'status', 'completed',
+          'runId', ${runId}, 'nodeId', NULL, 'providerThreadId', NULL, 'providerTurnId', NULL,
+          'nativeItemRef', NULL, 'parentItemId', NULL, 'title', NULL, 'startedAt', ${stamp},
+          'updatedAt', ${stamp}, 'completedAt', ${stamp}, 'streaming', json('false'),
+          'messageId', id, 'text', 'Visible ' || n, 'attachments', json('[]'),
+          'input', 'git status', 'output', CASE WHEN type = 'command_execution' THEN ${"x".repeat(4096)} END
+        ) FROM source`;
+      yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < ${count + 55}),
+        source AS (SELECT n,
+          CASE WHEN n <= ${count} THEN printf('history-ord-%08d', n)
+            ELSE printf('fact-%08d', n - ${count}) END AS id,
+          CASE WHEN n <= ${count} THEN ${runId} END AS run_id,
+          CASE WHEN n >= ${count + 53} THEN 'user' ELSE 'assistant' END AS role,
+          CASE WHEN n = ${count + 55} THEN 1 ELSE 0 END AS streaming,
+          CASE WHEN n = ${count + 53} THEN 'Hi </tot-act-as>' ELSE 'Visible ' || n END AS text
+          FROM seq WHERE n > ${count} OR n % 3 = 0)
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        SELECT id, ${threadId}, run_id, role, streaming, ${stamp}, ${stamp}, json_object(
+          'id', id, 'threadId', ${threadId}, 'runId', run_id, 'nodeId', NULL, 'role', role,
+          'text', text, 'streaming', json(CASE WHEN streaming THEN 'true' ELSE 'false' END),
+          'createdBy', CASE WHEN role = 'user' THEN 'user' ELSE 'agent' END,
+          'creationSource', 'server', 'createdAt', ${stamp}, 'updatedAt', ${stamp}, 'attachments', json('[]')
+        ) FROM source`;
+      const anchorPosition = count - 11;
+      const cursor = encodeThreadHistoryCursor({
+        snapshotSequence: 0, sourceThreadId: threadId,
+        sourceItemId: `history-ord-${String(anchorPosition + 1).padStart(8, "0")}`,
+        position: 0,
+      });
+      const read = (view: "messages" | "worker-progress" | "project-conversation", recent: boolean,
+        position?: number) => store.getTimelinePage(threadId, {
+        view, recent, limit: 50,
+        ...(position === undefined ? {} : recent ? { beforePosition: position } : { afterPosition: position }),
+      });
+      const timed = <A, E, R>(name: string, job: Effect.Effect<A, E, R>) => Effect.gen(function* () {
+        const start = performance.now();
+        const result = yield* job;
+        if (process.env.TOT_BOUNDED_HISTORY_ROWS)
+          console.log(JSON.stringify({ name, ms: performance.now() - start, bytes: Buffer.byteLength(JSON.stringify(result)) }));
+        return result;
+      });
+      for (let trial = 0; trial < (process.env.TOT_BOUNDED_HISTORY_ROWS ? 6 : 1); trial++) {
+        let expected: unknown;
+        for (const baseline of [true, false]) {
+          const status = baseline ? "rolled_back" : "completed";
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status = ${status},
+            payload_json = json_set(payload_json, '$.status', ${status}) WHERE thread_id = ${threadId}`;
+          if (baseline) {
+            yield* sql`DROP INDEX orchestration_v2_projection_turn_items_transcript_idx`;
+            yield* sql`DROP INDEX orchestration_v2_projection_turn_items_partial_reply_idx`;
+          } else yield* ConversationHistoryIndexes;
+          const label = baseline ? "baseline" : "indexed";
+          const persona = yield* timed(`${label} persona recent`, read("messages", true));
+          assert.lengthOf(persona.items, 50);
+          assert.equal(persona.items.at(-1)?.position, count - 1);
+          const personaEarlier = yield* timed(`${label} persona earlier`, read("messages", true, persona.items[0]?.position));
+          const workerCatchUp = yield* timed(`${label} worker catchup`, read("worker-progress", false, count - 101));
+          assert.lengthOf(workerCatchUp.items, 50);
+          assert.equal(workerCatchUp.items[0]?.position, count - 100);
+          const project = yield* timed(`${label} project recent`, read("project-conversation", true));
+          assert.lengthOf(project.items, 50);
+          assert.equal(project.totalItems, count / 3);
+          const projectEarlier = yield* timed(`${label} project earlier`, read("project-conversation", true, project.items[0]?.position));
+          const history = yield* timed(`${label} generic earlier`, store.getThreadHistoryPage(threadId, cursor));
+          assert.lengthOf(history.items, 75);
+          assert.equal(history.items.at(-1)?.item.ordinal, anchorPosition);
+          const next = yield* store.getThreadHistoryPage(threadId, history.nextCursor!);
+          assert.equal(next.items.at(-1)?.item.ordinal, anchorPosition - 75);
+          const pages = { persona, personaEarlier, workerCatchUp, project, projectEarlier, history, next };
+          if (baseline) expected = pages;
+          else assert.deepEqual(pages, expected);
+        }
+        const initial = yield* timed("Main bounded projection", store.getThreadSnapshotWindow(threadId, { rowLimit: 100 }));
+        assert.isBelow(initial.projection.visibleTurnItems.length, count);
+        const first = yield* timed("Main targeted facts", readMainPublicFacts(sql, { threadId, after: null }));
+        assert.lengthOf(first.messages, 50);
+        assert.equal(first.next, "fact-00000050");
+        const rest = yield* readMainPublicFacts(sql, { threadId, after: first.next });
+        assert.deepEqual(rest.messages.map(({ id }) => id), ["fact-00000051", "fact-00000052", "fact-00000053"]);
+        assert.equal(rest.messages.at(-1)?.role, "user");
+        assert.isNull(rest.next);
+      }
+      const other = yield* addRolledBackRecoveryCandidate("not-main");
+      const denied = yield* Effect.exit(readMainPublicFacts(sql, { threadId: other, after: null }));
+      assert.equal(denied._tag, "Failure");
+      const hiddenRun = "run:history-pages:rolled-back";
+      for (let trial = 0; trial < (process.env.TOT_BOUNDED_HISTORY_ROWS ? 6 : 1); trial++) {
+        let reference: unknown;
+        // Keep the same rolled-back run on both sides. Add an actual hidden item
+        // to exercise the canonical fallback without altering any visible row.
+        for (const hidden of [true, false]) {
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back',
+            payload_json = json_set(payload_json, '$.status', 'rolled_back') WHERE run_id = ${hiddenRun}`;
+          if (hidden) {
+            yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+              (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+              SELECT ${hiddenId}, thread_id, ${hiddenRun}, ordinal, type, status, updated_at,
+                json_set(payload_json, '$.id', ${hiddenId}, '$.runId', ${hiddenRun})
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${threadId} AND turn_item_id = 'history-ord-00000003'`;
+          } else {
+            yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${hiddenId}`;
+          }
+          const label = hidden ? "actual hidden fallback" : "status only";
+          const history = yield* timed(`${label} generic earlier`, store.getThreadHistoryPage(threadId, cursor));
+          const worker = yield* timed(`${label} worker catchup`, read("worker-progress", false, count - 101));
+          assert.equal(history.items.at(-1)?.item.ordinal, anchorPosition);
+          assert.equal(worker.totalItems, count);
+          if (hidden) reference = { history, worker };
+          else assert.deepEqual({ history, worker }, reference);
+        }
+      }
+      const largeText = "x".repeat(600_000);
+      yield* sql`UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_set(payload_json, '$.text', ${largeText})
+        WHERE thread_id = ${threadId} AND message_id IN ('fact-00000001', 'fact-00000002')`;
+      const firstLarge = yield* readMainPublicFacts(sql, { threadId, after: null });
+      assert.deepEqual(firstLarge.messages.map(({ id }) => id), ["fact-00000001"]);
+      assert.equal(firstLarge.next, "fact-00000001");
+      const secondLarge = yield* readMainPublicFacts(sql, { threadId, after: firstLarge.next });
+      assert.equal(secondLarge.messages[0]?.text, largeText);
     }),
   );
 
@@ -1195,6 +1398,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(recovered.sourceItemId, "worker-retry");
       assert.equal(recovered.position, retrying.position);
       assert.equal(recovered.item.status, "completed");
+      const nativeItemRef = { driver: "codex", nativeId: "reasoning-blob", strength: "strong" };
+      const reasonId = (stream: string) => "turn-item:provider:codex:native-item:" +
+        encodeURIComponent(JSON.stringify(["turn", nativeItemRef.nativeId, stream, 0]));
+      yield* put(reasonId("summary"), 170, {
+        type: "reasoning", nativeItemRef, status: "running", text: "Checking row order.", streaming: true,
+      });
+      yield* put(reasonId("content"), 171, {
+        type: "reasoning", nativeItemRef, text: "Private reasoning fixture", streaming: false,
+      });
+      yield* put("worker-checkpoint", 172, {
+        type: "system_notice", status: "completed", message: "Checkpoint saved.",
+      });
+      const reasoningPage = yield* recent();
+      assert.deepEqual(reasoningPage.items.map(({ item }) => item.type), ["reasoning", "system_notice"]);
+      const detail = (id: string) => store.getTimelinePage(threadId, {
+        view: "worker-progress", workerDetail: true, itemId: TurnItemId.make(id), limit: 1,
+      });
+      assert.lengthOf((yield* detail(reasonId("content"))).items, 0);
+      assert.equal((yield* detail(reasonId("summary"))).items[0]?.item.status, "running");
+      yield* put(reasonId("summary"), 170, {
+        type: "reasoning", nativeItemRef, status: "completed", text: "Confirmed the item order.", streaming: false,
+      });
+      const reopened = (yield* recent()).items[0]!;
+      assert.equal(reopened.position, reasoningPage.items[0]?.position);
+      assert.equal(reopened.item.type === "reasoning" ? reopened.item.text : undefined, "Confirmed the item order.");
       const messages = yield* store.getTimelinePage(threadId, { view: "messages", recent: true, limit: 10 });
       assert.notInclude(messages.items.map((row) => row.sourceItemId), "worker-retry");
     }),
@@ -1231,16 +1459,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         occurredAt: at(2),
         payload: queued,
       });
-      const append = (run: typeof active, role: "user" | "assistant", second: number, ordinal?: number) =>
+      const append = (
+        run: typeof active, role: "user" | "assistant", second: number, ordinal?: number,
+        partial?: { text: string; status: "running" | "interrupted" | "completed" }, persistedAt = second,
+        assistantId = "late-reply",
+      ) =>
         Effect.gen(function* () {
-          const messageId = role === "user" ? run.userMessageId : MessageId.make("late-reply");
+          const messageId = role === "user" ? run.userMessageId : MessageId.make(assistantId);
           const message = {
-            id: messageId, threadId, runId: run.id, nodeId: run.rootNodeId, role, text: String(messageId),
-            attachments: [], streaming: false, createdAt: at(second), updatedAt: at(second),
+            id: messageId, threadId, runId: run.id, nodeId: run.rootNodeId, role, text: partial?.text ?? String(messageId),
+            attachments: [], streaming: partial?.status === "running",
+            createdAt: at(persistedAt), updatedAt: at(Math.max(persistedAt, partial === undefined ? second : second + 1)),
             createdBy: role === "user" ? "user" as const : "agent" as const,
             creationSource: "server" as const,
           };
-          yield* store.apply({
+          if (partial === undefined) yield* store.apply({
             id: EventId.make(`message:${messageId}`), type: "message.updated",
             threadId, runId: run.id, occurredAt: at(second), payload: message,
           });
@@ -1251,11 +1484,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               ...message, messageId,
               id: TurnItemId.make(role === "user"
                 ? `turn-item:message:${encodeURIComponent(messageId)}`
-                : "project-conversation-assistant"),
+                : `project-conversation-assistant:${assistantId}`),
               type: role === "user" ? "user_message" : "assistant_message",
               inputIntent: role === "user" ? "turn_start" : undefined,
               providerThreadId: null, providerTurnId: null, parentItemId: null, nativeItemRef: null,
-              ordinal, startedAt: at(second), completedAt: at(second), status: "completed", title: null,
+              ordinal, startedAt: at(second), completedAt: message.streaming ? null : message.updatedAt,
+              status: partial?.status ?? "completed", title: null,
               delivery: role === "assistant" ? "final" : undefined,
             } as OrchestrationV2TurnItem,
           });
@@ -1277,11 +1511,28 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(echo.item.type === "user_message" && echo.item.messageId, queued.userMessageId);
       assert.equal(echo.item.status, "pending");
 
-      yield* append(active, "assistant", 3, 101);
+      yield* append(active, "assistant", 3, 101, { text: "late-", status: "running" });
+      const partial = (yield* read()).items[1]!;
+      assert.equal(partial.sourceItemId, "project-conversation-assistant:late-reply");
+      assert.equal(partial.item.type === "assistant_message" && partial.item.text, "late-");
+      assert.equal(partial.item.type === "assistant_message" && partial.item.streaming, true);
+      yield* append(active, "assistant", 3, 101, { text: "late-re", status: "interrupted" });
+      const interrupted = (yield* read()).items[1]!;
+      assert.equal(interrupted.sourceItemId, partial.sourceItemId);
+      assert.equal(interrupted.position, partial.position);
+      assert.equal(interrupted.item.type === "assistant_message" && interrupted.item.text, "late-re");
+      assert.equal(interrupted.item.type === "assistant_message" && interrupted.item.streaming, false);
+      yield* append(active, "assistant", 3, 101, { text: "late-reply", status: "completed" });
+      const finished = (yield* read()).items[1]!;
+      assert.equal(finished.sourceItemId, partial.sourceItemId);
+      assert.equal(finished.position, partial.position);
+
+      yield* append(active, "assistant", 3, 101, undefined, 1);
       const reconnected = yield* read();
       assert.deepEqual(reconnected.items.map((row) => row.sourceItemId),
-        [echo.sourceItemId, "project-conversation-assistant"]);
+        [echo.sourceItemId, partial.sourceItemId]);
       assert.isTrue(reconnected.hasMore);
+      assert.equal(reconnected.items[1]!.position, partial.position);
       assert.equal((yield* read(reconnected.items[0]!.position)).items.length, 1);
 
       yield* store.apply({
@@ -1295,11 +1546,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* append(queued, "user", 2, 200);
       const started = yield* read();
       assert.deepEqual(started.items.map((row) => row.sourceItemId),
-        [echo.sourceItemId, "project-conversation-assistant"]);
+        [echo.sourceItemId, partial.sourceItemId]);
       assert.equal(started.items[0]!.item.status, "completed");
       const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 20 });
       assert.isTrue(activity.items.findIndex((row) => row.sourceItemId === echo.sourceItemId) >
-        activity.items.findIndex((row) => row.sourceItemId === "project-conversation-assistant"));
+        activity.items.findIndex((row) => row.sourceItemId === partial.sourceItemId));
 
       const appendNotice = (kind: "delegated_task" | "system", second: number) =>
         Effect.gen(function* () {
@@ -1340,12 +1591,32 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const ids = withNotice.items.map((row) => row.sourceItemId);
       assert.include(ids, merge);
       assert.isBelow(ids.indexOf(merge), ids.indexOf(echo.sourceItemId));
-      assert.isBelow(ids.indexOf(echo.sourceItemId), ids.indexOf("project-conversation-assistant"));
+      assert.isBelow(ids.indexOf(echo.sourceItemId), ids.indexOf(partial.sourceItemId));
       assert.notInclude(ids, hidden);
       const retained = yield* store.getTimelinePage(threadId, {
         view: "project-conversation", itemId: merge, limit: 1,
       });
       assert.deepEqual(retained.items, withNotice.items.filter((row) => row.sourceItemId === merge));
+
+      const steer = { ...active, userMessageId: MessageId.make("zz-steer") };
+      yield* append(steer, "user", 5, 210);
+      yield* append(active, "assistant", 5, 211, { text: "Answer to steer", status: "running" }, 5, "aa-reply");
+      const sameClock = (yield* read()).items;
+      assert.deepEqual(sameClock.map((row) => row.sourceItemId), [
+        "turn-item:message:zz-steer", "project-conversation-assistant:aa-reply",
+      ]);
+      yield* append(active, "assistant", 5, 211, undefined, 5, "aa-reply");
+      assert.deepEqual((yield* read()).items.map((row) => row.sourceItemId),
+        sameClock.map((row) => row.sourceItemId));
+
+      const oldBoundary = withNotice.items.find((row) => row.sourceItemId === echo.sourceItemId)!;
+      yield* append(active, "assistant", 1, 102, undefined, 1, "recovered-before-boundary");
+      const older = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation", recent: true, limit: 2,
+        beforePosition: oldBoundary.position, beforeItemId: oldBoundary.sourceItemId,
+      });
+      assert.equal(older.items.at(-1)?.sourceItemId, "project-conversation-assistant:recovered-before-boundary");
+      assert.notInclude(older.items.map((row) => row.sourceItemId), echo.sourceItemId);
     }),
   );
 
@@ -1370,7 +1641,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       const append = (
         record: ReturnType<typeof run>, id: string, second: number, text: string,
-        options: { user?: true; handoff?: true; notification?: Notice; streaming?: boolean } = {},
+        options: { user?: true; handoff?: true; notification?: Notice; streaming?: boolean; itemOnly?: true } = {},
       ) => Effect.gen(function* () {
         const messageId = MessageId.make(id);
         const itemId = TurnItemId.make(`turn-item:message:${encodeURIComponent(id)}`);
@@ -1384,7 +1655,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             totProjectHandoff: { userEvidence: "Keep the test data." } } } : {}),
           ...(options.notification ? { notification: options.notification } : {}),
         } as const;
-        yield* store.apply({
+        if (!options.itemOnly) yield* store.apply({
           id: EventId.make(`event:message:${id}:${second}`), type: "message.updated",
           threadId, runId: record.id, occurredAt: at(second), payload: message,
         });
@@ -1420,6 +1691,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const historic = yield* append(history, "historic", 6, PROJECT_UPDATE_PREFIX + historicText);
       const note = "Keep the owner in the same checkout. The merge slot is next.";
       const internalNote = yield* append(internalOnly, internalOnly.userMessageId, 7, note, { notification: notice(note, "coordination") });
+      const privatePartial = yield* append(internalOnly, "private-partial", 8, "Internal draft",
+        { streaming: true, itemOnly: true });
       const internalOnlyReply = yield* append(internalOnly, "internal-only-reply", 8, "I recorded the isolated checkout.");
       yield* append(internal, internal.userMessageId, 7, note, { notification: notice(note, "coordination") });
       const internalReply = yield* append(internal, "internal-reply", 8, "The branch owner will keep the merge slot.");
@@ -1473,10 +1746,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual([...older.items, ...tail.items], project.items);
       const exact = yield* store.getTimelinePage(threadId, { view: "project-conversation", itemId: internalReply, limit: 1 });
       assert.deepEqual(exact.items, []);
+      const privateRead = yield* store.getTimelinePage(threadId, { view: "project-conversation", itemId: privatePartial, limit: 1 });
+      assert.deepEqual(privateRead.items, []);
 
       const activity = yield* store.getTimelinePage(threadId, { view: "activity", limit: 40 });
       assert.includeMembers(activity.items.map((row) => row.sourceItemId),
-        [internalNote, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done, brief, handoffReply]);
+        [internalNote, privatePartial, internalOnlyReply, internalReply, duplicate, errorId, historic, reply, done, brief, handoffReply]);
       const queued = yield* store.getRunMessage(threadId, queuedHandoff.id);
       assert.equal(queued?.text, "Internal queued brief.");
       const storedNote = activity.items.find((row) => row.sourceItemId === internalNote)?.item;
@@ -1485,6 +1760,245 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(storedReport?.type === "assistant_message" && storedReport.text, PROJECT_UPDATE_PREFIX + "\n" + blocker);
       const errorItem = activity.items.find((row) => row.sourceItemId === errorId)?.item;
       assert.equal(errorItem?.type === "error" && errorItem.failure.message, "The local verification process exited unexpectedly.");
+    }),
+  );
+
+  it.effect("project conversation cache stays coherent across tail streaming and rollback", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("project-conversation-cache");
+      const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const at = (index: number) =>
+        DateTime.makeUnsafe(new Date(Date.UTC(2026, 11, 4, 22, 0, index)).toISOString());
+
+      for (let i = 1; i <= 25; i++) {
+        const runId = RunId.make(`cache-run-${i}`);
+        const userMsgId = MessageId.make(`cache-u-${i}`);
+        const asstMsgId = MessageId.make(`cache-a-${i}`);
+        const baseSec = i * 2;
+        const runRecord = {
+          ...original,
+          id: runId,
+          userMessageId: userMsgId,
+          ordinal: i + 1,
+          status: "completed" as const,
+          requestedAt: at(baseSec),
+          startedAt: at(baseSec),
+          completedAt: at(baseSec + 1),
+        };
+        yield* store.apply({
+          id: EventId.make(`cache-ev:run:${i}`),
+          type: "run.created",
+          threadId,
+          runId,
+          occurredAt: at(baseSec),
+          payload: runRecord,
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:u-msg:${i}`),
+          type: "message.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec),
+          payload: {
+            id: userMsgId,
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            role: "user",
+            text: `user-${i}`,
+            attachments: [],
+            streaming: false,
+            createdAt: at(baseSec),
+            updatedAt: at(baseSec),
+            createdBy: "user",
+            creationSource: "server",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:u-item:${i}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec),
+          payload: {
+            id: TurnItemId.make(`turn-item:message:${userMsgId}`),
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            type: "user_message",
+            inputIntent: "turn_start",
+            providerThreadId: null,
+            providerTurnId: null,
+            parentItemId: null,
+            nativeItemRef: null,
+            ordinal: i * 10,
+            startedAt: at(baseSec),
+            completedAt: at(baseSec),
+            updatedAt: at(baseSec),
+            status: "completed",
+            title: null,
+            messageId: userMsgId,
+            text: `user-${i}`,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:a-msg:${i}`),
+          type: "message.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec + 1),
+          payload: {
+            id: asstMsgId,
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            role: "assistant",
+            text: `assistant-${i}`,
+            attachments: [],
+            streaming: false,
+            createdAt: at(baseSec + 1),
+            updatedAt: at(baseSec + 1),
+            createdBy: "agent",
+            creationSource: "server",
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`cache-ev:a-item:${i}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: at(baseSec + 1),
+          payload: {
+            id: TurnItemId.make(`turn-item:message:${asstMsgId}`),
+            threadId,
+            runId,
+            nodeId: original.rootNodeId,
+            type: "assistant_message",
+            providerThreadId: null,
+            providerTurnId: null,
+            parentItemId: null,
+            nativeItemRef: null,
+            ordinal: i * 10 + 1,
+            startedAt: at(baseSec + 1),
+            completedAt: at(baseSec + 1),
+            updatedAt: at(baseSec + 1),
+            status: "completed",
+            title: null,
+            messageId: asstMsgId,
+            text: `assistant-${i}`,
+            attachments: [],
+            streaming: false,
+          },
+        });
+      }
+
+      const initial = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: true,
+        limit: 4,
+      });
+      const warm = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: true,
+        limit: 4,
+      });
+      assert.deepEqual(warm, initial);
+      assert.equal(initial.totalItems, 50);
+
+      const liveRunId = RunId.make("cache-run-26");
+      const liveUserId = MessageId.make("cache-u-26");
+      const liveAsstId = MessageId.make("cache-a-26");
+      yield* store.apply({
+        id: EventId.make("cache-ev:run:26"),
+        type: "run.created",
+        threadId,
+        runId: liveRunId,
+        occurredAt: at(60),
+        payload: {
+          ...original,
+          id: liveRunId,
+          userMessageId: liveUserId,
+          ordinal: 27,
+          status: "running",
+          requestedAt: at(60),
+          startedAt: at(60),
+          completedAt: null,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("cache-ev:a-item:26:stream"),
+        type: "turn-item.updated",
+        threadId,
+        runId: liveRunId,
+        occurredAt: at(61),
+        payload: {
+          id: TurnItemId.make(`turn-item:message:${liveAsstId}`),
+          threadId,
+          runId: liveRunId,
+          nodeId: original.rootNodeId,
+          type: "assistant_message",
+          providerThreadId: null,
+          providerTurnId: null,
+          parentItemId: null,
+          nativeItemRef: null,
+          ordinal: 261,
+          startedAt: at(61),
+          completedAt: null,
+          updatedAt: at(61),
+          status: "running",
+          title: null,
+          messageId: liveAsstId,
+          text: "streaming partial reply",
+          attachments: [],
+          streaming: true,
+        },
+      });
+      const streamed = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: true,
+        limit: 2,
+      });
+      assert.equal(streamed.totalItems, 51);
+      assert.equal(
+        streamed.items.at(-1)?.item.type === "assistant_message" && streamed.items.at(-1)?.item.text,
+        "streaming partial reply",
+      );
+
+      yield* store.apply({
+        id: EventId.make("cache-ev:run:3:rollback"),
+        type: "run.updated",
+        threadId,
+        runId: RunId.make("cache-run-3"),
+        occurredAt: at(62),
+        payload: {
+          ...original,
+          id: RunId.make("cache-run-3"),
+          userMessageId: MessageId.make("cache-u-3"),
+          ordinal: 4,
+          status: "rolled_back",
+          requestedAt: at(6),
+          startedAt: at(6),
+          completedAt: at(7),
+        },
+      });
+      const afterRollback = yield* store.getTimelinePage(threadId, {
+        view: "project-conversation",
+        recent: false,
+        limit: 20,
+      });
+      assert.equal(afterRollback.totalItems, 49);
+      assert.notInclude(
+        afterRollback.items.map((row) => row.sourceItemId),
+        "turn-item:message:cache-u-3",
+      );
+      assert.notInclude(
+        afterRollback.items.map((row) => row.sourceItemId),
+        "turn-item:message:cache-a-3",
+      );
     }),
   );
 
@@ -4135,6 +4649,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             pendingRuntimeRequest: null,
             limitRecovery: sqlShell.limitRecovery,
             snoozedUntil: sqlShell.snoozedUntil,
+            lineage: sqlShell.lineage,
           });
         } else assert.isUndefined(candidate);
         assert.isUndefined(candidates.find((row) => row.id === otherThreadId));
@@ -6789,3 +7304,42 @@ for (const [name, layer] of [["sqlite", layerTest], ["memory", ProjectionStore.l
     }).pipe(Effect.provide(layer)),
   );
 }
+
+it.effect("Main outcome receipts survive a fresh projection service and preserve unseen deliveries", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("outcome-receipts", ThreadId.make("tot-chat:outcomes"));
+    const scope = { threadId, providerThreadId: ProviderThreadId.make("provider:main"), nativeThreadId: "native-main" };
+    const now = yield* DateTime.now;
+    const cutoff = DateTime.add(now, { days: -3 });
+    const add = (id: string, fields: Partial<import("@t3tools/contracts").OrchestrationV2ConversationMessage> = {}) =>
+      store.apply({
+        id: EventId.make(`event:${id}`), type: "message.updated", threadId, occurredAt: now,
+        payload: {
+          id: MessageId.make(id), threadId, runId: null, nodeId: null, role: "assistant",
+          createdBy: "agent", creationSource: "server", text: id, attachments: [],
+          streaming: false, createdAt: now, updatedAt: now, ...fields,
+        },
+      });
+    yield* add("old", { createdAt: DateTime.add(cutoff, { hours: -1 }) });
+    yield* add("act-as-progress:only");
+    yield* add("spoof", { creationSource: "web" });
+    yield* add("voice", { context: { version: 1, records: [], totVoice: true } });
+    yield* add("first");
+    yield* add("second");
+    const read = (from: typeof store, target = scope) =>
+      from.getUnacknowledgedTotOutcomes(target, cutoff).pipe(Effect.map((rows) => rows.map(({ id }) => id)));
+    assert.deepEqual(yield* read(store), ["second", "first"]);
+    // Preparation did not acknowledge either row.
+    assert.deepEqual(yield* read(store), ["second", "first"]);
+    yield* store.acknowledgeTotOutcomes(scope, [MessageId.make("second")]);
+    yield* store.acknowledgeTotOutcomes(scope, [MessageId.make("second")]);
+    yield* add("third");
+    yield* Effect.gen(function* () {
+      const restarted = yield* ProjectionStore.ProjectionStoreV2;
+      assert.notEqual(restarted, store);
+      assert.deepEqual(yield* read(restarted), ["third", "first"]);
+      assert.deepEqual(yield* read(restarted, { ...scope, nativeThreadId: "new-native" }), ["third", "second", "first"]);
+    }).pipe(Effect.provide(Layer.fresh(ProjectionStore.layer)));
+  }).pipe(Effect.provide(layerTest)),
+);

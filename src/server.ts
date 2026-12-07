@@ -1,7 +1,10 @@
+import { readFile } from "node:fs/promises";
+import { totFactProof } from "./worker-facts.ts";
 import { changeMemory, memoryPage } from "./memory-settings.ts";
 import { associateRequest, ownerRequestId } from "./request-owner.ts";
 import { DeploymentCatchup } from "./deployment-catchup.ts";
 import { deliverDeploymentNotice } from "./chat/deployment-notices.ts";
+import { authorizeProjectRecovery } from "./chat/project-limit-recovery.ts";
 import { sleeperAvatars } from "./sleeper-avatars.ts";
 import {
   collectLimitAccounts,
@@ -18,7 +21,8 @@ import { THEME_CSS_MAX } from "./shared/theme-css.ts";
 import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { routineRelayWake } from "./routine-relay-wake.ts";
-import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
+import { githubRoutineSecretKey, isGitHubRoutineEvent, rotateGitHubRoutineWebhook, rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
+import { readGitHubRoutineEvent } from "./github-routine-ingress.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
 import { inFlightSnapshot, manageInFlight, unfinishedWork } from "./in-flight-work.ts";
@@ -30,6 +34,7 @@ import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
 import { supervisorDirectory } from "./host-service.ts";
+import { watchServiceLease } from "./service-lease.ts";
 import {
   openAIVoiceUpstream,
   VoiceCall,
@@ -39,6 +44,7 @@ import {
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
+import { sameVoiceCallBinding, VoiceCallThreads, type VoiceDeviceGrant } from "./voice/call-thread.ts";
 import {
   gptLiveModel,
   gptLiveUpstream,
@@ -55,6 +61,7 @@ import {
   oauthCallbackPage,
 } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { readHostUpdateDecision } from "./chat/update-decision.ts";
 import { stableHostMigrationBlocker } from "./host-update-compatibility.ts";
 import { hostUpdateNotice } from "./shared/host-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
@@ -89,14 +96,17 @@ import { Coordinators } from "./chat/coordinators.ts";
 import { TotChatRuntime } from "./chat/runtime.ts";
 import { TotChatHandoff } from "./chat/handoff.ts";
 import { validBotName, botName } from "./bot-name.ts";
+import { threadSender } from "./chat/thread-sender.ts";
+import { deliveredAssignmentSource } from "./chat/project-bot-assignments.ts";
 import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
-import { Connections, projectAuthorized } from "./connections.ts";
+import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases, newerVersion } from "./desktop-releases.ts";
+import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
@@ -139,16 +149,16 @@ import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections, readPendingInputCollection } from "./pending-input.ts";
+import type { PendingInputRecord } from "./shared/pending-input.ts";
 import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
-import { isTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
-import { Groups, type GroupActor, type GroupParticipant } from "./chat/groups.ts";
-import { groupRuntime } from "./chat/group-runtime.ts";
+import { isRetiredTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
-import { readThreadWindow } from "./thread-window.ts";
+import { readThreadWindow, type ThreadWindowOptions } from "./thread-window.ts";
+import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
 import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
 import {
@@ -506,36 +516,6 @@ nativeProvider.actAs = chatProvider.actAs = actAs;
 const personaThreads = new PersonaThreads(chatProvider, actAs);
 const threadUpdateRpc = new T3ChatClient(store);
 const threadUpdates = new ThreadUpdates(threadUpdateRpc);
-const groupHost = (): GroupParticipant => ({
-  id: "person:host", name: rememberedOwnerName(store) ?? "Host", kind: "person",
-});
-const groupDevice = (device: Parameters<Pairing["active"]>[0] & object): GroupParticipant => ({
-  id: `person:${device.deviceId}`, name: device.deviceLabel || device.label, kind: "person",
-});
-const groupPeople = () => [groupHost(), ...pairing.devices()
-  .filter((device) => pairing.active(device) && device.scopes.includes("read")).map(groupDevice)];
-const groups = new Groups(store, () => {
-  const environmentId = store.get("chat-t3-runtime")?.environmentId;
-  return [
-    ...groupPeople(),
-    { id: "tot:main", name: botName(store), kind: "tot", scope: "Main Tot" },
-    ...[...actAs.projectBots(), ...actAs.list()].flatMap((bot): GroupParticipant[] =>
-      bot.projectId && (!environmentId || !projectAuthorized(store, bot.projectId, environmentId)) ? [] : [{
-        id: bot.id,
-        name: bot.name,
-        kind: bot.projectBot ? "project" : "persona",
-        projectId: bot.projectId,
-        scope: bot.projectBot ? bot.name : bot.projectId
-          ? actAs.projectBots().find((project) => project.projectId === bot.projectId)?.name : undefined,
-      }]),
-  ];
-}, groupRuntime(chatProvider, actAs, personaThreads));
-chatProvider.createGroup = (id, text, args) => groups.createFromMain(id, text, args, (personId) =>
-  personId === "person:host" || pairing.devices().some((device) =>
-    `person:${device.deviceId}` === personId && pairing.active(device) &&
-    PAIRING_SCOPES.every((scope) => device.scopes.includes(scope))));
-
-
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
@@ -552,6 +532,27 @@ const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigi
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervisorDirectory()));
 routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
 const voiceSockets = new VoiceSockets();
+const voiceBinding = () => chatProvider.active() ? chatProvider.session() : null;
+const permitsVoice = ({ deviceId, tokenHash }: VoiceDeviceGrant) => {
+  const device = pairing.devices().find((row) => row.deviceId === deviceId);
+  return pairing.active(device) && device.tokenHash === tokenHash && device.scopes.includes("chat:write");
+};
+const voiceThreads = new VoiceCallThreads(
+  store,
+  voiceBinding,
+  (binding, messageId, text, assertGrant) =>
+    chatProvider.recordFact({ messageId, text, attempt: 1 }, () => {
+      assertGrant();
+      if (!sameVoiceCallBinding(voiceBinding(), binding)) throw new Error("The Main conversation changed.");
+    }, binding.threadId),
+  async (callId, { threadId }, transcript, assertGrant) => {
+    const secret = (await readFile(chatProvider.rpc.runtime().secretFile, "utf8")).trim();
+    assertGrant();
+    const proof = totFactProof({ threadId: `voice-overview-request:${threadId}`, messageId: callId, text: transcript }, secret);
+    return chatProvider.rpc.request("server.generateVoiceOverview", { threadId, callId, transcript, proof });
+  },
+  permitsVoice,
+);
 const voiceKey = new VoiceKey(dataDir);
 function registerWorkWindow(input: Record<string, unknown>, access: Parameters<WorkArea["register"]>[1]) {
   const id = input.browserClientId;
@@ -890,6 +891,27 @@ const server = createServer(async (req, res) => {
   let orderedAccepted = false;
   const nativeView = url.searchParams.get("native") === "1" && chatProvider.active();
   try {
+    const githubHook = /^\/hooks\/github\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
+    if (githubHook) {
+      const id = githubHook[1];
+      const input = await readGitHubRoutineEvent(req, () => store.get<string>(githubRoutineSecretKey(id)));
+      if ("status" in input) {
+        if (input.status === 429) res.setHeader("Retry-After", "5");
+        return json(res, input.status, { outcome: input.status === 200 ? "ignored" : "rejected" });
+      }
+      let delivery: WebhookDelivery;
+      try {
+        delivery = routines.deliverGitHubWebhook(id, input.event);
+      } catch {
+        res.setHeader("Retry-After", "5");
+        return json(res, 503, { error: "Retry with the same GitHub delivery ID." });
+      }
+      if (delivery.outcome === "backpressure") {
+        res.setHeader("Retry-After", String(delivery.retryAfterSeconds));
+        return json(res, 429, delivery);
+      }
+      return json(res, delivery.outcome === "paused" ? 409 : delivery.outcome === "not_found" ? 404 : 202, delivery);
+    }
     const routineHook = /^\/hooks\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
     if (routineHook) {
       if (req.method !== "POST") return json(res, 405, { error: "Use POST." });
@@ -941,6 +963,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/chat/apps-mcp")
       return await appConnectionGateway(chatProvider, appConnections, req, res, await body(req), workerGateway);
+    if (url.pathname === "/chat/project-limit-recovery") {
+      const allowed = await authorizeProjectRecovery(chatProvider, req, await body(req, 40 * 1024));
+      return allowed === null ? json(res, 403, { error: "Invalid recovery authority request." })
+        : json(res, 200, { allowed });
+    }
     if (isNativeRequest(url.pathname)) {
       nativeWeb.http(req, res);
       return;
@@ -1023,33 +1050,6 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
-    if (url.pathname === "/api/groups") {
-      if (!hostControls && !access.device) return json(res, 403, { error: "Use an approved Tot device." });
-      const actor: GroupActor = {
-        person: access.device ? groupDevice(access.device) : groupHost(), manage: deviceControls,
-      };
-      if (req.method === "GET") {
-        const before = url.searchParams.get("before");
-        if (before !== null && (!/^\d+$/.test(before) || !Number.isSafeInteger(Number(before))))
-          return json(res, 400, { error: "Invalid group history cursor." });
-        return json(res, 200, groups.snapshot(
-          actor, url.searchParams.get("id") ?? undefined, before === null ? undefined : Number(before),
-        ));
-      }
-      if (req.method === "POST") {
-        const input = await body(req, 64 * 1024);
-        const current = access.device && pairing.devices().find((item) =>
-          item.deviceId === access.device!.deviceId);
-        if (access.device && (!pairing.active(current) || !current.scopes.includes("chat:write")))
-          return json(res, 403, { error: "This device no longer has chat access." });
-        const result = groups.command({
-          ...actor, manage: current ? PAIRING_SCOPES.every((scope) => current.scopes.includes(scope)) : hostControls,
-        }, input);
-        void groups.pump().catch(() => {});
-        return json(res, 200, result);
-      }
-      return json(res, 405, { error: "Use GET or POST." });
-    }
     if (url.pathname === "/api/workbench/simulator" || url.pathname === "/api/workbench/simulator/media") {
       const deviceId = access.device?.deviceId;
       const simulatorAccess = {
@@ -1325,8 +1325,32 @@ const server = createServer(async (req, res) => {
         }
       })));
     }
-    if (req.method === "GET" && url.pathname === "/api/host-app-update")
-      return json(res, 200, hostAppUpdates.view());
+    if (req.method === "GET" && url.pathname === "/api/host-app-update") {
+      const view = hostAppUpdates.view();
+      if (!deviceControls || view.request?.phase !== "error" ||
+          url.searchParams.get("reviewDecision") !== "1")
+        return json(res, 200, view);
+      res.setHeader("Cache-Control", "no-store");
+      const decision = await readHostUpdateDecision({
+        dataDir,
+        attemptId: view.request.id,
+        canReview: deviceControls,
+        environmentId: store.get("chat-t3-runtime")?.environmentId,
+        project: id => actAs.projectBots().find(bot => bot.projectId === id),
+        projection: threadId => threadUpdateRpc.request("orchestration.getThreadProjection", { threadId }),
+      }).catch(() => null);
+      // The request can change while the native projection is in flight.
+      const live = hostAppUpdates.view();
+      const deviceId = access.device?.deviceId;
+      const device = deviceId ? pairing.devices().find(item => item.deviceId === deviceId) : undefined;
+      const stillAuthorized = hostControls || (pairing.active(device) &&
+        device.tokenHash === access.device?.tokenHash &&
+        PAIRING_SCOPES.every(scope => device.scopes.includes(scope)));
+      return json(res, 200, decision && live.request?.id === view.request.id &&
+        live.request.phase === "error" && stillAuthorized &&
+        decision.environmentId === store.get("chat-t3-runtime")?.environmentId
+        ? { ...live, blockingDecision: decision } : live);
+    }
     if (req.method === "GET" && url.pathname === "/api/host-app-update-policy")
       return json(res, 200, {
         instanceId: pairing.instanceId,
@@ -1437,8 +1461,8 @@ const server = createServer(async (req, res) => {
           });
         if (store.get("coordinator-backend") === "paused")
           return json(res, 409, { error: "Tot is paused. Resume Tot before starting voice." });
-        const voiceChat = mainVoiceChat(chatProvider);
-        if (!voiceChat)
+        const binding = voiceBinding();
+        if (!binding?.threadId.startsWith("tot-chat:"))
           return json(res, 409, { error: "Connect to the main Tot chat before starting voice." });
         let engine: VoiceEngine;
         let liveModel = "";
@@ -1449,7 +1473,25 @@ const server = createServer(async (req, res) => {
           return json(res, 409, { error: (error as Error).message });
         }
         const device = access.device;
+        const mayUseDevice = () => {
+          if (!device) return true;
+          const current = pairing.devices().find((row) => row.deviceId === device.deviceId);
+          return pairing.active(current) && current.tokenHash === device.tokenHash &&
+            current.origin === device.origin && current.scopes.includes("chat:write");
+        };
         const ticket = voiceSockets.ticket((client, closed) => {
+          const voiceChat = sameVoiceCallBinding(voiceBinding(), binding) &&
+            store.get("coordinator-backend") !== "paused"
+            ? mainVoiceChat(chatProvider, voiceThreads, (turns) => {
+              if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024)
+                client.send(JSON.stringify({ type: "transcript", turns }));
+            }, mayUseDevice, device && { deviceId: device.deviceId, tokenHash: device.tokenHash })
+            : null;
+          if (!voiceChat) {
+            client.close(1008, "Voice access changed");
+            queueMicrotask(closed);
+            return { end: () => client.close() };
+          }
           const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
           // Exactly one provider session per call: GPT-Live by default, Realtime only by explicit rollback.
           const call = engine === "gpt-live"
@@ -1877,20 +1919,16 @@ const server = createServer(async (req, res) => {
         return json(res, 200, configureTaskEvents(store, input.taskId, input.policy));
       }
       if (url.pathname === "/api/routines/webhook") {
-        if (
-          !deviceControls ||
-          typeof input.id !== "string" ||
-          !routines
-            .list()
-            .some(
-              (routine) =>
-                routine.id === input.id &&
-                routine.schedule.type === "event" &&
-                routine.schedule.event === "webhook",
-            )
-        )
+        const routine = deviceControls && typeof input.id === "string"
+          ? routines.list().find((item) => item.id === input.id)
+          : undefined;
+        if (routine?.schedule.type !== "event")
           return json(res, 403, { error: "Choose a webhook routine with full control access." });
-        return json(res, 200, rotateRoutineWebhook(store, input.id));
+        if (routine.schedule.event === "webhook")
+          return json(res, 200, rotateRoutineWebhook(store, routine.id));
+        if (isGitHubRoutineEvent(routine.schedule.event) && routine.projectTarget)
+          return json(res, 200, rotateGitHubRoutineWebhook(store, routine.id));
+        return json(res, 403, { error: "Choose a webhook routine with full control access." });
       }
       if (url.pathname === "/api/linked-host-update-stage" || url.pathname === "/api/host-app-update-stage") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });
@@ -2376,20 +2414,9 @@ const server = createServer(async (req, res) => {
             patch: { promptSuggestionsEnabled: promptSuggestions },
           });
         const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
-        const projectBotModel = p.projectBotModel ?? null;
-        if (
-          input.projectBotModel != null &&
-          (!isRecord(projectBotModel) ||
-            !chatProvider
-              .composerCatalog()
-              ?.providers.some(
-                (provider) =>
-                  provider.canRunChildTask &&
-                  provider.providerInstanceId === projectBotModel.providerId &&
-                  provider.models.some((model) => model.id === projectBotModel.modelId),
-              ))
-        )
-          throw new Error("Choose an available project bot model or Follow Tot.");
+        const projectBotModel = input.projectBotModel === undefined
+          ? p.projectBotModel ?? null
+          : personaThreads.validateProjectModel(input.projectBotModel);
         if (
           !Array.isArray(favoriteModels) ||
           favoriteModels.length > 100 ||
@@ -2726,9 +2753,6 @@ const server = createServer(async (req, res) => {
         const message = messageInput(input);
         goalCorrection(store, t3, message.id, message.goalWorkId);
         bindChatWindow(message.id, input, access);
-        groups.captureMainIntent({
-          person: access.device ? groupDevice(access.device) : groupHost(), manage: deviceControls,
-        }, message.id, message.text);
         const sender = url.pathname.endsWith("/context") ? chatProvider : engine;
         let context: ChatMessage["context"];
         if (sender === chatProvider) {
@@ -3008,9 +3032,9 @@ const server = createServer(async (req, res) => {
       return json(res, 200, workArea.read(url.searchParams.get("requestId")));
     if (url.pathname === "/api/workbench/actions")
       return json(res, 200, workArea.pending(req.headers["x-tot-client"], access));
-    if (isTotGroupThread(url.searchParams.get("threadId")) &&
-        ["/api/workbench/thread", "/api/agent"].includes(url.pathname))
-      return json(res, 404, { error: "Open this conversation through Groups in Tot." });
+    if (isRetiredTotGroupThread(url.searchParams.get("threadId")) &&
+        ["/api/workbench/thread", "/api/agent", "/api/worker-activity"].includes(url.pathname))
+      return json(res, 404, { error: "This conversation is unavailable." });
     if (url.pathname === "/api/workbench/thread")
       return json(
         res,
@@ -3553,7 +3577,8 @@ const server = createServer(async (req, res) => {
         } : projectActivity,
       });
     }
-    if (url.pathname === "/api/agent") {
+    if (url.pathname === "/api/agent" || url.pathname === "/api/worker-activity") {
+      const detailRequested = url.pathname === "/api/worker-activity";
       const threadId = url.searchParams.get("threadId");
       const environmentId = url.searchParams.get("environmentId");
       const itemId = url.searchParams.get("itemId");
@@ -3577,22 +3602,155 @@ const server = createServer(async (req, res) => {
         // Persona roots live in the host's private chat project, outside the project picker.
         (nativeEnvironment !== undefined && projectId === chatProvider.session()?.projectId &&
           actAs.ownsThread(threadId));
+      const view = url.searchParams.get("view");
+      const deviceStillAuthorized = () => {
+        if (!access.device) return true;
+        const device = pairing.devices().find((item) => item.deviceId === access.device!.deviceId);
+        return pairing.active(device) && device.scopes.includes("read") &&
+          device.tokenHash === access.device.tokenHash;
+      };
+      const nativeStillCurrent = () =>
+        client.connection()?.owner === "tot" &&
+        client.connection()?.environmentId === nativeEnvironment &&
+        store.get("chat-t3-runtime")?.environmentId === nativeEnvironment &&
+        deviceStillAuthorized() &&
+        !store.all("coordinators").some((coordinator) => coordinator.thread_id === threadId);
+      const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
+      const workerProgressRequested = detailRequested || view === "worker-progress";
+      const projectConversation = nativeOwner?.projectBot === true &&
+        (view === "messages" || attachmentId !== null || workerProgressRequested);
+      const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
+        attachmentId === null && itemId === null && !nativeOwner;
+      const workerMessages = workerProgress && url.searchParams.get("detail") === "messages";
+      const workerDetail = detailRequested && nativeEnvironment !== undefined && !nativeOwner &&
+        attachmentId === null && itemId !== null && itemId.length > 0 && itemId.length <= 1000;
+      if (detailRequested && !workerDetail)
+        return json(res, 403, { error: "Activity details are unavailable for this thread." });
+      const read = (window: ThreadWindowOptions) => readThreadWindow(client, threadId, {
+        ...window, projectConversation, workerProgress, workerMessages, workerDetail,
+        messagesOnly: view === "messages" || workerProgressRequested,
+      }).catch((error: unknown) => {
+        if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
+        if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
+        return null;
+      });
+      const present = async (data: Awaited<ReturnType<typeof readThreadWindow>>) => {
+        if (!workerProgress) delete data.earlierConversation;
+        if (nativeEnvironment) {
+          const threadOwner = actAs.threadOwner(threadId);
+          const botId = threadOwner?.projectBot ? threadOwner.id : undefined;
+          const main = chatProvider.session();
+          const owner = actAs.threadOwnerLookup();
+          const senderScope = {
+            threadId,
+            projectId: data.thread.projectId,
+            ...(main?.environmentId === nativeEnvironment ? { mainThreadId: main.threadId } : {}),
+            mainName: botName(store),
+            owner,
+            legacyMain: (messageId: string) => Boolean(
+              personaThreads.handoffSenderLabel(nativeEnvironment, threadId, messageId, botId),
+            ),
+            assignedBot: (messageId: string, senderThreadId: string | null | undefined) => {
+              if (!botId) return;
+              const source = deliveredAssignmentSource(store, {
+                environmentId: nativeEnvironment, threadId, messageId, botId, projectId: data.thread.projectId,
+              });
+              if (!source || (senderThreadId && senderThreadId !== source.threadId)) return;
+              const bot = owner(source.threadId);
+              if (bot?.projectBot && bot.id === source.botId && bot.projectId === source.projectId &&
+                  client.catalog()?.projects.some((project) => project.id === source.projectId)) return bot;
+            },
+          };
+          const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
+          let answeredInputs: PendingInputRecord[] | undefined;
+          const presentItem = (item: typeof data.items[number]) => {
+            const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
+            const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
+              ? intake.clientRequestId
+              : item.type === "user_message" && item.messageId
+                ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
+                : undefined;
+            const senderIdentity = threadSender(item, senderScope);
+            const { senderThreadId: _senderId, senderThreadTitle: _senderTitle, ...visible } = item;
+            const previews = item.type === "user_message" && item.attachments?.length && clientRequestId
+              ? photoPreviewIds(store, clientRequestId)
+              : undefined;
+            const answerId = item.type === "user_message" && item.createdBy === "user" &&
+              item.creationSource === "server" && !item.textTruncated && item.text != null
+              ? asyncAnswerRequestId(item.messageId) : undefined;
+            const answered = answerId
+              ? (answeredInputs ??= store.get("pending-input-records", [])).find((input) =>
+                  input.environmentId === nativeEnvironment && input.threadId === item.sourceThreadId &&
+                  input.requestId === answerId)
+              : undefined;
+            const attempt = answered ? store.get(`pending-input-attempt:${answered.key}`) : null;
+            const questionAnswers = answered && attempt?.schemaHash === answered.schemaHash && item.text != null
+              ? questionAnswerPairs(item.text, answered.questions, attempt.answers) : undefined;
+            return {
+              ...visible,
+              ...(questionAnswers ? { questionAnswers } : {}),
+              ...(item.attachments?.length ? {
+                photos: item.attachments.map((file) => ({
+                  ...file, threadId, itemId: item.itemId,
+                  ...nativePhotoPreview(previews, file),
+                })),
+              } : {}),
+              ...(clientRequestId ? { clientRequestId } : {}),
+              ...(projectConversation && item.type === "user_message" && item.status === "pending"
+                ? { queueStatus: item.runId && heldRuns.has(item.runId) ? "held" : "queued" }
+                : {}),
+              ...(senderIdentity ? { senderIdentity, senderLabel: senderIdentity.name } : {}),
+            };
+          };
+          data.items = data.items.map(presentItem);
+          if (data.earlierConversation) data.earlierConversation = presentItem(data.earlierConversation);
+        }
+        if (workerProgressRequested && !workerProgress)
+          data.items = data.items.filter((item) => item.type === "user_message" || item.type === "assistant_message");
+        if (client === t3) {
+          for (const item of data.items)
+            if (item.type === "assistant_message")
+              rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
+          if (!workerProgressRequested) await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
+          data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
+        } else data.artifacts = [];
+        return data;
+      };
       if (url.searchParams.get("updates") === "1") {
+        if (detailRequested) return json(res, 400, { error: "Read an exact activity item." });
         if (!nativeEnvironment)
           return json(res, 501, { error: "Live updates are unavailable for this worker environment." });
-        const { thread } = await client.call("t3_thread_read", {
-          threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
-        });
+        const identity = workerMessages
+          ? await client.call("t3_thread_read", {
+              threadId, view: "worker-messages", recent: true, limit: 1, maxCharsPerItem: 1, runLimit: 1,
+            }).catch((error: unknown) => {
+              if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
+              if (!(error instanceof TotProjectBackendUnavailable)) throw error;
+              return null;
+            })
+          : await client.call("t3_thread_read", {
+              threadId, view: "activity", limit: 1, maxCharsPerItem: 1, runLimit: 1,
+            });
         if (res.destroyed) return;
-        const authorized = () =>
-          client.connection()?.environmentId === nativeEnvironment &&
-          store.get("chat-t3-runtime")?.environmentId === nativeEnvironment &&
-          (!access.device || pairing.active(pairing.devices().find((d) => d.deviceId === access.device!.deviceId))) &&
-          thread.threadId === threadId && canRead(thread.projectId);
+        if (!identity) return json(res, identity === false ? 404 : 503, { error: "This conversation is unavailable." });
+        const { thread } = identity;
+        const authorized = () => nativeStillCurrent() && thread.threadId === threadId && canRead(thread.projectId);
+        const direct = url.searchParams.get("content") === "recent";
         if (!authorized()) return json(res, 403, { error: "This conversation is no longer available." });
-        if (!threadUpdates.open(nativeEnvironment, threadId, { response: res, authorized }))
+        if (!threadUpdates.open(nativeEnvironment, threadId, {
+          response: res, authorized,
+          ...(direct ? { content: { compact: url.searchParams.get("delta") === "1", load: async () => {
+            const page = await read({ recent: true });
+            if (!page || res.destroyed || !authorized() ||
+                page.thread.threadId !== threadId || page.thread.projectId !== thread.projectId)
+              return null;
+            return present(page);
+          } } } : {}),
+        }))
           return json(res, 503, { error: "Live conversation updates are temporarily at capacity." });
-        pairing.stream(access.device, res);
+        pairing.stream(access.device, direct
+          ? { end: () => res.destroy(), once: (event, callback) => res.once(event, callback) }
+          : res);
         return;
       }
       const nonnegative = (key: string) => {
@@ -3600,48 +3758,80 @@ const server = createServer(async (req, res) => {
         if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
         return value;
       };
-      const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
-      const workerProgressRequested = url.searchParams.get("view") === "worker-progress";
-      const projectConversation = nativeOwner?.projectBot === true &&
-        (url.searchParams.get("view") === "messages" || attachmentId !== null || workerProgressRequested);
-      const workerProgress = workerProgressRequested && client.connection()?.owner === "tot" &&
-        attachmentId === null && itemId === null && !nativeOwner;
+      const beforeItemId = projectConversation ? url.searchParams.get("beforeItemId") : null;
+      if (beforeItemId && beforeItemId.length > 1000) throw new Error("Invalid history boundary.");
       const window = url.searchParams.has("itemId")
         ? { itemId: itemId ?? undefined, textOffset: nonnegative("textOffset") }
         : url.searchParams.get("window") === "recent"
           ? { recent: true }
           : url.searchParams.has("beforePosition")
-            ? { beforePosition: nonnegative("beforePosition") }
+            ? { beforePosition: nonnegative("beforePosition"), beforeItemId: beforeItemId ?? undefined }
             : url.searchParams.has("afterPosition")
               ? { afterPosition: nonnegative("afterPosition") }
               : {};
-      const data = await readThreadWindow(client, threadId, {
-        ...window, projectConversation, workerProgress,
-        messagesOnly: url.searchParams.get("view") === "messages" || workerProgressRequested,
-      }).catch((error: unknown) => {
-        if (error instanceof T3Error && error.toolCode === "thread_not_found") return false;
-        if (!(error instanceof TotProjectBackendUnavailable) || itemId) throw error;
-        return null;
-      });
+      const data = await read(window);
+      if (res.destroyed) return;
       if (data === false) return json(res, 404, { error: "This thread is no longer available." });
       if (!data)
         return json(res, 503, {
           code: "conversation-backend-unavailable",
           error: "Tot’s conversation backend is temporarily unavailable.",
         });
+      if (!deviceStillAuthorized() || (nativeEnvironment && !nativeStillCurrent()))
+        return json(res, 403, { error: "This conversation is no longer available." });
       if (data.thread.threadId !== threadId || !canRead(data.thread.projectId)) {
         if (data.thread.threadId === threadId && !client.catalog()) return json(res, 503, {
           code: "conversation-backend-unavailable", error: "Tot is reconnecting to the worker’s project catalog.",
         });
         return json(res, 403, { error: "This thread is no longer available in Tot’s connected projects." });
       }
-      if (!workerProgress) delete data.earlierConversation;
+      if (workerDetail) {
+        res.setHeader("cache-control", "private, no-store");
+        const item = data.items.find((row) => row.itemId === itemId && row.sourceThreadId === threadId &&
+          row.visibility === "local" && row.workerProgress);
+        const detail = item?.workerDetail;
+        if (!detail)
+          return json(res, 200, { detail: { label: "Details", state: "unavailable" } });
+        let output = detail;
+        if (detail.live && item?.type === "command_execution") {
+          const stop = new AbortController();
+          const close = () => stop.abort();
+          res.once("close", close);
+          try {
+            // The hub sends a replacement first, including data a viewer missed
+            // before reconnecting. Never forward unsanitized appends or resume codes.
+            await threadUpdateRpc.request("orchestration.subscribeCommandOutput", { threadId, itemId: item.itemId }, {
+              signal: AbortSignal.any([stop.signal, AbortSignal.timeout(1_500)]),
+              onItem: (frame) => {
+                if (frame.kind !== "replace") return;
+                const safe = workerActivityText(frame.text, undefined, true);
+                output = {
+                  ...detail, ...safe, truncated: safe.truncated || frame.truncated,
+                  state: safe.text ? "visible" : frame.running ? "waiting" : "empty",
+                };
+                stop.abort();
+              },
+            });
+          } catch {
+            if (!stop.signal.aborted && !detail.text) output = { ...detail, state: "unavailable" };
+          } finally {
+            res.off("close", close);
+          }
+        }
+        if (res.destroyed) return;
+        if (!nativeStillCurrent() || !canRead(data.thread.projectId))
+          return json(res, 403, { error: "This conversation is no longer available." });
+        const { live: _live, ...visible } = output;
+        return json(res, 200, { detail: visible });
+      }
       if (attachmentId) {
         const attachment = data.items.find((item) => item.itemId === itemId)?.attachments
           ?.find((file) => file.id === attachmentId);
         if (!nativeEnvironment || !attachment)
           return json(res, 404, { error: "This attachment is not in the selected conversation message." });
         const { bytes, mimeType } = await chatProvider.rpc.readThreadAttachment(attachment, nativeEnvironment);
+        if (!nativeStillCurrent() || !canRead(data.thread.projectId))
+          return json(res, 403, { error: "This conversation is no longer available." });
         if (attachment.type === "file")
           return openPdf
             ? issuePdfPreview({ name: attachment.name, bytes }, attachment.mimeType)
@@ -3652,48 +3842,9 @@ const server = createServer(async (req, res) => {
         res.setHeader("x-content-type-options", "nosniff");
         return res.end(bytes);
       }
-      if (nativeEnvironment) {
-        const threadOwner = actAs.threadOwner(threadId);
-        const botId = threadOwner?.projectBot ? threadOwner.id : undefined;
-        const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
-        data.items = data.items.map((item) => {
-          const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
-          const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
-            ? intake.clientRequestId
-            : item.type === "user_message" && item.messageId
-              ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
-              : undefined;
-          const senderLabel = item.type === "user_message" && item.messageId && !item.senderThreadId
-            ? personaThreads.handoffSenderLabel(nativeEnvironment, threadId, item.messageId, botId)
-            : undefined;
-          const previews = item.type === "user_message" && item.attachments?.length && clientRequestId
-            ? photoPreviewIds(store, clientRequestId)
-            : undefined;
-          return {
-            ...item,
-            ...(item.attachments?.length ? {
-              photos: item.attachments.map((file) => ({
-                ...file, threadId, itemId: item.itemId,
-                ...nativePhotoPreview(previews, file),
-              })),
-            } : {}),
-            ...(clientRequestId ? { clientRequestId } : {}),
-            ...(projectConversation && item.type === "user_message" && item.status === "pending"
-              ? { queueStatus: item.runId && heldRuns.has(item.runId) ? "held" : "queued" }
-              : {}),
-            ...(senderLabel ? { senderLabel } : {}),
-          };
-        });
-      }
-      if (workerProgressRequested && !workerProgress)
-        data.items = data.items.filter((item) => item.type === "user_message" || item.type === "assistant_message");
-      if (client === t3) {
-        for (const item of data.items)
-          if (item.type === "assistant_message")
-            rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
-        if (!workerProgressRequested) await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
-        data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
-      } else data.artifacts = [];
+      await present(data);
+      if (!deviceStillAuthorized() || (nativeEnvironment && !nativeStillCurrent()) || !canRead(data.thread.projectId))
+        return json(res, 403, { error: "This conversation is no longer available." });
       const id = url.searchParams.get("trackMessageId");
       if (nativeEnvironment && id && /^[a-zA-Z0-9-]{16,80}$/.test(id)) {
         const trackedSend = personaThreads.trackedProjectSend(id, data);
@@ -3891,9 +4042,6 @@ const backendReady = (async () => {
 })();
 privateSettlement.start();
 keepIdleConnections(server);
-const groupDeliveryTimer = setInterval(() => void groups.pump().catch(() => {}), 2500);
-groupDeliveryTimer.unref();
-server.once("close", () => clearInterval(groupDeliveryTimer));
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
   webhookRelays.online();
@@ -4044,6 +4192,7 @@ const recovery = setInterval(() => {
   if (clients.size && t3.connection()) notify(["discovery"]);
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   tickRoutines();
+  void voiceThreads.flush();
   void deploymentCatchup.tick().catch(() => {});
   environmentStreams.tick();
   void chatProvider.threadWatchHost.tick().catch(() => {});
@@ -4096,7 +4245,10 @@ const pullRequestRefresh = setInterval(async () => {
     refreshingPullRequests = false;
   }
 }, 60000);
+let closing = false;
 function close() {
+  if (closing) return;
+  closing = true;
   startup.abort();
   deploymentCatchup.close();
   webhookRelays.close();
@@ -4137,3 +4289,4 @@ function close() {
 }
 process.on("SIGINT", close);
 process.on("SIGTERM", close);
+watchServiceLease(close);

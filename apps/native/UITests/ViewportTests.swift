@@ -2,6 +2,76 @@ import XCTest
 
 @MainActor
 final class ViewportTests: XCTestCase {
+    func testAgentAttachmentOpensDirectly() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ATTACHMENT_FIXTURE": "1"]
+        app.launch()
+
+        func open(_ name: String) {
+            let attachment = app.buttons["Open " + name]
+            XCTAssertTrue(attachment.waitForExistence(timeout: 8), name)
+            attachment.tap()
+        }
+        func text(_ content: String) -> XCUIElement {
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", content)).firstMatch
+        }
+        let share = app.buttons["Save or share file"]
+        func checkFile() {
+            XCTAssertTrue(share.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["Preview file"].exists, "Opening a published file must show its contents without a second tap")
+        }
+        func done() { app.buttons["Done"].firstMatch.tap() }
+
+        open("Agent draft.md")
+        checkFile()
+        XCTAssertTrue(text("A fixture sentence from the agent.").exists)
+        capture("agent-markdown-first-tap")
+        done()
+
+        open("Notes.txt")
+        checkFile()
+        XCTAssertTrue(text("Plain text from the agent.").exists)
+        done()
+
+        open("Restricted.md")
+        XCTAssertTrue(text("Attachment access denied.").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Try again"].exists)
+        XCTAssertFalse(share.exists)
+        done()
+
+        open("Screenshot.png")
+        XCTAssertTrue(app.images["Screenshot.png"].waitForExistence(timeout: 8))
+        done()
+
+        app.buttons["Project files"].tap()
+        open("Field Notes.rtf")
+        checkFile()
+        let rtfVisible = app.textViews["Document from the agent."].waitForExistence(timeout: 8)
+        capture("project-rtf-first-tap")
+        XCTAssertTrue(rtfVisible)
+        done()
+
+        open("Field Notes.pdf")
+        checkFile()
+        let pdfContent = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Page one: preparation and scope.")).firstMatch
+        let pdfVisible = pdfContent.waitForExistence(timeout: 8)
+        capture("project-pdf-first-tap")
+        XCTAssertTrue(pdfVisible)
+        done()
+        app.buttons["Close project files"].tap()
+
+        open("Export.bin")
+        checkFile()
+        XCTAssertTrue(text("No preview available").exists)
+        XCTAssertTrue(text("Save or share the file to use it in another app.").exists)
+        share.tap()
+        let save = app.cells.matching(NSPredicate(format: "label == %@", "Save to Files")).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        capture("agent-unsupported-file-share")
+    }
+
     private func launch(result: Bool = false, completion: Bool = false, voicePreview: Bool = false,
                         voicePreviewText: String? = nil, teamQuestion: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
@@ -321,11 +391,18 @@ final class ViewportTests: XCTestCase {
         XCTAssertFalse(card.staticTexts["Viewport check"].exists)
 
         app.buttons["Working"].tap()
-        let activity = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
-        XCTAssertTrue(activity.waitForExistence(timeout: 5))
-        XCTAssertEqual(activity.label, "Working")
+        let reply = app.descendants(matching: .any)["tot.composer-activity.reply"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertEqual(reply.label, "Tot is working")
         app.buttons["Activity"].tap()
-        XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress, Working")
+        let worker = app.buttons["tot.composer-activity"]
+        XCTAssertTrue(worker.waitForExistence(timeout: 5))
+        XCTAssertEqual(worker.label, "1 worker in progress")
+        XCTAssertLessThan(worker.frame.maxX, reply.frame.minX, "Work and reply remain separate, left to right")
+        XCTAssertEqual(worker.frame.midY, reply.frame.midY, accuracy: 2)
+        XCTAssertTrue(worker.isHittable)
+        XCTAssertGreaterThanOrEqual(worker.frame.height, 44)
+        capture("composer-cards-separated")
         XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
 
         card.buttons["Open thread for Native cards"].tap()
@@ -334,6 +411,7 @@ final class ViewportTests: XCTestCase {
         app.buttons["Done"].tap()
         app.buttons["Working"].tap()
         XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress")
+        XCTAssertTrue(reply.waitForNonExistence(timeout: 3))
         XCTAssertTrue(card.exists, "Finishing the conversation turn must not remove the worker result")
         capture("native-thread-and-project-cards")
     }
@@ -355,9 +433,25 @@ final class ViewportTests: XCTestCase {
                 status.tap()
             } else {
                 XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
-                XCTAssertFalse(status.exists)
                 app.totChannels.tap()
-                app.buttons["tot.channels.in-flight"].tap()
+                XCTAssertTrue(app.buttons["tot.channels.main"].exists)
+                XCTAssertFalse(app.buttons["tot.channels.in-flight"].exists)
+                let close = app.buttons["tot.channels.close"]
+                close.tap()
+                XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+                XCTAssertFalse(status.exists, "Idle Main must not offer an empty In flight drawer")
+                app.totChannels.tap()
+                app.buttons["tot.channels.project.fixture"].tap()
+                let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+                XCTAssertTrue(toolbarTeam.waitForExistence(timeout: 5))
+                XCTAssertFalse(status.exists, "Idle projects use the toolbar shortcut only")
+                toolbarTeam.tap()
+                let team = app.navigationBars["Project team"]
+                XCTAssertTrue(team.waitForExistence(timeout: 5))
+                team.buttons["Done"].tap()
+                XCTAssertTrue(team.waitForNonExistence(timeout: 5))
+                app.terminate()
+                continue
             }
             let flight = app.navigationBars["In flight"]
             XCTAssertTrue(flight.waitForExistence(timeout: 5))
@@ -377,6 +471,10 @@ final class ViewportTests: XCTestCase {
                     let projectStatus = app.buttons["tot.composer-activity"]
                     XCTAssertTrue(projectStatus.waitForExistence(timeout: 5))
                     XCTAssertEqual(projectStatus.label, "1 worker in progress")
+                    let projectAttach = app.buttons["tot.channel.attach"]
+                    XCTAssertTrue(projectAttach.waitForExistence(timeout: 5))
+                    XCTAssertEqual(projectStatus.frame.minX, projectAttach.frame.midX, accuracy: 2)
+                    capture("project-activity-over-plus")
                     projectStatus.tap()
                     let team = app.navigationBars["Project team"]
                     XCTAssertTrue(team.waitForExistence(timeout: 5))
@@ -388,14 +486,186 @@ final class ViewportTests: XCTestCase {
                     app.terminate()
                     continue
                 }
-            } else {
-                XCTAssertTrue(app.staticTexts["No work in flight"].exists)
-                capture("in-flight-empty")
             }
             flight.buttons["Done"].tap()
             XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
             app.terminate()
         }
+    }
+
+    func testComposerActivitySettlesInMainAndProject() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1",
+                                 "TOT_UI_ACTIVITY_TRANSITION_FIXTURE": "1"]
+        app.launch()
+        let card = app.buttons["tot.composer-activity"]
+        let projectRoute = app.buttons["tot.channels.project.fixture"]
+        let mainComposer = app.textViews["tot.composer"]
+        let projectComposer = app.textViews["tot.channel.composer"]
+        let teamButton = app.navigationBars.buttons["tot.channel.team"]
+        func refresh(_ count: Int) {
+            app.buttons["Refresh fixture activity \(count)"].tap()
+            XCTAssertTrue(app.buttons["Refresh fixture activity \(count + 1)"].waitForExistence(timeout: 5))
+        }
+        func openChannel(_ button: XCUIElement) {
+            app.totChannels.tap()
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+        }
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertEqual(card.label, "1 worker in progress")
+        let mainY = mainComposer.frame.minY
+        refresh(0)
+        XCTAssertEqual(card.label, "1 worker in progress", "An incomplete worker snapshot does not settle active work")
+        openChannel(projectRoute)
+        XCTAssertTrue(teamButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(card.label, "1 worker in progress")
+        let projectY = projectComposer.frame.minY
+        refresh(1)
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        let reply = app.descendants(matching: .any)["tot.composer-activity.reply"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertEqual(reply.label, "Queued")
+        XCTAssertEqual(projectComposer.frame.minY, projectY, accuracy: 2)
+        XCTAssertTrue(teamButton.isHittable)
+        teamButton.tap()
+        let team = app.navigationBars["Project team"]
+        XCTAssertTrue(team.waitForExistence(timeout: 5))
+        team.buttons["Done"].tap()
+        XCTAssertTrue(team.waitForNonExistence(timeout: 5))
+
+        openChannel(app.buttons["tot.channels.main"])
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertEqual(card.label, "Work in flight", "Real held work remains reachable without a running worker")
+        refresh(2)
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(mainComposer.frame.minY, mainY, accuracy: 2)
+        XCTAssertTrue(mainComposer.isHittable)
+        capture("main-idle-after-work")
+        openChannel(projectRoute)
+        XCTAssertTrue(teamButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
+        XCTAssertEqual(projectComposer.frame.minY, projectY, accuracy: 2)
+        capture("project-idle-after-work")
+    }
+
+    func testDismissingInFlightCancelsOnlyItsRead() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1",
+                                 "TOT_UI_FLIGHT_CANCEL_FIXTURE": "1"]
+        app.launch()
+        let card = app.buttons["tot.composer-activity"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let flight = app.navigationBars["In flight"]
+        card.tap()
+        XCTAssertTrue(flight.waitForExistence(timeout: 5))
+        flight.buttons["Done"].tap()
+        XCTAssertTrue(flight.waitForNonExistence(timeout: 5))
+        let banner = app.buttons["Dismiss error"]
+        XCTAssertFalse(banner.waitForExistence(timeout: 2), "Closing a drawer with a pending read must not show an error")
+        XCTAssertEqual(card.label, "1 worker in progress")
+
+        card.tap()
+        XCTAssertTrue(flight.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Activity poll 1"].waitForExistence(timeout: 5))
+        flight.buttons["Done"].tap()
+        XCTAssertTrue(flight.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fixture host could not load activity."].waitForExistence(timeout: 5))
+        XCTAssertTrue(banner.isHittable, "A real refresh error must still be visible and dismissible")
+    }
+
+    func testProjectTeamSettledHistory() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1", "TOT_UI_TEAM_HISTORY_DELAY": "7",
+                                 "TOT_UI_APPEARANCE": "dark"]
+        app.launch()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
+        app.totChannels.tap()
+        let project = app.buttons["tot.channels.project.fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.tap()
+        let card = app.buttons["tot.composer-activity"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+        XCTAssertTrue(toolbarTeam.isHittable)
+        toolbarTeam.tap()
+        let team = app.navigationBars["Project team"]
+        XCTAssertTrue(team.waitForExistence(timeout: 5))
+        capture("project-team-first-open")
+        let settled = app.buttons["tot.team.settled"]
+        XCTAssertTrue(settled.exists, "Settled must have a stable place on the first frame, before the host replies")
+        let closedFrame = settled.frame
+        XCTAssertEqual(settled.value as? String, "Collapsed")
+        settled.tap()
+        let list = app.scrollViews["tot.activity-drawer.list"]
+        let first = app.buttons["tot.team.worker.fixture-settled-1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        XCTAssertEqual(settled.label, "Settled 55")
+        XCTAssertEqual(settled.frame.minY, closedFrame.minY, accuracy: 2)
+        capture("project-team-expanded")
+
+        list.swipeUp(velocity: .slow)
+        XCTAssertFalse(first.isHittable, "Settled uses the drawer’s ordinary vertical scroll")
+        let visibleWorker = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.team.worker.'"))
+            .allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > list.frame.minY + 60 }
+        let worker = try XCTUnwrap(visibleWorker)
+        let position = worker.frame.minY
+        let index = try XCTUnwrap(worker.identifier.split(separator: "-").last)
+        let title = "Finished worker \(index)"
+        worker.tap()
+        let workerBar = app.navigationBars[title]
+        XCTAssertTrue(workerBar.waitForExistence(timeout: 5))
+        capture("project-team-settled-worker")
+        workerBar.buttons.firstMatch.tap()
+        XCTAssertTrue(team.waitForExistence(timeout: 5))
+        XCTAssertTrue(worker.isHittable)
+        XCTAssertEqual(worker.frame.minY, position, accuracy: 8, "Returning from a worker must keep the roster scroll position")
+        capture("project-team-scrolled-back")
+
+        list.swipeDown(velocity: .fast)
+        XCTAssertTrue(settled.isHittable)
+        settled.tap()
+        XCTAssertEqual(settled.value as? String, "Collapsed")
+        XCTAssertFalse(first.exists)
+        XCTAssertEqual(settled.frame.minY, closedFrame.minY, accuracy: 2)
+        capture("project-team-collapsed")
+        team.buttons["Done"].tap()
+        XCTAssertTrue(card.isHittable)
+        card.tap()
+        XCTAssertTrue(team.waitForExistence(timeout: 5))
+        XCTAssertEqual(settled.label, "Settled 55", "Reopening must paint the already-loaded count immediately")
+        XCTAssertEqual(settled.value as? String, "Collapsed")
+        capture("project-team-reopened")
+    }
+
+    func testInFlightScrollsAndPollsWithoutPullToRefresh() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1", "TOT_UI_FLIGHT_LIVE_FIXTURE": "1"]
+        app.launch()
+        let card = app.buttons["tot.composer-activity"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.tap()
+        let first = app.staticTexts["Activity poll 1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let list = app.scrollViews["tot.activity-drawer.list"]
+        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        start.press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+        XCTAssertTrue(app.navigationBars["In flight"].exists, "This pull should exercise the list without dismissing the sheet")
+        capture("main-in-flight-after-pull")
+        let updated = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Activity poll 2'")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 9), "The open drawer still polls automatically")
+        let early = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Unexpected early refresh'")).firstMatch
+        XCTAssertFalse(early.exists, "Pulling down must not make a request before the scheduled poll")
+        capture("main-in-flight-automatic-update")
+        list.swipeUp(velocity: .fast)
+        XCTAssertFalse(app.staticTexts["In-flight job 2"].isHittable)
+        XCTAssertTrue(app.navigationBars["In flight"].buttons["Done"].isHittable)
+        capture("main-in-flight-scrolled")
     }
 
     func testActivityOverBusyTranscript() {
@@ -412,6 +682,9 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(pill.label, "8 workers in progress")
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
         XCTAssertLessThan(pill.frame.width, app.frame.width * 0.75)
+        let attach = app.buttons["tot.attach"]
+        XCTAssertTrue(attach.exists)
+        XCTAssertEqual(pill.frame.minX, attach.frame.midX, accuracy: 2)
         let restingY = pill.frame.minY
         capture("activity-at-latest")
 
@@ -424,8 +697,11 @@ final class ViewportTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         composer.typeText("Draft while workers run")
+        restoreSoftwareKeyboard(app, field: composer, settling: pill)
+        XCTAssertLessThan(keyboard.frame.minY, app.frame.maxY)
         XCTAssertLessThanOrEqual(pill.frame.maxY, composer.frame.minY + 2)
         XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY + 2)
+        XCTAssertEqual(pill.frame.minX, attach.frame.midX, accuracy: 2)
         XCTAssertTrue(pill.isHittable)
         capture("activity-over-history-with-keyboard")
 
@@ -445,11 +721,13 @@ final class ViewportTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["TOT_UI_RECONNECT_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_UI_RECONNECT_ACTIVITY_FIXTURE"] = "1"
         app.launch()
         XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["tot.composer-activity"].exists)
-        app.totChannels.tap()
-        app.buttons["tot.channels.in-flight"].tap()
+        let activity = app.buttons["tot.composer-activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        XCTAssertEqual(activity.label, "Worker status unavailable")
+        activity.tap()
         XCTAssertTrue(app.staticTexts["Activity unavailable"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["No work in flight"].exists)
     }
@@ -661,7 +939,7 @@ final class ViewportTests: XCTestCase {
         app.buttons["Short"].tap()
         let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
         let composer = app.textViews["tot.composer"]
-        let pill = app.descendants(matching: .any)["tot.composer-activity"].firstMatch
+        let pill = app.descendants(matching: .any)["tot.composer-activity.reply"].firstMatch
         assertLatest(latest, above: composer)
         let pinnedY = latest.frame.minY
         let composerY = composer.frame.minY
@@ -685,6 +963,41 @@ final class ViewportTests: XCTestCase {
             sampleSteady(composer, at: composerY, "The composer moved")
         }
         capture("working-pill-steady")
+        XCTAssertFalse(pill.exists)
+        composer.tap()
+        composer.typeText("Start a new request")
+        app.buttons["tot.send"].tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 2), "Main shows Working before any host reply")
+        XCTAssertEqual(pill.label, "Tot is working")
+    }
+
+    func testAppearanceSyncAndPhoneOverride() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_APPEARANCE_SYNC_FIXTURE"] = "1"
+        app.launch()
+        let current = app.staticTexts["tot.fixture.appearance"]
+        func shows(_ value: String) {
+            let update = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", value), object: current)
+            XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 5), .completed)
+        }
+        func choose(_ field: String, _ choice: String) {
+            app.descendants(matching: .any)["tot.appearance.\(field)"].firstMatch.tap()
+            app.buttons[choice].firstMatch.tap()
+        }
+        XCTAssertTrue(current.waitForExistence(timeout: 10))
+        shows("dark #17212B") // The paired host's mode and Ocean palette, with no phone override.
+        choose("dark", "Iris")
+        shows("dark #1D1929") // A real scoped PATCH and state fetch through the isolated HTTP fixture.
+        capture("appearance-host-synced")
+        choose("target", "This iPhone only")
+        choose("mode", "Light")
+        shows("light #F6F6F6")
+        choose("light", "Grove")
+        shows("light #F3F7F4")
+        capture("appearance-iphone-override")
+        choose("target", "Host & synced")
+        shows("dark #1D1929") // The shared mode and palette were not changed by phone-only edits.
     }
 
     func testProjectTeamOpensOnlyTheAskingWorkersQuestion() {
@@ -849,6 +1162,37 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(card.exists && narrow.isSelected, "A returning request keeps its draft")
         XCTAssertEqual(composer.value as? String, draft)
         capture("docked-question-reader-unmoved")
+    }
+
+    func testSubmittedQuestionShowsSeparatePromptsAndAnswers() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_UI_ANSWER_FIXTURE"] = "1"
+        app.launch()
+        let question = app.buttons["Question"]
+        XCTAssertTrue(question.waitForExistence(timeout: 8))
+        question.tap()
+        let send = app.buttons["tot.request-dock.send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Narrow")).firstMatch.tap()
+        let notes = app.descendants(matching: .any)["tot.request-answer.notes"].firstMatch
+        notes.tap()
+        notes.typeText("Keep the preview intact.")
+        capture("question-before-submission")
+        restoreSoftwareKeyboard(app, field: notes, settling: send)
+        XCTAssertTrue(send.isHittable)
+        XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+        capture("question-with-keyboard")
+        send.tap()
+        let message = app.descendants(matching: .any)["tot.message.async-answer:fixture"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        XCTAssertFalse(send.exists)
+        capture("question-after-submission")
+        XCTAssertTrue(message.staticTexts["Which scope should the change cover?"].exists)
+        XCTAssertTrue(message.staticTexts["Narrow"].exists)
+        XCTAssertTrue(message.staticTexts["Anything else to keep in mind?"].exists)
+        XCTAssertTrue(message.staticTexts["Keep the preview intact."].exists)
     }
 
     /// Scrolls into history and pins one visible row by its own identifier. An element taken from

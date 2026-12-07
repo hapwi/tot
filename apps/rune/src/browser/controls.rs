@@ -63,6 +63,9 @@ impl Browser {
     }
     #[cfg(target_os = "linux")]
     fn password_target(&self) -> Option<(TabId, reqwest::Url)> {
+        if crate::gtk_host::selected() || super::capability() == super::Capability::NativeWindow {
+            return None;
+        }
         let tab = self.tab()?;
         let page = reqwest::Url::parse(&tab.url).ok()?;
         https_origin(&page)?;
@@ -417,6 +420,12 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
     if b.panel == Some(Panel::Annotate) {
         let attachable = b.annotation_target.is_some() && b.annotation_pending.is_none();
         let attach_help = b.annotation_address().unwrap_or_default();
+        let return_keyboard = move |s: &mut S| {
+            #[cfg(target_os = "linux")]
+            get(s).return_embedded_keyboard();
+            #[cfg(not(target_os = "linux"))]
+            let _ = s;
+        };
         return sheet("browser-annotate-sheet", c)
             .child(sheet_row()
                 .child(tool_track(b, get, c))
@@ -428,6 +437,16 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
                     .grow(1.).min_w(0.).color(c.text).label("Annotation comment")
                     .placeholder("Add a comment for the draft (optional)", c.muted)
                     .on_edit(move |s: &mut S| &mut get(s).annotation_comment)
+                    .on_focus_change(move |s: &mut S, focused, _| {
+                        if focused { return_keyboard(s); }
+                    })
+                    .on_any_press(move |s: &mut S, button, p, tx| {
+                        if button == rune::PointerButton::Primary && tx.focused() == Some(ANNOTATION_KEY)
+                            && p.x >= 0. && p.y >= 0. && p.x < p.w && p.y < p.h
+                        {
+                            return_keyboard(s);
+                        }
+                    })
                     .on_submit(move |s: &mut S, _| get(s).attach_annotation()), c))
                 .child(lifted_button("annotation-save", "Save image", true, c, move |s: &mut S, _| get(s).on_active(|id| Cmd::Screenshot { id })))
                 .child(primary("annotation-attach", if b.annotation_pending.is_some() { "Capturing…" } else { "Attach to draft" },
