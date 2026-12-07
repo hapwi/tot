@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone and desktop, speaking over Tot in Live Voice cuts off the current reply so you can keep talking.
+
 ## 2.2.0 - 2026-12-07
 
 - Live Voice keeps desktop and iPhone captions in spoken order and keeps non-speech cues out of requests. Exact Tot version questions use published release notes directly, and post-call overviews have their own centered card in Main.

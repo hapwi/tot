@@ -356,6 +356,10 @@ export class LiveTranscript {
     return joinFragments(this.caller);
   }
 
+  callerSince(start: number) {
+    return joinFragments(this.caller.filter((fragment) => fragment.start >= start));
+  }
+
   get openReply() {
     return joinFragments(this.tot);
   }
@@ -570,10 +574,10 @@ export class LiveVoiceCall {
   private early: Buffer[] = [];
   private earlyBytes = 0;
   private sent = "";
-  private playbackUntil = 0;
+  private playback = { from: 0, until: 0 };
   private lastOutputAt = 0;
-  /** After an explicit stop, Tot's audio is dropped until its current speech ends. */
-  private muteOutput = false;
+  /** After a stop, drop in-flight audio until the provider leaves a gap. */
+  private stoppedAt: number | null = null;
   /** Suppress unverified model audio only for the current host-read question. */
   private hostReadAwaited: string | null = null;
   private suppressedHostAudioAt = -Infinity;
@@ -669,7 +673,8 @@ export class LiveVoiceCall {
     this.upstream = up;
     this.transcript = new LiveTranscript(this.timing);
     this.sentLines = undefined;
-    this.muteOutput = false;
+    this.stoppedAt = null;
+    this.recentTot = "";
     this.hostReadAwaited = null;
     this.suppressedHostAudioAt = -Infinity;
     const resume = this.opened
@@ -864,10 +869,10 @@ export class LiveVoiceCall {
         const spoken = event.delta.replace(nonSpeech, " ");
         if (!spoken.trim()) break;
         const heard = normalized(spoken);
-        const overlapping = now < this.playbackUntil;
-        const echoed = heard.split(" ").length >= 3 &&
+        const overlapping = now < this.playback.until;
+        const echoed = heard &&
           ` ${normalized(this.recentTot)} `.includes(` ${heard} `);
-        if (overlapping && echoed) break;
+        if (echoed && (overlapping || (this.stoppedAt !== null && now - this.stoppedAt < 300))) break;
         if (!this.transcript.addCaller(event.delta, start, end, eventId, now)) break;
         if (heard) this.lastMeaningful = now;
         this.notice = null;
@@ -875,6 +880,13 @@ export class LiveVoiceCall {
         if (heard && !backchannel(heard)) {
           const question = this.transcript.open;
           this.hostReadAwaited = this.isHostRead(question) ? normalized(question) : null;
+          // Arrival order alone would let a late caption cut off its own answer.
+          const playbackStart = this.playback.from - up.startedAt;
+          if (overlapping && typeof event.start_ms === "number" &&
+              start >= playbackStart && start < this.playback.until - up.startedAt) {
+            const words = normalized(this.transcript.callerSince(playbackStart));
+            if (!backchannel(words) && (words.includes(" ") || /^(?:stop|wait)$/.test(words))) this.stop(true);
+          }
         }
         this.resetIdle();
         break;
@@ -900,14 +912,15 @@ export class LiveVoiceCall {
         // The live server streams zero-filled idle PCM. Those frames aren't speech, must not
         // advance the idle timer, and cannot mark a result as heard. Preserve natural short gaps.
         if (!audio.some((byte) => byte !== 0)) {
-          if (!this.muteOutput && this.lastOutputAt > 0 && gap < 120) this.play(audio);
+          if (this.stoppedAt === null && this.lastOutputAt > 0 && gap < 120) this.play(audio);
           break;
         }
+        const quiet = now - Math.max(this.lastOutputAt, this.stoppedAt ?? 0);
         this.lastOutputAt = now;
         this.lastMeaningful = now;
-        if (this.muteOutput) {
-          if (gap < this.timing.yieldMs + 100) break;
-          this.muteOutput = false;
+        if (this.stoppedAt !== null) {
+          if (quiet < this.timing.yieldMs + 100) break;
+          this.stoppedAt = null;
         }
         if (!this.play(audio)) break;
         if (up.announced?.length) up.heardOutput = true;
@@ -1338,8 +1351,9 @@ export class LiveVoiceCall {
     if (!this.outbox.length || up.announced?.length || this.transcript.delegationPending) return;
     const now = this.now();
     const callerGap = this.transcript.open ? Math.max(this.timing.gapMs, Math.min(this.timing.totIdleMs, 1_800)) : this.timing.gapMs;
-    if (now - this.transcript.lastCallerArrival < callerGap || now < this.playbackUntil ||
-        now - Math.max(this.lastOutputAt, this.suppressedHostAudioAt) < this.timing.yieldMs) return;
+    const quiet = now - Math.max(this.lastOutputAt, this.suppressedHostAudioAt, this.stoppedAt ?? 0);
+    if (now - this.transcript.lastCallerArrival < callerGap || now < this.playback.until ||
+        quiet < this.timing.yieldMs + (this.stoppedAt === null ? 0 : 100)) return;
     const previous = this.lastCommentary;
     const waitingForSpeech = previous && previous.item.kind !== "ack" && !previous.audioForwarded &&
       (previous.item.kind === "result" || now - previous.at < 5_000);
@@ -1373,7 +1387,7 @@ export class LiveVoiceCall {
   private snoozeCheck() {
     if (!this.snoozeCapable) return;
     const now = this.now();
-    if (now - this.lastMeaningful < this.timing.snoozeMs || now < this.playbackUntil ||
+    if (now - this.lastMeaningful < this.timing.snoozeMs || now < this.playback.until ||
         now - this.lastOutputAt < this.timing.gapMs || this.outbox.some((item) => item.kind !== "ack" && !this.unannounceable.has(item)) ||
         (this.lastCommentary && this.lastCommentary.item.kind !== "ack" &&
           !this.lastCommentary.audioForwarded && now - this.lastCommentary.at < 5_000)) return;
@@ -1420,7 +1434,7 @@ export class LiveVoiceCall {
     const up = this.upstream;
     const now = this.now();
     if (up?.announced?.length && up.started && !up.closing) {
-      const played = up.heardOutput && now >= this.playbackUntil + 300 && now - this.lastOutputAt >= this.timing.announceQuietMs;
+      const played = up.heardOutput && now >= this.playback.until + 300 && now - this.lastOutputAt >= this.timing.announceQuietMs;
       const silent = !up.heardOutput && now - up.startedAt >= this.timing.announceStartMs;
       const tooLong = now - up.startedAt >= this.timing.announceMaxMs;
       if (!played && !silent && !tooLong) return;
@@ -1442,20 +1456,23 @@ export class LiveVoiceCall {
   }
 
   /** The caller asked Tot to stop: clear queued audio and ask GPT-Live to stop speaking. */
-  private stop() {
-    if (!this.live) return;
-    if (this.now() >= this.playbackUntil && this.now() - this.lastOutputAt >= this.timing.yieldMs) return;
+  private stop(bySpeech = false) {
+    if (!this.live || this.stoppedAt !== null) return;
+    const now = this.now();
+    if (now >= this.playback.until && now - this.lastOutputAt >= this.timing.yieldMs) return;
     this.flushClient();
-    this.muteOutput = true;
+    this.stoppedAt = now;
     this.upstreamSend({
       type: "session.instructions.append",
       delegation_id: null,
-      content: "The caller asked you to stop talking. Stop now and wait for them to speak.",
+      content: bySpeech
+        ? "The caller spoke over your previous reply. Stop that reply if it is still going. Listen, then answer what the caller just said without restarting the interrupted reply."
+        : "The caller asked you to stop talking. Stop now and wait for them to speak.",
     });
   }
 
   private flushClient() {
-    this.playbackUntil = 0;
+    this.playback = { from: 0, until: 0 };
     this.clientSend({ type: "flush" });
   }
 
@@ -1467,7 +1484,8 @@ export class LiveVoiceCall {
     }
     this.client.send(audio, { binary: true });
     const now = this.now();
-    this.playbackUntil = Math.max(now, this.playbackUntil) + (audio.length / BYTES_PER_SECOND) * 1000;
+    if (now >= this.playback.until) this.playback = { from: now, until: now };
+    this.playback.until += (audio.length / BYTES_PER_SECOND) * 1000;
     this.resetIdle();
     return true;
   }
@@ -1513,7 +1531,7 @@ export class LiveVoiceCall {
     this.timer("idle", this.timing.idleMs, () => {
       const busy = this.outbox.some((item) => !this.unannounceable.has(item)) ||
         this.dispatches.some((dispatch) => !dispatch.finished);
-      if (busy || this.now() < this.playbackUntil) return this.resetIdle();
+      if (busy || this.now() < this.playback.until) return this.resetIdle();
       this.close("Voice ended after 2 minutes of quiet.");
     });
   }
@@ -1545,7 +1563,7 @@ export class LiveVoiceCall {
             ? "closing"
             : !this.live
               ? "connecting"
-              : now < this.playbackUntil
+              : now < this.playback.until
                 ? "speaking"
                 : now - this.transcript.lastCallerArrival < this.timing.gapMs
                   ? "hearing"
