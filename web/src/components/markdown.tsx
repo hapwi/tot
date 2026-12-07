@@ -1,4 +1,15 @@
-import { createContext, memo, useContext, useMemo, useState, type ComponentProps } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -13,6 +24,11 @@ import { safeHref } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { createIncrementalMarkdownPlugin } from "@/lib/markdown-incremental";
+import {
+  LARGE_MARKDOWN_THRESHOLD,
+  splitMarkdownSections,
+  type MarkdownSection,
+} from "@/lib/markdown-sections";
 import { inlineChatImageLinks } from "@/lib/chat/image-links";
 import { Separator } from "@/components/ui/separator";
 import { ChatMedia, ImageView } from "@/components/chat-media";
@@ -210,6 +226,190 @@ function DocumentImage({
 }
 const documentPlugins = [remarkGfm, projectHtmlImages];
 
+function findScrollContainer(node: HTMLElement | null): HTMLElement | null {
+  let current = node?.parentElement ?? null;
+  while (current) {
+    const style = getComputedStyle(current);
+    if (/(?:auto|scroll)/.test(style.overflowY)) return current;
+    current = current.parentElement;
+  }
+  return null;
+}
+
+const MarkdownSectionContent = memo(function MarkdownSectionContent({
+  text,
+  plugins,
+  renderers,
+}: {
+  text: string;
+  plugins: typeof plainPlugins;
+  renderers: Components;
+}) {
+  return (
+    <MarkdownSource.Provider value={text}>
+      <ReactMarkdown remarkPlugins={plugins} components={renderers} urlTransform={urlTransform}>
+        {text}
+      </ReactMarkdown>
+    </MarkdownSource.Provider>
+  );
+});
+
+function sameNumberSet(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const value of a) if (!b.has(value)) return false;
+  return true;
+}
+
+function LargeMarkdown({
+  text,
+  plugins,
+  renderers,
+}: {
+  text: string;
+  plugins: typeof plainPlugins;
+  renderers: Components;
+}) {
+  const sections = useMemo<MarkdownSection[]>(() => splitMarkdownSections(text), [text]);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const slotRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const heightsRef = useRef<Map<number, number>>(new Map());
+  const visibleRef = useRef<Set<number>>(new Set([0]));
+  const [mounted, setMounted] = useState<Set<number>>(() => new Set([0]));
+
+  // Reset cached measurements and mounted set whenever the source document changes.
+  const prevSectionsRef = useRef(sections);
+  if (prevSectionsRef.current !== sections) {
+    prevSectionsRef.current = sections;
+    heightsRef.current = new Map();
+    visibleRef.current = new Set([0]);
+  }
+  useEffect(() => {
+    setMounted(new Set([0]));
+  }, [sections]);
+
+  const syncMountedFromVisible = useCallback(() => {
+    const next = new Set<number>([0]);
+    for (const idx of visibleRef.current) {
+      for (let offset = -1; offset <= 1; offset++) {
+        const candidate = idx + offset;
+        if (candidate >= 0 && candidate < sections.length) next.add(candidate);
+      }
+    }
+    setMounted((prev) => {
+      if (sameNumberSet(prev, next)) return prev;
+      for (const idx of prev) {
+        if (!next.has(idx)) {
+          const el = slotRefs.current[idx];
+          if (el && el.offsetHeight > 0) heightsRef.current.set(idx, el.offsetHeight);
+        }
+      }
+      return next;
+    });
+  }, [sections.length]);
+
+  useLayoutEffect(() => {
+    for (const idx of mounted) {
+      const el = slotRefs.current[idx];
+      if (el && el.offsetHeight > 0) heightsRef.current.set(idx, el.offsetHeight);
+    }
+  }, [mounted, sections]);
+
+  useEffect(() => {
+    const root = findScrollContainer(containerRef.current);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        for (const entry of entries) {
+          const idx = Number((entry.target as HTMLElement).dataset.markdownSection);
+          if (Number.isNaN(idx)) continue;
+          if (entry.isIntersecting) {
+            if (!visibleRef.current.has(idx)) {
+              visibleRef.current.add(idx);
+              changed = true;
+            }
+          } else if (visibleRef.current.delete(idx)) {
+            changed = true;
+          }
+        }
+        if (changed) syncMountedFromVisible();
+      },
+      { root, rootMargin: "900px 0px", threshold: 0 },
+    );
+
+    for (let i = 0; i < sections.length; i++) {
+      const el = slotRefs.current[i];
+      if (el) observer.observe(el);
+    }
+
+    // Immediate viewport check on programmatic jumps (e.g. scrollTop = scrollHeight).
+    let rafId = 0;
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const container = root;
+        const viewTop = container ? container.getBoundingClientRect().top : 0;
+        const viewBottom = container ? container.getBoundingClientRect().bottom : window.innerHeight;
+        const margin = 900;
+        let changed = false;
+        for (let i = 0; i < sections.length; i++) {
+          const el = slotRefs.current[i];
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          const near = rect.bottom >= viewTop - margin && rect.top <= viewBottom + margin;
+          if (near) {
+            if (!visibleRef.current.has(i)) {
+              visibleRef.current.add(i);
+              changed = true;
+            }
+          } else if (visibleRef.current.delete(i)) {
+            changed = true;
+          }
+        }
+        if (changed) syncMountedFromVisible();
+      });
+    };
+    const scrollTarget = root ?? window;
+    scrollTarget.addEventListener("scroll", onScroll, { passive: true });
+
+    return () => {
+      observer.disconnect();
+      scrollTarget.removeEventListener("scroll", onScroll);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [sections, syncMountedFromVisible]);
+
+  return (
+    <div ref={containerRef} className="flex min-w-0 flex-col gap-3">
+      {sections.map((section) => {
+        const isMounted = mounted.has(section.index);
+        const minHeight = isMounted
+          ? undefined
+          : (heightsRef.current.get(section.index) ?? section.estimatedHeight);
+        return (
+          <div
+            key={section.index}
+            ref={(el) => {
+              slotRefs.current[section.index] = el;
+            }}
+            data-markdown-section={section.index}
+            className={isMounted ? "flex min-w-0 flex-col gap-3" : undefined}
+            style={minHeight ? { minHeight } : undefined}
+          >
+            {isMounted ? (
+              <MarkdownSectionContent
+                text={section.renderText}
+                plugins={plugins}
+                renderers={renderers}
+              />
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export const Markdown = memo(function Markdown({
   text,
   streaming = false,
@@ -276,6 +476,12 @@ export const Markdown = memo(function Markdown({
     }),
     [messageId, documentContext, resultCards],
   );
+  const activePlugins = documentContext
+    ? documentPlugins
+    : incrementalParsing
+      ? incrementalPlugins
+      : plugins;
+  const useChunked = !streaming && visibleText.length > LARGE_MARKDOWN_THRESHOLD;
   return (
     <div
       className={cn(
@@ -285,17 +491,19 @@ export const Markdown = memo(function Markdown({
       {...props}
       data-streaming={streaming ? "" : undefined}
     >
-      <MarkdownSource.Provider value={visibleText}>
-        <ReactMarkdown
-          remarkPlugins={
-            documentContext ? documentPlugins : incrementalParsing ? incrementalPlugins : plugins
-          }
-          components={renderers}
-          urlTransform={urlTransform}
-        >
-          {visibleText}
-        </ReactMarkdown>
-      </MarkdownSource.Provider>
+      {useChunked ? (
+        <LargeMarkdown text={visibleText} plugins={activePlugins} renderers={renderers} />
+      ) : (
+        <MarkdownSource.Provider value={visibleText}>
+          <ReactMarkdown
+            remarkPlugins={activePlugins}
+            components={renderers}
+            urlTransform={urlTransform}
+          >
+            {visibleText}
+          </ReactMarkdown>
+        </MarkdownSource.Provider>
+      )}
     </div>
   );
 });
