@@ -42,7 +42,7 @@ import {
   VOICE_SOCKET_PATH,
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
-import { isVoiceModelSelection, VoiceSettings, type VoiceCallConfig } from "./voice/settings.ts";
+import { voiceModelSelection, VoiceSettings, type VoiceCallConfig } from "./voice/settings.ts";
 import { startVoiceCall } from "./voice/session.ts";
 import { mainVoiceChat } from "./voice/main-chat.ts";
 import { sameVoiceCallBinding, VoiceCallThreads, type VoiceDeviceGrant } from "./voice/call-thread.ts";
@@ -1453,8 +1453,7 @@ const server = createServer(async (req, res) => {
         const projectId = voiceInput.projectId ?? undefined;
         if (projectId !== undefined && (typeof projectId !== "string" || !projectId.trim() || projectId.length > 256))
           return json(res, 400, { error: "Choose a registered project before starting voice." });
-        const key = voiceKey.read()?.key;
-        if (!key)
+        if (!voiceKey.read())
           return json(res, 503, {
             error: "Voice needs an OpenAI API key. Add one in Tot Settings › Providers › Live Voice on the computer that hosts Tot.",
           });
@@ -1501,7 +1500,6 @@ const server = createServer(async (req, res) => {
             return { end: () => client.close() };
           }
           const call = startVoiceCall(client, voiceChat, config, {
-            key,
             readKey: () => voiceKey.read()?.key,
             instanceId: pairing.instanceId,
           }, { onClose: closed, identity });
@@ -1539,10 +1537,10 @@ const server = createServer(async (req, res) => {
       }
       if (url.pathname === "/api/voice/settings") {
         res.setHeader("Cache-Control", "no-store");
-        const { model } = await body(req, 4096);
-        if (!isVoiceModelSelection(model))
-          return json(res, 400, { error: "Choose GPT-Live 1.1, GPT-Realtime 2.1 or the host default." });
-        return json(res, 200, voiceSettings.save(model));
+        const selection = voiceModelSelection((await body(req, 4096)).model);
+        if (selection === undefined)
+          return json(res, 400, { error: "Choose GPT-Realtime 2.1 or the host default." });
+        return json(res, 200, voiceSettings.save(selection));
       }
       if (url.pathname === "/api/browser-sign-in/answer") {
         res.setHeader("Cache-Control", "no-store");

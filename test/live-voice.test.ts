@@ -209,7 +209,7 @@ function fixtureEnv(t: test.TestContext, name: string, value: string) {
 
 async function harness(options: {
   reject?: number; retryMs?: number; bargeMs?: number; acknowledgeMs?: number; now?: () => number;
-  wallNow?: () => number; timeZone?: string;
+  wallNow?: () => number; timeZone?: string; idleMs?: number; model?: () => string;
   context?: VoiceChat["context"]; openTasks?: VoiceChat["openTasks"];
   identity?: { assistant: string; caller: string | null }; anchor?: { caller: string; tot?: string }[];
 } = {}) {
@@ -232,9 +232,11 @@ async function harness(options: {
   const hostPort = await listen(host);
   const ticket = () =>
     sockets.ticket((client, closed) => {
-      const call = new VoiceCall(client, new WebSocket(`ws://127.0.0.1:${openaiPort}`), voiceChat, {
+      const call = new VoiceCall(client, () => new WebSocket(`ws://127.0.0.1:${openaiPort}`), voiceChat, {
         retryMs: options.retryMs ?? 5,
         finishMs: 400,
+        idleMs: options.idleMs ?? 120_000,
+        model: options.model?.(),
         acknowledgeMs: options.acknowledgeMs ?? 60_000,
         ...(options.bargeMs === undefined ? {} : { bargeMs: options.bargeMs }),
         ...(options.identity ? { identity: options.identity } : {}),
@@ -275,7 +277,7 @@ async function harness(options: {
     openaiHttp.close();
     host.close();
   };
-  return { chat, calls, latencies, ticket, connect, open, close };
+  return { chat, calls, latencies, ticket, connect, open, close, upstreams };
 }
 
 test("voice sockets require a fresh single-use ticket and the voice protocol", async (t) => {
@@ -1142,6 +1144,104 @@ test("iPhone Realtime speaks an accepted project handoff result once after an in
 test("Rune Realtime speaks an accepted project handoff result once after an intervening answer",
   (t) => verifyProjectResultReadback(t, true));
 
+for (const [mode, outcome] of [
+  ["played", "speaks a project result once"],
+  ["failed", "keeps a failed announcement ready for Wake"],
+  ["wake", "wakes on the announcement connection after playback"],
+] as const) {
+  test(`snoozed Realtime ${outcome}`, async (t) => {
+    const h = await harness({ idleMs: 300, identity: { assistant: "Tot", caller: "Pete" } });
+    t.after(h.close);
+    const { client, inbox, upstream, send } = await h.open();
+    const command = (type: string, fields = {}) => client.send(JSON.stringify({ type, ...fields }));
+    const event = (connection: typeof upstream, payload: object) => connection.socket.send(JSON.stringify(payload));
+    const request = "What's the latest in NFL Pick'em?";
+    const acknowledgement = "I sent that to NFL Pick'em.";
+    command("snooze-capable", { announce: true });
+    send({ type: "input_audio_buffer.committed", item_id: "request" });
+    send({ type: "conversation.item.input_audio_transcription.completed", item_id: "request", transcript: request });
+    const [, parent] = await inbox.until(() => h.chat.submits[0], "project request");
+    const handoff = { id: "persona:exact", bot: "NFL Pick'em", result: null };
+    const messages = [{ text: acknowledgement, done: true }];
+    h.chat.set(parent!, { status: "completed", messages, handoffs: [handoff] });
+    await upstream.inbox.event("response.create");
+    send({ type: "response.created", response: { id: "ack" } });
+    send({ type: "response.output_audio.delta", response_id: "ack", delta: Buffer.alloc(960, 1).toString("base64") });
+    send({ type: "response.output_audio_transcript.done", response_id: "ack", transcript: acknowledgement });
+    send({ type: "response.done", response: { id: "ack", status: "completed" } });
+    const initialClosed = once(upstream.socket, "close");
+    const count = () => inbox.json().length;
+    const stateAfter = (offset: number, phase: string) =>
+      inbox.until(() => inbox.json().slice(offset).find((item) => item.type === "state" && item.phase === phase), phase);
+    await stateAfter(0, "snoozed");
+    await initialClosed;
+    assert.equal((await inbox.event("mic")).on, false);
+    assert.equal(h.upstreams.length, 1, "unfinished work does not reopen a provider session");
+
+    const update = "The schedule is ready for review.";
+    const beforeResult = count();
+    h.chat.set(parent!, { status: "completed", messages, handoffs: [{ ...handoff, result: update }] });
+    await stateAfter(beforeResult, "announcing");
+    const announcement = await inbox.until(() => h.upstreams[1], "announcement connection");
+    await announcement.inbox.event("session.update");
+    event(announcement, { type: "session.updated" });
+    const response = await announcement.inbox.event("response.create") as {
+      response: { metadata: object; input: { content: { text: string }[] }[] };
+    };
+    assert.equal(JSON.parse(spokenText(response)).request, request);
+    assert.equal(JSON.parse(spokenText(response)).update, update);
+    client.send(Buffer.from([1, 2, 3, 4]));
+    const response_id = "announcement";
+    const responseMeta = { id: response_id, metadata: response.response.metadata };
+    event(announcement, { type: "response.created", response: responseMeta });
+    const played = mode !== "failed";
+    if (played) {
+      event(announcement, { type: "response.output_audio.delta", response_id, delta: Buffer.alloc(960, 1).toString("base64") });
+      event(announcement, { type: "response.output_audio_transcript.done", response_id, transcript: update });
+      await inbox.until(() => inbox.items.filter(({ binary }) => binary)[1], "announcement audio");
+    }
+    if (mode === "wake") {
+      command("wake");
+      event(announcement, { type: "response.done", response: { ...responseMeta, status: "completed" } });
+      await inbox.event("mic", (item) => item.on === true);
+      client.send(Buffer.from([5, 6, 7, 8]));
+      const forwarded = await announcement.inbox.event("input_audio_buffer.append");
+      assert.equal(forwarded.audio, "BQYHCA==", "only audio after Wake reaches the announcement connection");
+      assert.equal(h.upstreams.length, 2);
+      assert.equal(speeches(announcement).length, 1);
+      assert.equal(h.chat.submits.length, 1);
+      return;
+    }
+    const announcedClosed = once(announcement.socket, "close");
+    event(announcement, { type: "response.done", response: { ...responseMeta, status: played ? "completed" : "failed" } });
+    const snoozed = await stateAfter(beforeResult, "snoozed");
+    assert.equal(snoozed.ready, !played);
+    await announcedClosed;
+    assert.equal(announcement.inbox.json().some(({ type }) => type === "input_audio_buffer.append"), false);
+
+    const beforeWake = count();
+    command("wake");
+    const woken = await inbox.until(() => h.upstreams[2], "woken connection");
+    const setup = await woken.inbox.event("session.update");
+    assert.match(JSON.stringify(setup), /Pete/);
+    assert.equal(inbox.json().slice(beforeWake).some((item) => item.type === "mic" && item.on), false);
+    event(woken, { type: "session.updated" });
+    await inbox.event("mic", (item) => item.on === true);
+    if (!played) {
+      const retry = await woken.inbox.event("response.create");
+      assert.equal(JSON.parse(spokenText(retry)).update, update);
+    } else {
+      await stateAfter(beforeWake, "listening");
+      client.send(Buffer.from([5, 6, 7, 8]));
+      await woken.inbox.event("input_audio_buffer.append");
+      assert.equal(speeches(woken).length, 0, "Wake does not repeat the played result");
+    }
+    const transcript = inbox.json().filter(({ type }) => type === "transcript-lines").at(-1)?.lines;
+    assert.ok(transcript.some((line: { text: string }) => line.text === request));
+    assert.equal(h.chat.submits.length, 1, "Wake never submits the original request again");
+  });
+}
+
 test("a finished turn without an accepted handoff starts no result watch", async (t) => {
   const h = await harness();
   t.after(h.close);
@@ -1199,8 +1299,8 @@ test("readback keeps sentences intact and sends excess prose to the chat", async
 });
 
 test("readback requests minimal reasoning on supported models without changing VAD", async (t) => {
-  fixtureEnv(t, "TOT_OPENAI_VOICE_MODEL", "gpt-realtime-2.1");
-  const h = await harness();
+  let model = "gpt-realtime-2.1";
+  const h = await harness({ model: () => model });
   t.after(h.close);
   const speak = async (item_id: string) => {
     const { inbox, upstream, send } = await h.open();
@@ -1223,7 +1323,7 @@ test("readback requests minimal reasoning on supported models without changing V
   assert.deepEqual(supported.reasoning, { effort: "minimal" });
   assert.equal(supported.conversation, "none");
   assert.equal(JSON.parse(supported.input[0]!.content[0]!.text).update, "It's ready.");
-  process.env.TOT_OPENAI_VOICE_MODEL = "gpt-realtime";
+  model = "gpt-realtime";
   const legacy = await speak("legacy");
   assert.deepEqual(legacy.input, supported.input);
   assert.equal(legacy.reasoning, undefined);

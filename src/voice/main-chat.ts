@@ -11,8 +11,6 @@ import { referencesCallTopic, spokenMainRequest, spokenProjectName, spokenProjec
 import { speakOpenTasks, TASKS_UNAVAILABLE, voiceContextText, voiceProjectContext } from "./session-context.ts";
 import type { ProjectWorkView } from "../chat/project-work-feed.ts";
 
-const lastStart = new WeakMap<T3ChatCoordinator, { threadId: string; epoch: string; at: number }>();
-
 export function mainVoiceChat(
   chat: T3ChatCoordinator,
   threads: VoiceCallThreads,
@@ -219,16 +217,7 @@ export function mainVoiceChat(
       ended = true;
       return call.end(interrupted, () => assertHandoffAllowed(() => true, true));
     },
-    lastLiveStart: () => {
-      const last = lastStart.get(chat);
-      return last?.threadId === threadId && last.epoch === epoch ? last.at : undefined;
-    },
-    liveStarted(at) {
-      if (current()) {
-        lastStart.set(chat, { threadId, epoch, at });
-        call.started(at);
-      }
-    },
+    started(at) { if (current()) call.started(at); },
     projectRequest(text, messageId, mayDispatch) {
       if (spokenMainRequest(text)) return null;
       const request = spokenProjectRequest(text);

@@ -1,17 +1,26 @@
 import type { Store } from "../store.ts";
-import { GPT_LIVE_MODEL, gptLiveModel, voiceEngine, type VoiceEngine } from "./gpt-live.ts";
-import { REALTIME_MODEL, realtimeModel } from "./live-voice.ts";
 
 const KEY = "live-voice-model";
-const MODELS = [
-  { id: GPT_LIVE_MODEL, label: "GPT-Live 1.1", engine: "gpt-live" },
-  { id: REALTIME_MODEL, label: "GPT-Realtime 2.1", engine: "realtime" },
-] as const;
-type Model = (typeof MODELS)[number]["id"];
-export type VoiceCallConfig = { engine: VoiceEngine; model: string };
+export const REALTIME_MODEL = "gpt-realtime-2.1";
+const DEFAULT_MODEL = { id: REALTIME_MODEL, label: "GPT-Realtime 2.1" } as const;
+const LEGACY_MODEL = "gpt-live-1.1";
+type Model = typeof REALTIME_MODEL;
+export type VoiceCallConfig = { model: string; transcriptionModel: string };
 
-export function isVoiceModelSelection(value: unknown): value is Model | null {
-  return value === null || MODELS.some(({ id }) => id === value);
+export function voiceModelSelection(value: unknown): Model | null | undefined {
+  if (value === null) return null;
+  if (value === LEGACY_MODEL || value === REALTIME_MODEL) return REALTIME_MODEL;
+}
+
+function hostModel(env: NodeJS.ProcessEnv) {
+  const engine = env.TOT_OPENAI_VOICE_ENGINE?.trim();
+  if (engine && engine !== "gpt-live" && engine !== "realtime")
+    throw new Error("Remove TOT_OPENAI_VOICE_ENGINE or set it to realtime.");
+  const model = env.TOT_OPENAI_VOICE_MODEL?.trim();
+  if (!model || model.startsWith("gpt-live-")) return REALTIME_MODEL;
+  if (!/^gpt-(?:realtime|4o(?:-mini)?-realtime-preview)(?:-[\w.-]+)?$/.test(model))
+    throw new Error("TOT_OPENAI_VOICE_MODEL must name an OpenAI Realtime voice model.");
+  return model;
 }
 
 export class VoiceSettings {
@@ -24,36 +33,28 @@ export class VoiceSettings {
   }
 
   private selection(): Model | null {
-    const value = this.store.get(KEY);
-    return isVoiceModelSelection(value) ? value : null;
+    return voiceModelSelection(this.store.get(KEY)) ?? null;
   }
 
   callConfig(): VoiceCallConfig {
-    const selected = MODELS.find(({ id }) => id === this.selection());
-    if (selected) return { engine: selected.engine, model: selected.id };
-    const engine = voiceEngine(this.env);
     return {
-      engine,
-      model: engine === "gpt-live" ? gptLiveModel(this.env) : realtimeModel(this.env),
+      model: this.selection() ?? hostModel(this.env),
+      transcriptionModel: this.env.TOT_OPENAI_VOICE_TRANSCRIBE_MODEL?.trim() || "gpt-transcribe",
     };
   }
 
   status() {
     let effectiveLabel = "Check the host’s voice configuration";
     try {
-      const { engine, model } = this.callConfig();
-      effectiveLabel =
-        MODELS.find((option) => option.engine === engine && option.id === model)?.label ??
-        (engine === "gpt-live"
-          ? "Host-configured GPT-Live model"
-          : "Host-configured Realtime model");
+      const { model } = this.callConfig();
+      effectiveLabel = model === REALTIME_MODEL ? DEFAULT_MODEL.label : "Host-configured Realtime model";
     } catch {
       // Leave the selector available even if the host's environment is misconfigured.
     }
     return {
       selection: this.selection(),
       effectiveLabel,
-      models: MODELS.map(({ id, label }) => ({ id, label })),
+      models: [DEFAULT_MODEL],
     };
   }
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Live Voice on desktop and iPhone now uses OpenAI Realtime. Saved GPT-Live selections move to GPT-Realtime 2.1 without changing your OpenAI key.
 - Live Voice reads finished project replies during the call even when Main is busy. Routine clarifications can stay in the call, and interrupted replies are no longer treated as fully spoken.
 
 - Follow-up lookups in Realtime Live Voice can answer sooner. Tot skips routine filler, gives brief updates for slow lookups, and can still speak the answer after you interrupt an update.

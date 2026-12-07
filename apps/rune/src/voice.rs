@@ -4,12 +4,10 @@
 //! Desktop microphones have no echo cancellation here, so the microphone is held from the host
 //! while Tot's audio plays and [`BargeIn`] listens locally for the caller talking over it: a
 //! voice that stays clearly louder than Tot's own echo opens the microphone with the words
-//! already said. With GPT-Live the host's session owns turn-taking, so that cue only opens the
-//! microphone, and the host flushes playback when it recognizes overlapping caller speech.
-//! With the Realtime rollback the cue also stops Tot locally. Speakers loud enough to mask the
+//! already said and stops Realtime playback locally. Speakers loud enough to mask the
 //! caller's voice can keep Tot talking; End stops the call.
 //!
-//! GPT-Live calls can snooze: the host closes its paid session and this side stops capturing
+//! Calls can snooze: the host closes its provider session and this side stops capturing
 //! the microphone until the caller selects Wake.
 
 use crate::host::Host;
@@ -53,9 +51,9 @@ pub enum Phase {
     NeedsInput,
     Speaking,
     Closing,
-    /// GPT-Live only: no provider session and the microphone off until Wake.
+    /// No provider session and the microphone off until Wake.
     Snoozed,
-    /// GPT-Live only: a brief output-only connection speaking a ready result, microphone off.
+    /// A brief output-only connection speaking a ready result, microphone off.
     Announcing,
 }
 
@@ -135,8 +133,6 @@ pub struct Snapshot {
     pub speaker: [u8; METER_BARS],
     /// Set once the call is over, with the reason when it ended on its own or failed.
     pub ended: Option<Option<String>>,
-    /// The host runs GPT-Live, which can snooze.
-    pub live: bool,
     /// Snoozed with a verified result waiting to be heard.
     pub ready: bool,
     pub retry_reply: bool,
@@ -159,7 +155,6 @@ impl Snapshot {
             mic: [0; METER_BARS],
             speaker: [0; METER_BARS],
             ended: None,
-            live: false,
             ready: false,
             retry_reply: false,
             summarizing: false,
@@ -396,8 +391,8 @@ impl VoiceCall {
         let _ = self.commands.send(Command::Mute(muted));
     }
 
-    /// Closes the host's paid GPT-Live session and turns the microphone off.
-    /// Starts a fresh GPT-Live session for the same call.
+    /// Closes the host's provider session and turns the microphone off.
+    /// Reconnects the existing call.
     pub fn wake(&self) {
         if let Ok(mut snapshot) = self.shared.lock() {
             snapshot.phase = Phase::Connecting;
@@ -917,10 +912,6 @@ fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<
             }
             None
         }
-        Some("turns") => {
-            snapshot.live = event["owner"] == "live";
-            None
-        }
         Some("ended") => {
             let reason = event["reason"].as_str();
             let legacy_pending = snapshot.summarizing
@@ -949,7 +940,6 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
     let (url, ticket) = host.voice_ticket(project_id)?;
     let mut socket = connect(&url, &ticket)?;
     socket.send(Message::text(r#"{"type":"desktop-barge"}"#)).map_err(|_| lost())?;
-    // A GPT-Live host may snooze this call and speak a ready result while it is snoozed.
     socket.send(Message::text(r#"{"type":"snooze-capable","announce":true}"#)).map_err(|_| lost())?;
     let mut live_turns = false;
     let mut ending: Option<Instant> = None;
@@ -996,8 +986,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
         if muted {
             let _ = audio.barge.compare_exchange(BARGE_HEARD, BARGE_IDLE, Ordering::Relaxed, Ordering::Relaxed);
         } else if audio.barge.load(Ordering::Relaxed) == BARGE_HEARD && ending.is_none() {
-            // The caller is talking over Tot. The microphone is now open; with Realtime, stop Tot
-            // here at once. With GPT-Live, wait for the host's confirmed speech interrupt.
+            // Older hosts can ask Rune to wait for their confirmed speech interrupt.
             if stops_tot_locally(live_turns) {
                 audio.flush();
             }
@@ -1062,8 +1051,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
     }
 }
 
-/// Whether a local speech cue stops Tot's playback here before the host confirms. Only the
-/// Realtime rollback does; GPT-Live's session decides turns.
+/// Legacy hosts own turns and need to confirm the local speech cue before Rune stops playback.
 fn stops_tot_locally(live_turns: bool) -> bool {
     !live_turns
 }
@@ -1125,13 +1113,9 @@ mod tests {
     }
 
     #[test]
-    fn gpt_live_owns_turns_so_a_local_cue_never_stops_tot() {
+    fn legacy_host_turn_ownership_waits_for_host_confirmation() {
         assert!(!stops_tot_locally(true));
-        assert!(stops_tot_locally(false), "the Realtime rollback keeps its local stop");
-        let mut snapshot = Snapshot::connecting();
-        let now = Instant::now();
-        assert_eq!(apply(&mut snapshot, &json!({"type": "turns", "owner": "live"}), now), None);
-        assert!(snapshot.live);
+        assert!(stops_tot_locally(false), "Realtime stops playback locally");
     }
 
     #[test]

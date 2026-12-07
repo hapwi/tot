@@ -58,7 +58,7 @@
   "test/autonomous-coordination.test.ts",
   "test/worker-updates.test.ts",
   "test/tot-native-orchestration.test.ts",
-  "test/gpt-live-voice.test.ts",
+  "test/live-voice-model.test.ts",
   "test/live-voice.test.ts",
   "test/local-checkout.test.ts",
   "test/specialist-routing.test.ts",

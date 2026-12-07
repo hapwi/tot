@@ -189,15 +189,15 @@ test("isolated HTTP actions reject malformed input and conversation creation wit
     const initial = await status();
     assert.equal(initial.selection, null);
     assert.equal(initial.effectiveLabel, "Host-configured Realtime model");
-    assert.deepEqual(initial.models.map(({ id }: { id: string }) => id), ["gpt-live-1.1", "gpt-realtime-2.1"]);
+    assert.deepEqual(initial.models.map(({ id }: { id: string }) => id), ["gpt-realtime-2.1"]);
     assert.equal((await save("gpt-live-1.1")).status, 200);
-    assert.equal((await status()).selection, "gpt-live-1.1");
+    assert.equal((await status()).selection, "gpt-realtime-2.1");
     const persisted = new Store(directory, { readOnly: true });
-    try { assert.equal(persisted.get("live-voice-model"), "gpt-live-1.1"); } finally { persisted.close(); }
+    try { assert.equal(persisted.get("live-voice-model"), "gpt-realtime-2.1"); } finally { persisted.close(); }
 
     assert.equal((await save("gpt-live-unknown")).status, 400);
     assert.equal((await save(undefined)).status, 400);
-    assert.equal((await status()).selection, "gpt-live-1.1");
+    assert.equal((await status()).selection, "gpt-realtime-2.1");
     assert.equal((await save(null)).status, 200);
     assert.deepEqual(await status(), initial);
     assert.equal(keys.read()?.key, fixtureKey);
