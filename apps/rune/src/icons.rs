@@ -22,6 +22,8 @@ pub const CLEAR: Icon = hugeicons::CANCEL;
 /// Dashed ring around a dot for the In flight destination.
 pub const IN_FLIGHT: Icon = hugeicons::CIRCLE_DOT_DASHED;
 
+pub const PROJECT_TEAM: Icon = hugeicons::USER_MULTIPLE;
+
 /// Theater masks for the Personas directory, as on web.
 pub const PERSONAS: Icon = hugeicons::MASK_THEATER;
 
