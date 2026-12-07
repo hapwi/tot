@@ -28,6 +28,38 @@ export const projectCheckoutTool: McpTool = {
   },
 };
 
+export const workerQaWaitTool: McpTool = {
+  name: "tot_qa_wait",
+  description: "Register a QA resource wait for your current run after finishing all independent work when the simulator or build cache is leased by another QA run. Pass the exact QA host ('local' on the same Mac, or the configured Mac device host ID), simulator UDID, and 24-character hex build-cache key. Then end your turn without polling; Tot snoozes this worker and wakes it once when both leases clear.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      host: { type: "string", description: "QA host ID: 'local' on the same Mac, or the configured Mac device host ID." },
+      deviceId: { type: "string", description: "Exact simulator UDID." },
+      cacheKey: { type: "string", description: "Exact 24-character hex build-cache key from the QA runner." },
+    },
+    required: ["host", "deviceId", "cacheKey"],
+    additionalProperties: false,
+  },
+};
+
+export const projectQaWaitTool: McpTool = {
+  name: "tot_project_qa_wait",
+  description: "Record a QA resource wait for an exact unfinished worker run that yielded for a busy simulator or build cache. Pass the worker's exact threadId, runId, QA host ID ('local' or configured Mac device host ID), simulator UDID, and 24-character hex build-cache key. Tot snoozes the worker once its turn ends and wakes it once when both QA runner leases clear, without lifting holds, stops, or approvals. There is no manual release; only the QA runner's leases clearing wakes the worker.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      threadId: { type: "string" },
+      runId: { type: "string" },
+      host: { type: "string" },
+      deviceId: { type: "string" },
+      cacheKey: { type: "string" },
+    },
+    required: ["threadId", "runId", "host", "deviceId", "cacheKey"],
+    additionalProperties: false,
+  },
+};
+
 type WaitOwner = {
   environmentId: string;
   projectId: string;
@@ -87,7 +119,8 @@ export class ProjectWorkerWaits {
   private retry: ReturnType<typeof setTimeout> | null = null;
   private retryAt = Infinity;
   private closed = false;
-  private readonly qaWatches = new Map<string, () => void>();
+  private readonly qaWatches = new Map<string, { close: () => void }>();
+  private readonly activeQaWakes = new Map<string, { device: string; cache: string }>();
   private readonly chat: T3ChatCoordinator;
   private readonly qaLeases: QaLeaseSource;
   constructor(chat: T3ChatCoordinator, qaLeases = localQaLeases()) {
@@ -98,8 +131,9 @@ export class ProjectWorkerWaits {
   close() {
     this.closed = true;
     if (this.retry) clearTimeout(this.retry);
-    for (const close of this.qaWatches.values()) close();
+    for (const entry of this.qaWatches.values()) entry.close();
     this.qaWatches.clear();
+    this.activeQaWakes.clear();
   }
 
   private checkAt(at: number) {
@@ -202,11 +236,11 @@ export class ProjectWorkerWaits {
     return { threadId, runId, status: "released" };
   }
 
-  async recordQaWait(parent: ChatProjection["thread"],
+  async recordQaWait(parent: Pick<ChatProjection["thread"], "id" | "projectId">,
     input: { threadId: string; runId: string; dependency: QaLeaseDependency }, assertCurrent: () => void) {
     const { threadId, runId } = input;
     const qa = qaLeaseDependency(input.dependency);
-    if (!threadId || !runId || !parent.projectId || !this.qaLeases.supports(qa.host))
+    if (!threadId || !runId || !parent.projectId || !(await this.qaLeases.supports(qa.host)))
       throw new Error("The exact worker and a supported QA lease host are required.");
     const session = this.chat.requireSession();
     const { environmentId } = session;
@@ -222,6 +256,7 @@ export class ProjectWorkerWaits {
     };
     if (before?.commandId === commandId) {
       current();
+      if (before.phase === "waiting") void this.check();
       return { threadId, runId, status: before.phase };
     }
     const [subject, projects] = await Promise.all([
@@ -233,13 +268,17 @@ export class ProjectWorkerWaits {
     const checkout = await realpath(subject.thread.worktreePath ?? root);
     current();
     const existing = store.get<WorkerWait>(recordKey);
-    if (existing?.commandId === commandId) return { threadId, runId, status: existing.phase };
+    if (existing?.commandId === commandId) {
+      if (existing.phase === "waiting") void this.check();
+      return { threadId, runId, status: existing.phase };
+    }
     if (existing?.runId === runId) throw new Error("This run already has a resource wait.");
     if (existing?.commandId !== before?.commandId)
       throw new Error("The worker's resource wait changed. Read its current run.");
     const source = latestExecutedRun(subject.runs);
     const owner = this.owner(requested, subject);
     if (!owner || subject.thread.id !== threadId || subject.thread.projectId !== parent.projectId ||
+        store.get(`closed-worker:${environmentId}:${threadId}`) ||
         source?.id !== runId || !["running", "completed"].includes(source.status) || hasInput(subject, runId))
       throw new Error("Choose the exact unfinished project worker run that yielded for QA.");
     store.set(recordKey, { ...requested, originId: owner.originId, dispatch: owner.dispatch,
@@ -251,7 +290,9 @@ export class ProjectWorkerWaits {
 
   onThreadChanged(threadId: string) {
     const environmentId = this.chat.session()?.environmentId;
-    if (!this.closed && environmentId && this.records(environmentId).some(wait => !wait.qa || wait.threadId === threadId))
+    if (!this.closed && environmentId &&
+        (this.activeQaWakes.has(threadId) ||
+          this.records(environmentId).some(wait => !wait.qa || wait.threadId === threadId)))
       void this.check();
   }
 
@@ -279,38 +320,66 @@ export class ProjectWorkerWaits {
     if (!session) return;
     const { environmentId } = session;
     const rows = this.records(environmentId);
-    this.watchQa(rows);
+    await this.watchQa(rows);
+    for (const [threadId] of [...this.activeQaWakes]) {
+      const projection = await Promise.resolve()
+        .then(() => this.chat.rpc.request("orchestration.getThreadProjection", { threadId }))
+        .catch(() => null);
+      if (!projection || !hasInput(projection)) this.activeQaWakes.delete(threadId);
+    }
     for (const wait of rows) {
+      if (wait.qa) {
+        const device = `${wait.qa.host}:${wait.qa.deviceId}`;
+        const cache = `${wait.qa.host}:${wait.qa.cacheKey}`;
+        const contended = [...this.activeQaWakes.entries()].some(
+          ([threadId, wake]) => threadId !== wait.threadId && (wake.device === device || wake.cache === cache),
+        );
+        if (contended) continue;
+      }
       // Reconcile each dispatch before considering another wait.
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
-      await this.continue(wait, session.epoch).catch(() => this.checkAt(Date.now() + 5000));
+      await this.continue(wait, session.epoch, () => {
+        if (!wait.qa) return;
+        this.activeQaWakes.set(wait.threadId, {
+          device: `${wait.qa.host}:${wait.qa.deviceId}`,
+          cache: `${wait.qa.host}:${wait.qa.cacheKey}`,
+        });
+      }).catch(() => this.checkAt(Date.now() + 5000));
     }
+    if (!this.closed) await this.watchQa(this.records(environmentId));
   }
 
-  private watchQa(rows: WorkerWait[]) {
-    const hosts = new Set(rows.flatMap(row => row.qa && this.qaLeases.supports(row.qa.host) ? [row.qa.host] : []));
-    for (const [host, close] of this.qaWatches) {
+  private async watchQa(rows: WorkerWait[]) {
+    const uniqueHosts = [...new Set(rows.flatMap(row => row.qa ? [row.qa.host] : []))];
+    const supported = await Promise.all(uniqueHosts.map(async host =>
+      await Promise.resolve().then(() => this.qaLeases.supports(host)).catch(() => false) ? host : null));
+    if (this.closed) return;
+    const hosts = new Set(supported.filter((host): host is string => host !== null));
+    for (const [host, entry] of this.qaWatches) {
       if (hosts.has(host)) continue;
-      close();
+      entry.close();
       this.qaWatches.delete(host);
     }
     for (const host of hosts) {
       if (this.qaWatches.has(host)) continue;
       const retry = () => this.checkAt(Date.now() + 5000);
       try {
+        const entry = { close: () => {} };
         const close = this.qaLeases.watch(host, () => void this.check(), () => {
-          this.qaWatches.delete(host);
+          if (this.qaWatches.get(host) === entry) this.qaWatches.delete(host);
           retry();
         });
-        if (close) this.qaWatches.set(host, close);
-        else retry();
+        if (close) {
+          entry.close = close;
+          this.qaWatches.set(host, entry);
+        } else retry();
       } catch {
         retry();
       }
     }
   }
 
-  private async continue(wait: WorkerWait, epoch: string) {
+  private async continue(wait: WorkerWait, epoch: string, onDispatch?: () => void) {
     const { rpc, store } = this.chat;
     const recordKey = workerWaitKey(wait.environmentId, wait.threadId);
     const active = () => {
@@ -338,10 +407,14 @@ export class ProjectWorkerWaits {
       });
       return true;
     };
-    if (reconcile(projection)) return;
+    if (reconcile(projection)) {
+      onDispatch?.();
+      return;
+    }
     const source = latestExecutedRun(projection.runs);
     const stopped = store.get(`stopped-run:${wait.runId}`) || store.get(`stop:${wait.originId}`) ||
       (wait.taskId && store.get(`stop:${wait.taskId}`)) ||
+      store.get(`closed-worker:${wait.environmentId}:${wait.threadId}`) ||
       projection.turnItems.some(item => item.type === "run_interrupt_request" && item.runId === wait.runId);
     if (source?.id !== wait.runId || (terminalRunStatuses.has(source.status) && source.status !== "completed") ||
         (wait.qa && (wait.branch !== projection.thread.branch || wait.worktreePath !== projection.thread.worktreePath)) ||
@@ -363,6 +436,7 @@ export class ProjectWorkerWaits {
       : await this.checkoutAvailable(wait, projection, active);
     if (!available || !active() || automationPaused(store, session) ||
         this.owner(wait, projection)?.dispatch !== wait.dispatch) return;
+    onDispatch?.();
     await this.chat.command({
       type: "message.dispatch", threadId: wait.threadId, senderThreadId: wait.parentThreadId,
       commandId: wait.commandId, messageId: wait.commandId,
@@ -375,7 +449,7 @@ export class ProjectWorkerWaits {
   }
 
   private async qaAvailable(wait: QaWait) {
-    if (!this.qaLeases.supports(wait.qa.host)) return false;
+    if (!(await this.qaLeases.supports(wait.qa.host))) return false;
     const root = wait.worktreePath ?? (await this.chat.rpc.projectSnapshot())
       .find(project => project.id === wait.projectId)?.workspaceRoot;
     if (!root || await realpath(root).catch(() => null) !== wait.checkout) return false;

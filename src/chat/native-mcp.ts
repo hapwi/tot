@@ -69,7 +69,8 @@ import {
 } from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { projectWorkerWait, ProjectWorkerWaits, projectCheckoutTool } from "./project-worker-wait.ts";
+import { projectWorkerWait, ProjectWorkerWaits, projectCheckoutTool, projectQaWaitTool } from "./project-worker-wait.ts";
+import { configuredQaLeases } from "./project-qa-leases.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
@@ -246,7 +247,10 @@ export class NativeMcp {
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
-    this.workerWaits = new ProjectWorkerWaits(chat);
+    this.workerWaits = new ProjectWorkerWaits(
+      chat,
+      configuredQaLeases(async () => (await chat.rpc.config()).settings?.deviceHosts ?? []),
+    );
     this.clients = new Map();
     this.worktreeCleanup = new ProjectWorktreeCleanup(chat.store, chat.rpc, () =>
       chat.notify(["connection"]),
@@ -329,6 +333,7 @@ export class NativeMcp {
     return [
       projectWorkersTool,
       projectCheckoutTool,
+      projectQaWaitTool,
       projectDevServerTool,
       projectResetTool,
       projectWorkerControlTool,
@@ -838,9 +843,10 @@ export class NativeMcp {
     const reset = projectBot && name === projectResetTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const checkout = projectBot && name === projectCheckoutTool.name;
+    const qaWait = projectBot && name === projectQaWaitTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
     const answerQuestion = projectBot && name === projectWorkerQuestionTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !checkout && !workerControl && !previewCommand && !reset && !answerQuestion)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !checkout && !qaWait && !workerControl && !previewCommand && !reset && !answerQuestion)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -872,6 +878,22 @@ export class NativeMcp {
     assertCurrent();
     if (checkout) {
       const value = await this.workerWaits.record(projection.thread, args, assertCurrent);
+      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+    }
+    if (qaWait) {
+      const value = await this.workerWaits.recordQaWait(
+        projection.thread,
+        {
+          threadId: typeof args.threadId === "string" ? args.threadId : "",
+          runId: typeof args.runId === "string" ? args.runId : "",
+          dependency: {
+            host: typeof args.host === "string" ? args.host : "",
+            deviceId: typeof args.deviceId === "string" ? args.deviceId : "",
+            cacheKey: typeof args.cacheKey === "string" ? args.cacheKey : "",
+          },
+        },
+        assertCurrent,
+      );
       return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
     }
     if (projectBot && name === "task_status" &&
