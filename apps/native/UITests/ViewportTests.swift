@@ -439,9 +439,19 @@ final class ViewportTests: XCTestCase {
                 let close = app.buttons["tot.channels.close"]
                 close.tap()
                 XCTAssertTrue(close.waitForNonExistence(timeout: 5))
-                XCTAssertTrue(status.isHittable)
-                XCTAssertEqual(status.label, "Work in flight")
-                status.tap()
+                XCTAssertFalse(status.exists, "Idle Main must not offer an empty In flight drawer")
+                app.totChannels.tap()
+                app.buttons["tot.channels.project.fixture"].tap()
+                let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+                XCTAssertTrue(toolbarTeam.waitForExistence(timeout: 5))
+                XCTAssertFalse(status.exists, "Idle projects use the toolbar shortcut only")
+                toolbarTeam.tap()
+                let team = app.navigationBars["Project team"]
+                XCTAssertTrue(team.waitForExistence(timeout: 5))
+                team.buttons["Done"].tap()
+                XCTAssertTrue(team.waitForNonExistence(timeout: 5))
+                app.terminate()
+                continue
             }
             let flight = app.navigationBars["In flight"]
             XCTAssertTrue(flight.waitForExistence(timeout: 5))
@@ -476,29 +486,95 @@ final class ViewportTests: XCTestCase {
                     app.terminate()
                     continue
                 }
-            } else {
-                XCTAssertTrue(app.staticTexts["No work in flight"].exists)
-                capture("in-flight-empty")
             }
             flight.buttons["Done"].tap()
             XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
-            if count == 0 {
-                app.totChannels.tap()
-                app.buttons["tot.channels.project.fixture"].tap()
-                XCTAssertTrue(status.waitForExistence(timeout: 5))
-                XCTAssertEqual(status.label, "Project team", "Idle projects must still expose their workers")
-                let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
-                XCTAssertTrue(toolbarTeam.isHittable, "Idle projects must also expose Project team in the toolbar")
-                toolbarTeam.tap()
-                let team = app.navigationBars["Project team"]
-                XCTAssertTrue(team.waitForExistence(timeout: 5))
-                team.buttons["Done"].tap()
-                XCTAssertTrue(team.waitForNonExistence(timeout: 5))
-                status.tap()
-                XCTAssertTrue(team.waitForExistence(timeout: 5))
-            }
             app.terminate()
         }
+    }
+
+    func testComposerActivitySettlesInMainAndProject() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1",
+                                 "TOT_UI_ACTIVITY_TRANSITION_FIXTURE": "1"]
+        app.launch()
+        let card = app.buttons["tot.composer-activity"]
+        let projectRoute = app.buttons["tot.channels.project.fixture"]
+        let mainComposer = app.textViews["tot.composer"]
+        let projectComposer = app.textViews["tot.channel.composer"]
+        let teamButton = app.navigationBars.buttons["tot.channel.team"]
+        func refresh(_ count: Int) {
+            app.buttons["Refresh fixture activity \(count)"].tap()
+            XCTAssertTrue(app.buttons["Refresh fixture activity \(count + 1)"].waitForExistence(timeout: 5))
+        }
+        func openChannel(_ button: XCUIElement) {
+            app.totChannels.tap()
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+        }
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertEqual(card.label, "1 worker in progress")
+        let mainY = mainComposer.frame.minY
+        refresh(0)
+        XCTAssertEqual(card.label, "1 worker in progress", "An incomplete worker snapshot does not settle active work")
+        openChannel(projectRoute)
+        XCTAssertTrue(teamButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(card.label, "1 worker in progress")
+        let projectY = projectComposer.frame.minY
+        refresh(1)
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        let reply = app.descendants(matching: .any)["tot.composer-activity.reply"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertEqual(reply.label, "Queued")
+        XCTAssertEqual(projectComposer.frame.minY, projectY, accuracy: 2)
+        XCTAssertTrue(teamButton.isHittable)
+        teamButton.tap()
+        let team = app.navigationBars["Project team"]
+        XCTAssertTrue(team.waitForExistence(timeout: 5))
+        team.buttons["Done"].tap()
+        XCTAssertTrue(team.waitForNonExistence(timeout: 5))
+
+        openChannel(app.buttons["tot.channels.main"])
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertEqual(card.label, "Work in flight", "Real held work remains reachable without a running worker")
+        refresh(2)
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(mainComposer.frame.minY, mainY, accuracy: 2)
+        XCTAssertTrue(mainComposer.isHittable)
+        capture("main-idle-after-work")
+        openChannel(projectRoute)
+        XCTAssertTrue(teamButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
+        XCTAssertEqual(projectComposer.frame.minY, projectY, accuracy: 2)
+        capture("project-idle-after-work")
+    }
+
+    func testDismissingInFlightCancelsOnlyItsRead() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1",
+                                 "TOT_UI_FLIGHT_CANCEL_FIXTURE": "1"]
+        app.launch()
+        let card = app.buttons["tot.composer-activity"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let flight = app.navigationBars["In flight"]
+        card.tap()
+        XCTAssertTrue(flight.waitForExistence(timeout: 5))
+        flight.buttons["Done"].tap()
+        XCTAssertTrue(flight.waitForNonExistence(timeout: 5))
+        let banner = app.buttons["Dismiss error"]
+        XCTAssertFalse(banner.waitForExistence(timeout: 2), "Closing a drawer with a pending read must not show an error")
+        XCTAssertEqual(card.label, "1 worker in progress")
+
+        card.tap()
+        XCTAssertTrue(flight.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Activity poll 1"].waitForExistence(timeout: 5))
+        flight.buttons["Done"].tap()
+        XCTAssertTrue(flight.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fixture host could not load activity."].waitForExistence(timeout: 5))
+        XCTAssertTrue(banner.isHittable, "A real refresh error must still be visible and dismissible")
     }
 
     func testProjectTeamSettledHistory() throws {

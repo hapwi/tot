@@ -8,18 +8,21 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         let attention: String?
         var waitingForWorkers: Bool? = nil
         var executing: Bool? = nil
+        var queued: Bool? = nil
         var id: String { threadId }
         var needsInput: Bool { attention == "approval" || attention == "question" }
         var isWorking: Bool { working == true && !needsInput }
+        var isInFlight: Bool { isWorking || needsInput || queued == true || waitingForWorkers == true }
         var statusLabel: String {
             if attention == "approval" { return "Approval needed" }
             if attention == "question" { return "Needs your response" }
             if isWorking { return "Working" }
+            if queued == true { return "Queued" }
             return waitingForWorkers == true ? "Waiting for workers" : "Idle"
         }
 
         func reference(title: String, environment: String) -> WorkerReference {
-            let status = isWorking ? "running" : needsInput || waitingForWorkers == true ? "waiting" : "idle"
+            let status = isWorking ? "running" : queued == true ? "queued" : isInFlight ? "waiting" : "idle"
             return WorkerReference(threadId: id, environmentId: environment, title: title, status: status)
         }
     }
@@ -127,7 +130,7 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
     var lastActivityAtMs: UInt64 = 0
     var mainProjectThread: Thread? { threads.first { $0.id == mainProjectThreadId } }
     var visibleThreads: [Thread] {
-        let active = threads.filter { $0.id != mainProjectThreadId && ($0.isWorking || $0.needsInput || $0.waitingForWorkers == true) }
+        let active = threads.filter { $0.id != mainProjectThreadId && $0.isInFlight }
         guard let mainProjectThread else { return active }
         return [mainProjectThread] + active
     }

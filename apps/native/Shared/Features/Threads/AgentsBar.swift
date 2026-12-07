@@ -7,7 +7,7 @@ struct ComposerActivity {
         case unconfirmed = "Delivery unconfirmed"
     }
     enum Work {
-        case running(Int), snoozed(Int), inFlight, projectTeam, unavailable
+        case running(Int), snoozed(Int), inFlight, unavailable
 
         var title: String {
             switch self {
@@ -16,7 +16,6 @@ struct ComposerActivity {
             case .snoozed(1): "1 worker snoozed"
             case .snoozed(let count): "\(count) workers snoozed"
             case .inFlight: "Work in flight"
-            case .projectTeam: "Project team"
             case .unavailable: "Worker status unavailable"
             }
         }
