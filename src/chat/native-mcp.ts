@@ -1337,7 +1337,7 @@ export class NativeMcp {
         (delegate || followup) && isRecord(claims)
           ? this.chat.personaCollaboration.owner(claims, projection)
           : null;
-      const afterCurrent = followup && args.afterCurrent === true;
+      const afterCurrent = followup && (args.afterCurrent === true || args.mode === "queue");
       if (followup) {
         if (args.resumeRunId !== undefined)
           throw new Error("Use tot_worker_control with the user's exact resume instruction.");
@@ -1449,7 +1449,7 @@ export class NativeMcp {
             : name === "t3_thread_send"
               ? {
                   ...(followup ? asyncArgs : args),
-                  mode: afterCurrent ? "queue" : "auto",
+                  mode: afterCurrent || args.mode === "queue" ? "queue" : "auto",
                   ...(followup && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
                     ? { clientRequestId: createHash("sha256")
                         .update(JSON.stringify(afterCurrent ? [bot.sourceWorkId, args.threadId, args.message] :

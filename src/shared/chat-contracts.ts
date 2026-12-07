@@ -3644,6 +3644,7 @@ type ChatRecord218 = {
   threadId: string;
   queuedRunId: string;
   targetRunId: string;
+  expectedMessageId?: string;
 };
 type ChatRecord219 = {
   [key: string]: unknown;

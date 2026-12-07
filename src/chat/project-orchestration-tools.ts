@@ -25,7 +25,7 @@ export function projectWorkerBrief(task: string, evidence = "") {
 
 export const projectWorkerFollowupTool: McpTool = {
   name: "t3_thread_send",
-  description: "Steer the existing owner in its bound checkout. Send the change and next action, not the original brief. Keep existing approvals and holds. Use userEvidence for exact new user decisions or applicable original approval when a completion wakes you. Set afterCurrent only for ordered work. Report the actual receipt. Never resume stopped, held, dismissed or settled work.",
+  description: "Steer the existing owner in its bound checkout. Send the change and next action, not the original brief. Keep existing approvals and holds. Use userEvidence for exact new user decisions or applicable original approval when a completion wakes you. Set afterCurrent only for ordered work. Report whether Tot accepted the input for steering or queued it. Acceptance does not prove the provider has read it. Never resume stopped, held, dismissed or settled work.",
   inputSchema: object({
     threadId: string,
     message: { ...string, minLength: 1, maxLength: 120_000, description: "Start with what to do now. Include only missing context, affected constraints and how to verify the change." },

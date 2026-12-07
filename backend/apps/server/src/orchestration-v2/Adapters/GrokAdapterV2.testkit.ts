@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { GrokSettings } from "@t3tools/provider-grok/settings";
 import * as Effect from "effect/Effect";
+import { AcpRequestError } from "effect-acp/errors";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -71,7 +72,16 @@ function layerGrokProviderAdapterRegistryReplay(
             ...(replayGate === undefined ? {} : { replayGate }),
             cancelMeta: GROK_ACP_CANCEL_META,
             initializeMeta: GROK_ACP_INITIALIZE_META,
-          })(runtimeInput).pipe(Effect.flatMap(makeXAiPromptCompletionRuntime)),
+          })(runtimeInput).pipe(
+            Effect.map((runtime) => transcript.entries.some((entry) => entry.type === "expect_outbound" && entry.label === "request:_x.ai/interject")
+              ? runtime : {
+                ...runtime,
+                request: (method: string, params: unknown) => method === "_x.ai/interject"
+                  ? Effect.fail(new AcpRequestError({ code: -32601, errorMessage: "Method not found" }))
+                  : runtime.request(method, params),
+              }),
+            Effect.flatMap(makeXAiPromptCompletionRuntime),
+          ),
         continuationRequests,
         assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
         ...(replayGate === undefined

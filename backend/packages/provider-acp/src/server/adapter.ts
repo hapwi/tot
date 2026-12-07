@@ -199,6 +199,16 @@ export interface AcpAdapterV2ExtensionContext {
 
 export interface AcpAdapterV2Flavor {
   readonly steersWithPrompt?: (initialize: EffectAcpSchema.InitializeResponse) => boolean;
+  readonly runtimeSteering?: {
+    readonly detect: (runtime: AcpSessionRuntime.AcpSessionRuntime["Service"]) => Effect.Effect<boolean>;
+    readonly send: (input: {
+      readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
+      readonly sessionId: string;
+      readonly messageId: string;
+      readonly text: string;
+      readonly content: ReadonlyArray<EffectAcpSchema.ContentBlock>;
+    }) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+  };
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
   readonly watchPromptOutcome?: (
     sessionId: string,
@@ -5826,8 +5836,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         rememberTerminalEnvironment(started.sessionId, yield* readMcpContext(input.threadId));
         const steersWithPrompt = flavor.steersWithPrompt?.(started.initializeResult) === true;
         const negotiated = negotiatedCapabilities(flavor.capabilities, started);
-        const capabilities = flavor.steersWithPrompt ? {
-          ...negotiated, turns: { ...negotiated.turns, supportsActiveSteering: steersWithPrompt },
+        const runtimeSteering = flavor.runtimeSteering;
+        const supportsRuntimeSteering = runtimeSteering !== undefined && (yield* runtimeSteering.detect(runtime));
+        const capabilities = flavor.steersWithPrompt || runtimeSteering ? {
+          ...negotiated,
+          turns: { ...negotiated.turns, supportsActiveSteering: steersWithPrompt || supportsRuntimeSteering },
         } : negotiated;
         const canLoadSession = started.initializeResult.agentCapabilities?.loadSession === true;
         const canResumeSession =
@@ -7039,7 +7052,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
             : {}),
           steerTurn: Effect.fn("AcpAdapterV2.steerTurn")(function* (turnInput) {
-            if (!steersWithPrompt) {
+            if (!steersWithPrompt && !supportsRuntimeSteering) {
               return yield* new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
                 driver, providerThreadId: turnInput.providerThread.id,
               });
@@ -7060,6 +7073,25 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver, detail: "The provider turn ended before the follow-up could be delivered.",
                 });
+              }
+              if (runtimeSteering && supportsRuntimeSteering) {
+                if (context.promptSettled || (yield* Deferred.isDone(context.prompt.wireSettled))) {
+                  return yield* new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
+                    driver, providerThreadId: turnInput.providerThread.id,
+                  });
+                }
+                const sessionId = yield* Ref.get(activeSessionId);
+                if (sessionId === null) {
+                  return yield* new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
+                    driver, providerThreadId: turnInput.providerThread.id,
+                  });
+                }
+                return yield* runtimeSteering.send({
+                  runtime, sessionId, messageId: turnInput.message.messageId, text, content: prompt,
+                }).pipe(Effect.mapError((cause) => new ProviderAdapter.ProviderAdapterSteerRunError({
+                  driver, providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId, cause,
+                })));
               }
               const generation = yield* Ref.get(runtimeCallbackGeneration);
               const dispatched = yield* Deferred.make<void>();

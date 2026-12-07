@@ -191,22 +191,6 @@ fn role_pill(text_value: &str, c: &Colors) -> El {
         .child(label(text_value, BADGE, c.secondary))
 }
 
-fn count_badge(count: usize, urgent: bool, c: &Colors) -> El {
-    let (bg, fg) = if urgent {
-        (c.waiting, c.on_action)
-    } else {
-        (c.pill, c.secondary)
-    };
-    el().min_w(18.)
-        .h(18.)
-        .px(5.)
-        .center()
-        .radius(6.)
-        .continuous_corners()
-        .fill(bg)
-        .child(label(&count.to_string(), BADGE, fg))
-}
-
 fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
     // Every project, Tot's own included, shows its own icon or initials; the orb is Tot chat.
     let Some(channel) = c else {
@@ -3137,7 +3121,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(recovery) = turn_control::worktree_recovery(s, &c, column) {
             body = body.child(col().w_full().px(margin).pt(6.).items_center().child(recovery));
         }
-        if in_worker && let Some(error) = turn_control::error(s) {
+        if in_worker && let Some(error) = turn_control::error(s).or_else(|| turn_control::steering_notice(s)) {
             body = body.child(row().w(column).px(12.).py(8.).role("status")
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()));
         }

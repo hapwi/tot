@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Live Voice sends a project update, or any question that needs deeper thinking or coordination, to that call’s Main Tot chat and speaks the result. Interrupting the short acknowledgement does not cancel the lookup. Ordinary conversation stays in the call.
+- Follow-ups can join an active Grok worker at a safe point when its CLI supports steering. Ordered follow-ups still wait their turn, and Tot shows when it cannot confirm a steer.
+- Worker queues take less space above the composer on desktop and iPhone. Read or cancel queued messages, or use Send now when the active turn can accept them without stopping.
 
 ## 2.7.0 - 2026-12-07
 

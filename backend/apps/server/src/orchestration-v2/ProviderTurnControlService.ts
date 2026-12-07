@@ -37,6 +37,7 @@ export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnCon
     threadId: ThreadId,
     operation: Schema.Literals(["interrupt", "restart", "steer"]),
     providerTurnId: ProviderTurnId,
+    // Only true when the turn completed AND this input could not have reached the provider.
     turnCompleted: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -350,6 +351,27 @@ export const layer: Layer.Layer<
             });
           }
           const text = yield* totConversationInput(projections, input.threadId, message, message);
+          const { runs, turnItems, runtimeRequests } = yield* projections.getThreadRecords(
+            input.threadId, ["runs", "turnItems", "runtimeRequests"],
+            { runtimeRequestStatuses: ["pending"], turnItemRunIds: [run.id],
+              turnItemTypes: ["run_interrupt_request", "compaction"] },
+          );
+          let blockedByDecision = false;
+          for (const request of runtimeRequests) {
+            if (request.status !== "pending" || request.kind === "dynamic_tool_call" ||
+                request.kind === "auth_refresh") continue;
+            const owner = (yield* projections.getRuntimeResponseContext(input.threadId, request.id)).node?.runId;
+            if (owner == null || owner === run.id) { blockedByDecision = true; break; }
+          }
+          if (message.runId !== run.id || runs.some((candidate) => candidate.status === "queued" && candidate.queueHeld) ||
+              turnItems.some((item) => item.type === "run_interrupt_request" ||
+                (item.type === "compaction" && item.status === "running")) ||
+              blockedByDecision) {
+            return yield* new ProviderTurnControlError({
+              threadId: input.threadId, operation: "steer", providerTurnId: input.providerTurnId,
+              cause: "The target is stopping or a hold or decision prevents steering.",
+            });
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -381,7 +403,8 @@ export const layer: Layer.Layer<
                     threadId: input.threadId,
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
-                    turnCompleted: current.providerTurn?.status === "completed",
+                    turnCompleted: current.providerTurn?.status === "completed" &&
+                      cause._tag === "ProviderAdapterSteerRunUnsupportedError",
                     cause,
                   });
                 }),

@@ -2941,6 +2941,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     queuedRunId: RunId,
     targetRunId: RunId,
+    expectedMessageId: Schema.optionalKey(MessageId),
   }),
   Schema.Struct({
     type: Schema.Literal("queue.hold"),
@@ -3138,6 +3139,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     reason: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("steering.delivery-unconfirmed"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
   }),
   /**
    * Internal so no client can mark a request saved without the value being

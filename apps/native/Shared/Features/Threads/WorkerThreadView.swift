@@ -29,6 +29,29 @@ struct WorkerThreadView: View {
     @State private var workerEchoes: [WorkerTranscript.Echo] = []
     @State private var sendingWorkerReply = false
     @State private var workerSendError: String?
+    private struct QueueState: Decodable, Sendable {
+        struct Entry: Decodable, Identifiable, Sendable {
+            let runId: String
+            let ordinal: Int
+            let held: Bool
+            let summary: String?
+            let text: String?
+            let canCancel: Bool
+            let sendNowTargetRunId: String?
+            let sendNowReason: String?
+            var id: String { runId }
+        }
+        let threadId: String
+        let environmentId: String
+        let queue: [Entry]?
+        let steeringNotice: String?
+    }
+    @State private var queue: [QueueState.Entry] = []
+    @State private var queueOpen = false
+    @State private var queueBusy: String?
+    @State private var queueUpdated: Date?
+    @State private var queueError: String?
+    @State private var steeringNotice: String?
     private enum QuestionLookup: Equatable {
         case checking, noQuestion, unavailable
     }
@@ -243,7 +266,9 @@ struct WorkerThreadView: View {
                 working: { activelyUpdating }
             )
             defer { feed.stop() }
+            await readQueue(from: api)
             for await update in feed.updates {
+                await readQueue(from: api)
                 let wasUpdating = activelyUpdating || activityItems.contains(where: \.running)
                 if case .history(let page, let reset) = update, store.api === api {
                     if reading {
@@ -452,6 +477,11 @@ struct WorkerThreadView: View {
                     .frame(maxWidth: 720).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.bottom, 8)
             }
+            if !queue.isEmpty && !historyAccessLost { queuedMessages }
+            if let queueError = queueError ?? steeringNotice, !historyAccessLost {
+                Text(queueError).font(.tot(.caption)).foregroundStyle(theme.destructive)
+                    .padding(.horizontal, 16).padding(.bottom, 4)
+            }
             if canReplyToWorker || !workerDraft.isEmpty || sendingWorkerReply {
                 if let workerSendError {
                     Text(workerSendError).font(.tot(.caption)).foregroundStyle(theme.destructive)
@@ -487,6 +517,99 @@ struct WorkerThreadView: View {
         }
     }
 
+    private var queuedMessages: some View {
+        DisclosureGroup(isExpanded: $queueOpen) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(queue) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            DisclosureGroup {
+                                Text(entry.text ?? entry.summary ?? "Queued message")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            } label: {
+                                Text(entry.summary ?? "Queued message").lineLimit(1)
+                            }
+                            if let reason = entry.sendNowReason {
+                                Text(reason).foregroundStyle(theme.mutedForeground)
+                            }
+                            HStack {
+                                if entry.held { Text("Held").foregroundStyle(theme.mutedForeground) }
+                                Spacer(minLength: 4)
+                                Button("Send now") { Task { await changeQueue(entry, sendNow: true) } }
+                                    .accessibilityLabel("Send queued message \(entry.ordinal) now")
+                                    .accessibilityHint(entry.sendNowReason ?? (entry.sendNowTargetRunId == nil
+                                                        ? "Live steering is unavailable."
+                                                        : "Joins the current turn without stopping it."))
+                                    .frame(minHeight: 44)
+                                    .disabled(queueBusy != nil || entry.sendNowTargetRunId == nil ||
+                                              store.connection?.scopes.contains("chat:write") != true)
+                                if entry.canCancel {
+                                    Button("Cancel") { Task { await changeQueue(entry, sendNow: false) } }
+                                        .accessibilityLabel("Cancel queued message \(entry.ordinal)")
+                                        .frame(minHeight: 44)
+                                        .disabled(queueBusy != nil)
+                                }
+                            }
+                        }
+                        if entry.id != queue.last?.id { Divider() }
+                    }
+                }
+            }
+            .frame(maxHeight: 154)
+        } label: {
+            Label("\(queue.count) queued", systemImage: "clock")
+                .frame(minHeight: 44)
+        }
+        .font(.tot(.footnote))
+        .padding(.horizontal, 10)
+        .background(theme.card, in: .rect(cornerRadius: 12))
+        .padding(.horizontal, 24).padding(.bottom, 5)
+        .accessibilityIdentifier("tot.worker.queue")
+    }
+
+    private func readQueue(from api: BackendClient, force: Bool = false) async {
+        guard channel == nil, let environmentId = worker.environmentId,
+              store.connection?.scopes.contains("agents:operate") == true,
+              force || queueUpdated.map({ Date.now.timeIntervalSince($0) >= 1 }) != false
+        else { return }
+        queueUpdated = .now
+        let detail: QueueState? = try? await api.postResult("/api/agent/native-control", [
+            "action": "read", "threadId": worker.threadId, "environmentId": environmentId,
+        ])
+        guard !Task.isCancelled, store.api === api else { return }
+        let matches = detail?.threadId == worker.threadId && detail?.environmentId == environmentId
+        queue = matches ? detail?.queue ?? [] : []
+        steeringNotice = matches ? detail?.steeringNotice : nil
+        if queue.isEmpty { queueOpen = false }
+    }
+
+    private func changeQueue(_ entry: QueueState.Entry, sendNow: Bool) async {
+        guard queueBusy == nil, queue.contains(where: { $0.id == entry.id }),
+              let environmentId = worker.environmentId, let api = store.api,
+              sendNow ? entry.sendNowTargetRunId != nil : entry.canCancel else { return }
+        queueBusy = entry.id
+        queueError = nil
+        defer { queueBusy = nil }
+        var payload = [
+            "action": sendNow ? "send-queued-now" : "cancel-queued",
+            "threadId": worker.threadId, "environmentId": environmentId, "runId": entry.runId,
+        ]
+        if sendNow { payload["targetRunId"] = entry.sendNowTargetRunId }
+        do {
+            struct Receipt: Decodable, Sendable { let status: String; let runId: String; let threadId: String }
+            let result: Receipt = try await api.postResult("/api/agent/native-control", payload)
+            guard store.api === api else { return }
+            guard result.status == "confirmed", result.threadId == worker.threadId, result.runId == entry.runId else {
+                throw TotError.message("Tot could not confirm the queue change.")
+            }
+        } catch {
+            guard store.api === api else { return }
+            queueError = error.localizedDescription
+        }
+        await readQueue(from: api, force: true)
+    }
+
     private func sendWorkerReply() async {
         let text = workerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canReplyToWorker, !sendingWorkerReply, !text.isEmpty,
@@ -511,6 +634,7 @@ struct WorkerThreadView: View {
                 throw TotError.message("Tot did not confirm this worker message.")
             }
             workerSendAttempt = nil
+            await readQueue(from: api, force: true)
             await reconcileUpdate(from: api)
         } catch {
             guard store.api === api else { return }

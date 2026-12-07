@@ -211,7 +211,8 @@ export async function controlProjectWorker(
   const recoverWorktree = action === "recover-worktree";
   if (recoverWorktree && !clientAccess)
     throw new Error("Choose a replacement workspace from the worker thread.");
-  const exactControl = action === "cancel-queued" || action === "stop" || recoverWorktree;
+  const sendQueuedNow = action === "send-queued-now";
+  const exactControl = action === "cancel-queued" || action === "stop" || recoverWorktree || sendQueuedNow;
   if (exactControl ? botThreadId !== undefined :
     !["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
     throw new Error("Choose a supported worker action.");
@@ -287,17 +288,49 @@ export async function controlProjectWorker(
   const queuedInput = (item: ChatRun) => projection.messages.find((message) =>
     message.id === item.userMessageId && message.runId === item.id &&
     message.role === "user" && !message.delegatedCompletion);
+  const providerThread = projection.providerThreads?.find((item) => item.id === activeRun?.providerThreadId);
+  const turns = projection.providerSessions?.find((item) => item.id === providerThread?.providerSessionId)
+    ?.capabilities.turns;
+  const providerTurn = activeRun && projection.providerTurns?.find((item) =>
+    item.runAttemptId === activeRun.activeAttemptId && item.nodeId === activeRun.rootNodeId &&
+    item.status === "running");
+  const activeMessage = projection.messages.find((item) => item.id === activeRun?.userMessageId);
+  const commandOnly = (message: ChatMessage | undefined) => message !== undefined &&
+    !message.attachments?.length && /^(?:\/(?:compact|logout)$|\/goal(?:\s|$))/iu.test(message.text.trim());
+  const hasGate = stop || owner.stopped || continuationGate(store, owner.originId) ||
+    (owner.taskId && continuationGate(store, owner.taskId)) ||
+    projection.runtimeRequests.some((request) => request.status === "pending" &&
+      request.kind !== "dynamic_tool_call" && request.kind !== "auth_refresh" &&
+      (projection.nodes.find((node) => node.id === request.nodeId)?.runId ?? activeRun?.id) === activeRun?.id) ||
+    projection.turnItems?.some((item) => item.runId === activeRun?.id &&
+      (item.type === "run_interrupt_request" || (item.type === "compaction" && item.status === "running")));
+  const heldQueue = runs.some((item) => item.status === "queued" && item.queueHeld);
+  const sendNowReason = (item: ChatRun, message: ChatMessage | undefined): string | undefined => {
+    if (!message || message.notification) return "This automatic message stays in order.";
+    if (settled || heldQueue || hasGate) return "Waiting for a hold or decision.";
+    if (activeRun?.status !== "running" || !providerTurn) return "This message will run in queue order.";
+    if (!turns?.supportsActiveSteering || turns.activeSteeringInterruptsTools)
+      return "This provider cannot steer without interrupting the run.";
+    if (item.sourcePlanRef || item.workspacePreparation || commandOnly(message) || commandOnly(activeMessage) ||
+        JSON.stringify(item.modelSelection) !== JSON.stringify(activeRun.modelSelection))
+      return "This message needs its own turn.";
+    return undefined;
+  };
   const queue = runs
     .filter((item) => item.status === "queued")
     .sort((left, right) => (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal))
     .map((item) => {
       const message = projection.messages.find((candidate) => candidate.id === item.userMessageId);
+      const reason = sendNowReason(item, queuedInput(item));
       return {
         runId: item.id,
         held: item.queueHeld === true,
         ordinal: item.ordinal,
         summary: message?.text?.trim().split("\n", 1)[0]?.slice(0, 160),
+        ...(clientAccess && message?.text ? { text: message.text.slice(0, 20_000) } : {}),
         canCancel: Boolean(queuedInput(item)),
+        sendNowReason: reason,
+        sendNowTargetRunId: reason === undefined ? activeRun?.id : undefined,
         modelSelection: item.modelSelection,
       };
     });
@@ -311,6 +344,8 @@ export async function controlProjectWorker(
     !projection.runtimeRequests.some((request) => request.status === "pending")
       ? missingWorktreePath(thread, failure)
       : null;
+  const steeringNotice = clientAccess ? projection.turnItems?.findLast((item) =>
+    item.type === "system_notice" && item.runId === run.id && item.title === "Steering not confirmed") : undefined;
   const view = {
     ...target,
     runId: run.id,
@@ -323,6 +358,7 @@ export async function controlProjectWorker(
     ...(settled ? { settled: true } : {}),
     status: paused && active ? "pausing" : paused && interrupted ? "paused" : run.status,
     modelSelection: thread.modelSelection,
+    ...(steeringNotice?.type === "system_notice" ? { steeringNotice: steeringNotice.message } : {}),
     ...(failure?.class === "usage_limit" ? { usageLimit: { resetAt, autoResume: recovery?.autoResume === true } } : {}),
     ...(queue.length ? { queue } : {}),
     ...(missingWorktree ? { missingWorktree } : {}),
@@ -358,6 +394,27 @@ export async function controlProjectWorker(
       branch: null,
     });
     chat.notify(["agents", "work"]);
+    return { ...target, runId, status: "confirmed" as const };
+  }
+
+  if (sendQueuedNow) {
+    const selected = queue.find((item) => item.runId === runId);
+    if (!selected) throw new Error("That message is no longer queued. Refresh the worker.");
+    if (selected.sendNowReason) throw new Error(selected.sendNowReason);
+    if (!clientAccess || typeof input.targetRunId !== "string" || selected.sendNowTargetRunId !== input.targetRunId)
+      throw new Error("The active run changed. Refresh the worker.");
+    const source = runs.find((item) => item.id === runId);
+    const message = source && queuedInput(source);
+    if (!message) throw new Error("The queued message changed.");
+    const commandId = "tot-worker-send-queued:" +
+      createHash("sha256").update(JSON.stringify([environmentId, threadId, runId, input.targetRunId])).digest("hex");
+    current();
+    await chat.command({
+      type: "queued-message.promote-to-steer", commandId, threadId,
+      queuedRunId: runId, targetRunId: input.targetRunId, expectedMessageId: message.id,
+    });
+    current();
+    chat.notify(["agents", "work", "threads"]);
     return { ...target, runId, status: "confirmed" as const };
   }
 

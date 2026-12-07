@@ -1,6 +1,7 @@
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   XAiPromptFailureText,
+  grokRuntimeSteering,
   isXAiTaskCompletedWakeNotification,
   xAiRateLimitedErrorCode,
 } from "./xaiAcpExtension.ts";
@@ -233,6 +234,7 @@ export function makeGrokAcpAdapterFlavor(
     supportsProjectLead: true,
     runtimeHarness: "Grok",
     capabilities: GrokProviderCapabilitiesV2,
+    runtimeSteering: grokRuntimeSteering,
     interruptPromptOnCancel: false,
     // User Stop (requestRuntimeRestart) still hard-kills the process group and
     // respawns so existing background tasks stop too. Non-Stop interrupts

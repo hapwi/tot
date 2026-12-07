@@ -242,7 +242,10 @@ describe("orchestrator replay fixtures", () => {
   )("runs %s/%s through OrchestratorV2 using deterministic replay", ([, , fixture, provider]) =>
     runFixtureProviderWithRegisteredHarness({
       fixtureName: fixture.name,
-      buildInput: fixture.buildInput,
+      // These historical wire captures deliberately exercise interruption, not live steering.
+      buildInput: fixture.name === "message_steering" &&
+        ["cursor", "grok", "acpRegistry"].includes(provider.driver)
+        ? messageRestartInput : fixture.buildInput,
       driver: provider,
     }),
   );
@@ -250,15 +253,66 @@ describe("orchestrator replay fixtures", () => {
   const steeringFixture = ORCHESTRATOR_REPLAY_FIXTURES.find(
     (fixture) => fixture.name === "message_steering",
   );
-  const cursorSteeringProvider = steeringFixture?.providers.find(
-    (provider) => provider.driver === "cursor",
-  );
-  if (cursorSteeringProvider !== undefined) {
-    it.effect("executes explicit Cursor restart_active through the recorded SDK boundary", () =>
-      runFixtureProviderWithRegisteredHarness({
+  const grokSteeringProvider = steeringFixture?.providers.find((provider) => provider.driver === "grok");
+  if (grokSteeringProvider !== undefined) {
+    const correction = "Extend your current assignment from review to implementation: after establishing findings, fix the confirmed issues and deliver a focused PR.";
+    it.effect.each(["agent", "user"] as const)(
+      "steers a running Grok 4.7 review once with a %s follow-up, without session/cancel",
+      (actor) => runFixtureProviderWithRegisteredHarness({
         fixtureName: "message_steering",
-        buildInput: messageRestartInput,
-        driver: cursorSteeringProvider,
+        buildInput: () => ({ steps: [
+          { type: "message", text: "Review Live Voice cutoffs and delegation. This is review only." },
+          { type: "steer", actor, text: correction, targetRunIndex: 1 },
+        ] }),
+        driver: {
+          ...grokSteeringProvider,
+          modelSelection: { ...grokSteeringProvider.modelSelection, model: "grok-4.7" },
+          assertOutput: (result, transcript) => {
+            const projection = projectionFor(result, transcript.scenario);
+            assert.deepEqual(projection.runs.map((run) => run.status), ["completed"]);
+            assert.deepEqual(projection.attempts.map((attempt) => attempt.reason), ["initial"]);
+            assert.lengthOf(projection.providerTurns, 1);
+            assert.equal(projection.providerSessions[0]?.capabilities.turns.supportsActiveSteering, true);
+            assert.deepEqual(projection.messages.filter((message) => message.text === correction)
+              .map((message) => [message.runId, message.createdBy, message.creationSource, message.senderThreadId ?? null]),
+              [[projection.runs[0]?.id, actor, actor === "agent" ? "mcp" : "server",
+                actor === "agent" ? "thread:fixture-project-bot" : null]]);
+          },
+        },
+        transformTranscript: (transcript) => {
+          const sessionId = "00000000-0000-4000-8000-000000000001";
+          const missingSession = "00000000-0000-0000-0000-000000000000";
+          const prompt = transcript.entries.findIndex((entry) => entry.type === "expect_outbound" && entry.label === "request:session/prompt");
+          const cancel = transcript.entries.findIndex((entry) => entry.type === "expect_outbound" && entry.label === "notification:session/cancel");
+          const replacement = transcript.entries.findIndex((entry, index) => index > cancel && entry.type === "expect_outbound" && entry.label === "request:session/prompt");
+          const extension: ProviderReplayEntry[] = [
+            { type: "expect_outbound", label: "request:_x.ai/interject", frame: {
+              kind: "request", method: "_x.ai/interject", params: { sessionId: missingSession, text: "" },
+            } },
+            { type: "emit_inbound", label: "response:interject-probe", frame: {
+              kind: "response", method: "_x.ai/interject", error: {
+                code: -32602, message: "Invalid params", data: `session not found: ${missingSession}`,
+              },
+            } },
+            { type: "expect_outbound", label: "request:session/prompt", frame: {
+              kind: "request", method: "session/prompt", params: "<any>",
+            } },
+            ...transcript.entries.slice(prompt + 1, cancel),
+            { type: "expect_outbound", label: "request:_x.ai/interject", frame: {
+              kind: "request", method: "_x.ai/interject", params: {
+                sessionId, interjectionId: "<any>", text: correction, content: [{ type: "text", text: correction }],
+              },
+            } },
+            { type: "emit_inbound", label: "response:interject", frame: {
+              kind: "response", method: "_x.ai/interject", result: { status: "queued" },
+            } },
+          ];
+          return { ...transcript, entries: [
+            ...transcript.entries.slice(0, prompt), ...extension,
+            ...transcript.entries.slice(replacement + 1).map((entry) =>
+              JSON.parse(JSON.stringify(entry).replaceAll("t3-xai-prompt-2", "t3-xai-prompt-1")) as ProviderReplayEntry),
+          ] };
+        },
       }),
     );
   }
