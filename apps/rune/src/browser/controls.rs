@@ -520,22 +520,142 @@ fn password_buttons<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c:
         move |s: &mut S, _| get(s).password_action(action)))))
 }
 
+fn menu_group(c: &ThemeColors) -> El {
+    crate::desktop_surfaces::ui::well_box(col().w_full().padding(3.).gap(2.), c, 10.)
+}
+
+fn zoom_control<S: 'static>(zoom: usize, web: bool, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let step = |key: &str, glyph: &str, label: &str, enabled, delta| {
+        lifted_button(key, glyph, enabled, c, move |s: &mut S, _| get(s).adjust_zoom(delta))
+            .w(32.).px(0.).label(label).help(label)
+    };
+    let percent = format!("{:.0}%", ZOOM[zoom] * 100.);
+    let reset = row().key("browser-zoom-reset").grow(1.).min_w(0.).h(28.).center()
+        .radius(7.).continuous_corners().role("button").label(&format!("Page zoom {percent}. Reset to 100%"))
+        .disabled(!web || zoom == DEFAULT_ZOOM)
+        .child(text(percent).font(FIELD).color(if web { c.text } else { c.muted }).single_line());
+    let reset = if web && zoom != DEFAULT_ZOOM {
+        reset.help("Reset zoom to 100%").focusable(true).cursor(Cursor::Pointer)
+            .hover_fill(c.well_hover).on_press(move |s: &mut S| get(s).set_zoom(DEFAULT_ZOOM))
+    } else { reset };
+    let track = crate::desktop_surfaces::ui::well_box(row().w(126.).padding(3.).gap(3.).items_center()
+        .child(step("browser-zoom-out", "−", "Zoom out", web && zoom > 0, -1))
+        .child(reset)
+        .child(step("browser-zoom-in", "+", "Zoom in", web && zoom + 1 < ZOOM.len(), 1)), c, 10.);
+    row().w_full().px(2.).gap(6.).items_center()
+        .child(text("Page zoom").font(ROW).color(c.text).grow(1.).min_w(0.).single_line())
+        .child(track)
+}
+
 pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    use crate::desktop_surfaces::ui::{card_box, lifted as selected_face, SECTION_TITLE};
     let web = b.current_page().is_some();
     let tab = b.tab();
     let zoom = tab.map_or(DEFAULT_ZOOM, |t| t.zoom);
     let viewport = tab.map_or(Viewport::Fit, |t| t.viewport);
     let floating = tab.is_some_and(|tab| tab.floating);
     let private = tab.is_some_and(|tab| tab.private_sign_in);
+    let chromium = crate::browser_engine::chromium_requested();
     let site = tab.and_then(|tab| super::library::site_host(&tab.url));
     let bypassed = site.as_ref().is_some_and(|site| b.library.allow_ads_on.binary_search(site).is_ok());
-    let header = |title: &str| text(title).font(HEADING).color(c.secondary).px(8.);
-    let mut controls = col().key("browser-menu").w(223.).min_w(156.).shrink().h_full().min_h(0.).padding(8.).gap(5.).fill(c.card)
-        .border_sides([0., 0., 0., 1.], c.edge_soft).scroll(ScrollSpec::default())
-        .child(row().w_full().items_center().child(text("Browser controls").font(ROW).color(c.text).grow(1.).min_w(0.).px(8.).single_line())
+    let header = |title: &str| text(title).font(HEADING).color(c.secondary).px(3.);
+    let page_actions = menu_group(c)
+        .child(button("browser-annotate", "Annotate page", web && !private && !floating && b.engine.is_some(), c,
+            move |s: &mut S, _| get(s).begin_annotation()))
+        .child(button("browser-copy-link", "Copy page address", web, c, move |s: &mut S, tx| {
+            if let Some(page) = get(s).current_page() { tx.copy(page.url); }
+            get(s).dismiss_panel();
+        }))
+        .child(button("browser-home", "Start page", web, c, move |s: &mut S, _| {
+            get(s).dismiss_panel();
+            get(s).navigate(HOME);
+        }))
+        .children((!chromium).then(|| button("browser-menu-find", "Find in page", web, c,
+            move |s: &mut S, tx| get(s).open_find(tx))));
+    let preview = menu_group(c)
+        .children(Viewport::ALL.into_iter().map(|size| {
+            let title = if size == Viewport::Fit { "Fit work area" } else { size.label() };
+            let dims = size.dimensions().map(|(w, h)| format!("{w:.0} × {h:.0}"));
+            let selected = size == viewport;
+            let label = dims.as_ref().map_or_else(|| title.to_owned(), |dims| format!("{title}, {dims}"));
+            let node = row().key(format!("browser-viewport-{}", size.label())).min_h(30.).w_full()
+                .px(8.).gap(7.).items_center().radius(7.).continuous_corners()
+                .role("radio").label(&label).checked(selected).disabled(!web)
+                .child(text(title).font(FIELD).color(if web { c.text } else { c.muted }).grow(1.).min_w(0.).truncate())
+                .children(dims.map(|dims| text(dims).font(META).color(c.secondary).single_line()));
+            let node = if selected { selected_face(node, c) } else { node.hover_fill(c.well_hover) };
+            if web {
+                node.focusable(true).cursor(Cursor::Pointer).on_press(move |s: &mut S| {
+                    let browser = get(s);
+                    browser.set_viewport(size);
+                    browser.dismiss_panel();
+                })
+            } else { node }
+        }))
+        .child(button("browser-edit-custom-viewport", "Custom size…", web, c, move |s: &mut S, tx| get(s).open_custom_viewport(tx)))
+        .role("radiogroup").label("Preview size");
+    let mut content = col().key("browser-menu-scroll").w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default())
+        .child(col().w_full().gap(7.).pt(2.).pb(2.)
+            .child(zoom_control(zoom, web, get, c))
+            .child(header("Page actions"))
+            .child(page_actions)
+            .child(header("Preview size"))
+            .child(preview));
+    if !chromium {
+        let options = menu_group(c)
+            .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
+                b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
+            .child(button("browser-float", if floating { "Return page to tab" } else { "Float page" },
+                web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
+                    get(s).on_active(|id| Cmd::Float { id, active: !floating });
+                    get(s).dismiss_panel();
+                }))
+            .child(button("browser-picture-in-picture", "Video picture-in-picture", web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
+                get(s).on_active(|id| Cmd::VideoPictureInPicture { id });
+                get(s).dismiss_panel();
+            }))
+            .child(button("browser-float-current-video", "Float current video", web && !private && !floating && b.engine.is_some(), c, move |s: &mut S, _| {
+                get(s).on_active(|id| Cmd::PrepareFloatVideo { id });
+                get(s).dismiss_panel();
+            }));
+
+        let privacy = menu_group(c)
+            .child(button("browser-block-ads", if b.library.disable_ad_blocking { "Block ads and trackers" } else { "Allow ads and trackers globally" },
+                b.engine.is_some(), c, move |s: &mut S, _| get(s).toggle_blocker()))
+            .children(site.as_ref().map(|host| {
+                button("browser-site-allow-ads", if bypassed { "Remove this site exception" } else { "Allow ads on this site" },
+                    b.engine.is_some() && (!b.library.disable_ad_blocking || bypassed), c,
+                    move |s: &mut S, _| get(s).toggle_site_blocker()).help(host)
+            }))
+            .child(button("browser-clear-cookies", "Clear site cookies", web, c, move |s: &mut S, _| get(s).clear_site(SiteData::Cookies)))
+            .child(button("browser-clear-cache", "Clear site cache", web, c, move |s: &mut S, _| get(s).clear_site(SiteData::Cache)));
+        content = content.child(col().w_full().gap(7.).pt(7.)
+            .child(header("Browser options")).child(options)
+            .child(header("Privacy and site data")).child(privacy)
+            .child(button("browser-devtools", "Developer tools", web && !private, c, move |s: &mut S, _| {
+                get(s).on_active(|id| Cmd::DevTools { id });
+                get(s).dismiss_panel();
+            })));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            #[cfg(target_os = "macos")]
+            let appearance = tab.map_or(PageAppearance::System, |tab| tab.appearance);
+            #[cfg(target_os = "linux")]
+            let appearance = b.library.appearance;
+            use crate::desktop_surfaces::ui::{segment, segment_track};
+            content = content.child(col().w_full().gap(6.).pt(7.).child(header("Appearance"))
+                .child(segment_track("browser-appearance", c).children(
+                    [(PageAppearance::System, "System"), (PageAppearance::Light, "Light"), (PageAppearance::Dark, "Dark")]
+                        .map(|(value, name)| segment(format!("browser-appearance-{name}"), name, value == appearance,
+                            !web && !cfg!(target_os = "linux"), c, move |s: &mut S| get(s).set_appearance(value))))));
+        }
+    }
+    let width = b.panel_rect.map_or(284., |r| (r[2] - 16.).clamp(0., 284.));
+    let height = b.panel_rect.map_or(456., |r| (r[3] - 16.).clamp(0., 456.));
+    let controls = col().key("browser-menu").w(width).h(height).padding(10.).gap(7.)
+        .child(row().w_full().items_center().gap(4.)
+            .child(text("Browser controls").font(SECTION_TITLE).color(c.text).grow(1.).min_w(0.).single_line())
             .child(super::tool("browser-menu-close", "Close browser controls", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel())))
-        .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
-            b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
         .children(b.sign_in_page().map(|(id, page)| {
             let origin = page.origin().ascii_serialization();
             let hint = format!("Open {origin} for passkeys, security keys, or other sign-in options. Your session stays in that browser.");
@@ -553,83 +673,16 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
         }))
         .children({
             #[cfg(target_os = "linux")]
-            { password_buttons(b, get, c) }
+            { (!chromium).then(|| password_buttons(b, get, c)).flatten().map(|buttons| menu_group(c).child(buttons)) }
             #[cfg(not(target_os = "linux"))]
             { None::<El> }
         })
-        .child(button("browser-home", "Start page", web, c, move |s: &mut S, _| { get(s).dismiss_panel(); get(s).navigate(HOME); }))
-        .child(button("browser-float", if floating { "Return page to tab" } else { "Float page" },
-            web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
-                get(s).on_active(|id| Cmd::Float { id, active: !floating });
-                get(s).dismiss_panel();
-            }))
-        .child(button("browser-picture-in-picture", "Video picture-in-picture", web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
-            get(s).on_active(|id| Cmd::VideoPictureInPicture { id });
-            get(s).dismiss_panel();
-        }))
-        .child(button("browser-float-current-video", "Float current video", web && !private && !floating && b.engine.is_some(), c, move |s: &mut S, _| {
-            get(s).on_active(|id| Cmd::PrepareFloatVideo { id });
-            get(s).dismiss_panel();
-        }))
-        .child(button("browser-annotate", "Annotate page", web && !private && !floating && b.engine.is_some(), c, move |s: &mut S, _| get(s).begin_annotation()))
-        .child(button("browser-menu-find", "Find in page", web, c, move |s: &mut S, tx| get(s).open_find(tx)))
-        .child(button("browser-copy-link", "Copy page address", web, c, move |s: &mut S, tx| {
-            if let Some(page) = get(s).current_page() { tx.copy(page.url); }
-            get(s).dismiss_panel();
-        }))
-        .child(button("browser-edit-custom-viewport", "Custom size…", web, c, move |s: &mut S, tx| get(s).open_custom_viewport(tx)))
-        .child(header("Page zoom"))
-        .child(row().w_full().gap(4.).items_center()
-            .child(button("browser-zoom-out", "−", web && zoom > 0, c, move |s: &mut S, _| get(s).adjust_zoom(-1)))
-            .child(button("browser-zoom-reset", &format!("{:.0}%", ZOOM[zoom] * 100.), web && zoom != DEFAULT_ZOOM, c, move |s: &mut S, _| get(s).set_zoom(DEFAULT_ZOOM)))
-            .child(button("browser-zoom-in", "+", web && zoom < ZOOM.len() - 1, c, move |s: &mut S, _| get(s).adjust_zoom(1))))
-        .child(header("Preview size"));
-    controls = controls
-        .children(Viewport::ALL.into_iter().map(|size| {
-            let title = match size.dimensions() {
-                Some((width, height)) => format!("{} · {width:.0} × {height:.0}", size.label()),
-                None => "Fit work area".into(),
-            };
-            let selected = size == viewport;
-            button(&format!("browser-viewport-{}", size.label()), &title, web, c, move |s: &mut S, _| {
-                let browser = get(s);
-                browser.set_viewport(size);
-                browser.dismiss_panel();
-            }).fill(if selected { c.well } else { c.card })
-        }));
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        #[cfg(target_os = "macos")]
-        let appearance = tab.map_or(PageAppearance::System, |tab| tab.appearance);
-        #[cfg(target_os = "linux")]
-        let appearance = b.library.appearance;
-        controls = controls.child(header(if cfg!(target_os = "linux") { "Browser appearance" } else { "Page appearance" }))
-            .children([(PageAppearance::System, "System"), (PageAppearance::Light, "Light"), (PageAppearance::Dark, "Dark")].map(|(value, name)| {
-                button(&format!("browser-appearance-{name}"), name, web || cfg!(target_os = "linux"), c, move |s: &mut S, _| get(s).set_appearance(value))
-                    .fill(if value == appearance { c.well } else { c.card })
-            }));
-    }
-    controls
-        .child(header("Privacy"))
-        .child(button("browser-block-ads", if b.library.disable_ad_blocking { "Block ads and trackers by default" } else { "Allow ads and trackers globally" },
-            b.engine.is_some(), c, move |s: &mut S, _| get(s).toggle_blocker()))
-        .children(site.as_ref().map(|host| {
-            button("browser-site-allow-ads", if bypassed { "Remove this site exception" } else { "Allow ads on this site" },
-                b.engine.is_some() && (!b.library.disable_ad_blocking || bypassed), c,
-                move |s: &mut S, _| get(s).toggle_site_blocker()).help(host)
-        }))
-        .child(header("Site data"))
-        .child(button("browser-clear-cookies", "Clear site cookies", web, c, move |s: &mut S, _| get(s).clear_site(SiteData::Cookies)))
-        .child(button("browser-clear-cache", "Clear site cache", web, c, move |s: &mut S, _| get(s).clear_site(SiteData::Cache)))
-        .child(header("Advanced"))
+        .child(content)
         .child(button("browser-hard-reload", "Hard reload", web, c, move |s: &mut S, _| {
             get(s).on_active(|id| Cmd::Reload { id, hard: true });
             get(s).dismiss_panel();
-        }))
-        .child(button("browser-devtools", "Developer tools", web && !private, c, move |s: &mut S, _| {
-            get(s).on_active(|id| Cmd::DevTools { id });
-            get(s).dismiss_panel();
-        }))
+        }));
+    card_box(controls, c, 13.).clip_rounded(13.)
 }
 
 #[cfg(test)]
@@ -640,6 +693,33 @@ mod tests {
 
     fn surface(browser: &Browser, _: &mut Cx<Browser>) -> El {
         super::super::view(browser, |b| b, &[], &ThemeColors::new(true))
+    }
+
+    #[test]
+    fn browser_menu_keeps_zoom_controls_open_and_dismisses_on_outside_click() {
+        let mut browser = Browser::new();
+        browser.new_tab("https://example.test/".into());
+        browser.toggle_menu();
+        let mut rt = Runtime::new(browser, surface, (580., 620.), Env::new(true, 1.));
+        rt.frame(0.);
+        let click = |rt: &mut Runtime<Browser>, key: &str| {
+            let [x, y, w, h] = rt.elements().iter()
+                .find(|item| item.key.as_deref() == Some(key)).unwrap().rect;
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+        };
+        click(&mut rt, "browser-zoom-in");
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.tab().unwrap().zoom, DEFAULT_ZOOM + 1);
+        assert!(rt.state.panel == Some(Panel::Menu));
+        click(&mut rt, "browser-zoom-reset");
+        rt.frame(2. / 60.);
+        assert_eq!(rt.state.tab().unwrap().zoom, DEFAULT_ZOOM);
+        rt.pointer_down(24., 240.);
+        rt.pointer_up(24., 240.);
+        rt.frame(3. / 60.);
+        assert!(rt.state.panel.is_none());
+        assert!(!rt.elements().iter().any(|item| item.key.as_deref() == Some("browser-menu")));
     }
 
     #[test]

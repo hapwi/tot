@@ -239,7 +239,7 @@ class Broker {
       CefWindowInfo window;
       window.SetAsWindowless(kNullWindowHandle);
       CefBrowserSettings settings;
-      settings.windowless_frame_rate = 60;
+      settings.windowless_frame_rate = 5;
       settings.background_color = CefColorSetARGB(255, 255, 255, 255);
       CefRefPtr<Tab> tab = new Tab(id, frames_);
       if (CefBrowserHost::CreateBrowserSync(window, tab, url, settings, nullptr, nullptr))
@@ -262,6 +262,11 @@ class Broker {
     else if (kind == "stop") browser->StopLoad();
     else if (kind == "back") browser->GoBack();
     else if (kind == "forward") browser->GoForward();
+    else if (kind == "present") {
+      const bool visible = message->GetBool("active");
+      host->SetWindowlessFrameRate(visible ? 60 : 5);
+      if (visible) host->Invalidate(PET_VIEW);
+    }
     else if (kind == "focus") host->SetFocus(message->GetBool("active"));
     else if (kind == "zoom") host->SetZoomLevel(message->GetDouble("level"));
     else if (kind == "annotate") {

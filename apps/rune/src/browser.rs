@@ -36,6 +36,16 @@ const FORWARD: Icon = crate::hugeicons::ARROW_RIGHT;
 const STOP: Icon = crate::hugeicons::SQUARE;
 const GO: Icon = crate::hugeicons::ARROW_UP_RIGHT;
 pub(crate) const GLOBE: Icon = crate::hugeicons::GLOBE;
+pub(crate) const AGENT_POINTER: Icon = Icon {
+    name: "browser-agent-pointer",
+    view: 24.,
+    body: r##"<path d="M4 3l15 10-7 .9-3.5 6.1L4 3Z" fill="currentColor" stroke="#102847" stroke-width="1.4" stroke-linejoin="round"/>"##,
+};
+
+pub(crate) fn agent_blue(c: &ThemeColors) -> rune::Color {
+    rune::color::hex(if c.dark { "#72B5FF" } else { "#216DCF" }).unwrap()
+}
+
 
 /// Whether this process can embed the browser in its window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,8 +224,6 @@ pub struct Browser {
     pub error: Option<String>,
     engine: Option<Engine>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-    chromium_frames: std::collections::HashMap<TabId, rune::Pixels>,
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     chromium_pointer: Option<(TabId, [f32; 2])>,
     generation: u64,
     rect: Option<[f32; 4]>,
@@ -335,8 +343,6 @@ impl Browser {
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
-            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-            chromium_frames: Default::default(),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             chromium_pointer: None,
             generation: 0,
@@ -603,8 +609,6 @@ impl Browser {
     /// on screen. Returns whether browser state changed.
     pub fn pump(&mut self, visible: bool, wake: Option<&rune::Waker>) -> bool {
         let mut changed = self.settle_control_notice();
-        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-        self.chromium_frames.retain(|id, _| self.tabs.iter().any(|tab| tab.id == *id));
         self.route_visible = visible;
         let (generation, window) = WINDOW.with(|w| w.borrow().clone());
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
@@ -612,7 +616,6 @@ impl Browser {
             self.engine = None;
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             {
-                self.chromium_frames.clear();
                 self.chromium_pointer = None;
             }
             self.opened.clear();
@@ -777,18 +780,6 @@ impl Browser {
         }
         match event {
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-            Event::ChromiumFrame { id } => {
-                let Some((width, height, _, rgba)) = self.engine.as_ref().and_then(|engine| engine.take_frame(id))
-                    else { return false; };
-                if !self.tabs.iter().any(|tab| tab.id == id) { return false; }
-                if let Some(pixels) = self.chromium_frames.get_mut(&id) {
-                    pixels.replace(width, height, rgba);
-                } else {
-                    self.chromium_frames.insert(id, rune::Pixels::from_rgba(width, height, rgba));
-                }
-                active == Some(id)
-            }
-            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             Event::ChromiumPointer { id, point } => {
                 if active != Some(id) { return false; }
                 update(&mut self.chromium_pointer, point.map(|point| (id, point)))
@@ -913,6 +904,10 @@ impl Browser {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
                     if self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
                         self.pending_page_input = self.pending_page_input.max(Some(at));
+                        if self.panel == Some(Panel::Menu) {
+                            self.dismiss_panel();
+                            return true;
+                        }
                     }
                 }
                 false
@@ -1271,25 +1266,21 @@ fn chromium_surface<S: 'static>(
     mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
 ) -> El {
     use serde_json::json;
-    if let Some(frame) = browser.chromium_frames.get(&id) {
-        // The same Rune rect clips the page, paints the frame and receives input.
-        // Keep the last raster at 1:1 while Chromium reflows to the new rect.
-        view = view.pixels_fit(frame, rune::SurfaceFit::Fill)
+    if let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
+        // Rune composites the browser mailbox independently of the rest of the UI.
+        view = view.native_surface(&surface, rune::SurfaceFit::Fill)
             .surface_unscaled(true).surface_anchor(rune::Align::Start, rune::Align::Start);
     }
     if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
-        const POINTER: rune::Icon = rune::Icon {
-            name: "tot-browse-pointer", view: 24.,
-            body: r#"<path d="M3 2l15 12-7 1-3 7Z" fill="currentColor" stroke="white" stroke-width="1.3" stroke-linejoin="round"/>"#,
-        };
         view = view.child(el().absolute(x - 3., y - 2.).size(21., 21.)
-            .child(icon(&POINTER, 21.).color(c.working)).inert().a11y_hidden());
+            .child(icon(&AGENT_POINTER, 21.).color(agent_blue(c))).inert().a11y_hidden());
     }
     let send = move |s: &mut S, value| {
         let b = get(s);
         if b.user_input(b.active) && let Some(engine) = &b.engine { engine.chromium_input(id, value); }
     };
     view.clip_rounded(0.)
+        .frame_motion(rune::Anim::INSTANT)
         .focusable(true)
         .on_drag(move |s: &mut S, d, tx| {
             if d.phase == rune::Phase::Down { tx.focus("browser-viewport", false); }
@@ -1362,7 +1353,8 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         ))
         .child(address(b, get, c, false))
         .children(controls::page_actions(b, get, c))
-        .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu()));
+        .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu())
+            .has_popup(rune::HasPopup::Dialog).expanded(b.panel == Some(Panel::Menu)).controls("browser-menu"));
     let toolbar = if let Some((title, _)) = artifact {
         row().w_full().min_h(44.).px(12.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
             .child(text(title).font(HEADING).color(c.text).single_line())
@@ -1434,13 +1426,17 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if b.panel == Some(Panel::Menu) {
         // Keep the controls opposite floating Mini Chat when possible.
         let menu_left = b.rect.zip(b.occluder()).is_some_and(|([px, _, pw, _], [mx, _, mw, _])| mx + mw / 2. > px + pw / 2.);
-        let menu = controls::menu(b, get, c);
+        let menu = controls::menu(b, get, c).role("dialog").label("Browser controls")
+            .focus_return("browser-more").modal_tx(true, move |s: &mut S, tx| {
+                get(s).dismiss_panel();
+                tx.instant();
+            });
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             // Native views draw above Rune. Clip the popover out of the viewport without
             // changing the page viewport, just as with Mini Chat.
-            let (left, right) = if menu_left { (Some(4.), None) } else { (None, Some(4.)) };
-            let menu = menu.pin(left, Some(4.), right, Some(4.)).radius(11.).clip_rounded(11.).raise()
-                .border(1., c.edge).on_layout(move |s: &mut S, rect| get(s).menu_rect = Some(rect));
+            let (left, right) = if menu_left { (Some(8.), None) } else { (None, Some(8.)) };
+            let menu = menu.pin(left, Some(8.), right, None).raise()
+                .on_layout(move |s: &mut S, rect| get(s).menu_rect = Some(rect));
             shell.child(col().w_full().grow(1.).min_h(0.).child(body).child(menu))
         } else {
             let page = el().grow(1.).min_w(0.).h_full().child(body);

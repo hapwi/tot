@@ -179,8 +179,6 @@ pub(crate) enum Shortcut {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Event {
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-    ChromiumFrame { id: TabId },
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     ChromiumPointer { id: TabId, point: Option<[f32; 2]> },
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
@@ -325,8 +323,8 @@ impl Engine {
         if let Some(imp) = &self.imp { imp.send(cmd); }
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-    pub(crate) fn take_frame(&self, id: TabId) -> Option<(u32, u32, f32, Vec<u8>)> {
-        self.chromium.as_ref()?.take_frame(id)
+    pub(crate) fn chromium_surface(&self, id: TabId) -> Option<rune::NativeSurface> {
+        self.chromium.as_ref()?.surface(id)
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     pub(crate) fn chromium_input(&self, id: TabId, input: serde_json::Value) {

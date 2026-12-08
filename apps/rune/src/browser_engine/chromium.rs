@@ -7,6 +7,7 @@ use browse_cdp::{Cdp, CdpError, CdpTabDriver, embedded::EmbeddedCdp};
 use browse_core::{
     Browser, Content, HandoffResult, TabDriver, TabInfo, TabOptions, TabState, ToolContext,
 };
+use rune::native_surface::{ByteFrame, Format};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -23,7 +24,7 @@ use std::{
 };
 
 const MAX_WIRE: u64 = 1024 * 1024 + 128;
-type Frame = (u32, u32, f32, Vec<u8>);
+
 
 struct Tab {
     id: TabId,
@@ -35,7 +36,7 @@ struct Tab {
     guard: Arc<Mutex<Option<DeviceCommandGuard>>>,
     action: tokio::sync::Mutex<()>,
     url: Mutex<String>,
-    frame: Mutex<Option<Frame>>,
+    surface: rune::NativeSurface,
 }
 
 #[async_trait]
@@ -83,7 +84,8 @@ pub(super) struct Engine {
     root: PathBuf,
     tabs: Arc<Mutex<HashMap<TabId, Arc<Tab>>>>,
     runtime: tokio::runtime::Runtime,
-    shown: Cell<Option<TabId>>,
+    shown: Arc<Mutex<Option<TabId>>>,
+    viewport: Cell<Option<(TabId, [i32; 2], u32)>>,
 }
 
 impl Engine {
@@ -124,9 +126,10 @@ impl Engine {
         });
         let tabs = Arc::new(Mutex::new(HashMap::new()));
         let weak = Arc::downgrade(&tabs);
-        let (pipe_root, pipe_out) = (root.clone(), out.clone());
+        let shown = Arc::new(Mutex::new(None));
+        let (pipe_root, pipe_out, pipe_shown) = (root.clone(), out.clone(), shown.clone());
         std::thread::spawn(move || {
-            read_broker(stdout, weak, &pipe_root, &pipe_out);
+            read_broker(stdout, weak, &pipe_root, &pipe_out, &pipe_shown);
             let _ = child.wait();
         });
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -141,7 +144,8 @@ impl Engine {
             tx,
             tabs,
             runtime,
-            shown: Cell::new(None),
+            shown,
+            viewport: Cell::new(None),
         })
     }
 
@@ -187,6 +191,8 @@ impl Engine {
         }));
         let _enter = self.runtime.enter();
         let driver = CdpTabDriver::new(cdp.clone());
+        let surface = rune::NativeSurface::new();
+        surface.set_waker(self.out.wake.clone());
         self.tabs.lock().unwrap().insert(
             id,
             Arc::new(Tab {
@@ -197,22 +203,22 @@ impl Engine {
                 url: Mutex::new(url.clone()),
                 state: Default::default(),
                 action: Default::default(),
-                frame: Default::default(),
+                surface,
             }),
         );
         self.queue(json!({"kind":"open","tab":id,"url":url}));
     }
 
     pub(super) fn input(&self, id: TabId, mut value: Value) {
-        if super::bot_input(id) || self.shown.get() != Some(id) {
+        if super::bot_input(id) || *self.shown.lock().unwrap() != Some(id) {
             return;
         }
         value["tab"] = json!(id);
         self.queue(value);
     }
 
-    pub(super) fn take_frame(&self, id: TabId) -> Option<Frame> {
-        self.tab(id)?.frame.lock().unwrap().take()
+    pub(super) fn surface(&self, id: TabId) -> Option<rune::NativeSurface> {
+        Some(self.tab(id)?.surface.clone())
     }
 
     pub(super) fn send(&self, cmd: Cmd) {
@@ -224,8 +230,14 @@ impl Engine {
                 error: "HTML artifacts are not yet supported in the Chromium preview.".into(),
             }),
             Cmd::Close { id } => {
+                let mut shown = self.shown.lock().unwrap();
+                if *shown == Some(id) {
+                    *shown = None;
+                    self.viewport.set(None);
+                }
                 if let Some(tab) = self.tabs.lock().unwrap().remove(&id) {
                     tab.cdp.close();
+                    tab.surface.clear();
                 }
                 simple(id, "close");
             }
@@ -239,7 +251,7 @@ impl Engine {
             }
             Cmd::Focus { id } => self.input(id, json!({"kind":"focus","active":true})),
             Cmd::FocusParent => {
-                if let Some(id) = self.shown.get() {
+                if let Some(id) = *self.shown.lock().unwrap() {
                     self.queue(json!({"kind":"focus","tab":id,"active":false}));
                 }
             }
@@ -248,13 +260,26 @@ impl Engine {
                 rect: [_, _, width, height],
                 ..
             } => {
-                self.shown.set(id);
-                if let Some(id) = id {
-                    self.resize(id, [width, height]);
+                let mut shown = self.shown.lock().unwrap();
+                if *shown != id {
+                    if let Some(old) = *shown {
+                        self.queue(json!({"kind":"present","tab":old,"active":false}));
+                        if let Some(tab) = self.tab(old) {
+                            tab.surface.clear();
+                        }
+                    }
+                    self.viewport.set(None);
+                    *shown = id;
+                    if let Some(id) = id {
+                        self.resize_visible(id, [width, height]);
+                        self.queue(json!({"kind":"present","tab":id,"active":true}));
+                    }
+                } else if let Some(id) = id {
+                    self.resize_visible(id, [width, height]);
                 }
             }
             Cmd::ParkSize { id, size } => {
-                if self.shown.get() != Some(id) {
+                if *self.shown.lock().unwrap() != Some(id) {
                     self.resize(id, size);
                 }
             }
@@ -348,6 +373,17 @@ impl Engine {
         }
     }
 
+    fn resize_visible(&self, id: TabId, physical: [i32; 2]) {
+        let scale = self.parent.scale().unwrap_or(1.).clamp(1., 3.);
+        let logical = physical.map(|value| (f64::from(value) / scale).round() as i32);
+        let geometry = (id, logical, (scale * 1000.).round() as u32);
+        if self.viewport.get() != Some(geometry)
+            && self.tx.try_send(json!({"kind":"resize","tab":id,"width":logical[0],"height":logical[1],"scale":scale})).is_ok()
+        {
+            self.viewport.set(Some(geometry));
+        }
+    }
+
     fn resize(&self, id: TabId, [width, height]: [i32; 2]) {
         let scale = self.parent.scale().unwrap_or(1.).clamp(1., 3.);
         let logical = |value: i32| (f64::from(value) / scale).round() as i32;
@@ -365,7 +401,7 @@ fn frame_path(root: &Path, id: TabId) -> PathBuf {
     root.join("frames").join(format!("{id}.bgra"))
 }
 
-fn read_frame(path: &Path) -> Result<Frame> {
+fn read_frame(path: &Path) -> Result<ByteFrame> {
     let mut file = fs::File::open(path)?;
     let mut header = [0; 12];
     file.read_exact(&mut header)?;
@@ -378,13 +414,13 @@ fn read_frame(path: &Path) -> Result<Frame> {
     }
     let mut pixels = vec![0; (width * height * 4) as usize];
     file.read_exact(&mut pixels)?;
+    Ok(ByteFrame { width, height, format: Format::Bgra, color: Default::default(), planes: [pixels, Vec::new()] })
+}
+
+fn png_image(ByteFrame { width, height, planes: [mut pixels, _], .. }: ByteFrame) -> Result<Vec<u8>> {
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Ok((width, height, scale, pixels))
-}
-
-fn png_image((width, height, _, pixels): Frame) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
@@ -410,7 +446,9 @@ fn read_broker(
     tabs: Weak<Mutex<HashMap<TabId, Arc<Tab>>>>,
     root: &Path,
     out: &Outbox,
+    shown: &Mutex<Option<TabId>>,
 ) {
+    let mut frame_id = 0u64;
     let mut reader = BufReader::new(stdout);
     loop {
         let mut line = Vec::new();
@@ -440,11 +478,13 @@ fn read_broker(
         match event["kind"].as_str() {
             Some("cdp") => tab.cdp.receive(event["message"].take()),
             Some("frame") => {
+                if *shown.lock().unwrap() != Some(id) { continue; }
                 if let Ok(frame) = read_frame(&frame_path(root, id)) {
-                    // Keep latest only. A busy page cannot queue a full raster per paint.
-                    let new = tab.frame.lock().unwrap().replace(frame).is_none();
-                    if new {
-                        out.post(Event::ChromiumFrame { id });
+                    // Closing or hiding the tab while the frame was read must not wake Rune.
+                    let shown = shown.lock().unwrap();
+                    if *shown == Some(id) {
+                        frame_id = frame_id.wrapping_add(1);
+                        let _ = tab.surface.push_bytes(frame, frame_id);
                     }
                 }
             }

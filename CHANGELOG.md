@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tot Dev on Apple Silicon and Linux can opt into an embedded Chromium preview with the Tot Browse agent tools and a visible agent pointer. It does not access your personal browser tabs. The panel clips the page as it reflows, and its annotation and screenshot controls work on the embedded page.
+- Work browser controls close on an outside click, show page zoom in an inset stepper, and mark agent-controlled tabs with a blue pointer. Chromium frames have a dedicated Rune surface, so background tabs no longer invalidate the Work view.
 - Paused workers have Resume and Settle actions and no longer appear under Working. Worker transcripts are read-only. Send follow-ups through Main Tot or the project bot.
 - The Personas list shows one row per persona with optional conversation history. Inactive conversations no longer inherit a spinner from another conversation.
 - A finished Grok reply no longer keeps its worker running indefinitely while Tot waits for a detached shell command to report its exit.
