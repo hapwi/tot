@@ -43,6 +43,7 @@ const CONTEXT_CHARS = 320;
 const CALL_CONTEXT_TURNS = 8;
 const CALL_CONTEXT_CHARS = 600;
 const EARLY_AUDIO_LIMIT = BYTES_PER_SECOND * 3;
+const SPEECH_PREFIX_WAIT_MS = 200;
 const MAX_FRAME = 64 * 1024;
 const LOOKUP_PROGRESS_INTERVAL_MS = 30_000;
 const MAX_PENDING_RESPONSE_CANCELS = 32;
@@ -155,11 +156,24 @@ export function progressPreamble(unit: string) {
  */
 export function lookupPromise(unit: string) {
   if (progressPreamble(unit)) return true;
-  const plain = unit.toLowerCase().replace(/[’‘]/g, "'").replace(/[—–-]/g, " ").replace(/[.!?…]+$/u, "").replace(/\s+/g, " ").trim();
+  const plain = promiseWords(unit);
   if (plain.length > 180) return false;
-  if (!/\b(?:i'll|i will|let me|i'm going to) (?:pull|grab|fetch|look up|look that up|check on|find)\b/u.test(plain))
-    return false;
-  return !/\d|\b(?:merged|shipped|released|blocked|failed|passed|version)\b/u.test(plain);
+  return /^(?:i'll|i will|let me|i'm going to) (?:pull|grab|fetch|look up|look that up|check(?: on)?|find)(?:\s+the)? (?:latest|current|published|shipped|update|status|release|report|results?|project|details)\b[^.!?;:]*$/u.test(plain)
+    && !/\d|\b(?:merged|blocked|failed|passed)\b/u.test(plain);
+}
+
+function promiseWords(unit: string) {
+  return unit.toLowerCase().replace(/[’‘]/g, "'").replace(/[—–-]/g, " ").replace(/[.!?…]+$/u, "")
+    .replace(/\s+/g, " ").trim().replace(/^(?:okay|alright|sure|got it)[, ]+/u, "");
+}
+
+const promiseStarts = ["i'll", "i will", "i'm checking", "i'm looking", "i'm going to", "let me",
+  "one moment", "one sec", "just a moment", "just a sec", "give me a", "checking", "looking",
+  "okay", "alright", "sure", "got it"];
+
+function couldBePreamble(text: string) {
+  const plain = promiseWords(text);
+  return promiseStarts.some((prefix) => prefix.startsWith(plain) || plain === prefix || plain.startsWith(`${prefix} `));
 }
 
 export type VoicePhase =
@@ -332,7 +346,7 @@ export function finishVoiceClient(
 }
 
 export type VoiceSession = { end(reason: string | null): void };
-type VoiceTimer = "acknowledge" | "announce" | "barge" | "connect" | "finish" | "idle" | "playback";
+type VoiceTimer = "acknowledge" | "announce" | "barge" | "connect" | "finish" | "idle" | "playback" | "speech-prefix";
 type Timing = { connectMs: number; finishMs: number; idleMs: number; retryMs: number; bargeMs: number; acknowledgeMs: number; now: () => number };
 const defaultTiming: Timing = {
   connectMs: 15_000,
@@ -436,6 +450,7 @@ type Speech = {
   turn: Turn | null;
   update?: string;
   audio: boolean;
+  prefix: { frames: Buffer[]; bytes: number } | null;
   completed: boolean;
   transcript: string;
   transcriptFinal: boolean;
@@ -869,11 +884,7 @@ export class VoiceCall {
           this.speech.id !== null && event.response_id === this.speech.id
         ) {
           const speech = this.speech;
-          if (!this.play(Buffer.from(event.delta, "base64"))) break;
-          if (!speech.audio) this.firstAudio(speech);
-          speech.audio = true;
-          this.reserveLine(speech.request, "tot");
-          this.playbackSpeech = speech;
+          this.receiveSpeechAudio(speech, Buffer.from(event.delta, "base64"));
         }
         break;
       case "response.output_audio_transcript.delta":
@@ -885,8 +896,8 @@ export class VoiceCall {
         if (typeof text !== "string" || this.repeatedCaptionEvent(event.event_id)) break;
         speech.transcriptFinal = final;
         speech.transcript = (final ? text : speech.transcript + text).slice(-2000);
-        this.updateLine(this.reserveLine(speech.request, "tot"), speech.transcript);
-        this.caption = { speaker: "tot", text: speech.transcript.slice(-400) };
+        if (speech.prefix && !couldBePreamble(speech.transcript)) this.releaseSpeechPrefix(speech);
+        if (!speech.prefix) this.captionSpeech(speech);
         break;
       }
       case "response.output_item.done": {
@@ -929,6 +940,8 @@ export class VoiceCall {
           this.queueAdvance();
           break;
         }
+        if (speech.completed && (!speech.toolCalls.length || !couldBePreamble(speech.transcript)))
+          this.releaseSpeechPrefix(speech);
         const toolTurn = (speech.kind === "conversation" || speech.kind === "tool") &&
           speech.completed && speech.toolCalls.length > 0 && speech.turn &&
           !speech.turn.silenced && this.active && speech.turn.toolRounds < MAX_TOOL_ROUNDS
@@ -1055,6 +1068,10 @@ export class VoiceCall {
     if (!combined) return;
     speech.transcript = combined.slice(-2000);
     speech.transcriptFinal = true;
+    if (!speech.prefix) this.captionSpeech(speech);
+  }
+
+  private captionSpeech(speech: Speech) {
     this.updateLine(this.reserveLine(speech.request, "tot"), speech.transcript);
     this.caption = { speaker: "tot", text: speech.transcript.slice(-400) };
   }
@@ -1209,6 +1226,8 @@ export class VoiceCall {
     if (turn.delivery.type === "sent" || turn.delivery.type === "failed" || turn.delivery.type === "answered") return;
     if (turn.delegated && turn.delivery.type === "sending") return;
     turn.delegated = true;
+    if (turn.route.kind === "voice_agent")
+      turn.route = { kind: "main_chat", lookup: turn.lookup === "external" ? "external" : null };
     turn.delivery = { type: "sending" };
     for (let attempt = 0; ; attempt++) {
       try {
@@ -1774,9 +1793,15 @@ export class VoiceCall {
         this.watch(turn);
         continue;
       }
+      const converseWhileWaiting = () => {
+        if (turn.route.kind !== "main_chat") return;
+        const next = this.turns.find((item) => item.route.kind === "voice_agent" && !item.silenced);
+        if (next?.delivery.type === "conversation") this.converse(next);
+        else if (next?.delivery.type === "tool_ready") this.speakToolResult(next);
+      };
       if (turn.delivery.type === "sending" || turn.delivery.type === "tool") {
         this.acknowledgeLookup(turn);
-        return;
+        return converseWhileWaiting();
       }
       if (turn.delivery.type === "answered") {
         this.turns.shift();
@@ -1796,7 +1821,7 @@ export class VoiceCall {
       const reply = this.chat.reply(turn.delivery.workId);
       if (!reply) {
         this.acknowledgeLookup(turn);
-        return;
+        return converseWhileWaiting();
       }
       const working = WORKING.has(reply.status);
       const units = turn.capped
@@ -1836,7 +1861,7 @@ export class VoiceCall {
       if (pending) {
         this.needsInput = true;
         const ask = pendingSpeech(pending);
-        if (turn.askedInput === ask) return;
+        if (turn.askedInput === ask) return converseWhileWaiting();
         turn.askedInput = ask;
         return this.speak(turn, ask, "answer");
       }
@@ -1849,9 +1874,9 @@ export class VoiceCall {
           continue;
         }
         this.acknowledgeLookup(turn);
-        return;
+        return converseWhileWaiting();
       }
-      if (reply.messages.some((message) => !message.done)) return;
+      if (reply.messages.some((message) => !message.done)) return converseWhileWaiting();
       this.turns.shift();
       this.watch(turn, reply);
       if (!turn.chars && !turn.capped) {
@@ -2008,6 +2033,7 @@ export class VoiceCall {
       turn,
       id: null,
       audio: false,
+      prefix: kind === "conversation" ? { frames: [], bytes: 0 } : null,
       completed: false,
       update,
       transcript: "",
@@ -2039,9 +2065,43 @@ export class VoiceCall {
   }
 
   private clearSpeech() {
+    this.clearTimer("speech-prefix");
     if (this.speech && !this.captionLines.get(this.speech.request)?.text)
       this.captionLines.delete(this.speech.request);
     this.speech = null;
+  }
+
+  private receiveSpeechAudio(speech: Speech, audio: Buffer) {
+    if (!audio.length) return;
+    const prefix = speech.prefix;
+    if (!prefix) return this.forwardSpeechAudio(speech, audio);
+    prefix.frames.push(audio);
+    prefix.bytes += audio.length;
+    if (prefix.bytes >= EARLY_AUDIO_LIMIT) return this.releaseSpeechPrefix(speech);
+    // Give the transcript a short head start without stalling audio-only replies.
+    if (prefix.frames.length === 1) this.timer("speech-prefix", SPEECH_PREFIX_WAIT_MS, () => {
+      if (this.speech === speech && !speech.transcript) {
+        this.releaseSpeechPrefix(speech);
+        this.emit();
+      }
+    });
+  }
+
+  private releaseSpeechPrefix(speech: Speech) {
+    const prefix = speech.prefix;
+    if (!prefix) return;
+    speech.prefix = null;
+    this.clearTimer("speech-prefix");
+    for (const frame of prefix.frames) this.forwardSpeechAudio(speech, frame);
+    if (speech.transcript) this.captionSpeech(speech);
+  }
+
+  private forwardSpeechAudio(speech: Speech, audio: Buffer) {
+    if (!this.play(audio)) return;
+    if (!speech.audio) this.firstAudio(speech);
+    speech.audio = true;
+    this.reserveLine(speech.request, "tot");
+    this.playbackSpeech = speech;
   }
 
   private play(audio: Buffer) {
@@ -2123,17 +2183,8 @@ export class VoiceCall {
     const reply = this.speech ?? this.playbackSpeech;
     if (this.upstream?.announcement) this.upstream.announcement = undefined;
     if (reply?.turn && reply.kind !== "progress") {
-      const barePromise = reply.kind === "conversation" &&
-        reply.toolCalls.length === 0 &&
-        reply.turn.delivery.type === "conversation" &&
-        lookupPromise(reply.transcript);
-      if (barePromise) {
-        reply.isToolPreamble = true;
-        void this.submitToMain(reply.turn);
-      } else {
-        reply.turn.silenced = true;
-        this.markUnheard(reply);
-      }
+      reply.turn.silenced = true;
+      this.markUnheard(reply);
     }
     this.clearSpeech();
     this.playbackSpeech = null;

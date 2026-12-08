@@ -96,9 +96,10 @@ const EXPLICIT_EXTERNAL_PROJECT =
 export function deeperMainWork(text: string) {
   const question = normalized(text).replace(COMMAND_PREFACE, "").replace(/[.!?]+$/gu, "").trim();
   if (!question) return false;
-  if (/^what(?:'s| is| was) the latest (?:thing |news |word )?(?:in|on|from|about) /iu.test(question)) return true;
+  if (/^what(?:'s| is| was) the latest (?:thing |news |word |update )?(?:in|on|from|about|for|of) /iu.test(question)) return true;
   if (/^what(?:'s| is| was) going on (?:in|on|with) /iu.test(question)) return true;
   if (/^(?:any |the latest )?(?:updates?|status|progress) (?:on|for|from) /iu.test(question)) return true;
+  if (/^(?:give me|tell me|show me|do you have|have you got) (?:an? |any |the )?(?:latest|(?:(?:latest|current) )?(?:updates?|status(?: update)?|progress)) (?:in|on|for|from|about) /iu.test(question)) return true;
   if (/^(?:catch me up on|check in with) /iu.test(question)) return true;
   if (/^(?:ask|tell|message) (?!main\b).+ (?:for|about) (?:the |an |a )?(?:latest |current )?(?:update|status|progress)\b/iu.test(question)) return true;
   if (/^(?:research|look into|dig into|coordinate with|follow up with) /iu.test(question)) return true;
@@ -141,8 +142,8 @@ export function routeVoiceTurn(
     const question = normalized(text).replace(COMMAND_PREFACE, "").replace(/^no[, ]+/u, "").trim();
     const request = question.split(/\bi (?:mean|meant)[, ]+/u).at(-1)!;
     const named =
-      /^(?:what(?:'s| is| was) (?:the )?)?latest tot (?:release|update)$/iu.test(request) ? [request, "Tot"] :
-      /^(?:what(?:'s| is| was) (?:the )?)?latest (?:shipped )?(?:update|release)(?: (?:in|on|for|of) (.+))?$/iu.exec(request) ??
+      /^(?:what(?:'s| is| was) (?:the )?)?latest (?:tot (?:release|update)|update (?:in|on|for|of) tot)$/iu.test(request) ? [request, "Tot"] :
+      /^(?:what(?:'s| is| was) (?:the )?)?latest (?:shipped update|(?:(?:shipped|published) )?release)(?: (?:in|on|for|of) (.+))?$/iu.exec(request) ??
       /^what(?:'s| is| was) (?:the )?latest (?:thing (?:that )?)?(?:(?:we |you |was )?shipped|(?:was )?released)(?: (?:in|on|for) (.+))?$/iu.exec(request) ??
       /^what (?:actually )?(?:shipped|was shipped|got shipped)(?: (?:in|on|for) (.+))?$/iu.exec(request);
     if (named) return { kind: "shipped_update", projectName: named[1] };

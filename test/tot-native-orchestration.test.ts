@@ -1199,8 +1199,8 @@ test("Live Voice reads a named published release or exact PR details without ask
   const projects = [
     { id: "project-tot", title: "Tot", workspaceRoot: join(f.directory, "tot"),
       repositoryIdentity: { canonicalKey: "github.com/hapwi/tot" } },
-    { id: "project-other", title: "Nicolette-0002", workspaceRoot: join(f.directory, "nicolette-0002"),
-      repositoryIdentity: { canonicalKey: "github.com/hapwi/nicolette-0002" } },
+    { id: "project-other", title: "Atlas-0002", workspaceRoot: join(f.directory, "atlas-0002"),
+      repositoryIdentity: { canonicalKey: "github.com/example/atlas-0002" } },
   ];
   f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:4100" });
   f.store.set("chat-t3-runtime", { environmentId: "native", workspace: join(f.directory, "workspace"), baseDir: f.directory });
@@ -1210,11 +1210,11 @@ test("Live Voice reads a named published release or exact PR details without ask
   const reads: string[] = [];
   t.mock.method(f.chat.rpc, "request", async (method: string, input: { projectIds?: string[]; projectId?: string; number?: number }) => {
     reads.push(method);
-    const pr = { host: "github.com", repository: "hapwi/nicolette-0002", projectId: "project-other",
-      projectTitle: "Nicolette-0002", number: 42, title: "Admin V2", body: "Shows payment status in the Admin dashboard.",
+    const pr = { host: "github.com", repository: "example/atlas-0002", projectId: "project-other",
+      projectTitle: "Atlas-0002", number: 42, title: "Offline drafts", body: "Saves drafts without a connection.",
       updatedAt: "2026-12-07T14:00:00Z", mergedAt: "2026-12-07T14:00:00Z", state: "merged",
       isDraft: false, baseBranch: "main", headBranch: "admin",
-      url: "https://github.com/hapwi/nicolette/pull/42" };
+      url: "https://github.com/example/atlas/pull/42" };
     if (method === "pullRequests.list") {
       assert.deepEqual(input.projectIds, ["project-other"]);
       return { entries: [pr], errors: [], providers: [], truncated: false, nextCursors: {} };
@@ -1228,31 +1228,31 @@ test("Live Voice reads a named published release or exact PR details without ask
     projectId: "project-tot",
     async releaseNotes() { return "Tot published worker replay."; },
     async projectRelease(locator) {
-      assert.equal(locator, "github.com/hapwi/nicolette-0002");
+      assert.equal(locator, "github.com/example/atlas-0002");
       return hasPublishedRelease ? { tag: "0.9.1", body: "Fixes payment retries." } : null;
     },
   })!;
   assert.deepEqual(await voice.shippedUpdate!("Tot"), { ok: true, result: "Tot published worker replay." });
-  assert.deepEqual(await voice.shippedUpdate!("Nicolette"), {
-    ok: true, result: "Nicolette published 0.9.1. Fixes payment retries.",
+  assert.deepEqual(await voice.shippedUpdate!("Atlas"), {
+    ok: true, result: "Atlas published 0.9.1. Fixes payment retries.",
   });
-  assert.match(JSON.stringify(await voice.shippedUpdate!()), /Nicolette published 0.9.1/);
+  assert.match(JSON.stringify(await voice.shippedUpdate!()), /Atlas published 0.9.1/);
   assert.deepEqual(reads, []);
   assert.equal((await voice.shippedUpdate!("no matching project")).ok, false);
   assert.equal((await voice.shippedUpdate!()).ok, false, "An unmatched correction doesn't reuse the old project.");
-  assert.equal((await voice.pullRequestDetail!("Nicolette", 42)).ok, false, "No authorized list receipt yet.");
+  assert.equal((await voice.pullRequestDetail!("Atlas", 42)).ok, false, "No authorized list receipt yet.");
   hasPublishedRelease = false;
-  const result = await voice.shippedUpdate!("Nicolette");
+  const result = await voice.shippedUpdate!("Atlas");
   assert.ok(result.ok);
-  assert.match(result.result, /couldn’t verify a published release for Nicolette.*Admin V2.*Shows payment status/);
+  assert.match(result.result, /couldn’t verify a published release for Atlas.*Offline drafts.*Saves drafts without a connection/);
   assert.deepEqual(reads, ["pullRequests.list", "pullRequests.detail"]);
   assert.equal((await voice.pullRequestDetail!("Tot", 42)).ok, false, "Cannot reuse another project's receipt.");
   projects.push({
-    id: "project-next", title: "Nicolette-0003", workspaceRoot: join(f.directory, "nicolette-0003"),
-    repositoryIdentity: { canonicalKey: "github.com/hapwi/nicolette-0003" },
+    id: "project-next", title: "Atlas-0003", workspaceRoot: join(f.directory, "atlas-0003"),
+    repositoryIdentity: { canonicalKey: "github.com/example/atlas-0003" },
   });
   f.store.set("discovery", { environmentId: "native", projects });
-  assert.match(JSON.stringify(await voice.shippedUpdate!("Nicolette")), /more than one project/);
+  assert.match(JSON.stringify(await voice.shippedUpdate!("Atlas")), /more than one project/);
   assert.deepEqual(reads, ["pullRequests.list", "pullRequests.detail"], "An ambiguous short name reads neither repository.");
 
 });
@@ -1692,7 +1692,7 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   f.store.set("discovery", {
     environmentId: "native",
     projects: [
-      { id: "proj-cal", title: "nicolette-0002", workspaceRoot: "/fixtures/nicolette-0002", repositoryIdentity: { canonicalKey: "github.com/hapwi/nicolette-0002" } },
+      { id: "proj-cal", title: "atlas-0002", workspaceRoot: "/fixtures/atlas-0002", repositoryIdentity: { canonicalKey: "github.com/example/atlas-0002" } },
       { id: "proj-sol", title: "Sol", workspaceRoot: "/fixtures/sol", repositoryIdentity: { canonicalKey: "github.com/hapwi/sol" } },
       { id: "proj-tot", title: "Tot", workspaceRoot: "/fixtures/tot", repositoryIdentity: { canonicalKey: "github.com/hapwi/tot" } },
       { id: "proj-t3c", title: "t3 tot checker", workspaceRoot: "/fixtures/t3-tot-checker", repositoryIdentity: { canonicalKey: "github.com/hapwi/t3-tot-checker" } },
@@ -1743,7 +1743,7 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   assert.equal(dispatched.length, 0);
 
   // 2. Named-project conflict and near-name guards match text chat's projectHandoffConflict.
-  const wrongRepo = await voice.projectDelegate!("Nicolette", "Ask Nicolette to fix github.com/hapwi/other.", "v-conflict-1", () => true);
+  const wrongRepo = await voice.projectDelegate!("Atlas", "Ask Atlas to fix github.com/hapwi/other.", "v-conflict-1", () => true);
   assert.ok("answer" in wrongRepo);
   assert.match(wrongRepo.answer, /No handoff was sent/i);
 
@@ -1751,9 +1751,9 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   assert.ok("answer" in nearNameConflict);
   assert.match(nearNameConflict.answer, /No handoff was sent/i);
 
-  const combinedProjects = await voice.projectDelegate!("Nicolette", "Ask Nicolette to check the build and ask Sol to review the PR.", "v-conflict-3", () => true);
+  const combinedProjects = await voice.projectDelegate!("Atlas", "Ask Atlas to check the build and ask Sol to review the PR.", "v-conflict-3", () => true);
   assert.ok("answer" in combinedProjects);
-  assert.match(combinedProjects.answer, /both Nicolette and Sol/i);
+  assert.match(combinedProjects.answer, /both Atlas and Sol/i);
   assert.equal(dispatched.length, 0, "conflicting or combined requests never dispatch");
 
   actAs.save({ id: "sol-persona", name: "Sol", description: "Planning", instructions: "Prioritize tasks." });
@@ -1763,11 +1763,11 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   assert.equal(dispatched.length, 0, "disambiguation happens before either recipient gets a message");
 
   // 3. Authorized project delegation forwards verified userEvidence identically to text chat and is idempotent.
-  const calText = "Ask Nicolette to fix the timezone offset without deploying.";
+  const calText = "Ask Atlas to fix the timezone offset without deploying.";
   const calSent = await voice.projectRequest!(calText, "v-cal-1", () => true);
   assert.deepEqual(calSent, { id: "v-cal-1" });
   assert.equal(dispatched.length, 1);
-  assert.equal(voice.reply("v-cal-1")?.handoffs?.[0]?.bot, "Nicolette");
+  assert.equal(voice.reply("v-cal-1")?.handoffs?.[0]?.bot, "Atlas");
   const calCmd = dispatched[0] as unknown as {
     type: string;
     threadId: string;
@@ -1780,7 +1780,7 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   assert.equal(calCmd.context?.totVoice, true);
   assert.equal(calCmd.context?.totProjectHandoff?.userEvidence, calText);
   // Idempotent replay does not dispatch a second command.
-  assert.deepEqual(await voice.projectDelegate!("Nicolette", calText, "v-cal-1", () => true), { id: "v-cal-1" });
+  assert.deepEqual(await voice.projectDelegate!("Atlas", calText, "v-cal-1", () => true), { id: "v-cal-1" });
   assert.equal(dispatched.length, 1);
 
   // 4. Authorized Act As persona delegation runs through real PersonaThreads, binds actingFor, and speaks settled reply back.
@@ -1835,11 +1835,11 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   // 5. Ambiguity between a project bot and a persona sharing the same name asks instead of guessing.
   actAs.save({
     id: "calendar-persona",
-    name: "Nicolette",
+    name: "Atlas",
     description: "Personal calendar planner.",
     instructions: "Help schedule personal events.",
   });
-  const ambiguous = await voice.projectRequest!("Ask Nicolette to plan Friday.", "v-ambig-1", () => true);
+  const ambiguous = await voice.projectRequest!("Ask Atlas to plan Friday.", "v-ambig-1", () => true);
   assert.ok(ambiguous && "answer" in ambiguous);
   assert.match(ambiguous.answer, /both a registered project and a persona/i);
   assert.equal(dispatched.length, 2, "ambiguous project/persona name never dispatches");
@@ -1854,7 +1854,7 @@ async function verifyVoiceProjectResult(
   f.store.set("connection", { environmentId: "native", owner: "tot" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
   f.store.set("discovery", { environmentId: "native", projects: [
-    { id: "project", title: "Nicolette", workspaceRoot: "/fixtures/calendar" },
+    { id: "project", title: "Atlas", workspaceRoot: "/fixtures/calendar" },
   ] });
   f.store.set("project-bot-relay-started-at", 0);
   const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
@@ -1883,7 +1883,7 @@ async function verifyVoiceProjectResult(
   let deviceAllowed = true;
   const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed)!;
   const workId = "voice-calendar-fixture";
-  const request = "Ask Main to verify Nicolette's build and report back.";
+  const request = "Ask Main to verify Atlas's build and report back.";
   await voice.submit(request, workId);
   const send = () => actAs.command({ action: "send", id: bot.id, message: request }, workId);
   const sent = await send() as { messageId: string; threadId: string; delivered: boolean };
@@ -1897,11 +1897,11 @@ async function verifyVoiceProjectResult(
     completionDelivery: { state: "pending" } } as ChatSubagent;
   project.subagents.push(worker);
   await check();
-  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Nicolette", result: null }]);
+  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Atlas", result: null }]);
 
   worker.status = "completed";
   worker.completionDelivery = { ...worker.completionDelivery!, state: "delivered" };
-  const result = "Nicolette verified build 7426 locally. Nothing was deployed.";
+  const result = "Atlas verified build 7426 locally. Nothing was deployed.";
   const completedAt = "2026-10-20T12:00:00.000Z";
   Object.assign(worker, { result, completedAt });
   if (mode !== "bot reply") project.contextTransfers!.push({
@@ -1930,7 +1930,7 @@ async function verifyVoiceProjectResult(
   assert.deepEqual(relays, [], "a newer Main turn still owns Main's posting order");
   const readback = mode === "bot reply" || mode === "worker result"
     ? result : "I don’t have a project result I can read aloud.";
-  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Nicolette", result: readback }],
+  assert.deepEqual(voice.reply(workId)?.handoffs, [{ id: sent.messageId, bot: "Atlas", result: readback }],
     "the active call can speak the exact completed project reply without waiting for Main");
   f.store.set("stopped-run:project-wake", { requestedAt: new Date().toISOString() });
   assert.equal(voice.reply(workId)?.handoffs?.[0]?.result, "The project request was stopped.");
@@ -2038,17 +2038,17 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   await assert.rejects(voice.submit("Ask Main to review again.", "voice-fixture-paused"), /Tot is stopped/);
   assert.equal(commands.length, 1, "the stopped guard admits no new send");
   f.store.delete(`chat-automation:${f.session.id}`);
-  await voice.record!({ id: "nicolette-topic", caller: "We were talking about Nicolette." });
+  const earlier = { caller: "We were talking about Atlas.", tot: "The latest item was offline drafts." };
+  await voice.record!({ id: "atlas-topic", ...earlier });
   const follow = "What was the latest in that project?";
-  await voice.submit(follow, "voice-nicolette-follow");
-  const followSend = commands.find((command) => command.messageId === "voice-nicolette-follow");
-  assert.equal(followSend?.text.startsWith(`${follow}\n\n`), true);
-  assert.match(followSend?.text ?? "", /We were talking about Nicolette/);
-  assert.match(followSend?.text ?? "", /Not a new request/);
-  assert.doesNotMatch(followSend?.text ?? "", /Phoenix/);
-  const named = "What was the latest in the Nicolette project?";
-  await voice.submit(named, "voice-nicolette-named");
-  const namedSend = commands.find((command) => command.messageId === "voice-nicolette-named");
+  await voice.submit(follow, "voice-atlas-follow");
+  const followSend = commands.find((command) => command.messageId === "voice-atlas-follow");
+  assert.equal(followSend?.text, follow);
+  assert.equal(f.chat.work("voice-atlas-follow")?.request, follow);
+  assert.deepEqual(followSend?.context?.totVoiceContext, earlier);
+  const named = "What was the latest in the Atlas project?";
+  await voice.submit(named, "voice-atlas-named");
+  const namedSend = commands.find((command) => command.messageId === "voice-atlas-named");
   assert.equal(namedSend?.text, named);
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
     commands.push(command);
@@ -2061,8 +2061,8 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   await voice.submit(lostText, lostId);
   const lostSends = commands.filter((command) => command.type === "message.dispatch" && command.messageId === lostId);
   assert.equal(lostSends.length, 1);
-  assert.match(lostSends[0]!.text, /context only.*\n"The iOS permission prompt is the topic\."/s);
-  assert.doesNotMatch(lostSends[0]!.text, /Phoenix/);
+  assert.equal(lostSends[0]!.text, lostText);
+  assert.deepEqual(lostSends[0]!.context?.totVoiceContext, { caller: "The iOS permission prompt is the topic." });
   assert.equal(voice.reply(lostId)?.status, "recovering");
   assert.match(voice.reply(lostId)?.messages[0]?.text ?? "", /hasn’t confirmed delivery.*won’t send/);
 });
@@ -2106,7 +2106,10 @@ test("a natural voice project question can use Main tools but its call transcrip
   });
   let deviceAllowed = true;
   const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed)!;
-  const question = "Could we use a clearer composer design in the Calendar project?";
+  const priorApproval = "You can edit the dummy Calendar fixture.";
+  const priorAnswer = "Change the dummy Calendar fixture now.";
+  await voice.record!({ id: "calendar-context", caller: priorApproval, tot: priorAnswer });
+  const question = "Could we use a clearer composer design in this Calendar project?";
   const id = "voice-calendar-question";
   await voice.submit(question, id);
   await voice.submit(question, id);
@@ -2116,6 +2119,8 @@ test("a natural voice project question can use Main tools but its call transcrip
   assert.equal(dispatch.threadId, f.session.threadId);
   assert.equal(dispatch.context?.totVoice, true);
   assert.equal(dispatch.text, question);
+  assert.deepEqual(dispatch.context?.totVoiceContext, { caller: priorApproval, tot: priorAnswer });
+  assert.equal(f.chat.work(id)?.request, question);
   const runId = "main-voice-run";
   f.parent.runs.push(nativeRun(runId, f.session.threadId, "running", {
     userMessageId: id, providerThreadId: "provider-thread",
@@ -2129,6 +2134,14 @@ test("a natural voice project question can use Main tools but its call transcrip
   const context = await f.invoke("tot_context", { kind: "projects", query: "Calendar" });
   assert.notEqual(context.result.isError, true, context.result.content[0].text);
   assert.match(context.result.content[0].text, /Calendar/);
+  for (const text of [priorApproval, priorAnswer]) {
+    const stale = await f.invoke("tot_act_as", {
+      action: "send", id: bot.id, message: "Edit the dummy fixture.", evidence: text, userEvidence: [text],
+    });
+    assert.equal(stale.result.isError, true);
+    assert.match(stale.result.content[0].text, /evidence does not match the current user message/);
+  }
+  assert.equal(commands.length, 1);
   const handoff = await f.invoke("tot_act_as", {
     action: "send", id: bot.id, message: "Inspect the composer design without changing it.", evidence: question,
   });

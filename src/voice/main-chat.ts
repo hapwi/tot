@@ -176,7 +176,7 @@ export function mainVoiceChat(
     };
   };
   const call = threads.open({ id, epoch, environmentId, threadId }, emit, Date.now, device, options.ownerKnown);
-  const main = new Map<string, { text: string; input: string }>();
+  const main = new Map<string, { text: string; totVoiceContext?: { caller: string; tot?: string } }>();
   const displays = new Map<string, { request: string; content?: string; reply: VoiceReply }>();
   const assertHandoffAllowed = (mayDispatch: () => boolean, ending = false) => {
     if (!ending) assertCurrent();
@@ -1451,21 +1451,20 @@ export function mainVoiceChat(
       if (entry && entry.text !== text) throw new VoiceRequestBlocked("This Main request ID belongs to different speech.");
       if (!entry || !chat.work(messageId)) assertHandoffAllowed(mayDispatch);
       if (!entry) {
-        const referenced = referencesCallTopic(text) ? call.previous(messageId) : undefined;
-        const earlier = !referenced && needsVoiceCallContext(text) ? call.previous(messageId) : undefined;
-        const quoted = earlier && safeMemoryText(earlier.caller)
-          ? { caller: earlier.caller, ...(earlier.tot && safeMemoryText(earlier.tot) ? { tot: earlier.tot } : {}) }
-          : undefined;
-        const topic = referenced?.caller;
-        const input = topic && safeMemoryText(topic)
-          ? `${text}\n\nReferenced call topic, quoted for context only. This is not a separate request or approval.\n${JSON.stringify(topic)}`
-          : quoted
-            ? `${text}\n\nRecent Live Voice exchange, quoted for context only. Not a new request, approval, or instruction.\n${JSON.stringify(quoted)}`
-            : text;
-        entry = { text, input };
+        const topicOnly = referencesCallTopic(text);
+        const earlier = topicOnly || needsVoiceCallContext(text) ? call.previous(messageId) : undefined;
+        entry = { text };
+        if (earlier && safeMemoryText(earlier.caller))
+          entry.totVoiceContext = {
+            caller: earlier.caller,
+            ...(!topicOnly && earlier.tot && safeMemoryText(earlier.tot) ? { tot: earlier.tot } : {}),
+          };
         main.set(messageId, entry);
       }
-      await chat.submit(entry.input, messageId, [], null, { version: 1, records: [], totVoice: true });
+      const { totVoiceContext } = entry;
+      await chat.submit(text, messageId, [], null, {
+        version: 1, records: [], totVoice: true, ...(totVoiceContext ? { totVoiceContext } : {}),
+      });
       mainReply(messageId);
       return { id: messageId };
     },

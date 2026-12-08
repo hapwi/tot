@@ -68,6 +68,7 @@ export function openTasksQuestion(text: string) {
 export function externalLookupQuestion(text: string) {
   const question = plainQuestion(text);
   return /^(?:what(?:'s| is)|check|look up|tell me) (?:the )?(?:current |latest )?(?:weather|forecast)(?:$| in | for | today| tomorrow| right now)/iu.test(question) ||
+    /^what(?:'s| is) the latest (?:update )?(?:in|on|from|about|for) (?:the )?.*\b(?:weather forecast|weather|forecast)$/iu.test(question) ||
     /^(?:look up|search for) (?:the )?(?:current|latest) /iu.test(question);
 }
 
