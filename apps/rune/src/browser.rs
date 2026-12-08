@@ -1333,8 +1333,9 @@ fn chromium_surface<S: 'static>(
             tx.live_only();
         })
         .on_wheel(move |s: &mut S, wheel, tx| {
+            // CEF, like Rune, takes content movement (not the DOM scroll offset).
             send(s, json!({"kind":"wheel","x":wheel.x.round() as i32,"y":wheel.y.round() as i32,
-                "dx":-wheel.dx.round() as i32,"dy":-wheel.dy.round() as i32}));
+                "dx":wheel.dx.round() as i32,"dy":wheel.dy.round() as i32}));
             tx.live_only();
             true
         })
