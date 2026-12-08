@@ -5,6 +5,7 @@
 Candidate: 2.8.0
 
 - Projects have a dedicated chat, shared instructions and text documents, and jobs that group the workers serving one request. Start a blank project or use an existing folder. Main Tot coordinates across projects.
+- Project context opens from the folder icon as a compact inspector beside the chat. Instructions and documents are easy to scan, and editing controls appear only when needed.
 - Browser controls close when you click outside, page zoom has a clearer control, and agent-controlled tabs use a small blue cursor. Adding a screenshot keeps Send in place while the image uploads.
 - Developers can test an embedded Chromium browser with Tot Browse in Tot Dev on Apple Silicon and Linux. It supports rendered page text, typing, normal wheel direction, annotation, and steadier tab switching. The installed browser is unchanged.
 

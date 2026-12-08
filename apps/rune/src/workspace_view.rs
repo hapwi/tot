@@ -2366,17 +2366,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let roster = project.map(|p| TeamRoster::new(s, p));
     let team_motion = !reduced_motion && s.surfaces.motion_enabled();
-    if matches!(s.page, Page::Project(_)) && s.project_context.is_open()
-        && project.and_then(|p| p.project_id.as_ref()) == s.project_context.project.as_ref()
-    {
-        let context_width = if split { team_width } else if work_beside { bench_row - bench_width } else { content_width };
-        let panel = panel_frame(project_context::view(s, &c, docked), &c).w(context_width);
+    let context_open = matches!(s.page, Page::Project(_)) && s.project_context.is_open()
+        && project.and_then(|p| p.project_id.as_ref()) == s.project_context.project.as_ref();
+    if context_open && !split {
+        let pane_width = if work_beside { bench_row - bench_width } else { content_width };
+        let panel = panel_frame(project_context::view(s, &c, docked), &c).w(pane_width);
         root = root.child(slot(panel).instant_entrances());
-        if !split {
-            if bench_split { root = root.child(work_space()); }
-            return finish(root, None, dock);
-        }
-    } else if let Some((p, roster)) = project.zip(roster.as_ref()) {
+        if bench_split { root = root.child(work_space()); }
+        return finish(root, None, dock);
+    }
+    let inspector_width = (content_width * 0.28).clamp(260., 310.);
+    if !context_open && let Some((p, roster)) = project.zip(roster.as_ref()) {
         // Team takes the conversation's place, beside the Work area when it's split there, so
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
@@ -2422,7 +2422,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panel_width = match pip {
         Some([_, _, w, _]) => w,
         None if bench_split => content_width - bench_width - inset,
-        None => content_width - if split { team_width + inset } else { 0. },
+        None if context_open => content_width - inspector_width,
+        None if split => content_width - team_width - inset,
+        None => content_width,
     };
     let column = (panel_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX);
     let header_column = if !narrow && !mini && matches!(s.page, Page::Project(_)) {
@@ -2433,7 +2435,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     // Beside the project team, the closed toggle leads the team's header, the window's
     // leading corner, so it never sits between the two panes.
-    let chat_docked = docked && !full_work_area && !split;
+    let chat_docked = docked && !full_work_area && (!split || context_open);
     let header_edge = (panel_width - header_column) / 2.;
     // The closed toggle uses the pane's leading edge for every conversation, not the
     // centered message column. A worker's narrow header still shares the Back row's height.
@@ -3429,6 +3431,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
         return finish(root, Some(float), dock);
     }
+    let body = if context_open {
+        row().key("project-inspector-layout").grow(1.).min_w(0.).h_full()
+            .child(body)
+            .child(project_context::view(s, &c, false).w(inspector_width)
+                .border_sides([0., 0., 0., 1.], c.edge_soft))
+    } else { body };
     let chat = panel_frame(body, &c);
     let chat = if !split && project.is_some() { team_fade(chat, team_motion) } else { chat };
     if bench_split {
