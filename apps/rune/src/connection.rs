@@ -42,6 +42,9 @@ struct Stored {
 }
 
 pub fn config_dir() -> Result<PathBuf, String> {
+    if let Some(root) = tot_rune::development_directory() {
+        return Ok(root);
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or("HOME is not set.")?;

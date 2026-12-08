@@ -25,6 +25,9 @@ fn digest(value: &str) -> String {
 
 impl StartupCache {
     pub(crate) fn for_host(identity: &str) -> Option<Self> {
+        if let Some(root) = crate::development_directory() {
+            return Some(Self::in_root(&root.join("hosts"), identity));
+        }
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let root = if cfg!(any(target_os = "macos", target_os = "ios")) {
             home.join("Library/Caches/tot-rune")
@@ -123,6 +126,9 @@ const RECEIPTS: &str = "read-receipts.json";
 
 impl ReadReceiptStore {
     pub(crate) fn for_host(identity: &str) -> Option<Self> {
+        if let Some(root) = crate::development_directory() {
+            return Some(Self::in_root(&root.join("read-receipts"), identity));
+        }
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let root = if cfg!(target_os = "macos") {
             home.join("Library/Application Support/tot-rune")

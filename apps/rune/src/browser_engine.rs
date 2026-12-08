@@ -1134,6 +1134,9 @@ mod imp {
                 if let Some(v) = gtk_view(t, id) { actions::find(&v, &query, backwards); }
             }
             Cmd::Password { id, page, action } => {
+                if crate::development_directory().is_some() {
+                    return t.out.post(Event::Notice("System password storage is unavailable in Tot Development.".into()));
+                }
                 if t.native.is_some() || matches!(t.container, Container::Hosted(_)) {
                     return t.out.post(Event::Notice(
                         "Password autofill isn’t supported on native Wayland yet.".into(),
@@ -1723,7 +1726,11 @@ mod imp {
                     let popup = popup_handler(id, self.parent.clone(), self.out.clone(), Rc::downgrade(&self.popups), self.blocking.clone());
                     let built = self
                         .parent
-                        .with_raw_handle(|raw| builder(wry::WebViewBuilder::new(), id, None, &self.out, popup).build_as_child(&raw));
+                        .with_raw_handle(|raw| {
+                            let base = wry::WebViewBuilder::new()
+                                .with_incognito(crate::development_directory().is_some());
+                            builder(base, id, None, &self.out, popup).build_as_child(&raw)
+                        });
                     match built {
                         Ok(Ok(view)) => {
                             clip_viewport(&view);

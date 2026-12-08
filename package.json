@@ -13,6 +13,7 @@
     "test:workspace-host": "node --test test/project-status-inspection.test.ts && node --test --test-name-pattern=\"^a user's workspace activity question reaches the registered bot's read-only inventory$\" test/tot-native-orchestration.test.ts && node --test --test-name-pattern=\"^project bot delivery stays in one project across retries, restart, and model changes$\" test/persona-delivery-order.test.ts",
     "test:milestone": "node --test test/milestone.test.ts",
     "desktop": "node scripts/desktop-rune.ts run",
+    "desktop:dev": "node scripts/desktop-dev.ts",
     "desktop:build": "node scripts/desktop-build.ts",
     "desktop:build:mac": "node scripts/desktop-build.ts darwin-arm64",
     "desktop:verify": "node scripts/release-verify.ts",

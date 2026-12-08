@@ -18,6 +18,9 @@ pub struct ProjectVisits {
 
 impl ProjectVisits {
     pub fn for_host(identity: &str) -> Option<Self> {
+        if let Some(root) = crate::development_directory() {
+            return Some(Self::in_root(&root.join("project-visits"), identity));
+        }
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let root = if cfg!(any(target_os = "macos", target_os = "ios")) {
             home.join("Library/Application Support/tot-rune")

@@ -35,6 +35,16 @@ pub use host::Connection;
 pub use desktop_surfaces::hosting::{start_host_update_controller, HostUpdateInstallError};
 /// Packaged Tot desktop version (from `TOT_APP_VERSION` or root `package.json`).
 pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
+
+/// A source-run window never shares the installed client's preferences or browser state.
+pub fn development_directory() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "bundled-desktop")]
+    return None;
+    #[cfg(not(feature = "bundled-desktop"))]
+    std::env::var_os("TOT_RUNE_DEV_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
@@ -2745,7 +2755,12 @@ fn workspace(
         }),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Tot", (960., 680.), || unreachable!(), view)
+        ..AppSpec::new(
+            if development_directory().is_some() { "Tot Development" } else { "Tot" },
+            (960., 680.),
+            || unreachable!(),
+            view,
+        )
     };
     let app = App::new(spec).init(move || {
         let visit_storage = project_visits::ProjectVisits::for_host(&host.project_visit_identity());
