@@ -5,6 +5,7 @@ import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
 import { createRepositoryGroup, repositoryGroupRoot } from "../backend/packages/shared/src/repositoryGroup.ts";
 import { safeIcon } from "./project-icons.ts";
+import { seedProjectContext } from "./project-context.ts";
 import { resolveProjectScripts } from "../backend/packages/shared/src/projectScripts.ts";
 import { T3, validateEndpoint } from "./t3.ts";
 import type { Store } from "./store.ts";
@@ -615,6 +616,7 @@ export class TotProjects {
       throw new Error(
         "Tot returned a different project registration. Reconcile the saved folder before retrying.",
       );
+    seedProjectContext(this.store, this.rpc.runtime().environmentId, projectId);
     projects.push(project);
     return project;
   }

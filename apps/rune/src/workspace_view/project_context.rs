@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop_surfaces::ui::{primary_button, secondary_button};
+use crate::desktop_surfaces::ui::neutral_focus;
 use crate::hugeicons::{CANCEL, FILE, FOLDER, PEN_LINE, PLUS};
 use rune::{FileDialogOptions, Latest, TextEdit, Tx};
 use serde::Deserialize;
@@ -93,6 +93,17 @@ fn icon_action(key: &str, name: &str, icon: &'static rune::Icon, size: f32, c: &
         .child(glyph(icon, 16., c.secondary).a11y_hidden())
 }
 
+fn text_action(
+    key: &str, name: &str, tone: Color, hit: f32, disabled: bool, c: &Colors,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    let text = label(name, META, if disabled { c.muted } else { tone });
+    let button = row().key(key).h(hit).px(7.).items_center()
+        .radius(5.).role("button").label(name).focusable(true).press_on_return()
+        .disabled(disabled).child(text).on_press(on_press);
+    if disabled { button } else { neutral_focus(button, c).hover_fill(c.hover).cursor(Cursor::Pointer) }
+}
+
 pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     if !s.surfaces.client.scopes().can_manage_limits { return None; }
     let id = project.project_id.clone()?;
@@ -124,7 +135,7 @@ fn open_file(s: &mut State, tx: &mut Tx, project: String, revision: u64) {
     });
 }
 
-fn document_view(doc: &Document, revision: u64, panel: &Panel, c: &Colors) -> El {
+fn document_view(doc: &Document, revision: u64, panel: &Panel, hit: f32, c: &Colors) -> El {
     let busy = panel.job.is_pending();
     let confirm = panel.remove.as_ref() == Some(&doc.id);
     let id = doc.id.clone();
@@ -147,17 +158,18 @@ fn document_view(doc: &Document, revision: u64, panel: &Panel, c: &Colors) -> El
         .child(well(col(), c, 8.).w_full().padding(10.)
             .child(label(&doc.text, NAV_ITEM, c.prose).w_full().wrap_anywhere().selectable(true)))
         .child(row().w_full().justify_end().gap(6.)
-            .children(confirm.then(|| secondary_button("project-doc-cancel".into(), "Cancel", false, busy, c,
-                |s: &mut State| s.project_context.remove = None).press_on_return()))
-            .child(secondary_button("project-doc-remove".into(),
-                if confirm { "Remove document?" } else { "Remove" }, false, busy, c,
+            .children(confirm.then(|| text_action("project-doc-cancel", "Cancel", c.secondary, hit, busy, c,
+                |s| s.project_context.remove = None)))
+            .child(text_action("project-doc-remove",
+                if confirm { "Remove document" } else { "Remove" },
+                if confirm { c.error } else { c.secondary }, hit, busy, c,
                 move |s: &mut State| {
                     if confirm {
                         request(s, Some(json!({"revision":revision,"kind":"remove","id":id})), false);
                     } else {
                         s.project_context.remove = Some(id.clone());
                     }
-                }).press_on_return()))
+                })))
 }
 
 pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
@@ -178,14 +190,14 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
     let mut content = col().w_full().max_w(460.).gap(12.);
     if let Some(error) = &panel.error {
         content = content.child(label(error, META, c.error).wrap_anywhere().role("alert"))
-            .child(secondary_button("project-context-reload".into(), "Reload", false, busy, c,
-                |s: &mut State| request(s, None, true)).press_on_return());
+            .child(text_action("project-context-reload", "Reload", c.text, hit, busy, c,
+                |s| request(s, None, true)));
     }
     if let Some(data) = &panel.data {
         let revision = data.revision;
         let project = panel.project.clone().unwrap_or_default();
         if let Some(doc) = data.documents.iter().find(|doc| panel.preview.as_ref() == Some(&doc.id)) {
-            content = content.child(document_view(doc, revision, panel, c));
+            content = content.child(document_view(doc, revision, panel, hit, c));
         } else {
             let edit = icon_action("project-context-edit", "Edit instructions", &PEN_LINE, hit, c)
                 .disabled(busy).on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -208,17 +220,17 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
                         3, 8,
                     )))
                     .child(row().w_full().justify_end().gap(6.)
-                        .child(secondary_button("project-context-cancel".into(), "Cancel", false, busy, c,
-                            |s: &mut State| {
+                        .child(text_action("project-context-cancel", "Cancel", c.secondary, hit, busy, c,
+                            |s| {
                                 let panel = &mut s.project_context;
                                 if let Some(data) = &panel.data { panel.instructions = TextEdit::new(&data.instructions); }
                                 panel.editing = false;
-                            }).press_on_return())
-                        .child(primary_button("project-context-save", "Save",
-                            busy || panel.instructions.text.trim() == data.instructions, c, move |s: &mut State| {
+                            }))
+                        .child(text_action("project-context-save", "Save", c.accent, hit,
+                            busy || panel.instructions.text.trim() == data.instructions, c, move |s| {
                                 let text = s.project_context.instructions.text.clone();
                                 request(s, Some(json!({"revision":revision,"kind":"instructions","text":text})), true);
-                            }).press_on_return()));
+                            })));
             } else {
                 let (text, color) = if data.instructions.is_empty() {
                     ("Tell Tot how to work on this project.", c.muted)
@@ -259,7 +271,6 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
                 documents = documents.child(list);
             }
             content = content
-                .child(label("Used by Tot and this project's workers.", META, c.secondary).wrap())
                 .child(instructions)
                 .child(el().w_full().h(1.).fill(c.edge_soft))
                 .child(documents);
@@ -267,7 +278,7 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
     } else if busy {
         content = content.child(label("Loading project context…", META, c.muted).role("status"));
     }
-    let body = col().w_full().grow(1.).min_h(0.).px(14.).py(12.).items_center()
+    let body = col().w_full().grow(1.).min_h(0.).px(14.).py(8.).items_center()
         .scroll(ScrollSpec::default()).child(content);
     col().key("project-context").w_full().h_full().min_h(0.)
         .child(header).child(body)
