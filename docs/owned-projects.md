@@ -43,7 +43,9 @@ The default local endpoint is `http://127.0.0.1:3773/mcp`; its approval page ope
 
 Open Settings → Projects, select an existing repository folder and optionally name it. The desktop folder picker works only when that desktop runs on the selected Tot host. Other clients enter an absolute folder path on that host. Tot validates the folder and registers it through its own public project API. Code stays in the existing folder; Tot's private coordinator workspace cannot become a project.
 
-Each Tot-owned project gets a project bot automatically. Choose it with `/` in the composer. Its persistent thread opens on the first message. Workers launched by the project bot and workers started by Tot use the same UI guidance and pinned Hapmode instructions when Hapstack is enabled.
+Open a project in the sidebar to talk to Tot in its persistent project chat. You can also assign work from Main Tot without opening another chat. The existing project-bot thread remains the internal coordinator and preserves its history and worker ownership. Workers started for the same accepted request appear together in the project's Jobs view. Related requests and controls still target the exact worker and checkout.
+
+Choose **Blank project** to create a workspace on the Tot host without a repository, or **Existing folder** to register source. Open **Context** in project chat to save instructions and upload UTF-8 text documents. Tot supplies context to project chat and newly dispatched workers in that project. Documents are reference material, not permission to act. This version supports up to 12 text documents within a 24 KiB project document budget.
 
 New project discovery and execution do not require regular T3. Legacy external environments remain available for existing references, but are excluded from new-work routing. Project tools retain their current `worker_` names for compatibility; their target is Tot's own backend.
 

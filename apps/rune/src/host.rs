@@ -139,9 +139,17 @@ impl SettledWorker {
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectJob {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Worker {
     pub thread_id: String,
     pub title: String,
+    pub job: Option<ProjectJob>,
     #[serde(flatten)]
     pub run: Run,
 }
@@ -341,6 +349,7 @@ impl Channel {
                 let worker = Worker {
                     thread_id: id.clone(),
                     title: title.clone(),
+                    job: None,
                     run: run.clone(),
                 };
                 if let Some(existing) = self.workers.iter_mut().find(|w| w.thread_id == *id) {
@@ -354,6 +363,7 @@ impl Channel {
                     if worker.run.active_subagent_count.is_none() {
                         worker.run.active_subagent_count = existing.run.active_subagent_count;
                     }
+                    worker.job = existing.job.clone();
                     *existing = worker;
                 } else {
                     self.workers.push(worker);

@@ -408,6 +408,21 @@ impl DesktopClient {
         Ok(())
     }
 
+    pub(crate) fn create_project_workspace(&self, title: &str, request_id: &str) -> Result<(), String> {
+        if !self.scopes.can_manage_limits { return Err("Creating a project requires full control.".into()); }
+        let _: Value = self.post_json("/api/projects/create-workspace", &json!({
+            "title": title, "requestId": request_id,
+        }))?;
+        Ok(())
+    }
+
+    pub(crate) fn project_context<T: serde::de::DeserializeOwned>(&self, id: &str, change: Option<Value>) -> Result<T, String> {
+        if !self.scopes.can_manage_limits { return Err("Project context requires full control.".into()); }
+        let mut request = json!({"projectId": id});
+        if let Some(change) = change { request["change"] = change; }
+        self.post_json("/api/projects/context", &request)
+    }
+
     pub fn project_profile(&self, id: &str, change: Option<Value>) -> Result<ProjectProfile, String> {
         if !self.scopes.can_manage_limits { return Err("Project settings require full control.".into()); }
         let mut data = json!({"projectId": id});

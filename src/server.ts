@@ -97,6 +97,7 @@ import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
+import { editProjectContext, projectContext } from "./project-context.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
@@ -2281,6 +2282,23 @@ const server = createServer(async (req, res) => {
         const result = await projects.add(strings(input, ["workspaceRoot"], ["title"]));
         notify(["discovery", "agents"]);
         return json(res, 200, result);
+      }
+      if (url.pathname === "/api/projects/create-workspace") {
+        if (!deviceControls) return json(res, 403, { error: "Creating a project requires control access." });
+        const { title, requestId } = strings(input, ["title", "requestId"]);
+        const result = await projects.createWorkspace(title, requestId);
+        notify(["discovery", "agents"]);
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/projects/context") {
+        if (!deviceControls) return json(res, 403, { error: "Project context requires control access." });
+        const { projectId } = strings(input, ["projectId"]);
+        const environmentId = store.get("chat-t3-runtime")?.environmentId;
+        if (!environmentId || !actAs.projectBots().some((project) => project.projectId === projectId))
+          return json(res, 404, { error: "This project is unavailable on this host." });
+        if (input.change === undefined)
+          return json(res, 200, projectContext(store, environmentId, projectId));
+        return json(res, 200, editProjectContext(store, environmentId, projectId, input.change));
       }
       if (url.pathname === "/api/projects/browse") {
         if (!deviceControls)

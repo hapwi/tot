@@ -1,5 +1,6 @@
 pub(crate) mod add_project;
 pub(crate) mod project_palette;
+pub(crate) mod project_context;
 mod settled_workers;
 mod attention;
 pub(crate) mod changes_menu;
@@ -250,7 +251,7 @@ fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, p
         Some(SenderIdentity::Main { .. }) => (mark(s, None, size, c), Some("Main")),
         Some(SenderIdentity::ProjectBot { id, .. }) => (recipient_mark(s, &composer_commands::Recipient {
             id: id.clone(), name: name.into(), project: true,
-        }, size, c), Some("Project bot")),
+        }, size, c), Some("Project")),
         Some(SenderIdentity::Persona { id, .. }) => (recipient_mark(s, &composer_commands::Recipient {
             id: id.clone(), name: name.into(), project: false,
         }, size, c), Some("Persona")),
@@ -259,7 +260,7 @@ fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, p
             None,
         ),
         _ if project.is_some_and(|p| message.legacy_project_sender(p).is_some()) =>
-            (mark(s, project, size, c), Some("Project bot")),
+            (mark(s, project, size, c), Some("Project")),
         _ => (glyph(&icons::PERSONAS, 13., c.muted), None),
     };
     let mut heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
@@ -1688,7 +1689,7 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
     let mut contents = row().h(28.).px(8.).gap(6.).items_center()
         .child(face.a11y_hidden())
         .child(glyph(&icons::PROJECT_TEAM, 14., c.secondary).a11y_hidden())
-        .child(label("Team", NAV, c.text).a11y_hidden());
+        .child(label("Jobs", NAV, c.text).a11y_hidden());
     if roster.running > 0 {
         contents = contents.child(team_live_count(roster, c).key("team-trigger-count").a11y_hidden());
     }
@@ -1700,6 +1701,7 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
 }
 
 fn open_team(s: &mut State, tx: &mut rune::Tx) {
+    s.project_context.close();
     s.show_team = true;
     tx.instant();
     tx.focus_when_shown("close-team", tx.by_keys());
@@ -1754,7 +1756,7 @@ fn project_team(
     }
     let mut header = panel_header(c)
         .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
-        .child(label("Project team", TITLE, c.text).min_w(0.).shrink().max_lines(1));
+        .child(label("Project work", TITLE, c.text).min_w(0.).shrink().max_lines(1));
     if dismiss {
         let size = if s.embedded { 44. } else { 28. };
         header = header.child(el().grow(1.)).child(
@@ -1794,7 +1796,7 @@ fn project_team(
                 .min_w(0.)
                 .gap(1.)
                 .child(label(&p.name, LABEL, c.text).max_lines(1))
-                .child(label("Project bot", META, c.muted)),
+                .child(label("Project chat", META, c.muted)),
         )
         .on_press(move |s: &mut State| s.open(project.clone()));
     if let Some(state) = activity::project_bot_status(s, p) {
@@ -1836,20 +1838,34 @@ fn project_team(
         );
     }
     let worker_busy = s.worker_action.is_pending();
+    let mut jobs: Vec<(&crate::host::ProjectJob, Vec<(&Worker, Option<&str>)>)> = Vec::new();
+    for (worker, state) in roster.workers.iter().copied() {
+        let Some(job) = &worker.job else { continue };
+        if let Some((_, members)) = jobs.iter_mut().find(|(saved, _)| saved.id == job.id) {
+            members.push((worker, state));
+        } else {
+            jobs.push((job, vec![(worker, state)]));
+        }
+    }
+    let mut groups: Vec<_> = jobs.into_iter().map(|(job, workers)| (Some(job), "", workers)).collect();
     for section_name in ["Working", "Paused", "Snoozed"] {
-        let workers = roster.workers.iter().copied().filter(|(_, state)| match *state {
+        let workers: Vec<_> = roster.workers.iter().copied().filter(|(worker, state)| worker.job.is_none() && match *state {
             Some("Paused") => section_name == "Paused",
             Some("Snoozed") => section_name == "Snoozed",
             _ => section_name == "Working",
-        });
-        let mut workers = workers.peekable();
-        if workers.peek().is_none() {
-            continue;
-        }
-        if section_name == "Snoozed" {
+        }).collect();
+        if !workers.is_empty() { groups.push((None, section_name, workers)); }
+    }
+    for (job, section_name, workers) in groups {
+        if let Some(job) = job {
+            list = list.child(row().key(format!("project-job/{}", job.id)).w_full().gap(5.)
+                .px(8.).pt(14.).pb(5.).items_start()
+                .child(label(&job.title, SECTION, c.text).grow(1.).min_w(0.).wrap().max_lines(2))
+                .child(label(&workers.len().to_string(), META, c.muted)));
+        } else if section_name == "Snoozed" {
             let expanded = s.expanded_snoozed.contains(&p.id);
             let id = p.id.clone();
-            let heading = team_disclosure(s, c, "Snoozed", workers.clone().count(), expanded)
+            let heading = team_disclosure(s, c, "Snoozed", workers.len(), expanded)
                 .key("team-snoozed-toggle")
                 .on_press(move |s: &mut State| {
                     if !s.expanded_snoozed.remove(&id) { s.expanded_snoozed.insert(id.clone()); }
@@ -2347,7 +2363,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let roster = project.map(|p| TeamRoster::new(s, p));
     let team_motion = !reduced_motion && s.surfaces.motion_enabled();
-    if let Some((p, roster)) = project.zip(roster.as_ref()) {
+    if matches!(s.page, Page::Project(_)) && s.project_context.is_open()
+        && project.and_then(|p| p.project_id.as_ref()) == s.project_context.project.as_ref()
+    {
+        let context_width = if split { team_width } else if work_beside { bench_row - bench_width } else { content_width };
+        let panel = panel_frame(project_context::view(s, &c, docked), &c).w(context_width);
+        root = root.child(slot(panel).instant_entrances());
+        if !split {
+            if bench_split { root = root.child(work_space()); }
+            return finish(root, None, dock);
+        }
+    } else if let Some((p, roster)) = project.zip(roster.as_ref()) {
         // Team takes the conversation's place, beside the Work area when it's split there, so
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
@@ -2522,8 +2548,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None
     } else if in_worker {
         worker_role.as_deref()
-    } else if project.is_some() && (header_width >= 330. || mini) {
-        Some("Project bot")
+    } else if project.is_some() {
+        Some("Project")
     } else if persona.is_some() {
         Some("Persona")
     } else {
@@ -2611,6 +2637,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if !in_worker && !split && let Some(roster) = roster.as_ref() {
         heading = heading.child(open_team_button(s, roster, &c));
+    }
+    if matches!(s.page, Page::Project(_))
+        && let Some(button) = project.and_then(|project| project_context::button(s, project, &c))
+    {
+        heading = heading.child(button);
     }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());
@@ -2945,7 +2976,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
                             id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
                         });
-                        let role = if to.project { "Project bot" } else { "Persona" };
+                        let role = if to.project { "Project" } else { "Persona" };
                         heading = heading.role("group").label(format!("{} · {role}", to.name))
                             .child(recipient_mark(s, &to, 20., &c).key(format!("{entry}/avatar")))
                             .child(label(speaker, LABEL, c.text))

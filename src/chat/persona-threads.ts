@@ -4,6 +4,8 @@ import { effortOption } from "../shared/reasoning-effort.ts";
 import type { ProjectBotModel } from "../../web/src/lib/api.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { projectContextBrief } from "../project-context.ts";
+import { projectWorkerJob, rememberProjectJob } from "../project-jobs.ts";
 import { projectAuthorized } from "../connections.ts";
 import { projectThreadPointer, speechUnits } from "../voice/speakable.ts";
 import { ownedShellProjectActivity, rememberProjectActivity } from "../project-recency.ts";
@@ -597,6 +599,7 @@ export class PersonaThreads {
         ...(waiting ? { waitingForWorkers: true } : {}),
       };
     });
+    const projectId = projectBot && workers.length ? this.actAs.projectBots().find((bot) => bot.id === id)?.projectId : undefined;
     return {
       activeRunId: visibleThreads.find(thread => thread.threadId === this.actAs.threadOf(id))?.activeRunId ?? null,
       working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id),
@@ -608,7 +611,10 @@ export class PersonaThreads {
       imageGenerations: pending.flatMap(
         (item) => this.imageGenerations.get(`${id}:${item.messageId}`) ?? [],
       ),
-      workers,
+      workers: projectId && environmentId ? workers.map((worker) => {
+        const job = projectWorkerJob(this.main.store, environmentId, projectId, worker.threadId);
+        return job ? { ...worker, job } : worker;
+      }) : workers,
       threads: visibleThreads,
       threadIds: threads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
@@ -1255,7 +1261,10 @@ export class PersonaThreads {
       const assignmentGuidance = assignment
         ? "This is a project assignment relayed from another registered bot. The message quotes the user's exact instructions in order. Use only the parts that concern your project and preserve every limit. A request to start locally permits local work, not hosting. Work only in your project using your own workers. This route grants no permission to publish, deploy, install, restart, or make production writes. Return the outcome here so Tot can relay it."
         : "";
-      const projectContext = [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
+      const workspaceContext = persona.projectBot
+        ? projectContextBrief(this.main.store, session.environmentId, projectId)
+        : "";
+      const projectContext = [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??
@@ -1337,6 +1346,8 @@ export class PersonaThreads {
       };
       if (!previous)
         this.main.store.transaction(() => {
+          if (persona.projectBot && projectId && sourceWorkId && !options.continuation)
+            rememberProjectJob(this.main.store, session.environmentId, projectId, sourceWorkId, text);
           if (sourceWorkId && session.environmentId)
             bindActingFor(this.main.store, {
               originId: sourceWorkId,

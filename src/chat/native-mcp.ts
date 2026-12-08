@@ -6,6 +6,7 @@ import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
 import { resolveResetAuthority, hasPendingProjectDecision, projectDecisionRunId } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { projectContextBrief } from "../project-context.ts";
 import { recoveryRunIds } from "./project-limit-recovery.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
@@ -1442,6 +1443,7 @@ export class NativeMcp {
               task: projectWorkerBrief(args.task, [
                 workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task),
                 workflow,
+                projectContextBrief(this.chat.store, environmentId, projection.thread.projectId),
               ].filter(Boolean).join("\n\n")),
             }
           : workerReport
