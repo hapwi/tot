@@ -85,6 +85,7 @@ pub(super) struct Engine {
     tabs: Arc<Mutex<HashMap<TabId, Arc<Tab>>>>,
     runtime: tokio::runtime::Runtime,
     shown: Arc<Mutex<Option<TabId>>>,
+    parked: Cell<[Option<TabId>; 2]>,
     viewport: Cell<Option<(TabId, [i32; 2], u32)>>,
 }
 
@@ -145,6 +146,7 @@ impl Engine {
             tabs,
             runtime,
             shown,
+            parked: Cell::default(),
             viewport: Cell::new(None),
         })
     }
@@ -221,6 +223,20 @@ impl Engine {
         Some(self.tab(id)?.surface.clone())
     }
 
+    fn keep_tab_frame(&self, previous: Option<TabId>, next: Option<TabId>) {
+        let parked = self.parked.get();
+        let retained = retained_tabs(previous, next, parked);
+        self.parked.set(retained);
+        for id in previous.into_iter().chain(parked.into_iter().flatten()) {
+            if Some(id) != next && !retained.contains(&Some(id))
+                && let Some(tab) = self.tab(id)
+                && tab.surface.latest().is_some()
+            {
+                tab.surface.clear();
+            }
+        }
+    }
+
     pub(super) fn send(&self, cmd: Cmd) {
         let simple = |id, kind| self.queue(json!({"kind":kind,"tab":id}));
         match cmd {
@@ -235,6 +251,7 @@ impl Engine {
                     *shown = None;
                     self.viewport.set(None);
                 }
+                self.parked.set(self.parked.get().map(|saved| saved.filter(|saved| *saved != id)));
                 if let Some(tab) = self.tabs.lock().unwrap().remove(&id) {
                     tab.cdp.close();
                     tab.surface.clear();
@@ -264,10 +281,8 @@ impl Engine {
                 if *shown != id {
                     if let Some(old) = *shown {
                         self.queue(json!({"kind":"present","tab":old,"active":false}));
-                        if let Some(tab) = self.tab(old) {
-                            tab.surface.clear();
-                        }
                     }
+                    self.keep_tab_frame(*shown, id);
                     self.viewport.set(None);
                     *shown = id;
                     if let Some(id) = id {
@@ -388,6 +403,41 @@ impl Engine {
         let scale = self.parent.scale().unwrap_or(1.).clamp(1., 3.);
         let logical = |value: i32| (f64::from(value) / scale).round() as i32;
         self.queue(json!({"kind":"resize","tab":id,"width":logical(width),"height":logical(height),"scale":scale}));
+    }
+}
+
+/// A tab switch can first park every page before Rune lays out the new page. Keep
+/// both candidates through that gap. Once a tab is shown, only one hidden tab's
+/// final frame stays in memory. No frame is ever presented in another tab.
+fn retained_tabs(previous: Option<TabId>, next: Option<TabId>, parked: [Option<TabId>; 2]) -> [Option<TabId>; 2] {
+    let mut retained = [None; 2];
+    let mut count = 0;
+    let limit = if next.is_some() { 1 } else { 2 };
+    for id in previous.into_iter().chain(parked.into_iter().flatten()) {
+        if Some(id) == next || retained.contains(&Some(id)) { continue; }
+        if count == limit { break; }
+        retained[count] = Some(id);
+        count += 1;
+    }
+    retained
+}
+
+#[cfg(test)]
+mod tab_frames_tests {
+    use super::retained_tabs;
+
+    #[test]
+    fn adjacent_tab_keeps_its_frame_across_park_then_restore() {
+        let empty = [None; 2];
+        let blank = retained_tabs(Some(1), None, empty);
+        assert_eq!(blank, [Some(1), None]);
+        let returned = retained_tabs(None, Some(1), blank);
+        assert_eq!(returned, empty);
+        let switched = retained_tabs(Some(1), Some(2), returned);
+        let parked = retained_tabs(Some(2), None, switched);
+        assert_eq!(parked, [Some(2), Some(1)]);
+        assert_eq!(retained_tabs(None, Some(1), parked), [Some(2), None]);
+        assert_eq!(retained_tabs(None, Some(3), parked), [Some(2), None]);
     }
 }
 

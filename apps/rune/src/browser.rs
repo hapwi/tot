@@ -1444,6 +1444,10 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     };
 
     let mut shell = col().key("browser").w_full().h_full().min_h(0.).child(toolbar);
+    if crate::browser_engine::chromium_requested() {
+        // The local start page and Chromium viewport swap without a fade through the panel.
+        shell = shell.instant_entrances();
+    }
     if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport | Panel::Annotate)) {
         shell = shell.child(controls::inline_panel(b, get, c));
     }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chromium tab changes keep the returning page’s last frame ready while it repaints, so opening or closing a nearby tab no longer clears the browser pane.
+
 - Tot Dev on Apple Silicon and Linux can opt into an embedded Chromium preview with the Tot Browse agent tools and a visible agent pointer. It does not access your personal browser tabs. The panel clips the page as it reflows, and its annotation and screenshot controls work on the embedded page.
 - Work browser controls close on an outside click, show page zoom in an inset stepper, and mark agent-controlled tabs with a blue pointer. Chromium frames have a dedicated Rune surface, so background tabs no longer invalidate the Work view. Live resize keeps painting at the original pixel scale while pages reflow.
 - Chromium pages accept keyboard input. Attaching a screenshot keeps the page and Send control in place while the draft image uploads.
