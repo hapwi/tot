@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- Projects have a dedicated chat, shared instructions and text documents, and workers grouped by the request they belong to. Start a blank project or use an existing folder.
+Candidate: 2.8.0
 
-- Paused workers have Resume and Settle actions and no longer appear under Working. Worker transcripts are read-only. Send follow-ups through Main Tot or the project bot.
+- Projects have a dedicated chat, shared instructions and text documents, and jobs that group the workers serving one request. Start a blank project or use an existing folder. Main Tot coordinates across projects.
+- Browser controls close when you click outside, page zoom has a clearer control, and agent-controlled tabs use a small blue cursor. Adding a screenshot keeps Send in place while the image uploads.
+- Developers can test an embedded Chromium browser with Tot Browse in Tot Dev on Apple Silicon and Linux. It supports rendered page text, typing, normal wheel direction, annotation, and steadier tab switching. The installed browser is unchanged.
+
+- Paused workers have Resume and Settle actions and no longer appear under Working. Worker transcripts are read-only. Send follow-ups through the project chat.
 - The Personas list shows one row per persona with optional conversation history. Inactive conversations no longer inherit a spinner from another conversation.
 - A finished Grok reply no longer keeps its worker running indefinitely while Tot waits for a detached shell command to report its exit.
 

@@ -41,7 +41,7 @@ type Tab = DesktopBrowserKey & {
 };
 type ResumeBrowserOwner = (ownerId: string) => boolean;
 type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string };
-type Client = { id: string; device: string; response?: BrowserSink; label: string; engine?: "rune-webkit"; hosting?: true };
+type Client = { id: string; device: string; response?: BrowserSink; label: string; engine?: "rune-webkit" | "rune-chromium"; hosting?: true };
 const NATIVE_ACTIONS: Readonly<Record<string, NativeBrowserAction | undefined>> = Object.freeze({
   preview_status: "status", preview_navigate: "navigate", preview_snapshot: "snapshot",
   preview_wait_for: "wait_for", preview_click: "click", preview_type: "type",
@@ -339,7 +339,9 @@ export class DesktopBrowsers {
       .update(`${device(access)}:${input.instanceId}`)
       .digest("hex");
     let client = this.clients.get(id);
-    const engine = input.engine === "rune-webkit" ? "rune-webkit" : undefined;
+    const engine = input.engine === "rune-webkit" || input.engine === "rune-chromium"
+      ? input.engine
+      : undefined;
     if (client && client.engine !== engine)
       throw new Error("The desktop browser registration changed engines.");
     if (!client) {
@@ -514,7 +516,7 @@ export class DesktopBrowsers {
     response.once("close", () => clearInterval(heartbeat));
   }
   attachClient(id: unknown, access: WorkClientAccess, response: ServerResponse) {
-    if (this.client(id, access).engine === "rune-webkit")
+    if (this.client(id, access).engine)
       throw new Error("Rune browser registration requires its ticketed socket.");
     this.stream(response);
     this.connectClient(id, access, response);
@@ -632,7 +634,7 @@ export class DesktopBrowsers {
     this.runtime = response;
     // A new pipe generation must establish fresh CDP sessions, never replay prior commands.
     for (const tab of this.tabs.values()) {
-      if (this.clients.get(tab.clientId)?.engine === "rune-webkit") continue;
+      if (this.clients.get(tab.clientId)?.engine) continue;
       tab.attached = false;
       this.write(this.clients.get(tab.clientId)?.response, {
         type: "release",
@@ -646,7 +648,7 @@ export class DesktopBrowsers {
       if (this.runtime === response) {
         this.runtime = undefined;
         for (const tab of this.tabs.values()) {
-          if (this.clients.get(tab.clientId)?.engine === "rune-webkit") continue;
+          if (this.clients.get(tab.clientId)?.engine) continue;
           tab.attached = false;
           this.write(this.clients.get(tab.clientId)?.response, {
             type: "release",
@@ -662,7 +664,7 @@ export class DesktopBrowsers {
     if (!isRecord(value) || !identity(value.threadId) || !identity(value.tabId))
       throw new Error("Invalid browser command.");
     const tab = this.tabs.get(desktopBrowserKey({ threadId: value.threadId, tabId: value.tabId }));
-    if (tab && this.clients.get(tab.clientId)?.engine === "rune-webkit") return;
+    if (tab && this.clients.get(tab.clientId)?.engine) return;
     const response = tab && this.clients.get(tab.clientId)?.response;
     if (!tab?.attached || !response || response.destroyed) {
       this.write(this.runtime, { type: "detached", threadId: value.threadId, tabId: value.tabId });
@@ -672,7 +674,7 @@ export class DesktopBrowsers {
   }
   async event(clientId: unknown, access: WorkClientAccess, value: unknown, source?: BrowserSink) {
     const client = this.client(clientId, access);
-    const native = client.engine === "rune-webkit";
+    const native = client.engine !== undefined;
     if (native && (!source || source !== client.response || source.destroyed))
       throw new Error("The native browser event does not belong to the active device socket.");
     if (isRecord(value) && value.type === "managed-tabs" && identity(value.requestId)) {
@@ -851,15 +853,19 @@ export class DesktopBrowsers {
     current();
     if (this.managementRequests.size >= 64) throw new Error("Too many pending tab requests.");
     const requestId = randomUUID();
+    const timeoutMs = command.operation === "action"
+      ? command.action === "navigate" ? 32000
+        : this.clients.get(clientId)?.engine === "rune-chromium" ? 9500 : 5000
+      : 5000;
     const reply = await new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.managementRequests.delete(requestId);
         reject(
           new Error(
-            "The desktop did not confirm the tab request within 5 seconds. The tab operation may be uncertain. List again before acting; older desktops need an update for this capability.",
+            "The desktop did not confirm the tab request. The tab operation may be uncertain. List again before acting.",
           ),
         );
-      }, command.operation === "action" && command.action === "navigate" ? 32000 : 5000);
+      }, timeoutMs);
       this.managementRequests.set(requestId, {
         clientId,
         channel,
@@ -1098,7 +1104,7 @@ export class DesktopBrowsers {
       );
       // Rune does not bind manually opened pages before the user explicitly shares them.
       // The claim below still verifies the exact URL and live local ID.
-      if (!existing && client.engine === "rune-webkit" && args.userAuthorized === true) {
+      if (!existing && client.engine && args.userAuthorized === true) {
         current();
         existing = await this.open(clientId, threadId, { localTabId: ref.localTabId });
         await this.ensureAttached(existing, true);
@@ -1608,7 +1614,7 @@ export class DesktopBrowsers {
       if (state.controlNote) throw new Error(state.controlNote);
     }
     const revision = tab.controlRevision;
-    const value = this.client(tab.clientId).engine === "rune-webkit"
+    const value = this.client(tab.clientId).engine
       ? await this.runNativeOperation(tab, name, args, verify)
       : await invoke(name, args);
     if (name === "preview_snapshot" && !savedScreenshot && !value.isError && !unavailable(value) &&
@@ -1658,7 +1664,7 @@ export class DesktopBrowsers {
     }
     const action = Object.hasOwn(NATIVE_ACTIONS, name) ? NATIVE_ACTIONS[name] : undefined;
     if (!action)
-      throw new BrowserActionUnavailable("This action is unavailable in Rune's WebKit browser.");
+      throw new BrowserActionUnavailable("This action is unavailable in this Tot desktop browser.");
     if (action === "press") {
       if (input.key !== "Enter" || (input.modifiers !== undefined &&
           (!Array.isArray(input.modifiers) || input.modifiers.length !== 0)) ||
@@ -1707,6 +1713,8 @@ export class DesktopBrowsers {
       const reply = await request({ operation: "action", action, localTabId, binding, input });
       if (reply.status !== "acted" || !isRecord(reply.data) || reply.data.tabId !== tab.tabId)
         throw new Error("The native browser action could not be confirmed.");
+      if (typeof reply.data.browserError === "string")
+        throw new Error(reply.data.browserError.slice(0, 360));
       if (action === "snapshot") {
         const { image, ...data } = reply.data;
         const bytes = typeof image === "string" && image.length <= 2_796_204 && /^[\w+/]+={0,2}$/.test(image)

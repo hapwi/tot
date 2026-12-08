@@ -139,12 +139,33 @@ npm run build          # companion frontend
 npm run chat:build     # pinned Tot Chat backend
 npm run start         # companion service, default port 4317
 npm run desktop            # open the native Rune workspace
+npm run desktop:dev        # build and open Tot Development with its own local host
 npm run desktop:build      # package the Rune app and bundled host for this platform
 npm run desktop:build:mac  # package on an Apple Silicon Mac
 npm run desktop:verify -- linux-x64  # verify staged Linux release assets
 ```
 
 These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `npm run dev` runs Vite; `npm run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
+
+### Test a desktop PR before release
+
+In a clean checkout of the PR or `origin/main`, run `npm ci` and `npm run desktop:dev`
+with Node.js 24+, pnpm, Rust, and the platform's native Rune build prerequisites.
+The command builds the native Rune app and the matching backend, then opens **Tot Development**
+with both services bound to private loopback ports. It uses fresh host, client, and browser
+state and does not install an app, register a background service, or attach to the installed
+Tot. Configure a test provider in the dev window if you need to run models. Closing the window
+stops both dev services. The terminal prints the temporary state path for finding logs.
+
+Run `npm run desktop:dev -- --check` to verify startup without opening the window.
+Use a separate checkout if another worker is editing or building Tot.
+
+To run the dev host on Linux and the dev app on a Mac, check out the same revision on both.
+Run `npm run desktop:dev -- --host-only --mac mac` on Linux (where `mac` is the SSH
+alias). Run the printed `--connect PORT INSTANCE_ID` command on the Mac. The SSH
+connection forwards only the Linux dev port to Mac loopback. The app checks the specific
+dev host and source revision before opening, without using installed Tot's pairing or
+config. The host stays on Linux when the Mac window closes.
 
 ### Behavior evals
 

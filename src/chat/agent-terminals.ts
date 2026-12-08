@@ -31,6 +31,14 @@ export function isHostPreviewAddress(url: URL) {
     Boolean(isIP(host) && Object.values(networkInterfaces()).flat().some((row) => row?.address === host));
 }
 
+/** The dev launcher forwards this one fixture origin to the Mac unchanged. */
+export function isolatedDevBrowserFixture(url: URL, env = process.env) {
+  return env.TOT_DEV_HOST === "1" && /^\d{4,5}$/.test(env.TOT_PORT ?? "") &&
+    url.origin === `http://127.0.0.1:${env.TOT_PORT}` && !url.username && !url.password &&
+    url.pathname === "/dev/browser-check" && !url.hash &&
+    (url.search === "" || url.search === "?view=box-score");
+}
+
 type PageOwner = { title: string; threadId: string | null; projectId: string };
 
 // Tailscale can terminate TLS for a loopback service whose certificate the normal scanner rejects.
@@ -453,6 +461,7 @@ export class AgentTerminals {
   async browserPreviewUrl(value: string, threadId: string, projectId?: string) {
     const local = URL.parse(value);
     if (!local || !isHostPreviewAddress(local)) return value;
+    if (isolatedDevBrowserFixture(local)) return local.href;
     if (local.username || local.password) throw new Error("Use a dev preview URL without credentials.");
     const port = Number(local.port || (local.protocol === "https:" ? 443 : 80));
     const pages = (await this.getPageScan()).filter((page) =>

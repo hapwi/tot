@@ -1,5 +1,5 @@
-//! The Work area browser: tabs, history, address entry and shortcuts over native WebKit child
-//! views placed inside the Rune window (see `browser_engine`).
+//! The Work area browser: tabs, history, address entry and shortcuts inside the Rune window
+//! (see `browser_engine`).
 
 use crate::appearance::ThemeColors;
 use crate::browser_engine::{AnnotationMode, Cmd, Engine, Event, Shortcut, TabId, ViewportCuts, allowed, next_tab_id};
@@ -36,6 +36,16 @@ const FORWARD: Icon = crate::hugeicons::ARROW_RIGHT;
 const STOP: Icon = crate::hugeicons::SQUARE;
 const GO: Icon = crate::hugeicons::ARROW_UP_RIGHT;
 pub(crate) const GLOBE: Icon = crate::hugeicons::GLOBE;
+pub(crate) const AGENT_POINTER: Icon = Icon {
+    name: "browser-agent-pointer",
+    view: 24.,
+    body: r##"<path d="M4 3l15 10-7 .9-3.5 6.1L4 3Z" fill="currentColor" stroke="#102847" stroke-width="1.4" stroke-linejoin="round"/>"##,
+};
+
+pub(crate) fn agent_blue(c: &ThemeColors) -> rune::Color {
+    rune::color::hex(if c.dark { "#72B5FF" } else { "#216DCF" }).unwrap()
+}
+
 
 /// Whether this process can embed the browser in its window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,7 +99,9 @@ pub fn capability() -> Capability {
     if cfg!(target_os = "linux") {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-        return if wayland {
+        return if (wayland || x11) && crate::browser_engine::chromium_requested() {
+            Capability::Embedded
+        } else if wayland {
             Capability::NativeWindow
         } else if x11 {
             Capability::Embedded
@@ -112,7 +124,9 @@ pub fn prepare_process() -> Capability {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 std::env::remove_var("WAYLAND_DISPLAY");
             }
-            if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            if !crate::browser_engine::chromium_requested()
+                && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+            {
                 std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
             }
         }
@@ -209,6 +223,8 @@ pub struct Browser {
     start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    chromium_pointer: Option<(TabId, [f32; 2])>,
     generation: u64,
     rect: Option<[f32; 4]>,
     /// Where each frame draws the viewport, through the Work area's slide and resize springs.
@@ -216,7 +232,7 @@ pub struct Browser {
     drawn: rune::Live<[f32; 4]>,
     panel_rect: Option<[f32; 4]>,
     scale: f32,
-    shown: Option<Presentation>,
+    shown: std::cell::Cell<Option<Presentation>>,
     route_visible: bool,
     opened: Vec<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
@@ -327,12 +343,14 @@ impl Browser {
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            chromium_pointer: None,
             generation: 0,
             rect: None,
             drawn: rune::Live::new([0.; 4]),
             panel_rect: None,
             scale: 1.,
-            shown: None,
+            shown: Default::default(),
             route_visible: false,
             opened: vec![],
             pending_shortcuts: Default::default(),
@@ -559,7 +577,7 @@ impl Browser {
             .find(|t| t.id == id).and_then(|t| t.error.as_ref())) {
             return Err(reason.clone());
         }
-        Ok(self.shown.as_ref().is_some_and(|(shown, _, _)| *shown == id))
+        Ok(self.shown.get().is_some_and(|(shown, _, _)| shown == id))
     }
     /// Ctrl+Tab from inside web content, for the Work area to cycle its whole strip.
     pub fn take_cycle(&mut self) -> Option<bool> {
@@ -596,8 +614,12 @@ impl Browser {
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
             self.generation = generation;
             self.engine = None;
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            {
+                self.chromium_pointer = None;
+            }
             self.opened.clear();
-            self.shown = None;
+            self.shown.set(None);
             self.annotation_pending = None;
             for tab in &mut self.tabs {
                 tab.floating = false;
@@ -622,7 +644,9 @@ impl Browser {
                             self.error = None;
                             self.apply_blocker(None);
                             #[cfg(target_os = "linux")]
-                            self.send(Cmd::Appearance { id: 0, appearance: self.library.appearance });
+                            if !crate::browser_engine::chromium_requested() {
+                                self.send(Cmd::Appearance { id: 0, appearance: self.library.appearance });
+                            }
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -662,9 +686,23 @@ impl Browser {
         changed
     }
 
-    fn present(&mut self) {
+    fn present(&self) {
+        #[cfg(not(target_os = "macos"))]
+        if !crate::browser_engine::chromium_requested() {
+            self.present_at_scale(self.scale);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "cef-dev")))]
+    pub(crate) fn present_drawn_frame(&self, scale: f32) {
+        // The drawn rect belongs to this frame. A drawn-layout event is queued
+        // for the next frame, which trails the window during a live resize.
+        self.present_at_scale(scale);
+    }
+
+    fn present_at_scale(&self, scale: f32) {
         if self.engine.is_some() {
-            let target = self.presentation_target(self.route_visible);
+            let target = self.presentation_target_at_scale(self.route_visible, scale);
             if let Some(command) = self.presentation_change(target) {
                 self.send(command);
             }
@@ -687,11 +725,16 @@ impl Browser {
         changed
     }
 
+    #[cfg(test)]
     fn presentation_target(&self, visible: bool) -> Option<Presentation> {
+        self.presentation_target_at_scale(visible, self.scale)
+    }
+
+    fn presentation_target_at_scale(&self, visible: bool, scale: f32) -> Option<Presentation> {
         let drawn = Some(self.drawn.get()).filter(|[_, _, w, h]| *w >= 1. && *h >= 1.);
         match (visible, drawn, self.tab()) {
             (true, Some(rect), Some(t)) if t.committed && !t.blank() && !t.floating && t.error.is_none() => {
-                let s = self.scale;
+                let s = scale;
                 let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
                     let menu = (self.panel == Some(Panel::Menu)).then_some(self.menu_rect).flatten();
                     (rect, [
@@ -716,9 +759,8 @@ impl Browser {
 
     /// Preserve the last native presentation across tab changes so selecting a Rune start
     /// page parks the previous webview, even when the new tab has no viewport to lay out.
-    fn presentation_change(&mut self, target: Option<Presentation>) -> Option<Cmd> {
-        if target == self.shown { return None; }
-        self.shown = target;
+    fn presentation_change(&self, target: Option<Presentation>) -> Option<Cmd> {
+        if target == self.shown.replace(target) { return None; }
         Some(match target {
             Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
             None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] },
@@ -737,6 +779,11 @@ impl Browser {
             true
         }
         match event {
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            Event::ChromiumPointer { id, point } => {
+                if active != Some(id) { return false; }
+                update(&mut self.chromium_pointer, point.map(|point| (id, point)))
+            }
             Event::Url { id, url } => {
                 let Some(t) = find(&mut self.tabs, id) else { return false; };
                 if t.artifact.is_some() || url == HOME && !t.committed && !t.blank() {
@@ -814,7 +861,7 @@ impl Browser {
             }
             Event::Floated { id, active } => {
                 if find(&mut self.tabs, id).is_some_and(|t| update(&mut t.floating, active)) {
-                    self.shown = None;
+                    self.shown.set(None);
                     true
                 } else {
                     false
@@ -833,8 +880,14 @@ impl Browser {
                     let pending = self.annotation_pending.take().unwrap();
                     match bytes {
                         Ok(bytes) if bytes.len() <= 20 * 1024 * 1024 => {
+                            if active == Some(pending.tab) && self.panel == Some(Panel::Annotate) {
+                                if !crate::browser_engine::chromium_requested() {
+                                    self.dismiss_panel();
+                                } else if self.annotation_comment.text.trim() == pending.context {
+                                    self.annotation_comment = TextEdit::new("");
+                                }
+                            }
                             self.annotation_image = Some((pending.target, bytes, pending.context));
-                            if active == Some(pending.tab) && self.panel == Some(Panel::Annotate) { self.dismiss_panel(); }
                         }
                         Ok(_) => self.notice = Some("The annotated screenshot is too large to attach.".into()),
                         Err(error) => self.notice = Some(format!("Couldn’t attach the annotated screenshot. {error}")),
@@ -857,6 +910,10 @@ impl Browser {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
                     if self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
                         self.pending_page_input = self.pending_page_input.max(Some(at));
+                        if self.panel == Some(Panel::Menu) {
+                            self.dismiss_panel();
+                            return true;
+                        }
                     }
                 }
                 false
@@ -889,7 +946,7 @@ impl Browser {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn return_embedded_keyboard(&self) {
-        if self.shown.is_some() && capability() == Capability::Embedded {
+        if self.shown.get().is_some() && capability() == Capability::Embedded {
             self.send(Cmd::FocusParent);
         }
     }
@@ -1125,6 +1182,9 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
                 )
                 .child(el().w_full().max_w(480.).child(address(b, get, c, true))),
         );
+    if let Some(check) = dev_agent_check(b, get, c) {
+        content = content.child(check);
+    }
     if !live.is_empty() {
         let mut list = col().w_full().gap(2.).padding(6.).radius(12.).continuous_corners().fill(c.well);
         for page in live {
@@ -1182,6 +1242,105 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
         .child(content)
 }
 
+/// The dev check uses a fresh agent-owned tab. It never asks the agent to take
+/// over a personal page, and it goes through the same tools as a normal chat.
+fn dev_agent_check<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> Option<El> {
+    crate::development_directory()?;
+    let url = std::env::var("TOT_RUNE_DEV_BROWSER_CHECK").ok()?;
+    let connected = b.agent_connected();
+    let status = if connected { "Connected to Tot Dev" } else { "Waiting for Tot Dev" };
+    Some(col().key("dev-browser-agent-check").w_full().gap(8.).padding(12.)
+        .radius(12.).continuous_corners().fill(c.well)
+        .child(row().items_center().gap(8.).w_full()
+            .child(text(if crate::browser_engine::chromium_requested() { "Chromium · Tot Browse" } else { "Agent browser" })
+                .font(HEADING).color(c.text).grow(1.))
+            .child(el().size(6., 6.).radius(3.).fill(if connected { c.working } else { c.muted }))
+            .child(text(status).font(NOTE).color(c.secondary)))
+        .child(text("Copy a test prompt and send it in Tot Dev to check that your model can open and click in its own tab.")
+            .font(NOTE).color(c.secondary).wrap())
+        .child(controls::button("browser-copy-dev-check", "Copy browser test prompt", connected, c, move |s: &mut S, tx| {
+            let extra = if crate::browser_engine::chromium_requested() {
+                " Then use the browser scroll tool to find “Scroll check”. Open the fixture box score from its link in the same tab and read the completions for both players from a new snapshot."
+            } else { "" };
+            tx.copy(format!("Use Tot’s browser in this desktop app, not the shell or an external browser. Open a new tab at {url}. Take a snapshot, click “Run browser check”, then take another snapshot and report the result shown on the page.{extra} Leave the test tab open."));
+            get(s).notice = Some("Browser test prompt copied. Paste it into Tot Dev chat.".into());
+        })))
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+fn chromium_surface<S: 'static>(
+    mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
+) -> El {
+    use serde_json::json;
+    if let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
+        // Rune composites the browser mailbox independently of the rest of the UI.
+        if browser.tab().is_some_and(|tab| tab.committed && tab.error.is_none()) {
+            // Chromium's default canvas stays opaque while a new frame catches up to the bounds.
+            view = view.fill(rune::Color::WHITE);
+        }
+        view = view.native_surface(&surface, rune::SurfaceFit::Fill)
+            .surface_unscaled(true).surface_anchor(rune::Align::Start, rune::Align::Start);
+    }
+    if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
+        view = view.child(el().absolute(x - 3., y - 2.).size(21., 21.)
+            .child(icon(&AGENT_POINTER, 21.).color(agent_blue(c))).inert().a11y_hidden());
+    }
+    let send = move |s: &mut S, value| {
+        let b = get(s);
+        if b.user_input(b.active) && let Some(engine) = &b.engine { engine.chromium_input(id, value); }
+    };
+    view.clip_rounded(0.)
+        .frame_motion(rune::Anim::INSTANT)
+        .focusable(true)
+        .on_focus_change(move |s: &mut S, focused, _| {
+            send(s, json!({"kind":"focus","active":focused}));
+        })
+        .on_key(move |s: &mut S, ev, tx| {
+            let b = get(s);
+            if b.on_key(ev, tx) { return true; }
+            if b.tab().is_none_or(|tab| tab.id != id || tab.bot_controlled()) { return false; }
+            if ev.is_command('v') && !ev.mods.alt && !ev.mods.shift {
+                tx.read_clipboard(move |s: &mut S, content, tx| {
+                    if tx.focused() == Some("browser-viewport") && !content.text().is_empty() {
+                        send(s, json!({"kind":"text","text":content.text()}));
+                    }
+                });
+                return true;
+            }
+            let Some(input) = crate::browser_engine::chromium_key(ev) else { return false; };
+            send(s, input);
+            tx.live_only();
+            true
+        })
+        .on_drag(move |s: &mut S, d, tx| {
+            if d.phase == rune::Phase::Down {
+                tx.focus("browser-viewport", false);
+                send(s, json!({"kind":"focus","active":true}));
+            }
+            let phase = match d.phase {
+                rune::Phase::Down => "down", rune::Phase::Move => "move", rune::Phase::Up => "up",
+            };
+            send(s, json!({"kind":"mouse","phase":phase,"x":d.x.round() as i32,
+                "y":d.y.round() as i32,"drag":d.phase == rune::Phase::Move}));
+            tx.live_only();
+        })
+        .drag_threshold(0.)
+        .on_pointer_move_local(move |s: &mut S, point, tx| {
+            if !point.pressing && let Some(engine) = &get(s).engine {
+                engine.chromium_input(id, json!({"kind":"mouse","phase":"move",
+                    "x":point.x.round() as i32,"y":point.y.round() as i32}));
+            }
+            tx.live_only();
+        })
+        .on_wheel(move |s: &mut S, wheel, tx| {
+            // CEF, like Rune, takes content movement (not the DOM scroll offset).
+            send(s, json!({"kind":"wheel","x":wheel.x.round() as i32,"y":wheel.y.round() as i32,
+                "dx":wheel.dx.round() as i32,"dy":wheel.dy.round() as i32}));
+            tx.live_only();
+            true
+        })
+}
+
 /// Navigation, address and the active page (or the start page for a blank tab). Page tabs live
 /// in the Work area's single strip; `live` lists detected dev servers for the start page.
 pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[LivePage], c: &ThemeColors) -> El {
@@ -1228,7 +1387,8 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         ))
         .child(address(b, get, c, false))
         .children(controls::page_actions(b, get, c))
-        .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu()));
+        .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu())
+            .has_popup(rune::HasPopup::Dialog).expanded(b.panel == Some(Panel::Menu)).controls("browser-menu"));
     let toolbar = if let Some((title, _)) = artifact {
         row().w_full().min_h(44.).px(12.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
             .child(text(title).font(HEADING).color(c.text).single_line())
@@ -1270,6 +1430,10 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 text("Page open in Tot Browser.")
                     .font(NOTE).color(c.secondary).wrap());
         }
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+        if crate::browser_engine::chromium_requested() {
+            viewport = chromium_surface(viewport, b, active.unwrap().id, get, c);
+        }
         let body = match (width, height) {
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
                 .child(col().w_full().max_w(width).grow(1.).max_h(height).min_h(0.).child(viewport)),
@@ -1281,6 +1445,10 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     };
 
     let mut shell = col().key("browser").w_full().h_full().min_h(0.).child(toolbar);
+    if crate::browser_engine::chromium_requested() {
+        // The local start page and Chromium viewport swap without a fade through the panel.
+        shell = shell.instant_entrances();
+    }
     if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport | Panel::Annotate)) {
         shell = shell.child(controls::inline_panel(b, get, c));
     }
@@ -1296,13 +1464,17 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if b.panel == Some(Panel::Menu) {
         // Keep the controls opposite floating Mini Chat when possible.
         let menu_left = b.rect.zip(b.occluder()).is_some_and(|([px, _, pw, _], [mx, _, mw, _])| mx + mw / 2. > px + pw / 2.);
-        let menu = controls::menu(b, get, c);
+        let menu = controls::menu(b, get, c).role("dialog").label("Browser controls")
+            .focus_return("browser-more").modal_tx(true, move |s: &mut S, tx| {
+                get(s).dismiss_panel();
+                tx.instant();
+            });
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             // Native views draw above Rune. Clip the popover out of the viewport without
             // changing the page viewport, just as with Mini Chat.
-            let (left, right) = if menu_left { (Some(4.), None) } else { (None, Some(4.)) };
-            let menu = menu.pin(left, Some(4.), right, Some(4.)).radius(11.).clip_rounded(11.).raise()
-                .border(1., c.edge).on_layout(move |s: &mut S, rect| get(s).menu_rect = Some(rect));
+            let (left, right) = if menu_left { (Some(8.), None) } else { (None, Some(8.)) };
+            let menu = menu.pin(left, Some(8.), right, None).raise()
+                .on_layout(move |s: &mut S, rect| get(s).menu_rect = Some(rect));
             shell.child(col().w_full().grow(1.).min_h(0.).child(body).child(menu))
         } else {
             let page = el().grow(1.).min_w(0.).h_full().child(body);
@@ -1388,13 +1560,13 @@ mod tests {
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.select(0);
         assert!(browser.active_blank());
-        assert!(browser.shown.is_none());
+        assert!(browser.shown.get().is_none());
         browser.select(1);
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.new_tab(HOME);
         browser.close_tab(0);
         assert!(browser.active_blank());
-        assert!(browser.shown.is_none());
+        assert!(browser.shown.get().is_none());
     }
 
     #[test]

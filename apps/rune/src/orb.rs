@@ -329,6 +329,7 @@ fn paint_frame(
     surface: &[SurfacePixel],
     state: &MarbleMotion,
     target_mood: OrbMood,
+    development: bool,
     rgba: &mut [u8],
 ) {
     rgba.fill(0);
@@ -375,14 +376,23 @@ fn paint_frame(
                 0.4
             };
     let glow = look.glow * breath;
-    let base = state.mood.look();
+    let palette = |mood: OrbMood| {
+        let mut look = mood.look();
+        if development {
+            look.glass = rgb(0x30250b);
+            look.mist = rgb(0xf5cc37);
+            look.accent = rgb(0xffef9b);
+        }
+        look
+    };
+    let base = palette(state.mood);
 
     let mut sweeps: [(Look, f32); 3] = [(base, 0.0); 3];
     let sweep_len = state.fronts.len().min(3);
     for (i, front) in state.fronts.iter().take(sweep_len).enumerate() {
         let p = front.progress as f32;
         let eased = p * p * (3.0 - 2.0 * p);
-        sweeps[i] = (front.mood.look(), -1.6 + 3.3 * eased);
+        sweeps[i] = (palette(front.mood), -1.6 + 3.3 * eased);
     }
 
     let inv_shoulder = 1.0 / (1.0 - (-1.6f32).exp());
@@ -595,6 +605,7 @@ pub struct OrbController {
     pixels: Pixels,
     raster_size: u32,
     raster_limit: u32,
+    development: bool,
     surface: Vec<SurfacePixel>,
     scratch: Vec<u8>,
     motion: MarbleMotion,
@@ -616,20 +627,26 @@ impl OrbController {
             .map(|d| d.subsec_nanos())
             .unwrap_or(173);
         let seed = (nanos as f64 / 1_000_000_000.0) * 512.0;
-        Self::with_seed(seed, DEFAULT_RASTER_LIMIT)
+        Self::with_palette(seed, DEFAULT_RASTER_LIMIT, crate::development_directory().is_some())
     }
 
+    #[cfg(test)]
     pub fn with_seed(seed: f64, raster_limit: u32) -> Self {
+        Self::with_palette(seed, raster_limit, false)
+    }
+
+    fn with_palette(seed: f64, raster_limit: u32, development: bool) -> Self {
         let initial_size = (DEFAULT_DISPLAY_PT as u32).clamp(MIN_RASTER_PX, raster_limit.max(1));
         let surface = build_surface(initial_size);
         let mut buf = vec![0u8; (initial_size * initial_size * 4) as usize];
         let motion = MarbleMotion::new(seed, OrbMood::Idle);
-        paint_frame(&surface, &motion, OrbMood::Idle, &mut buf);
+        paint_frame(&surface, &motion, OrbMood::Idle, development, &mut buf);
         let pixels = Pixels::from_rgba(initial_size, initial_size, buf);
         Self {
             pixels,
             raster_size: initial_size,
             raster_limit: raster_limit.max(1),
+            development,
             surface,
             scratch: vec![0u8; (initial_size * initial_size * 4) as usize],
             motion,
@@ -784,7 +801,7 @@ impl OrbController {
         } else {
             vec![0u8; len]
         };
-        paint_frame(&self.surface, &self.motion, mood, &mut buf);
+        paint_frame(&self.surface, &self.motion, mood, self.development, &mut buf);
         self.scratch = self.pixels.replace(self.raster_size, self.raster_size, buf);
         self.last_painted_mood = mood;
     }
@@ -792,7 +809,7 @@ impl OrbController {
     #[cfg(test)]
     pub(crate) fn snapshot_rgba(&self) -> (u32, Vec<u8>) {
         let mut buf = vec![0u8; (self.raster_size * self.raster_size * 4) as usize];
-        paint_frame(&self.surface, &self.motion, self.effective_mood, &mut buf);
+        paint_frame(&self.surface, &self.motion, self.effective_mood, self.development, &mut buf);
         (self.raster_size, buf)
     }
 
@@ -843,13 +860,25 @@ mod tests {
     }
 
     #[test]
+    fn development_marble_stays_yellow_in_every_mood() {
+        let size = 32;
+        let surface = build_surface(size);
+        for mood in [OrbMood::Idle, OrbMood::Working, OrbMood::Waiting, OrbMood::Settled] {
+            let mut pixels = vec![0; (size * size * 4) as usize];
+            paint_frame(&surface, &MarbleMotion::new(42., mood), mood, true, &mut pixels);
+            let [r, g, b] = mean_rgb_inside(size, &pixels);
+            assert!(r > g && g > b, "{mood:?} should stay yellow: {r}, {g}, {b}");
+        }
+    }
+
+    #[test]
     fn shader_renders_distinct_mood_palettes_with_transparent_corners() {
         let size = 64;
         let surface = build_surface(size);
         let render = |mood: OrbMood| {
             let motion = MarbleMotion::new(42.0, mood);
             let mut buf = vec![0u8; (size * size * 4) as usize];
-            paint_frame(&surface, &motion, mood, &mut buf);
+            paint_frame(&surface, &motion, mood, false, &mut buf);
             // Corner pixel must be transparent; center pixel must be opaque.
             assert_eq!(buf[3], 0, "top-left corner should stay transparent");
             let center = (((size / 2) * size + (size / 2)) * 4) as usize;

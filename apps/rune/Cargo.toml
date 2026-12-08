@@ -6,6 +6,7 @@ publish = false
 
 [features]
 bundled-desktop = []
+cef-dev = ["dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png", "rune/native-file-dialog"]
 
 [lib]
 crate-type = ["rlib", "staticlib"]
@@ -31,6 +32,15 @@ tungstenite = { version = "0.29", features = ["native-tls"] }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 wry = { version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
 raw-window-handle = "0.6"
+
+
+# Optional CEF broker and managed Tot Browse transport.
+anyhow = { version = "1", optional = true }
+async-trait = { version = "0.1", optional = true }
+browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
+browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
+browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
+png = { version = "0.18", optional = true }
 
 # Enable WKWebView clipping and the browser's native Mac controls.
 [target.'cfg(target_os = "macos")'.dependencies]

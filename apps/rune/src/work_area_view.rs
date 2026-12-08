@@ -262,6 +262,12 @@ fn live_pages(wa: &WorkAreaState) -> Vec<browser::LivePage> {
     pages
 }
 
+const AGENT_TAB: Icon = Icon {
+    name: "work-browser-agent-cursor",
+    view: 24.,
+    body: r#"<path d="m6 4 13 9.4-6.2.9-2.9 5.7L6 4Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 #[allow(clippy::too_many_arguments)]
 fn strip_tab<S: 'static>(
     key: String,
@@ -269,6 +275,7 @@ fn strip_tab<S: 'static>(
     glyph: &'static Icon,
     selected: bool,
     busy: bool,
+    agent: bool,
     max_w: f32,
     height: f32,
     c: &ThemeColors,
@@ -276,6 +283,12 @@ fn strip_tab<S: 'static>(
     close: impl Fn(&mut S) + 'static,
 ) -> El {
     let fg = if selected { c.text } else { c.secondary };
+    let accessible = if agent { format!("{title}, agent controlled") } else { title.to_owned() };
+    let marker = if agent {
+        icon(&AGENT_TAB, 16.).key(format!("{key}-agent")).color(browser::agent_blue(c))
+    } else {
+        icon(glyph, 13.).color(if busy { c.working } else if selected { c.text } else { c.muted })
+    };
     let close = std::rc::Rc::new(close);
     let close_from_key = close.clone();
     let pill = row()
@@ -290,8 +303,8 @@ fn strip_tab<S: 'static>(
         .radius(8.)
         .continuous_corners()
         .role("tab")
-        .label(title)
-        .help(title)
+        .label(&accessible)
+        .help(&accessible)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .no_window_drag()
@@ -304,7 +317,7 @@ fn strip_tab<S: 'static>(
             close_from_key(s);
             true
         })
-        .child(icon(glyph, 13.).color(if busy { c.working } else if selected { c.text } else { c.muted }))
+        .child(el().size(16., 16.).center().child(marker))
         .child(txt(title, TAB_FONT, fg).truncate().grow(1.).shrink().min_w(0.))
         .child(
             el().key(&format!("{key}-close"))
@@ -399,9 +412,10 @@ fn top_tab_bar<S: 'static>(
                     strip = strip.child(strip_tab(
                         format!("work-area-page-{}", page.id),
                         &page.label(),
-                        if page.bot_controlled() { &icons::SPARK } else { &browser::GLOBE },
+                        &browser::GLOBE,
                         wa.active == Some(i) && wa.picker.is_none() && p == active,
                         page.loading && !page.blank(),
+                        page.bot_controlled(),
                         tab_w,
                         pill_height,
                         c,
@@ -433,7 +447,7 @@ fn top_tab_bar<S: 'static>(
                 };
                 strip = strip.child(strip_tab(
                     format!("work-area-tab-{}", tab.id), &tab.title(), glyph,
-                    wa.active == Some(i) && wa.picker.is_none(), false, tab_w, pill_height, c,
+                    wa.active == Some(i) && wa.picker.is_none(), false, false, tab_w, pill_height, c,
                     move |s: &mut S| get_mut(s).select_tab(i),
                     move |s: &mut S| get_mut(s).close_tab(i),
                 ));

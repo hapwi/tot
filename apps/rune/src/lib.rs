@@ -35,6 +35,20 @@ pub use host::Connection;
 pub use desktop_surfaces::hosting::{start_host_update_controller, HostUpdateInstallError};
 /// Packaged Tot desktop version (from `TOT_APP_VERSION` or root `package.json`).
 pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
+
+/// A source-run window never shares the installed client's preferences or browser state.
+pub fn development_directory() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "bundled-desktop")]
+    return None;
+    #[cfg(not(feature = "bundled-desktop"))]
+    std::env::var_os("TOT_RUNE_DEV_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+pub(crate) fn main_chat_name() -> &'static str {
+    if development_directory().is_some() { "Tot Dev" } else { "Tot" }
+}
+
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
@@ -2374,7 +2388,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
         s.attachment_note = note.map(|note| (page.clone(), note));
-        if s.page == page {
+        if s.page == page && !browser_engine::chromium_requested() {
             if s.work_area_state.bench.overlay() && !s.narrow.get() {
                 s.work_area_state.mini_chat.open = true;
             } else if s.narrow.get() {
@@ -2724,6 +2738,19 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
         }
     }
 }
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+struct ChromiumCompositor;
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+impl rune::Compositor<State> for ChromiumCompositor {
+    fn render(&mut self, frame: &mut rune::Frame<'_, State>) {
+        frame.rt.state.browser.present_drawn_frame(frame.rt.input_scale());
+        frame.draw_ui();
+    }
+
+    fn draws_own(&self) -> bool { false }
+}
+
 fn workspace(
     host: Host,
     client: desktop_surfaces::DesktopClient,
@@ -2750,7 +2777,12 @@ fn workspace(
         }),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Tot", (960., 680.), || unreachable!(), view)
+        ..AppSpec::new(
+            main_chat_name(),
+            (960., 680.),
+            || unreachable!(),
+            view,
+        )
     };
     let app = App::new(spec).init(move || {
         let visit_storage = project_visits::ProjectVisits::for_host(&host.project_visit_identity());
@@ -2794,6 +2826,18 @@ fn workspace(
     if embedded {
         return app;
     }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    let app = if browser_engine::chromium_requested() {
+        app.compositor(ChromiumCompositor)
+    } else {
+        app
+    };
+    #[cfg(target_os = "macos")]
+    let app = if browser_engine::chromium_requested() {
+        app
+    } else {
+        app.on_frame_drawn(|rt| rt.state.browser.present_drawn_frame(rt.input_scale()))
+    };
     #[cfg(target_os = "macos")]
     let app = app
         .menu_item(rune::MenuItem::new("Settings…", |s: &mut State, _| {
