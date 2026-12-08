@@ -240,6 +240,7 @@ class Broker {
       window.SetAsWindowless(kNullWindowHandle);
       CefBrowserSettings settings;
       settings.windowless_frame_rate = 60;
+      settings.background_color = CefColorSetARGB(255, 255, 255, 255);
       CefRefPtr<Tab> tab = new Tab(id, frames_);
       if (CefBrowserHost::CreateBrowserSync(window, tab, url, settings, nullptr, nullptr))
         tabs_.emplace(id, tab);
