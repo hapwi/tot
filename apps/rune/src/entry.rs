@@ -119,6 +119,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Command::ConnectionStdin => {
+            #[cfg(target_os = "macos")]
+            let _dev_window = dev_window_lock()?;
             crate::display::require_window()?;
             tot_rune::run_from_reader(std::io::stdin().lock())
         }
@@ -151,6 +153,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             crate::onboarding::run(reason)
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn dev_window_lock() -> Result<Option<std::fs::File>, String> {
+    use std::{fs::{OpenOptions, TryLockError}, os::unix::fs::{DirBuilderExt, OpenOptionsExt}};
+    if tot_rune::development_directory().is_none() { return Ok(None); }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        .ok_or("HOME is not set for Tot Dev.")?;
+    let directory = home.join("Library/Caches/dev.tot");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&directory)
+        .map_err(|error| format!("Could not prepare Tot Dev's window lock: {error}"))?;
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
+        .open(directory.join("window.lock"))
+        .map_err(|error| format!("Could not open Tot Dev's window lock: {error}"))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Err("Tot Dev is already open. Close its window before opening another build.".into()),
+        Err(TryLockError::Error(error)) => Err(format!("Could not lock Tot Dev's window: {error}")),
     }
 }
 

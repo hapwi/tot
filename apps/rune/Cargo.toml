@@ -37,9 +37,9 @@ raw-window-handle = "0.6"
 [target.'cfg(target_os = "macos")'.dependencies]
 anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1", optional = true }
-browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "3310f22cbbc322cd80c46374e3d915b900972997", optional = true }
-browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "3310f22cbbc322cd80c46374e3d915b900972997", optional = true }
-browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "3310f22cbbc322cd80c46374e3d915b900972997", optional = true }
+browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
+browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
+browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
 png = { version = "0.18", optional = true }
 cpal = { version = "0.18", default-features = false }
 block2 = "0.6.2"

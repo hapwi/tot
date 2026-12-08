@@ -853,15 +853,19 @@ export class DesktopBrowsers {
     current();
     if (this.managementRequests.size >= 64) throw new Error("Too many pending tab requests.");
     const requestId = randomUUID();
+    const timeoutMs = command.operation === "action"
+      ? command.action === "navigate" ? 32000
+        : this.clients.get(clientId)?.engine === "rune-chromium" ? 9500 : 5000
+      : 5000;
     const reply = await new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.managementRequests.delete(requestId);
         reject(
           new Error(
-            "The desktop did not confirm the tab request within 5 seconds. The tab operation may be uncertain. List again before acting; older desktops need an update for this capability.",
+            "The desktop did not confirm the tab request. The tab operation may be uncertain. List again before acting.",
           ),
         );
-      }, command.operation === "action" && command.action === "navigate" ? 32000 : 5000);
+      }, timeoutMs);
       this.managementRequests.set(requestId, {
         clientId,
         channel,
@@ -1709,6 +1713,8 @@ export class DesktopBrowsers {
       const reply = await request({ operation: "action", action, localTabId, binding, input });
       if (reply.status !== "acted" || !isRecord(reply.data) || reply.data.tabId !== tab.tabId)
         throw new Error("The native browser action could not be confirmed.");
+      if (typeof reply.data.browserError === "string")
+        throw new Error(reply.data.browserError.slice(0, 360));
       if (action === "snapshot") {
         const { image, ...data } = reply.data;
         const bytes = typeof image === "string" && image.length <= 2_796_204 && /^[\w+/]+={0,2}$/.test(image)

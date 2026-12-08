@@ -451,7 +451,13 @@ impl Browser {
         let url = page_url(tab);
         let action = action.in_scope(binding.observation_scope);
         let guard = binding.command_guard(session);
-        let request = self.queue_device_action(session, request, index, args.get("timeoutMs"), false);
+        let chromium_timeout = json!(8000);
+        let timeout = if crate::browser_engine::chromium_requested() {
+            Some(&chromium_timeout)
+        } else {
+            args.get("timeoutMs")
+        };
+        let request = self.queue_device_action(session, request, index, timeout, false);
         if op == "snapshot" && args.get("includeImage") == Some(&Value::Bool(true)) {
             let pending = self.device.pending.last_mut().unwrap();
             pending.capture = Some(url.clone());

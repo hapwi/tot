@@ -279,7 +279,7 @@ impl Engine {
                         let result = if guard.live() && *tab.url.lock().unwrap() == url {
                             *tab.guard.lock().unwrap() = Some(guard);
                             let result = tokio::time::timeout(
-                                Duration::from_secs(3),
+                                Duration::from_secs(7),
                                 browse(tab.clone(), action),
                             )
                             .await
@@ -488,26 +488,29 @@ async fn browse(tab: Arc<Tab>, action: PageAction) -> Result<Value> {
         options.remove(ignored);
     }
     if kind == "snapshot" {
-        // Expose secondary navigation such as ESPN's Box Score tab.
+        // Keep early navigation refs as well as a useful amount of page structure.
         options.insert("compact".into(), json!(false));
+        options.insert("maxItems".into(), json!(150));
     }
-    options.insert("timeout".into(), json!(2200));
+    options.insert("timeout".into(), json!(4800));
     options.insert("tab".into(), json!(tab.id));
     let tool = browse_page::managed_tools()
         .into_iter()
         .find(|tool| tool.spec().name == name)
         .ok_or_else(|| anyhow::anyhow!("Unsupported managed browser action"))?;
-    let result = tool
-        .call(
-            ToolContext {
-                browser: tab.clone(),
-                file_roots: vec![],
-            },
-            args,
-        )
-        .await?;
+    let ctx = ToolContext {
+        browser: tab.clone(),
+        file_roots: vec![],
+    };
+    let result = tool.call(ctx.clone(), args).await?;
     if result.is_error {
-        bail!("Browse could not complete this action")
+        let reason = result.content.iter().find_map(|item| match item {
+            Content::Text { text } => Some(text.chars().take(360).collect::<String>()),
+            _ => None,
+        });
+        return Ok(
+            json!({"browserError":reason.unwrap_or_else(|| "Browse could not complete this action".into())}),
+        );
     }
     if let Some(value) = result.structured_content {
         return Ok(value);
@@ -521,8 +524,20 @@ async fn browse(tab: Arc<Tab>, action: PageAction) -> Result<Value> {
         })
         .unwrap_or_default();
     if kind == "snapshot" {
-        let tree = text.chars().take(16000).collect::<String>();
-        let mut result = json!({"visibleText":tree,"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
+        let visible = text.chars().take(4300).collect::<String>();
+        let tree = text.chars().take(10000).collect::<String>();
+        let mut result = json!({"visibleText":visible,"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
+        if let Ok(Ok(tables)) = tokio::time::timeout(
+            Duration::from_millis(1300),
+            browse_page::managed_tables(&ctx, tab.id as i64),
+        )
+        .await
+            && tables["tables"]
+                .as_array()
+                .is_some_and(|tables| !tables.is_empty())
+        {
+            result["renderedTables"] = tables;
+        }
         if let Ok(metrics) = tab.cdp.send("Page.getLayoutMetrics", json!({}), None).await {
             let viewport = &metrics["cssLayoutViewport"];
             result["layoutViewport"] = json!({"widthCssPx":viewport["clientWidth"],"heightCssPx":viewport["clientHeight"],"scrollXCssPx":viewport["pageX"],"scrollYCssPx":viewport["pageY"]});

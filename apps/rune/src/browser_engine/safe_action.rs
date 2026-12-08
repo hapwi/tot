@@ -106,7 +106,7 @@ pub(super) fn named_selector(locator: &str) -> Option<String> {
         ("internal:text".to_owned(), text)
     } else {
         let (role, name) = locator.strip_prefix("role=")?.split_once("[name=")?;
-        if !matches!(role, "link" | "button" | "tab" | "menuitem" | "heading") { return None; }
+        if !matches!(role, "link" | "button" | "tab" | "menuitem" | "heading" | "listitem" | "row") { return None; }
         (format!("internal:role={role}"), name.strip_suffix(']')?)
     };
     let name = name.trim();

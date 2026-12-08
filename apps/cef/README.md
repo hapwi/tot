@@ -21,7 +21,7 @@ TOT_RUNE_CEF_APP="$PWD/out/tot-cef/Tot Chromium.app" npm run desktop:dev
 
 For a Linux dev host, append the printed `-- --connect PORT INSTANCE_ID` to
 the last command on the Mac. Linux doesn't need the SDK or a local browser.
-The Mac app won't fall back to WebKit if the requested helper is unavailable.
+Close any open Tot Dev window before launching a different build. The Mac app won't fall back to WebKit if the requested helper is unavailable.
 Open a Work tab to see **Chromium · Tot Browse**, then use its browser test prompt
 to open and click in an agent-owned tab.
 
