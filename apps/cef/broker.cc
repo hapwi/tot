@@ -185,7 +185,42 @@ class Tab final : public CefClient, public CefDisplayHandler,
     browser->GetHost()->WasResized();
   }
 
+  void UserText(const CefString& text) {
+    if (text.empty()) return;
+    auto params = CefDictionaryValue::Create();
+    params->SetString("text", text);
+    UserInput("Input.insertText", params);
+  }
+
+  void UserKey(CefRefPtr<CefDictionaryValue> message) {
+    auto params = CefDictionaryValue::Create();
+    params->SetString("key", message->GetString("key"));
+    params->SetInt("windowsVirtualKeyCode", message->GetInt("virtualKey"));
+    params->SetInt("modifiers", message->GetInt("modifiers"));
+    params->SetString("type", "rawKeyDown");
+    if (message->GetString("key") == "Enter") {
+      params->SetString("type", "keyDown");
+      params->SetString("text", "\r");
+    }
+    if (const auto command = message->GetString("command"); !command.empty()) {
+      auto commands = CefListValue::Create();
+      commands->SetString(0, command);
+      params->SetList("commands", commands);
+    }
+    UserInput("Input.dispatchKeyEvent", params->Copy(false));
+    params->Remove("commands");
+    params->Remove("text");
+    params->SetString("type", "keyUp");
+    UserInput("Input.dispatchKeyEvent", params);
+  }
+
  private:
+  void UserInput(const CefString& method, CefRefPtr<CefDictionaryValue> params) {
+    // Keep these local input receipts outside the low IDs used by Tot Browse.
+    if (++human_message_id_ == 0x7fffffff) human_message_id_ = 0x60000000;
+    browser->GetHost()->ExecuteDevToolsMethod(human_message_id_, method, params);
+  }
+  int human_message_id_ = 0x60000000;
   int id_;
   std::filesystem::path frame_, staging_;
   int width_ = 800, height_ = 600;
@@ -275,6 +310,8 @@ class Broker {
     }
     else if (kind == "focus") host->SetFocus(message->GetBool("active"));
     else if (kind == "zoom") host->SetZoomLevel(message->GetDouble("level"));
+    else if (kind == "key") tab->UserKey(message);
+    else if (kind == "text") tab->UserText(message->GetString("text"));
     else if (kind == "annotate") {
       // Only Rune's local annotation toolbar sends the bundled overlay script.
       auto frame = browser->GetMainFrame();

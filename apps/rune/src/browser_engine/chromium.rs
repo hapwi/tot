@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use browse_cdp::{Cdp, CdpError, CdpTabDriver, embedded::EmbeddedCdp};
 use browse_core::{
-    Browser, Content, HandoffResult, TabDriver, TabInfo, TabOptions, TabState, ToolContext,
+    Arg, Browser, Content, HandoffResult, TabDriver, TabInfo, TabOptions, TabState, ToolContext,
 };
 use rune::native_surface::{ByteFrame, Format};
 use serde_json::{Value, json};
@@ -307,7 +307,7 @@ impl Engine {
                             *tab.guard.lock().unwrap() = Some(guard);
                             let result = tokio::time::timeout(
                                 Duration::from_secs(7),
-                                browse(tab.clone(), action),
+                                browse(tab.clone(), action, &url),
                             )
                             .await
                             .ok()
@@ -389,6 +389,41 @@ impl Engine {
         let logical = |value: i32| (f64::from(value) / scale).round() as i32;
         self.queue(json!({"kind":"resize","tab":id,"width":logical(width),"height":logical(height),"scale":scale}));
     }
+}
+
+/// Rune only forwards keys from the focused, human-controlled viewport. Work
+/// and app shortcuts still get first refusal outside this small input mapping.
+pub(crate) fn chromium_key(ev: &rune::KeyEvent) -> Option<Value> {
+    use rune::Key;
+    match &ev.key {
+        Key::Text(text) if !ev.is_command_chord() && !text.is_empty() =>
+            return Some(json!({"kind":"text","text":text})),
+        _ => {}
+    }
+    let (key, code, command) = match ev.key {
+        Key::Backspace => ("Backspace", 8, None),
+        Key::Tab => ("Tab", 9, None),
+        Key::Enter => ("Enter", 13, None),
+        Key::Escape => ("Escape", 27, None),
+        Key::PageUp => ("PageUp", 33, None),
+        Key::PageDown => ("PageDown", 34, None),
+        Key::End => ("End", 35, None),
+        Key::Home => ("Home", 36, None),
+        Key::Left => ("ArrowLeft", 37, None),
+        Key::Up => ("ArrowUp", 38, None),
+        Key::Right => ("ArrowRight", 39, None),
+        Key::Down => ("ArrowDown", 40, None),
+        Key::Delete => ("Delete", 46, None),
+        Key::Command('a') => ("a", 65, Some("selectAll")),
+        Key::Command('c') => ("c", 67, Some("copy")),
+        Key::Command('x') => ("x", 88, Some("cut")),
+        Key::Command('z') => ("z", 90, Some(if ev.mods.shift { "redo" } else { "undo" })),
+        _ => return None,
+    };
+    let modifiers = u8::from(ev.mods.alt) | (u8::from(ev.mods.ctrl) << 1)
+        | (u8::from(ev.mods.logo || cfg!(target_os = "macos") && ev.mods.cmd) << 2)
+        | (u8::from(ev.mods.shift) << 3);
+    Some(json!({"kind":"key","key":key,"virtualKey":code,"modifiers":modifiers,"command":command}))
 }
 
 impl Drop for Engine {
@@ -526,7 +561,7 @@ fn read_broker(
     }
 }
 
-async fn browse(tab: Arc<Tab>, action: PageAction) -> Result<Value> {
+async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     let (kind, mut args, scope) = action.browse_input();
     {
         let mut state = tab.state.lock().unwrap();
@@ -599,9 +634,16 @@ async fn browse(tab: Arc<Tab>, action: PageAction) -> Result<Value> {
         })
         .unwrap_or_default();
     if kind == "snapshot" {
-        let visible = text.chars().take(4300).collect::<String>();
         let tree = text.chars().take(10000).collect::<String>();
-        let mut result = json!({"visibleText":visible,"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
+        let mut result = json!({"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
+        match tokio::time::timeout(Duration::from_millis(1300), rendered_text(&ctx, tab.id, url)).await {
+            Ok(Ok(observation)) if observation.is_object() => {
+                result["visibleText"] = observation["text"].clone();
+                result["inspectionScope"] = json!("Rendered text in the current top-level document, including below the fold. Hidden content, editable values and embedded documents are not read.");
+                result["visibleTextTruncated"] = observation["truncated"].clone();
+            }
+            _ => result["omitted"] = json!(["Rendered page text was unavailable. The accessibility outline is separate; scroll or inspect the same tab with includeImage=true."]),
+        }
         if let Ok(Ok(tables)) = tokio::time::timeout(
             Duration::from_millis(1300),
             browse_page::managed_tables(&ctx, tab.id as i64),
@@ -625,4 +667,15 @@ async fn browse(tab: Arc<Tab>, action: PageAction) -> Result<Value> {
         }
         Ok(data)
     }
+}
+
+async fn rendered_text(ctx: &ToolContext, tab: TabId, url: &str) -> Result<Value> {
+    let page = browse_page::state::tab(ctx, tab as i64).await?.page(ctx).await?;
+    page.call_helpers_fn(
+        &page.main_frame(),
+        include_str!("rendered_text.js"),
+        &[Arg::Json(json!(url))],
+        false,
+        false,
+    ).await
 }

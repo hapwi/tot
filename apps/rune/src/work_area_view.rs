@@ -262,6 +262,12 @@ fn live_pages(wa: &WorkAreaState) -> Vec<browser::LivePage> {
     pages
 }
 
+const AGENT_TAB: Icon = Icon {
+    name: "work-browser-agent-cursor",
+    view: 24.,
+    body: r#"<path d="m6 4 13 9.4-6.2.9-2.9 5.7L6 4Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 #[allow(clippy::too_many_arguments)]
 fn strip_tab<S: 'static>(
     key: String,
@@ -279,10 +285,7 @@ fn strip_tab<S: 'static>(
     let fg = if selected { c.text } else { c.secondary };
     let accessible = if agent { format!("{title}, agent controlled") } else { title.to_owned() };
     let marker = if agent {
-        let blue = browser::agent_blue(c);
-        el().key(format!("{key}-agent")).size(19., 19.).center().radius(5.)
-            .fill(blue.alpha(if c.dark { 0.18 } else { 0.13 }))
-            .child(icon(&browser::AGENT_POINTER, 15.).color(blue))
+        icon(&AGENT_TAB, 16.).key(format!("{key}-agent")).color(browser::agent_blue(c))
     } else {
         icon(glyph, 13.).color(if busy { c.working } else if selected { c.text } else { c.muted })
     };
@@ -314,7 +317,7 @@ fn strip_tab<S: 'static>(
             close_from_key(s);
             true
         })
-        .child(marker)
+        .child(el().size(16., 16.).center().child(marker))
         .child(txt(title, TAB_FONT, fg).truncate().grow(1.).shrink().min_w(0.))
         .child(
             el().key(&format!("{key}-close"))

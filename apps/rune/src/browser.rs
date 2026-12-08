@@ -880,8 +880,14 @@ impl Browser {
                     let pending = self.annotation_pending.take().unwrap();
                     match bytes {
                         Ok(bytes) if bytes.len() <= 20 * 1024 * 1024 => {
+                            if active == Some(pending.tab) && self.panel == Some(Panel::Annotate) {
+                                if !crate::browser_engine::chromium_requested() {
+                                    self.dismiss_panel();
+                                } else if self.annotation_comment.text.trim() == pending.context {
+                                    self.annotation_comment = TextEdit::new("");
+                                }
+                            }
                             self.annotation_image = Some((pending.target, bytes, pending.context));
-                            if active == Some(pending.tab) && self.panel == Some(Panel::Annotate) { self.dismiss_panel(); }
                         }
                         Ok(_) => self.notice = Some("The annotated screenshot is too large to attach.".into()),
                         Err(error) => self.notice = Some(format!("Couldn’t attach the annotated screenshot. {error}")),
@@ -1268,6 +1274,10 @@ fn chromium_surface<S: 'static>(
     use serde_json::json;
     if let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
         // Rune composites the browser mailbox independently of the rest of the UI.
+        if browser.tab().is_some_and(|tab| tab.committed && tab.error.is_none()) {
+            // Chromium's default canvas stays opaque while a new frame catches up to the bounds.
+            view = view.fill(rune::Color::WHITE);
+        }
         view = view.native_surface(&surface, rune::SurfaceFit::Fill)
             .surface_unscaled(true).surface_anchor(rune::Align::Start, rune::Align::Start);
     }
@@ -1282,8 +1292,31 @@ fn chromium_surface<S: 'static>(
     view.clip_rounded(0.)
         .frame_motion(rune::Anim::INSTANT)
         .focusable(true)
+        .on_focus_change(move |s: &mut S, focused, _| {
+            send(s, json!({"kind":"focus","active":focused}));
+        })
+        .on_key(move |s: &mut S, ev, tx| {
+            let b = get(s);
+            if b.on_key(ev, tx) { return true; }
+            if b.tab().is_none_or(|tab| tab.id != id || tab.bot_controlled()) { return false; }
+            if ev.is_command('v') && !ev.mods.alt && !ev.mods.shift {
+                tx.read_clipboard(move |s: &mut S, content, tx| {
+                    if tx.focused() == Some("browser-viewport") && !content.text().is_empty() {
+                        send(s, json!({"kind":"text","text":content.text()}));
+                    }
+                });
+                return true;
+            }
+            let Some(input) = crate::browser_engine::chromium_key(ev) else { return false; };
+            send(s, input);
+            tx.live_only();
+            true
+        })
         .on_drag(move |s: &mut S, d, tx| {
-            if d.phase == rune::Phase::Down { tx.focus("browser-viewport", false); }
+            if d.phase == rune::Phase::Down {
+                tx.focus("browser-viewport", false);
+                send(s, json!({"kind":"focus","active":true}));
+            }
             let phase = match d.phase {
                 rune::Phase::Down => "down", rune::Phase::Move => "move", rune::Phase::Up => "up",
             };

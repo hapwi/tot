@@ -2383,7 +2383,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
         s.attachment_note = note.map(|note| (page.clone(), note));
-        if s.page == page {
+        if s.page == page && !browser_engine::chromium_requested() {
             if s.work_area_state.bench.overlay() && !s.narrow.get() {
                 s.work_area_state.mini_chat.open = true;
             } else if s.narrow.get() {

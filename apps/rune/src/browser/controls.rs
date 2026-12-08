@@ -451,7 +451,7 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
                     .on_submit(move |s: &mut S, _| get(s).attach_annotation()), c))
                 .child(lifted_button("annotation-save", "Save image", true, c, move |s: &mut S, _| get(s).on_active(|id| Cmd::Screenshot { id })))
                 .child(primary("annotation-attach", if b.annotation_pending.is_some() { "Capturing…" } else { "Attach to draft" },
-                    attachable, c, move |s: &mut S, _| get(s).attach_annotation()).help(&attach_help)));
+                    attachable, c, move |s: &mut S, _| get(s).attach_annotation()).w(112.).help(&attach_help)));
     }
     if b.panel == Some(Panel::Favorite) {
         let existing = b.current_page().filter(|page| b.library.favorites.iter().any(|p| p.url == page.url));

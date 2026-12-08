@@ -3196,6 +3196,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.can_chat {
             let sending = s.outbox.is_sending(&s.page);
             let ready = composer_files::send_ready(s) && !composer_commands::is_picking(s);
+            let has_draft_files = s.accepts_attachments() && !s.attachments.entries(&s.page).is_empty();
             let composer_title = composer_commands::recipient(s).map_or(title, |to| to.name.as_str());
             let attach = composer_files::attach_button(s, &c);
             let send_icon = if !ready && sending {
@@ -3215,10 +3216,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if ready {
                 send_face = send_face.gradient(c.action_top, c.action);
             }
-            let send_motion = s.activity.motion_allowed(s.surfaces.motion_enabled());
+            let send_motion = !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
             let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                 Some(stop) => Some(stop),
-                None if ready || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
+                None if ready || has_draft_files || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
                     .key("send-button")
                     .center()
                     .role("button")

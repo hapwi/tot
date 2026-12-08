@@ -35,6 +35,8 @@ mod mac_popup;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
 #[path = "browser_engine/chromium.rs"]
 mod chromium;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+pub(crate) use chromium::chromium_key;
 
 pub(crate) fn chromium_requested() -> bool {
     crate::development_directory().is_some() && std::env::var_os("TOT_RUNE_CEF_APP").is_some()
