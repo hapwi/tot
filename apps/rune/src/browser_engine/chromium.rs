@@ -302,20 +302,42 @@ impl Engine {
                     out.post(Event::ChromiumPointer { id, point: None });
                 });
             }
+            Cmd::Annotate { id, mode } => {
+                self.queue(json!({"kind":"annotate","tab":id,"script":mode.script()}));
+            }
+            Cmd::Screenshot { id } => {
+                let (out, tab, path) = (self.out.clone(), self.tab(id), frame_path(&self.root, id));
+                self.runtime.spawn(async move {
+                    let result = async {
+                        let tab = tab.ok_or_else(|| anyhow::anyhow!("This page is no longer open."))?;
+                        let url = tab.url.lock().unwrap().clone();
+                        let bytes = tokio::task::spawn_blocking(move || capture_page(&tab, &path, &url)).await??;
+                        let options = rune::FileDialogOptions {
+                            title: "Save page screenshot".into(),
+                            file_name: Some("Tot screenshot.png".into()),
+                            ..Default::default()
+                        };
+                        let Some(path) = rune::FileDialogs::native().save(options).await? else {
+                            return Ok::<_, anyhow::Error>(None);
+                        };
+                        let destination = tokio::task::spawn_blocking(move || {
+                            fs::write(&path, bytes).map(|()| path)
+                        }).await??;
+                        Ok(Some(destination))
+                    }.await;
+                    match result {
+                        Ok(Some(path)) => out.post(Event::Notice(format!("Screenshot saved to {}", path.display()))),
+                        Err(error) => out.post(Event::Notice(format!("Couldn’t save screenshot. {error}"))),
+                        Ok(None) => {}
+                    }
+                });
+            }
             Cmd::AttachAnnotation { id, url, request } => {
                 let (out, tab, path) = (self.out.clone(), self.tab(id), frame_path(&self.root, id));
                 self.runtime.spawn_blocking(move || {
-                    let result = if tab.as_ref().is_some_and(|t| *t.url.lock().unwrap() == url) {
-                        read_frame(&path)
-                            .and_then(png_image)
-                            .map_err(|e| e.to_string())
-                    } else {
-                        Err("The Chromium page changed before capture.".into())
-                    };
-                    out.post(Event::AnnotationImage {
-                        request,
-                        bytes: result,
-                    });
+                    let result = tab.ok_or_else(|| anyhow::anyhow!("This page is no longer open."))
+                        .and_then(|tab| capture_page(&tab, &path, &url));
+                    out.post(Event::AnnotationImage { request, bytes: result.map_err(|error| error.to_string()) });
                 });
             }
             Cmd::Shutdown => self.queue(json!({"kind":"shutdown"})),
@@ -370,6 +392,17 @@ fn png_image((width, height, _, pixels): Frame) -> Result<Vec<u8>> {
     writer.write_image_data(&pixels)?;
     writer.finish()?;
     Ok(bytes)
+}
+
+fn capture_page(tab: &Tab, path: &Path, url: &str) -> Result<Vec<u8>> {
+    if *tab.url.lock().unwrap() != url {
+        bail!("The Chromium page changed before capture.");
+    }
+    let frame = read_frame(path)?;
+    if *tab.url.lock().unwrap() != url {
+        bail!("The Chromium page changed during capture.");
+    }
+    png_image(frame)
 }
 
 fn read_broker(

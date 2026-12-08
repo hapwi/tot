@@ -14,6 +14,7 @@
 #include "include/cef_parser.h"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -141,6 +142,8 @@ class Tab final : public CefClient, public CefDisplayHandler,
                const void* buffer, int width, int height) override {
     if (type != PET_VIEW || width < 1 || height < 1 ||
         width > kMaxDimension || height > kMaxDimension) return;
+    // Chromium can deliver an already queued paint after WasResized.
+    if (std::abs(width - width_ * scale_) > 1 || std::abs(height - height_ * scale_) > 1) return;
     {
       std::ofstream output(staging_, std::ios::binary | std::ios::trunc);
       const uint32_t dimensions[] = {static_cast<uint32_t>(width), static_cast<uint32_t>(height),
@@ -260,7 +263,11 @@ class Broker {
     else if (kind == "forward") browser->GoForward();
     else if (kind == "focus") host->SetFocus(message->GetBool("active"));
     else if (kind == "zoom") host->SetZoomLevel(message->GetDouble("level"));
-    else if (kind == "cdp") {
+    else if (kind == "annotate") {
+      // Only Rune's local annotation toolbar sends the bundled overlay script.
+      auto frame = browser->GetMainFrame();
+      if (Allowed(frame->GetURL())) frame->ExecuteJavaScript(message->GetString("script"), "", 0);
+    } else if (kind == "cdp") {
       if (auto request = message->GetValue("message")) {
         const auto wire = CefWriteJSON(request, JSON_WRITER_DEFAULT).ToString();
         host->SendDevToolsMessage(wire.data(), wire.size());

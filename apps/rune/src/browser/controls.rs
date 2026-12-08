@@ -143,6 +143,7 @@ impl Browser {
     fn begin_annotation(&mut self) {
         if self.current_page().is_none() || self.engine.is_none()
             || self.tab().is_some_and(|tab| tab.private_sign_in) { return; }
+        if crate::browser_engine::chromium_requested() && !self.user_input(self.active) { return; }
         self.dismiss_panel();
         self.panel = Some(Panel::Annotate);
         self.annotation_comment = TextEdit::new("");

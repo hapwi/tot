@@ -2256,7 +2256,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
         let edge = if work_shown { right + inset } else { -(pane_width + inset + 24.) };
-        let layer = if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible() {
+        let layer = if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible()
+            && !crate::browser_engine::chromium_requested()
+        {
             panel_face(page, &c, PANEL_RADIUS, false).shadow(1., 3., c.shadow)
         } else {
             panel_frame(page, &c)

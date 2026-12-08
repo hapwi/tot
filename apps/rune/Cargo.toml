@@ -6,7 +6,7 @@ publish = false
 
 [features]
 bundled-desktop = []
-cef-dev = ["dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]
+cef-dev = ["dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png", "rune/native-file-dialog"]
 
 [lib]
 crate-type = ["rlib", "staticlib"]

@@ -214,7 +214,7 @@ pub struct Browser {
     pub error: Option<String>,
     engine: Option<Engine>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-    chromium_frames: std::collections::HashMap<TabId, ([f32; 2], rune::Pixels)>,
+    chromium_frames: std::collections::HashMap<TabId, rune::Pixels>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     chromium_pointer: Option<(TabId, [f32; 2])>,
     generation: u64,
@@ -641,7 +641,9 @@ impl Browser {
                             self.error = None;
                             self.apply_blocker(None);
                             #[cfg(target_os = "linux")]
-                            self.send(Cmd::Appearance { id: 0, appearance: self.library.appearance });
+                            if !crate::browser_engine::chromium_requested() {
+                                self.send(Cmd::Appearance { id: 0, appearance: self.library.appearance });
+                            }
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -776,15 +778,13 @@ impl Browser {
         match event {
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             Event::ChromiumFrame { id } => {
-                let Some((width, height, scale, rgba)) = self.engine.as_ref().and_then(|engine| engine.take_frame(id))
+                let Some((width, height, _, rgba)) = self.engine.as_ref().and_then(|engine| engine.take_frame(id))
                     else { return false; };
                 if !self.tabs.iter().any(|tab| tab.id == id) { return false; }
-                let size = [width as f32 / scale, height as f32 / scale];
-                if let Some((previous, pixels)) = self.chromium_frames.get_mut(&id) {
-                    *previous = size;
+                if let Some(pixels) = self.chromium_frames.get_mut(&id) {
                     pixels.replace(width, height, rgba);
                 } else {
-                    self.chromium_frames.insert(id, (size, rune::Pixels::from_rgba(width, height, rgba)));
+                    self.chromium_frames.insert(id, rune::Pixels::from_rgba(width, height, rgba));
                 }
                 active == Some(id)
             }
@@ -1271,11 +1271,11 @@ fn chromium_surface<S: 'static>(
     mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
 ) -> El {
     use serde_json::json;
-    if let Some(([width, height], frame)) = browser.chromium_frames.get(&id) {
-        // The surface clips an old frame during a resize. Drawing at its native
-        // size avoids changing page scale while Chromium reflows.
-        view = view.child(el().absolute(0., 0.).size(*width, *height)
-            .pixels_fit(frame, rune::SurfaceFit::Fill).inert().a11y_hidden());
+    if let Some(frame) = browser.chromium_frames.get(&id) {
+        // The same Rune rect clips the page, paints the frame and receives input.
+        // Keep the last raster at 1:1 while Chromium reflows to the new rect.
+        view = view.pixels_fit(frame, rune::SurfaceFit::Fill)
+            .surface_unscaled(true).surface_anchor(rune::Align::Start, rune::Align::Start);
     }
     if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
         const POINTER: rune::Icon = rune::Icon {
