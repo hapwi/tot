@@ -278,7 +278,7 @@ impl Host {
             ticket: String,
         }
         let reply: Reply = self.workbench_post("/api/desktop-browser", &json!({"action":"register",
-            "instanceId":instance_id, "label":"Tot desktop", "hosting":hosting, "engine":"rune-webkit"}))?;
+            "instanceId":instance_id, "label":"Tot desktop", "hosting":hosting, "engine":if crate::browser_engine::chromium_requested() { "rune-chromium" } else { "rune-webkit" }}))?;
         if reply.client_id.len() != 64
             || !reply.client_id.bytes().all(|c| c.is_ascii_hexdigit())
             || reply.ticket.is_empty()

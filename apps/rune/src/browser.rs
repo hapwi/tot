@@ -209,6 +209,10 @@ pub struct Browser {
     start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    chromium_frames: std::collections::HashMap<TabId, rune::Pixels>,
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    chromium_pointer: Option<(TabId, [f32; 2])>,
     generation: u64,
     rect: Option<[f32; 4]>,
     /// Where each frame draws the viewport, through the Work area's slide and resize springs.
@@ -327,6 +331,10 @@ impl Browser {
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
+            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            chromium_frames: Default::default(),
+            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            chromium_pointer: None,
             generation: 0,
             rect: None,
             drawn: rune::Live::new([0.; 4]),
@@ -591,11 +599,18 @@ impl Browser {
     /// on screen. Returns whether browser state changed.
     pub fn pump(&mut self, visible: bool, wake: Option<&rune::Waker>) -> bool {
         let mut changed = self.settle_control_notice();
+        #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+        self.chromium_frames.retain(|id, _| self.tabs.iter().any(|tab| tab.id == *id));
         self.route_visible = visible;
         let (generation, window) = WINDOW.with(|w| w.borrow().clone());
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
             self.generation = generation;
             self.engine = None;
+            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            {
+                self.chromium_frames.clear();
+                self.chromium_pointer = None;
+            }
             self.opened.clear();
             self.shown.set(None);
             self.annotation_pending = None;
@@ -753,6 +768,23 @@ impl Browser {
             true
         }
         match event {
+            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            Event::ChromiumFrame { id } => {
+                let Some((width, height, rgba)) = self.engine.as_ref().and_then(|engine| engine.take_frame(id))
+                    else { return false; };
+                if !self.tabs.iter().any(|tab| tab.id == id) { return false; }
+                if let Some(pixels) = self.chromium_frames.get(&id) {
+                    pixels.replace(width, height, rgba);
+                } else {
+                    self.chromium_frames.insert(id, rune::Pixels::from_rgba(width, height, rgba));
+                }
+                active == Some(id)
+            }
+            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            Event::ChromiumPointer { id, point } => {
+                if active != Some(id) { return false; }
+                update(&mut self.chromium_pointer, point.map(|point| (id, point)))
+            }
             Event::Url { id, url } => {
                 let Some(t) = find(&mut self.tabs, id) else { return false; };
                 if t.artifact.is_some() || url == HOME && !t.committed && !t.blank() {
@@ -1211,15 +1243,66 @@ fn dev_agent_check<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
     Some(col().key("dev-browser-agent-check").w_full().gap(8.).padding(12.)
         .radius(12.).continuous_corners().fill(c.well)
         .child(row().items_center().gap(8.).w_full()
-            .child(text("Agent browser").font(HEADING).color(c.text).grow(1.))
+            .child(text(if crate::browser_engine::chromium_requested() { "Chromium · Tot Browse" } else { "Agent browser" })
+                .font(HEADING).color(c.text).grow(1.))
             .child(el().size(6., 6.).radius(3.).fill(if connected { c.working } else { c.muted }))
             .child(text(status).font(NOTE).color(c.secondary)))
         .child(text("Copy a test prompt and send it in Tot Dev to check that your model can open and click in its own tab.")
             .font(NOTE).color(c.secondary).wrap())
         .child(controls::button("browser-copy-dev-check", "Copy browser test prompt", connected, c, move |s: &mut S, tx| {
-            tx.copy(format!("Use Tot’s browser in this Mac app, not the shell or an external browser. Open a new tab at {url}. Take a snapshot, click “Run browser check”, then take another snapshot and report the result shown on the page. Leave the test tab open."));
+            let extra = if crate::browser_engine::chromium_requested() {
+                " Then use the browser scroll tool to find “Scroll check”. Open the fixture box score from its link in the same tab and read the completions for both players from a new snapshot."
+            } else { "" };
+            tx.copy(format!("Use Tot’s browser in this Mac app, not the shell or an external browser. Open a new tab at {url}. Take a snapshot, click “Run browser check”, then take another snapshot and report the result shown on the page.{extra} Leave the test tab open."));
             get(s).notice = Some("Browser test prompt copied. Paste it into Tot Dev chat.".into());
         })))
+}
+
+#[cfg(all(target_os = "macos", feature = "cef-dev"))]
+fn chromium_surface<S: 'static>(
+    mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
+) -> El {
+    use serde_json::json;
+    if let Some(frame) = browser.chromium_frames.get(&id) {
+        view = view.pixels_fit(frame, rune::SurfaceFit::Fill);
+    }
+    if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
+        const POINTER: rune::Icon = rune::Icon {
+            name: "tot-browse-pointer", view: 24.,
+            body: r#"<path d="M3 2l15 12-7 1-3 7Z" fill="currentColor" stroke="white" stroke-width="1.3" stroke-linejoin="round"/>"#,
+        };
+        view = view.child(el().absolute(x - 3., y - 2.).size(21., 21.)
+            .child(icon(&POINTER, 21.).color(c.working)).inert().a11y_hidden());
+    }
+    let send = move |s: &mut S, value| {
+        let b = get(s);
+        if b.user_input(b.active) && let Some(engine) = &b.engine { engine.chromium_input(id, value); }
+    };
+    view.clip_rounded(0.)
+        .focusable(true)
+        .on_drag(move |s: &mut S, d, tx| {
+            if d.phase == rune::Phase::Down { tx.focus("browser-viewport", false); }
+            let phase = match d.phase {
+                rune::Phase::Down => "down", rune::Phase::Move => "move", rune::Phase::Up => "up",
+            };
+            send(s, json!({"kind":"mouse","phase":phase,"x":d.x.round() as i32,
+                "y":d.y.round() as i32,"drag":d.phase == rune::Phase::Move}));
+            tx.live_only();
+        })
+        .drag_threshold(0.)
+        .on_pointer_move_local(move |s: &mut S, point, tx| {
+            if !point.pressing && let Some(engine) = &get(s).engine {
+                engine.chromium_input(id, json!({"kind":"mouse","phase":"move",
+                    "x":point.x.round() as i32,"y":point.y.round() as i32}));
+            }
+            tx.live_only();
+        })
+        .on_wheel(move |s: &mut S, wheel, tx| {
+            send(s, json!({"kind":"wheel","x":wheel.x.round() as i32,"y":wheel.y.round() as i32,
+                "dx":-wheel.dx.round() as i32,"dy":-wheel.dy.round() as i32}));
+            tx.live_only();
+            true
+        })
 }
 
 /// Navigation, address and the active page (or the start page for a blank tab). Page tabs live
@@ -1309,6 +1392,10 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             viewport = viewport.center().padding(16.).child(
                 text("Page open in Tot Browser.")
                     .font(NOTE).color(c.secondary).wrap());
+        }
+        #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+        if crate::browser_engine::chromium_requested() {
+            viewport = chromium_surface(viewport, b, active.unwrap().id, get, c);
         }
         let body = match (width, height) {
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)

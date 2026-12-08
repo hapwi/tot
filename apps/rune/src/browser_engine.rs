@@ -32,6 +32,14 @@ mod mac_overlay;
 #[path = "browser_engine/mac_popup.rs"]
 mod mac_popup;
 
+#[cfg(all(target_os = "macos", feature = "cef-dev"))]
+#[path = "browser_engine/chromium.rs"]
+mod chromium;
+
+pub(crate) fn chromium_requested() -> bool {
+    crate::development_directory().is_some() && std::env::var_os("TOT_RUNE_CEF_APP").is_some()
+}
+
 pub(crate) type TabId = u64;
 
 pub(crate) struct DeviceCommandGuard {
@@ -170,6 +178,10 @@ pub(crate) enum Shortcut {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Event {
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    ChromiumFrame { id: TabId },
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    ChromiumPointer { id: TabId, point: Option<[f32; 2]> },
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
     Loading { id: TabId, loading: bool },
@@ -285,20 +297,44 @@ pub(crate) const EVENT_BATCH: usize = 64;
 
 pub(crate) struct Engine {
     events: Receiver<Event>,
-    imp: imp::Engine,
+    imp: Option<imp::Engine>,
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    chromium: Option<chromium::Engine>,
 }
 impl Engine {
     pub(crate) fn start(parent: &rune::WindowHandle, wake: rune::Waker) -> Result<Self, String> {
         let (send, events) = channel();
-        let imp = imp::Engine::start(parent, Outbox { send, wake })?;
-        Ok(Self { events, imp })
+        let out = Outbox { send, wake };
+        if chromium_requested() {
+            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            return Ok(Self { events, imp: None, chromium: Some(chromium::Engine::start(parent, out)?) });
+            #[cfg(not(all(target_os = "macos", feature = "cef-dev")))]
+            return Err("This Tot Dev build does not include Chromium.".into());
+        }
+        let imp = imp::Engine::start(parent, out)?;
+        Ok(Self { events, imp: Some(imp),
+            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            chromium: None })
+
     }
     pub(crate) fn send(&self, cmd: Cmd) {
-        self.imp.send(cmd);
+        #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+        if let Some(engine) = &self.chromium {
+            return engine.send(cmd);
+        }
+        if let Some(imp) = &self.imp { imp.send(cmd); }
+    }
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    pub(crate) fn take_frame(&self, id: TabId) -> Option<(u32, u32, Vec<u8>)> {
+        self.chromium.as_ref()?.take_frame(id)
+    }
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    pub(crate) fn chromium_input(&self, id: TabId, input: serde_json::Value) {
+        if let Some(engine) = &self.chromium { engine.input(id, input); }
     }
     #[cfg(target_os = "macos")]
     pub(crate) fn return_keyboard_to_composer(&self) {
-        self.imp.return_keyboard_to_composer();
+        if let Some(imp) = &self.imp { imp.return_keyboard_to_composer(); }
     }
     /// Leave time for other work in the app event loop, even if a page is busy.
     /// A full batch may have left input events queued ahead of agent commands.
@@ -312,8 +348,8 @@ impl Engine {
                 Event::Url { id, .. } | Event::Loading { id, .. } | Event::OpenTab { id, .. } => Some(*id),
                 _ => None,
             }).collect();
-            if !navigated.is_empty() {
-                events.extend(self.imp.history(navigated));
+            if !navigated.is_empty() && let Some(imp) = &self.imp {
+                events.extend(imp.history(navigated));
             }
             (events, full)
         }

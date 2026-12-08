@@ -1,0 +1,526 @@
+//! Experimental CEF surface for Tot Dev. The child owns Chromium and every tab;
+//! Rune draws its frames and exposes only the Browse fork's managed page tools.
+use super::{Cmd, DeviceCommandGuard, Event, Outbox, TabId, safe_action::PageAction};
+use anyhow::{Result, bail};
+use async_trait::async_trait;
+use browse_cdp::{Cdp, CdpError, CdpTabDriver, embedded::EmbeddedCdp};
+use browse_core::{
+    Browser, Content, HandoffResult, TabDriver, TabInfo, TabOptions, TabState, ToolContext,
+};
+use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex, Weak,
+        mpsc::{SyncSender, sync_channel},
+    },
+    time::Duration,
+};
+
+const MAX_WIRE: u64 = 1024 * 1024 + 128;
+type Frame = (u32, u32, Vec<u8>);
+
+struct Tab {
+    id: TabId,
+    cdp: Arc<EmbeddedCdp>,
+    driver: Arc<CdpTabDriver>,
+    state: Mutex<(Option<uuid::Uuid>, Arc<TabState>)>,
+    // The desktop binding guard stays in force on every command, including
+    // all the mouse moves a single Browse click generates.
+    guard: Arc<Mutex<Option<DeviceCommandGuard>>>,
+    action: tokio::sync::Mutex<()>,
+    url: Mutex<String>,
+    frame: Mutex<Option<Frame>>,
+}
+
+#[async_trait]
+impl Browser for Tab {
+    async fn open_tab(&self, _: Option<&str>, _: &TabOptions) -> Result<TabInfo> {
+        bail!("Tot owns browser tabs")
+    }
+    async fn tabs(&self) -> Result<Vec<TabInfo>> {
+        Ok(vec![TabInfo::simple(self.id as i64)])
+    }
+    async fn close_tab(&self, _: i64) -> Result<()> {
+        bail!("Tot owns browser tabs")
+    }
+    async fn tab_driver(&self, tab: i64) -> Result<Arc<dyn TabDriver>> {
+        if tab != self.id as i64 {
+            bail!("This tab is not owned by the request")
+        }
+        Ok(self.driver.clone())
+    }
+    async fn state(&self, tab: i64) -> Result<Arc<TabState>> {
+        if tab != self.id as i64 {
+            bail!("This tab is not owned by the request")
+        }
+        Ok(self.state.lock().unwrap().1.clone())
+    }
+    async fn handoff(&self, _: i64, _: &str) -> Result<HandoffResult> {
+        bail!("Use Tot's browser handoff")
+    }
+    async fn read_only(&self, tab: i64) -> bool {
+        tab != self.id as i64 || !super::bot_input(self.id)
+    }
+    async fn check_input(&self, tab: i64, _: &str) -> std::result::Result<(), String> {
+        if self.read_only(tab).await {
+            Err("The user controls this tab".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(super) struct Engine {
+    parent: rune::WindowHandle,
+    out: Outbox,
+    tx: SyncSender<Value>,
+    root: PathBuf,
+    tabs: Arc<Mutex<HashMap<TabId, Arc<Tab>>>>,
+    runtime: tokio::runtime::Runtime,
+    shown: Cell<Option<TabId>>,
+}
+
+impl Engine {
+    pub(super) fn start(
+        parent: &rune::WindowHandle,
+        out: Outbox,
+    ) -> std::result::Result<Self, String> {
+        let Some(root) = crate::development_directory() else {
+            return Err("Chromium is only available in Tot Dev.".into());
+        };
+        let app = PathBuf::from(std::env::var_os("TOT_RUNE_CEF_APP").unwrap_or_default());
+        if !app.is_absolute() {
+            return Err("Choose an absolute path to the Tot Chromium app bundle.".into());
+        }
+        let root = root.join("chromium");
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let mut child = Command::new(app.join("Contents/MacOS/Tot Chromium"))
+            .arg(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("Couldn’t start Tot Chromium. {error}"))?;
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = sync_channel::<Value>(96);
+        std::thread::spawn(move || {
+            for message in rx {
+                let shutdown = message["kind"] == "shutdown";
+                if serde_json::to_writer(&mut stdin, &message).is_err()
+                    || stdin.write_all(b"\n").is_err()
+                    || shutdown
+                {
+                    break;
+                }
+            }
+        });
+        let tabs = Arc::new(Mutex::new(HashMap::new()));
+        let weak = Arc::downgrade(&tabs);
+        let (pipe_root, pipe_out) = (root.clone(), out.clone());
+        std::thread::spawn(move || {
+            read_broker(stdout, weak, &pipe_root, &pipe_out);
+            let _ = child.wait();
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            parent: parent.clone(),
+            root,
+            out,
+            tx,
+            tabs,
+            runtime,
+            shown: Cell::new(None),
+        })
+    }
+
+    fn queue(&self, value: Value) {
+        let _ = self.tx.try_send(value);
+    }
+
+    fn tab(&self, id: TabId) -> Option<Arc<Tab>> {
+        self.tabs.lock().unwrap().get(&id).cloned()
+    }
+
+    fn open(&self, id: TabId, url: String) {
+        let guard: Arc<Mutex<Option<DeviceCommandGuard>>> = Arc::new(Mutex::new(None));
+        let command_guard = guard.clone();
+        let tx = self.tx.clone();
+        let out = self.out.clone();
+        let cdp = Arc::new(EmbeddedCdp::new(move |message| {
+            if !command_guard
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(DeviceCommandGuard::live)
+            {
+                return Err(CdpError::TargetClosed);
+            }
+            let pointer = (message["method"] == "Input.dispatchMouseEvent")
+                .then(|| {
+                    Some([
+                        message["params"]["x"].as_f64()? as f32,
+                        message["params"]["y"].as_f64()? as f32,
+                    ])
+                })
+                .flatten();
+            tx.try_send(json!({"kind":"cdp", "tab":id, "message":message}))
+                .map_err(|_| CdpError::Disconnected)?;
+            if let Some(point) = pointer {
+                out.post(Event::ChromiumPointer {
+                    id,
+                    point: Some(point),
+                });
+            }
+            Ok(())
+        }));
+        let _enter = self.runtime.enter();
+        let driver = CdpTabDriver::new(cdp.clone());
+        self.tabs.lock().unwrap().insert(
+            id,
+            Arc::new(Tab {
+                id,
+                cdp,
+                driver,
+                guard,
+                url: Mutex::new(url.clone()),
+                state: Default::default(),
+                action: Default::default(),
+                frame: Default::default(),
+            }),
+        );
+        self.queue(json!({"kind":"open","tab":id,"url":url}));
+    }
+
+    pub(super) fn input(&self, id: TabId, mut value: Value) {
+        if super::bot_input(id) || self.shown.get() != Some(id) {
+            return;
+        }
+        value["tab"] = json!(id);
+        self.queue(value);
+    }
+
+    pub(super) fn take_frame(&self, id: TabId) -> Option<Frame> {
+        self.tab(id)?.frame.lock().unwrap().take()
+    }
+
+    pub(super) fn send(&self, cmd: Cmd) {
+        let simple = |id, kind| self.queue(json!({"kind":kind,"tab":id}));
+        match cmd {
+            Cmd::Open { id, url } => self.open(id, url),
+            Cmd::OpenArtifact { id, .. } => self.out.post(Event::Failed {
+                id,
+                error: "HTML artifacts are not yet supported in the Chromium preview.".into(),
+            }),
+            Cmd::Close { id } => {
+                if let Some(tab) = self.tabs.lock().unwrap().remove(&id) {
+                    tab.cdp.close();
+                }
+                simple(id, "close");
+            }
+            Cmd::Load { id, url } => self.queue(json!({"kind":"load","tab":id,"url":url})),
+            Cmd::Back { id } => simple(id, "back"),
+            Cmd::Forward { id } => simple(id, "forward"),
+            Cmd::Reload { id, .. } => simple(id, "reload"),
+            Cmd::Stop { id } => simple(id, "stop"),
+            Cmd::Zoom { id, factor } => {
+                self.queue(json!({"kind":"zoom","tab":id,"level":factor.log(1.2)}))
+            }
+            Cmd::Focus { id } => self.input(id, json!({"kind":"focus","active":true})),
+            Cmd::FocusParent => {
+                if let Some(id) = self.shown.get() {
+                    self.queue(json!({"kind":"focus","tab":id,"active":false}));
+                }
+            }
+            Cmd::Show {
+                id,
+                rect: [_, _, width, height],
+                ..
+            } => {
+                self.shown.set(id);
+                if let Some(id) = id {
+                    self.resize(id, [width, height]);
+                }
+            }
+            Cmd::ParkSize { id, size } => {
+                if self.shown.get() != Some(id) {
+                    self.resize(id, size);
+                }
+            }
+            Cmd::DeviceNavigate { id, url, guard } => {
+                if guard.live() {
+                    if let Some(url) = url {
+                        self.queue(json!({"kind":"load","tab":id,"url":url}));
+                    } else {
+                        simple(id, "reload");
+                    }
+                }
+            }
+            Cmd::DeviceAction {
+                id,
+                request,
+                action,
+                url,
+                guard,
+            } => {
+                let (out, tab) = (self.out.clone(), self.tab(id));
+                self.runtime.spawn(async move {
+                    let result = if let Some(tab) = tab {
+                        let _lock = tab.action.lock().await;
+                        let result = if guard.live() && *tab.url.lock().unwrap() == url {
+                            *tab.guard.lock().unwrap() = Some(guard);
+                            let result = tokio::time::timeout(
+                                Duration::from_secs(3),
+                                browse(tab.clone(), action),
+                            )
+                            .await
+                            .ok()
+                            .and_then(|value| value.ok());
+                            *tab.guard.lock().unwrap() = None;
+                            result
+                        } else {
+                            None
+                        };
+                        result
+                    } else {
+                        None
+                    };
+                    out.post(Event::DeviceAction { request, result });
+                    // Keep the last point visible briefly after the action finishes.
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    out.post(Event::ChromiumPointer { id, point: None });
+                });
+            }
+            Cmd::AttachAnnotation { id, url, request } => {
+                let (out, tab, path) = (self.out.clone(), self.tab(id), frame_path(&self.root, id));
+                self.runtime.spawn_blocking(move || {
+                    let result = if tab.as_ref().is_some_and(|t| *t.url.lock().unwrap() == url) {
+                        read_frame(&path)
+                            .and_then(png_image)
+                            .map_err(|e| e.to_string())
+                    } else {
+                        Err("The Chromium page changed before capture.".into())
+                    };
+                    out.post(Event::AnnotationImage {
+                        request,
+                        bytes: result,
+                    });
+                });
+            }
+            Cmd::Shutdown => self.queue(json!({"kind":"shutdown"})),
+            Cmd::AdBlocking { .. } => {}
+            _ => self.out.post(Event::Notice(
+                "This control isn’t available in the Chromium dev preview yet.".into(),
+            )),
+        }
+    }
+
+    fn resize(&self, id: TabId, [width, height]: [i32; 2]) {
+        let scale = self.parent.scale().unwrap_or(1.).clamp(1., 3.);
+        let logical = |value: i32| (f64::from(value) / scale).round() as i32;
+        self.queue(json!({"kind":"resize","tab":id,"width":logical(width),"height":logical(height),"scale":scale}));
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.queue(json!({"kind":"shutdown"}));
+    }
+}
+
+fn frame_path(root: &Path, id: TabId) -> PathBuf {
+    root.join("frames").join(format!("{id}.bgra"))
+}
+
+fn read_frame(path: &Path) -> Result<Frame> {
+    let mut file = fs::File::open(path)?;
+    let mut header = [0; 8];
+    file.read_exact(&mut header)?;
+    let width = u32::from_le_bytes(header[..4].try_into()?);
+    let height = u32::from_le_bytes(header[4..].try_into()?);
+    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+        bail!("Invalid Chromium frame size")
+    }
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    file.read_exact(&mut pixels)?;
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok((width, height, pixels))
+}
+
+fn png_image((width, height, pixels): Frame) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&pixels)?;
+    writer.finish()?;
+    Ok(bytes)
+}
+
+fn read_broker(
+    stdout: impl Read,
+    tabs: Weak<Mutex<HashMap<TabId, Arc<Tab>>>>,
+    root: &Path,
+    out: &Outbox,
+) {
+    let mut reader = BufReader::new(stdout);
+    loop {
+        let mut line = Vec::new();
+        if std::io::Read::by_ref(&mut reader)
+            .take(MAX_WIRE)
+            .read_until(b'\n', &mut line)
+            .unwrap_or(0)
+            == 0
+            || line.len() as u64 >= MAX_WIRE
+        {
+            break;
+        }
+        let Ok(mut event) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = event["tab"].as_u64() else {
+            continue;
+        };
+        let Some(tabs) = tabs.upgrade() else {
+            return;
+        };
+        let tab = tabs.lock().unwrap().get(&id).cloned();
+        let Some(tab) = tab else {
+            continue;
+        };
+        let value = event["text"].as_str().unwrap_or_default();
+        match event["kind"].as_str() {
+            Some("cdp") => tab.cdp.receive(event["message"].take()),
+            Some("frame") => {
+                if let Ok(frame) = read_frame(&frame_path(root, id)) {
+                    // Keep latest only. A busy page cannot queue a full raster per paint.
+                    let new = tab.frame.lock().unwrap().replace(frame).is_none();
+                    if new {
+                        out.post(Event::ChromiumFrame { id });
+                    }
+                }
+            }
+            Some("url") => {
+                *tab.url.lock().unwrap() = value.into();
+                out.post(Event::Url {
+                    id,
+                    url: value.into(),
+                });
+            }
+            Some("title") => out.post(Event::Title {
+                id,
+                title: value.into(),
+            }),
+            Some("loading") => out.post(Event::Loading { id, loading: true }),
+            Some("loaded") => {
+                out.post(Event::Committed { id });
+                out.post(Event::Loading { id, loading: false });
+                out.post(Event::History {
+                    id,
+                    back: matches!(value, "back" | "both"),
+                    forward: matches!(value, "forward" | "both"),
+                });
+                out.post(Event::Visited { id });
+            }
+            Some("closed") => tab.cdp.close(),
+            Some("failed") => out.post(Event::Failed {
+                id,
+                error: format!("Chromium couldn’t load the page ({value})."),
+            }),
+            _ => {}
+        }
+    }
+    if let Some(tabs) = tabs.upgrade() {
+        for tab in tabs.lock().unwrap().values() {
+            tab.cdp.close();
+        }
+        out.post(Event::Stopped("The Chromium helper disconnected.".into()));
+    }
+}
+
+async fn browse(tab: Arc<Tab>, action: PageAction) -> Result<Value> {
+    let (kind, mut args, scope) = action.browse_input();
+    {
+        let mut state = tab.state.lock().unwrap();
+        if state.0 != scope {
+            *state = (scope, Arc::new(TabState::default()));
+        }
+    }
+    let name = if kind == "type" && args["clear"] == true {
+        "fill"
+    } else {
+        kind
+    };
+    let options = args.as_object_mut().unwrap();
+    if let Some(locator) = options
+        .remove("locator")
+        .and_then(|value| value.as_str().map(str::to_owned))
+    {
+        if let Some(reference) = locator.strip_prefix("aria-ref=") {
+            options.insert("ref".into(), json!(reference));
+        } else {
+            options.insert(
+                "selector".into(),
+                json!(locator.strip_prefix("css=").unwrap_or(&locator)),
+            );
+        }
+    }
+    for ignored in ["clear", "includeImage", "confirm", "timeoutMs"] {
+        options.remove(ignored);
+    }
+    options.insert("timeout".into(), json!(2200));
+    options.insert("tab".into(), json!(tab.id));
+    let tool = browse_page::managed_tools()
+        .into_iter()
+        .find(|tool| tool.spec().name == name)
+        .ok_or_else(|| anyhow::anyhow!("Unsupported managed browser action"))?;
+    let result = tool
+        .call(
+            ToolContext {
+                browser: tab.clone(),
+                file_roots: vec![],
+            },
+            args,
+        )
+        .await?;
+    if result.is_error {
+        bail!("Browse could not complete this action")
+    }
+    if let Some(value) = result.structured_content {
+        return Ok(value);
+    }
+    let text = result
+        .content
+        .into_iter()
+        .find_map(|item| match item {
+            Content::Text { text } => Some(text),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if kind == "snapshot" {
+        let tree = text.chars().take(16000).collect::<String>();
+        let mut result = json!({"visibleText":tree,"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
+        if let Ok(metrics) = tab.cdp.send("Page.getLayoutMetrics", json!({}), None).await {
+            let viewport = &metrics["cssLayoutViewport"];
+            result["layoutViewport"] = json!({"widthCssPx":viewport["clientWidth"],"heightCssPx":viewport["clientHeight"],"scrollXCssPx":viewport["pageX"],"scrollYCssPx":viewport["pageY"]});
+        }
+        Ok(result)
+    } else {
+        let mut data = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
+        if kind == "wait_for" {
+            data["matched"] = json!(data["ok"] == true);
+        }
+        Ok(data)
+    }
+}

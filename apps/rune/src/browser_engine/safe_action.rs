@@ -70,6 +70,11 @@ impl PageAction {
         self
     }
 
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    pub(super) fn browse_input(self) -> (&'static str, Value, Option<uuid::Uuid>) {
+        (self.kind, self.input, self.scope)
+    }
+
     pub(super) fn script(&self, url: &str, request: u64) -> String {
         // The script itself is compiled in. Serialize data once at the call boundary.
         let data = json!({ "kind": self.kind, "input": self.input, "url": url,
