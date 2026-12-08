@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
 import { createRepositoryGroup, repositoryGroupRoot } from "../backend/packages/shared/src/repositoryGroup.ts";
 import { safeIcon } from "./project-icons.ts";
@@ -522,6 +522,17 @@ export class TotProjects {
     const project = await this.register(input, await this.rpc.projectSnapshot());
     await this.client.discover();
     return project;
+  }
+
+  async createWorkspace(title: string, requestId: string) {
+    if (this.client.connection()?.owner !== "tot")
+      throw new Error("Tot project execution is not ready yet.");
+    if (!title.trim() || title.trim().length > 160 ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId))
+      throw new Error("Choose a project name of up to 160 characters.");
+    const workspaceRoot = resolve(this.rpc.runtime().baseDir, "project-workspaces", requestId.toLowerCase());
+    await mkdir(workspaceRoot, { recursive: true, mode: 0o700 });
+    return this.add({ workspaceRoot, title });
   }
 
   private async register(

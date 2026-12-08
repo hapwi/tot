@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Projects have a dedicated chat, shared instructions and text documents, and workers grouped by the request they belong to. Start a blank project or use an existing folder.
+
 - Paused workers have Resume and Settle actions and no longer appear under Working. Worker transcripts are read-only. Send follow-ups through Main Tot or the project bot.
 - The Personas list shows one row per persona with optional conversation history. Inactive conversations no longer inherit a spinner from another conversation.
 - A finished Grok reply no longer keeps its worker running indefinitely while Tot waits for a detached shell command to report its exit.

@@ -1853,12 +1853,60 @@ fn project_header_keeps_identity_inline() {
         let mid = |r: [f32; 4]| r[1] + r[3] / 2.;
         assert!((mid(title) - mid(meta)).abs() <= 1., "{width}: {title:?} {meta:?}");
         assert!(title[2] > 0. && title[0] + title[2] <= meta[0]);
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Project bot")));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Project")));
         if let Some(team) = find(&rt, "open-team") {
             assert!((mid(team) - mid(meta)).abs() <= 1.);
             assert!(meta[0] + meta[2] <= team[0] && team[0] + team[2] <= width);
         }
     }
+}
+
+#[test]
+fn project_jobs_group_work_without_losing_pause_controls() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.environment_id = Some("test-host".into());
+    s.can_operate = true;
+    s.page = Page::Project("project".into());
+    let project = &mut s.catalog.project_bots[0];
+    project.workers = serde_json::from_value(json!([
+        {"threadId":"worker-a","title":"Inspect audio","status":"running","activeRunId":"a",
+            "job":{"id":"review","title":"Review Live Voice"}},
+        {"threadId":"worker-b","title":"Test delegation","status":"interrupted","paused":true,"runId":"b",
+            "job":{"id":"review","title":"Review Live Voice"}},
+        {"threadId":"worker-c","title":"Check billing","status":"waiting",
+            "job":{"id":"billing","title":"Check billing"}}
+    ])).unwrap();
+    let mut rt = Runtime::new(s, view, (850., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "open-team");
+    settle(&mut rt);
+    let y = |key| find(&rt, key).unwrap()[1];
+    assert!(y("project-job/review") < y("team/worker-a"));
+    assert!(y("team/worker-a") < y("team/worker-b"));
+    assert!(y("team/worker-b") < y("project-job/billing"));
+    assert!(find(&rt, "team-resume/worker-b").is_some());
+    assert!(find(&rt, "team-settle/worker-b").is_some());
+}
+
+#[test]
+fn project_context_panel_returns_to_the_same_chat_and_draft() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.catalog.project_bots[0].project_id = Some("project-id".into());
+    s.editor = TextEdit::new("An unsent project message");
+    let mut rt = Runtime::new(s, view, (850., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "project-context-open");
+    settle(&mut rt);
+    assert!(find(&rt, "project-context").is_some());
+    let [x, _, width, _] = find(&rt, "project-context-close").unwrap();
+    assert!(x >= 0. && x + width <= 850., "Context close button is clipped");
+    press(&mut rt, "project-context-close");
+    settle(&mut rt);
+    assert!(!rt.state.project_context.is_open());
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("project-context")));
+    assert_eq!(rt.state.page, Page::Project("project".into()));
+    assert_eq!(rt.state.editor.text, "An unsent project message");
 }
 
 #[test]
@@ -1874,7 +1922,7 @@ fn queued_project_status_stays_in_team_not_the_conversation_header() {
         let header = elements.iter().find(|el| el.key.as_deref() == Some("conversation-heading")).unwrap();
         assert!(!elements.iter().any(|el| el.path.starts_with(&header.path) && el.text.as_deref() == Some("Queued")));
         if width == 1100. {
-            assert!(elements.iter().any(|el| el.path.starts_with(&header.path) && el.text.as_deref() == Some("Project bot")));
+            assert!(elements.iter().any(|el| el.path.starts_with(&header.path) && el.text.as_deref() == Some("Project")));
         }
 
         if find(&rt, "project-team").is_none() {

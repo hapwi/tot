@@ -104,6 +104,8 @@ pub(crate) struct AddProject {
     pub path: TextEdit,
     pub filter: TextEdit,
     pub title: TextEdit,
+    blank: bool,
+    request_id: String,
     pub error: Option<String>,
     pub notice: Option<String>,
     job: Latest<(Place, Result<Done, String>)>,
@@ -119,6 +121,8 @@ impl Default for AddProject {
             path: TextEdit::new(""),
             filter: TextEdit::new(""),
             title: TextEdit::new(""),
+            blank: false,
+            request_id: uuid::Uuid::new_v4().to_string(),
             error: None,
             notice: None,
             job: Latest::default(),
@@ -203,6 +207,20 @@ impl AddProject {
 
     pub fn submit(&mut self, connected: &DesktopClient) {
         if self.busy() || self.notice.is_some() { return; }
+        if self.blank {
+            let title = self.title.text.trim().to_owned();
+            if title.is_empty() { return; }
+            let Some(client) = self.client(connected) else { return };
+            let request_id = self.request_id.clone();
+            let place = self.place;
+            let machine = place_name(self, place);
+            self.error = None;
+            self.notice = Some("Creating project…".into());
+            self.job.request((), move |_| (place,
+                client.create_project_workspace(&title, &request_id)
+                    .map(|()| Done::Added { machine, title })));
+            return;
+        }
         let Some(dir) = self.selected() else { return };
         let (root, machine) = (dir.path.clone(), dir.machine.clone());
         let Some(client) = self.client(connected) else { return };
@@ -336,6 +354,20 @@ pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
             META, c.secondary).wrap().px(6.).role("alert"));
     }
 
+    card = card.child(segment_track("add-project-mode", c).label("Project kind")
+        .child(segment("add-project-folder-mode".into(), "Existing folder", !a.blank, busy, c,
+            |s: &mut State| { s.add_project.blank = false; s.add_project.notice = None; s.add_project.error = None; }))
+        .child(segment("add-project-blank-mode".into(), "Blank project", a.blank, busy, c,
+            |s: &mut State| {
+                s.add_project.blank = true; s.add_project.notice = None; s.add_project.error = None;
+                s.add_project.request_id = uuid::Uuid::new_v4().to_string();
+            })));
+
+    if a.blank {
+        card = card.child(label("A project chat, shared context, and its own space for work. No repository required.",
+            META, c.secondary).wrap().px(6.));
+    } else {
+
     let go = |s: &mut State| {
         if s.add_project.busy() { return; }
         let client = s.surfaces.client.clone();
@@ -392,14 +424,16 @@ pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
         _ => {}
     }
 
-    card = card.child(input_field("add-project-title", &a.title, "Project name", "Use the folder name", c,
+    }
+    card = card.child(input_field("add-project-title", &a.title, "Project name",
+        if a.blank { "Name your project" } else { "Use the folder name" }, c,
         |s: &mut State| &mut s.add_project.title));
     if let Some(error) = &a.error {
         card = card.child(label(error, META, c.error).wrap().px(6.).role("alert").key("add-project-error"));
     } else if let Some(notice) = &a.notice {
         card = card.child(label(notice, META, c.secondary).wrap().px(6.).role("status").key("add-project-notice"));
     }
-    let disabled = busy || !can_manage || a.selected().is_none();
+    let disabled = busy || !can_manage || if a.blank { a.title.text.trim().is_empty() } else { a.selected().is_none() };
     let added = !busy && a.notice.is_some();
     let footer = row().w_full().gap(8.).justify_end();
     card.child(if added {
@@ -409,7 +443,7 @@ pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
         footer
             .child(secondary_button("add-project-cancel".into(), "Cancel", false, false, c, |_: &mut State| {})
                 .press_on_return().on_press_tx(super::project_palette::search))
-            .child(primary_button("add-project-submit", "Add project", disabled, c, |s: &mut State| {
+            .child(primary_button("add-project-submit", if a.blank { "Create project" } else { "Add project" }, disabled, c, |s: &mut State| {
                 let client = s.surfaces.client.clone();
                 s.add_project.submit(&client);
             }).press_on_return())
