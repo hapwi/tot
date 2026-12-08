@@ -23,6 +23,8 @@ export const isNativeRequest = (path: string) =>
     "/api/projects/opened",
     "/api/projects/pin",
     "/api/projects/add",
+    "/api/projects/create-workspace",
+    "/api/projects/context",
     "/api/projects/group",
     "/api/projects/browse",
     "/api/projects/import",

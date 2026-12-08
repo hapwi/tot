@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- Chromium tab changes keep the returning page’s last frame ready while it repaints, so opening or closing a nearby tab no longer clears the browser pane.
+Candidate: 2.8.0
 
-- Tot Dev on Apple Silicon and Linux can opt into an embedded Chromium preview with the Tot Browse agent tools and a visible agent pointer. It does not access your personal browser tabs. The panel clips the page as it reflows, and its annotation and screenshot controls work on the embedded page.
-- Work browser controls close on an outside click, show page zoom in an inset stepper, and mark agent-controlled tabs with a blue pointer. Chromium frames have a dedicated Rune surface, so background tabs no longer invalidate the Work view. Live resize keeps painting at the original pixel scale while pages reflow.
-- Chromium pages accept keyboard input. Attaching a screenshot keeps the page and Send control in place while the draft image uploads.
-- Tot Browse snapshots include rendered page text alongside the accessibility outline, so agents can read labels and values on pages that expose only their controls to accessibility tools.
-- Paused workers have Resume and Settle actions and no longer appear under Working. Worker transcripts are read-only. Send follow-ups through Main Tot or the project bot.
+- Projects have a dedicated chat, shared instructions and text documents, and jobs that group the workers serving one request. Start a blank project or use an existing folder. Main Tot coordinates across projects.
+- Browser controls close when you click outside, page zoom has a clearer control, and agent-controlled tabs use a small blue cursor. Adding a screenshot keeps Send in place while the image uploads.
+- Developers can test an embedded Chromium browser with Tot Browse in Tot Dev on Apple Silicon and Linux. It supports rendered page text, typing, normal wheel direction, annotation, and steadier tab switching. The installed browser is unchanged.
+
+- Paused workers have Resume and Settle actions and no longer appear under Working. Worker transcripts are read-only. Send follow-ups through the project chat.
 - The Personas list shows one row per persona with optional conversation history. Inactive conversations no longer inherit a spinner from another conversation.
 - A finished Grok reply no longer keeps its worker running indefinitely while Tot waits for a detached shell command to report its exit.
 

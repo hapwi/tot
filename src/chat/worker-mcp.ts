@@ -91,6 +91,7 @@ import { withResolvedEffort } from "../shared/reasoning-effort.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { workerMemoryBrief } from "../personal-memory.ts";
+import { projectContextBrief } from "../project-context.ts";
 import { projectEvidencePractice, workerProjectEvidence } from "../project-evidence.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
 import { createHash } from "node:crypto";
@@ -1217,6 +1218,7 @@ export class WorkerMcp {
           projectEvidencePractice,
           memory,
           workerProjectEvidence(store, contract.projectId, contract.goal),
+          worker.connection()?.owner === "tot" ? projectContextBrief(store, environmentId, contract.projectId) : "",
         ].filter(Boolean).join("\n\n");
       }
     }

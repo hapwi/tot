@@ -18,6 +18,8 @@ test("Tot project-list and registration routes reach its own authenticated handl
     "/api/projects/opened",
     "/api/projects/pin",
     "/api/projects/add",
+    "/api/projects/create-workspace",
+    "/api/projects/context",
     "/api/projects/import",
     "/api/projects/import/connect",
     "/api/projects/import/disconnect",
@@ -502,6 +504,19 @@ test("new project registration is independent of T3, canonicalizes aliases and r
   ] as DiscoveryRecord["projects"]);
   assert.equal(result.unavailable.length, 1);
   assert.equal(f.projects.length, 1);
+});
+
+test("blank workspaces are independent of repositories and a retried create retains the same project", async (t) => {
+  const f = await fixture(t);
+  await f.service.initialize();
+  const requestId = "11ca6123-ad9c-43b8-bc53-fa442ed6b80e";
+  const first = await f.service.createWorkspace("Release research", requestId);
+  const second = await f.service.createWorkspace("Release research", requestId);
+  assert.equal(first.id, second.id);
+  assert.equal(first.title, "Release research");
+  assert.equal(first.workspaceRoot, join(f.directory, "project-workspaces", requestId));
+  assert.equal(f.mutations.length, 1);
+  await assert.rejects(f.service.createWorkspace("invalid", "../escape"), /Choose a project name/);
 });
 
 test("an older backend cannot activate owned execution or fall back to external T3", async (t) => {

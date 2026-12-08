@@ -259,6 +259,7 @@ struct State {
     /// The transcript is scrolled away from its latest message.
     away_from_latest: bool,
     show_team: bool,
+    project_context: workspace_view::project_context::Panel,
     expanded_snoozed: HashSet<String>,
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
@@ -1269,6 +1270,7 @@ impl State {
         self.pins.close_menu();
         self.sidebar = false;
         self.show_team = false;
+        self.project_context.close();
         self.show_flight_inspector = false;
         self.show_personas = false;
         self.show_companion_pane();
@@ -1925,6 +1927,8 @@ impl State {
             self.sidebar = false;
         } else if self.show_team {
             self.show_team = false;
+        } else if self.project_context.is_open() {
+            self.project_context.close();
         } else if self.work_area_state.inset_pulls_open && workspace_view::conversation_shown(self) {
             self.close_project_pulls();
         } else if self.work_area {
@@ -2064,6 +2068,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         unread_inputs_changed = true;
     }
     changed |= in_flight::poll(s, now);
+    changed |= s.project_context.poll();
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
     if pins_changed {
@@ -2887,6 +2892,7 @@ impl State {
             can_chat,
             can_operate: false,
             show_team: false,
+            project_context: Default::default(),
             expanded_snoozed: HashSet::new(),
             expanded_persona_history: HashSet::new(),
             expanded_settled: HashSet::new(),
