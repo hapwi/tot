@@ -3268,8 +3268,17 @@ const server = createServer(async (req, res) => {
         baseRef: url.searchParams.get("baseRef"),
       };
       if (url.pathname === "/api/workbench/changelogs")
-        return json(res, 200, await projectChangelogs(store, projectId, options));
-      if (url.pathname === "/api/workbench/brief") return json(res, 200, projectBrief(store, projectId));
+        return json(
+          res,
+          200,
+          await projectChangelogs(store, projectId, {
+            ...options,
+            includeFile: url.searchParams.get("includeFile") === "1",
+            preferredPath: url.searchParams.get("preferredPath"),
+          }),
+        );
+      if (url.pathname === "/api/workbench/brief")
+        return json(res, 200, projectBrief(store, projectId));
       if (url.pathname === "/api/workbench/github/pull-requests")
         return json(
           res,

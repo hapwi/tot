@@ -10,6 +10,7 @@ import {
   projectFile,
   projectContent,
   projectChanges,
+  projectChangelogs,
   changedProjects,
 } from "../src/workbench.ts";
 import { browserUrl, serviceOrigin, trustedSender, previewBounds } from "../desktop/guards.ts";
@@ -112,7 +113,33 @@ test("project browser reads actual files and git changes and rejects escaped/sec
       projects: [{ id: "p", title: "Fixture", workspaceRoot: parent }],
     });
     await assert.rejects(projectFiles(store, "p"), /another computer|ambiguous checkout/);
+    assert.match((await changedProjects(store)).unavailable[0]?.error ?? "", /another computer/);
     store.set("environment-registry", { version: 1, remotes: [] });
+    await writeFile(join(root, "src/a.ts"), "export const x = 1;\n");
+    assert.deepEqual((await changedProjects(store)).items, []);
+    await writeFile(join(root, "src/a.ts"), "export const x = 3;\nexport const y = 2;\n");
+    assert.deepEqual((await changedProjects(store)).items, [
+      { projectId: "p", title: "Fixture", additions: 2, deletions: 1, truncated: false },
+    ]);
+
+    await writeFile(join(root, "CHANGELOG.md"), "# Primary\n");
+    await writeFile(join(root, "HISTORY.md"), "# Secondary\n");
+    const listedChangelogs = await projectChangelogs(store, "p");
+    assert.deepEqual(listedChangelogs.files, ["CHANGELOG.md", "HISTORY.md"]);
+    assert.ok(!("file" in listedChangelogs));
+    const bundled = await projectChangelogs(store, "p", {
+      includeFile: true,
+      preferredPath: "HISTORY.md",
+    });
+    assert.ok("file" in bundled && bundled.file?.kind === "text");
+    assert.equal(bundled.file.path, "HISTORY.md");
+    assert.equal(bundled.file.text, "# Secondary\n");
+    const fallback = await projectChangelogs(store, "p", {
+      includeFile: true,
+      preferredPath: "../outside",
+    });
+    assert.ok("file" in fallback && fallback.file?.kind === "text");
+    assert.equal(fallback.file.path, "CHANGELOG.md");
     assert.ok(changes.files.every((x) => !x.path.startsWith(".env")));
     await assert.rejects(() => projectChanges(store, "p", "--output=outside"));
     await writeFile(join(root, "binary"), Buffer.from([1, 0, 2]));

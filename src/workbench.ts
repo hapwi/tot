@@ -44,6 +44,7 @@ import { open, realpath, readdir, readlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { resolve, relative, isAbsolute, sep, extname } from "node:path";
 import { execFile } from "node:child_process";
+import { availableParallelism } from "node:os";
 import { promisify } from "node:util";
 import { request } from "node:http";
 import { createHash } from "node:crypto";
@@ -418,6 +419,39 @@ function numstat(text: string) {
   }
   return result;
 }
+function changeFiles(status: string, counts: string, branchScope: boolean) {
+  const parts = status.split("\0").filter(Boolean),
+    files: ChangeFile[] = [],
+    stats = numstat(counts);
+  for (let i = 0; i < parts.length; i++) {
+    let xy, file, previousPath;
+    if (branchScope) {
+      xy = parts[i];
+      file = parts[++i];
+      if (/^[RC]/.test(xy)) {
+        previousPath = file;
+        file = parts[++i];
+      }
+    } else {
+      xy = parts[i].slice(0, 2);
+      file = parts[i].slice(3);
+      if (/[RC]/.test(xy)) previousPath = parts[++i];
+    }
+    try {
+      relativePath(file);
+      if (previousPath) relativePath(previousPath);
+    } catch {
+      continue;
+    }
+    files.push({
+      path: file,
+      status: statusName(xy),
+      ...(previousPath ? { previousPath } : {}),
+      ...(stats.get(file) ?? { additions: null, deletions: null }),
+    });
+  }
+  return files;
+}
 export async function projectChanges(
   store: WorkbenchStore,
   projectId: string | null,
@@ -450,36 +484,7 @@ export async function projectChanges(
       ? git(location.root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", ...range])
       : Promise.resolve({ stdout: "" }),
   ]);
-  const parts = status.split("\0").filter(Boolean),
-    files: ChangeFile[] = [],
-    stats = numstat(counts);
-  for (let i = 0; i < parts.length; i++) {
-    let xy, file, previousPath;
-    if (base) {
-      xy = parts[i];
-      file = parts[++i];
-      if (/^[RC]/.test(xy)) {
-        previousPath = file;
-        file = parts[++i];
-      }
-    } else {
-      xy = parts[i].slice(0, 2);
-      file = parts[i].slice(3);
-      if (/[RC]/.test(xy)) previousPath = parts[++i];
-    }
-    try {
-      relativePath(file);
-      if (previousPath) relativePath(previousPath);
-    } catch {
-      continue;
-    }
-    files.push({
-      path: file,
-      status: statusName(xy),
-      ...(previousPath ? { previousPath } : {}),
-      ...(stats.get(file) ?? { additions: null, deletions: null }),
-    });
-  }
+  const files = changeFiles(status, counts, Boolean(base));
   const result: {
     projectId: string | null;
     workspace: Awaited<ReturnType<typeof workspace>>;
@@ -814,7 +819,7 @@ function previewHtml(url: string | URL) {
 export async function projectChangelogs(
   store: WorkbenchStore,
   projectId: string | null,
-  options: WorkspaceOptions = {},
+  options: WorkspaceOptions & { includeFile?: boolean; preferredPath?: string | null } = {},
 ) {
   const location = await projectPath(store, projectId, "", options);
   const conventional =
@@ -855,12 +860,39 @@ export async function projectChangelogs(
       a.split("/").length - b.split("/").length ||
       a.localeCompare(b),
   );
-  return {
+  const discovery = {
     projectId,
     files,
     truncated: truncated || Boolean(queue.length && !files.some((path) => !path.includes("/"))),
     workspace: location.workspace,
   };
+  if (!options.includeFile || !files.length) return discovery;
+  const path =
+    options.preferredPath && files.includes(options.preferredPath)
+      ? options.preferredPath
+      : files[0];
+  try {
+    return { ...discovery, file: await projectFile(store, projectId, path, options) };
+  } catch {
+    // Discovery still succeeds. The file route reports the error for the chosen path.
+    return discovery;
+  }
+}
+
+async function inspectProjectChanges(store: WorkbenchStore, projectId: string) {
+  const { root } = await projectPath(store, projectId, "");
+  const [{ stdout: status }, { stdout: counts }] = await Promise.all([
+    git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+    git(root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD"]),
+  ]);
+  const files = changeFiles(status, counts, false);
+  let additions = 0;
+  let deletions = 0;
+  for (let i = 0; i < Math.min(files.length, 1000); i++) {
+    additions += files[i].additions ?? 0;
+    deletions += files[i].deletions ?? 0;
+  }
+  return { additions, deletions, truncated: files.length > 1000 };
 }
 
 /** Bounded, read-only inventory of authorized project checkouts with textual changes. */
@@ -882,21 +914,23 @@ export async function changedProjects(store: WorkbenchStore) {
     unavailable: { projectId: string; title: string; error: string }[] = [],
     nonGit: { projectId: string; title: string }[] = [];
   let index = 0;
+  const concurrency = Math.min(projects.length, Math.max(4, Math.min(12, availableParallelism())));
   await Promise.all(
-    Array.from({ length: Math.min(4, projects.length) }, async () => {
+    Array.from({ length: concurrency }, async () => {
       while (index < projects.length) {
         const project = projects[index++];
         try {
-          const changes = await projectChanges(store, project.id);
-          const additions = changes.files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
-          const deletions = changes.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+          const { additions, deletions, truncated } = await inspectProjectChanges(
+            store,
+            project.id,
+          );
           if (additions || deletions)
             items.push({
               projectId: project.id,
               title: project.title,
               additions,
               deletions,
-              truncated: changes.truncated,
+              truncated,
             });
         } catch (error) {
           if (
