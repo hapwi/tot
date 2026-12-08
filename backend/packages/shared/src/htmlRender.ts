@@ -4,7 +4,7 @@ import {
   type ThemeAppearance,
   type ThemeColors,
 } from "./themePalettes.ts";
-import { EVENT_CODE_SHORTCUT_KEYS } from "./keybindings.ts";
+import { EVENT_CODE_SHORTCUT_KEYS } from "./eventCodeShortcutKeys.ts";
 
 export { HTML_RENDER_DESIGN_GUIDE } from "./totProjectGuidance.ts";
 
