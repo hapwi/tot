@@ -190,6 +190,7 @@ class Tab final : public CefClient, public CefDisplayHandler,
   std::filesystem::path frame_, staging_;
   int width_ = 800, height_ = 600;
   double scale_ = 1;
+  bool scale_transition_ = false;
   CefRefPtr<CefRegistration> devtools_;
   IMPLEMENT_REFCOUNTING(Tab);
 };
