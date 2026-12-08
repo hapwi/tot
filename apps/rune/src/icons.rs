@@ -19,6 +19,13 @@ pub const SEARCH: Icon = hugeicons::SEARCH;
 /// Clear button inside the project filter input.
 pub const CLEAR: Icon = hugeicons::CANCEL;
 
+/// Playback action for a paused worker.
+pub const PLAY: Icon = Icon {
+    name: "play",
+    view: 16.0,
+    body: r#"<path d="M5 2.8 13 8 5 13.2Z" fill="currentColor"/>"#,
+};
+
 /// Dashed ring around a dot for the In flight destination.
 pub const IN_FLIGHT: Icon = hugeicons::CIRCLE_DOT_DASHED;
 

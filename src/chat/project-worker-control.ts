@@ -12,10 +12,10 @@ import type { McpTool } from "../shared/worker-mcp.ts";
 import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { projectRecoveryOwner, recoveryRunIds } from "./project-limit-recovery.ts";
-import { pendingPhotos } from "../photos.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { coordinatorEvent, latestExecutedRun, nativeModelSelection, rootProviderFailure, missingWorktreePath, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
+import { nativeSettlementState } from "./thread-settlement.ts";
 import { projectDecisionRunId } from "./project-reset-authority.ts";
 
 /** A new targeted cleanup may dispose of the exact previously paused owner. */
@@ -59,11 +59,11 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit, not a completed run. A settled run is read-only. Eligible project workers automatically wait for a verified reset. Read the exact run before reporting its recovery state. Use wait-for-reset only to schedule an explicitly requested retry that is not already armed. A reset that the provider did not report is unknown. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit, not a completed run. Settle moves a finished or paused worker to read-only history without resuming or deleting it. A settled run is read-only. Eligible project workers automatically wait for a verified reset. Read the exact run before reporting its recovery state. Use wait-for-reset only to schedule an explicitly requested retry that is not already armed. A reset that the provider did not report is unknown. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { enum: ["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"] },
+      action: { enum: ["list", "read", "wait-for-reset", "pause", "settle", "set-model", "resume", "follow-up"] },
       environmentId: { type: "string" },
       projectId: { type: "string" },
       threadId: { type: "string" },
@@ -196,25 +196,15 @@ export async function controlProjectWorker(
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId: requestedRunId } = input;
-  const photoIds = input.photos;
-  const composerSend = action === "follow-up" && requestedRunId === undefined &&
-    clientAccess !== undefined && photoIds === undefined && input.modelSelection === undefined &&
-    (input.mode === undefined || input.mode === "auto");
-  if (composerSend && (typeof input.message !== "string" || !input.message.trim() ||
-      input.message.length > 20_000 || typeof input.clientRequestId !== "string" ||
-      !/^[a-zA-Z0-9-]{16,80}$/.test(input.clientRequestId)))
-    throw new Error("Write a message for this worker thread.");
-  if (photoIds !== undefined && (
-    !clientAccess || action !== "follow-up" || input.mode !== "steer" ||
-    input.modelSelection !== undefined || !Array.isArray(photoIds) || !photoIds.length
-  )) throw new Error("Attachments can only go to the exact worker run you are following up with.");
+  if (clientAccess && (action === "follow-up" || input.message !== undefined || input.photos !== undefined))
+    throw new Error("Worker conversations are read-only. Send your follow-up to Main Tot or the project bot.");
   const recoverWorktree = action === "recover-worktree";
   if (recoverWorktree && !clientAccess)
     throw new Error("Choose a replacement workspace from the worker thread.");
   const sendQueuedNow = action === "send-queued-now";
   const exactControl = action === "cancel-queued" || action === "stop" || recoverWorktree || sendQueuedNow;
   if (exactControl ? botThreadId !== undefined :
-    !["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
+    !["list", "read", "wait-for-reset", "pause", "settle", "set-model", "resume", "follow-up"].includes(String(action)))
     throw new Error("Choose a supported worker action.");
   const { store, rpc } = chat;
   const session = chat.requireSession();
@@ -224,7 +214,7 @@ export async function controlProjectWorker(
     if (
       chat.session()?.id !== session.id || chat.session()?.epoch !== session.epoch ||
       rpc.runtime().environmentId !== environmentId ||
-      ((exactControl || composerSend || input.environmentId != null) && input.environmentId !== environmentId)
+      ((exactControl || (clientAccess && ["pause", "resume", "settle"].includes(String(action))) || input.environmentId != null) && input.environmentId !== environmentId)
     )
       throw new Error("Choose a worker on the current Tot host.");
   };
@@ -273,9 +263,9 @@ export async function controlProjectWorker(
     runs.findLast((item) => item.status !== "queued" && !(item.status === "cancelled" && item.queueHeld)) ??
     runs.at(-1);
   const run = exactRead ? runs.find((item) => item.id === requestedRunId) : latest;
-  const runId = composerSend ? latest?.id : requestedRunId;
+  const runId = requestedRunId;
   const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
-  const inspectSettled = Boolean(botThreadId && (exactRead || (action === "resume" && run?.id === runId)));
+  const inspectSettled = action === "settle" || Boolean(botThreadId && (exactRead || (action === "resume" && run?.id === runId)));
   const target = { environmentId, threadId };
   const owner = run && workerOwner(chat, environmentId, thread, run.id, botThreadId, inspectSettled, runs);
   if (thread.id !== threadId || !owner || !run)
@@ -350,11 +340,7 @@ export async function controlProjectWorker(
     ...target,
     runId: run.id,
     supportsExactControl: !settled && latest?.id === run.id,
-    canSend: !settled && !stop && !owner.stopped && !continuationGate(store, owner.originId) &&
-      !(owner.taskId && continuationGate(store, owner.taskId)) &&
-      !interrupted && !queue.some((item) => item.held) &&
-      (active || (run.status !== "queued" && queue.length === 0)) &&
-      !projection.runtimeRequests.some((request) => request.status === "pending"),
+    canSettle: latest?.id === run.id && nativeSettlementState(projection) === "ready",
     ...(settled ? { settled: true } : {}),
     status: paused && active ? "pausing" : paused && interrupted ? "paused" : run.status,
     modelSelection: thread.modelSelection,
@@ -365,11 +351,11 @@ export async function controlProjectWorker(
   };
   if (action === "read") return view;
   if (typeof runId !== "string" || !runId) throw new Error("Choose the exact worker run.");
-  if (settled)
+  if (settled && action !== "settle")
     throw new Error(interrupted && !paused
       ? "This worker was cancelled and settled. It cannot be resumed. Verify what remains before starting separate work."
       : "This worker is settled and cannot be changed here.");
-  if (authorizeChange) {
+  if (authorizeChange && !settled) {
     pauseOriginId = await authorizeChange(run.id === runId && (paused || run.status === "completed" || active));
     current();
     const currentOwner = workerOwner(chat, environmentId, thread, run.id, botThreadId, false, runs);
@@ -377,6 +363,30 @@ export async function controlProjectWorker(
         currentOwner.originId !== owner.originId ||
         JSON.stringify(store.get(`stopped-run:${run.id}`)) !== JSON.stringify(stop))
       throw new Error("The worker's stop or ownership changed. Read its current state.");
+  }
+
+  if (action === "settle") {
+    if (run.id !== runId || (!settled && !view.canSettle))
+      throw new Error("This worker changed or still has active work, queued messages, a decision, or a keep-active setting.");
+    current();
+    if (!settled) await chat.command({
+      type: "thread.auto-settle",
+      commandId: `tot-worker-settle:${threadId}:${runId}:${thread.updatedAt}`,
+      threadId,
+      snapshotAt: thread.updatedAt,
+      settledAt: new Date().toISOString(),
+    });
+    current();
+    store.transaction(() => {
+      const disposition = store.get(`stopped-run:${runId}`);
+      if (typeof disposition === "object" && disposition?.threadId === threadId && disposition.stopMode === "pause")
+        store.set(`stopped-run:${runId}`, { ...disposition, stopMode: "stop", retiredEnvironmentId: environmentId });
+      const saved = store.get("paused-agents", []);
+      const remaining = saved.filter((item) => item.threadId !== threadId || item.environmentId !== environmentId);
+      if (remaining.length !== saved.length) store.set("paused-agents", remaining);
+    });
+    chat.notify(["agents", "work", "threads"]);
+    return { ...target, runId, status: "confirmed" as const };
   }
 
   if (recoverWorktree) {
@@ -497,7 +507,7 @@ export async function controlProjectWorker(
 
   const commandKey = createHash("sha256")
     .update(JSON.stringify([
-      environmentId, threadId, composerSend ? null : runId,
+      environmentId, threadId, runId,
       input.clientRequestId ?? (action === "set-model" ? input.modelSelection : null),
     ]))
     .digest("hex");
@@ -510,19 +520,11 @@ export async function controlProjectWorker(
     deliveryMode !== "restart"
   )
     throw new Error("Choose auto, steer or restart for this follow-up.");
-  const request = JSON.stringify([
-    input.message, input.modelSelection, deliveryMode,
-    ...(composerSend ? [session.id, session.epoch, clientAccess!.deviceId] : []),
-    ...(photoIds === undefined ? [] : [session.id, session.epoch, clientAccess!.deviceId, photoIds]),
-  ]);
+  const request = JSON.stringify([input.message, input.modelSelection, deliveryMode]);
   const followupCommand = `tot-worker-follow-up:${commandKey}`;
-  const intakeKey = `worker-attachment-intake:${followupCommand}` as const;
-  const intake = store.get(intakeKey);
-  if (intake && intake.identity !== request)
-    throw new Error("This follow-up ID already belongs to a different message or attachment list.");
   const followup = action === "follow-up" || action === "set-model" ? store.get(followupKey) : null;
   if (followup) {
-    if (followup.input !== request && (photoIds !== undefined || deliveryMode !== "auto" || followup.input !== JSON.stringify([input.message, input.modelSelection])))
+    if (followup.input !== request && (deliveryMode !== "auto" || followup.input !== JSON.stringify([input.message, input.modelSelection])))
       throw new Error("This follow-up ID already belongs to another message.");
     return followup.accepted;
   }
@@ -550,7 +552,7 @@ export async function controlProjectWorker(
   const questionRun = action === "follow-up" && isProjectWorkerThread(thread)
     ? latestExecutedRun(runs)
     : undefined;
-  if (projection.runtimeRequests.some((request) => request.status === "pending" &&
+  if (action !== "pause" && projection.runtimeRequests.some((request) => request.status === "pending" &&
     !(questionRun && isSupersededWorkerQuestion(
       request, runs, questionRun, projectDecisionRunId(projection, request),
     ))))
@@ -607,32 +609,45 @@ export async function controlProjectWorker(
   if (action === "pause") {
     if (!active && !(paused && interrupted)) throw new Error("This run already finished.");
     if (stop && !paused) throw new Error("This worker already has a stop request.");
-    if (active) {
+    const newPause = active ? {
+      threadId,
+      stopMode: "pause" as const,
+      pauseOriginId: queue.length ? undefined : paused ? stop.pauseOriginId : pauseOriginId,
+      requestedAt: paused ? stop.requestedAt : new Date().toISOString(),
+      pausedQueueRunIds: paused
+        ? stop.pausedQueueRunIds
+        : queue.filter((item) => !item.held).map((item) => item.runId),
+    } : null;
+    const clearUnconfirmedPause = () => {
+      if (newPause && JSON.stringify(store.get(`stopped-run:${runId}`)) === JSON.stringify(newPause))
+        store.delete(`stopped-run:${runId}`);
+    };
+    if (newPause) {
       current();
-      store.set(`stopped-run:${runId}`, {
-        threadId,
-        stopMode: "pause",
-        pauseOriginId: queue.length ? undefined : paused ? stop.pauseOriginId : pauseOriginId,
-        requestedAt: paused ? stop.requestedAt : new Date().toISOString(),
-        pausedQueueRunIds: paused
-          ? stop.pausedQueueRunIds
-          : queue.filter((item) => !item.held).map((item) => item.runId),
-      });
-      await chat.command({
-        type: "run.interrupt",
-        commandId: `tot-worker-pause:${commandKey}`,
-        threadId,
-        runId,
-        holdQueue: true,
-        reason: "User paused this worker in Tot.",
-      });
+      store.set(`stopped-run:${runId}`, newPause);
+      try {
+        await chat.command({
+          type: "run.interrupt",
+          commandId: `tot-worker-pause:${commandKey}`,
+          threadId,
+          runId,
+          holdQueue: true,
+          reason: "User paused this worker in Tot.",
+        });
+      } catch (error) {
+        if (!paused && isRecord(error) && error.rejectedBeforeCommit === true)
+          clearUnconfirmedPause();
+        throw error;
+      }
     }
     const snapshot = active
       ? await rpc.request("orchestration.getThreadProjection", { threadId })
       : projection;
     const result = snapshot.runs.find((item) => item.id === runId);
     const confirmed = result && ["interrupted", "cancelled"].includes(result.status);
-    if (result && confirmed)
+    current();
+    if (result && !confirmed && terminalRunStatuses.has(result.status)) clearUnconfirmedPause();
+    if (result && confirmed && store.get(`stopped-run:${runId}`))
       rememberStoppedAgent(
         store,
         {
@@ -651,7 +666,7 @@ export async function controlProjectWorker(
     chat.notify(["agents", "work"]);
     return {
       ...view,
-      status: confirmed ? "paused" : result?.status === "completed" ? "completed" : "pausing",
+      status: confirmed ? "paused" : result && terminalRunStatuses.has(result.status) ? result.status : "pausing",
     };
   }
 
@@ -671,8 +686,7 @@ export async function controlProjectWorker(
     : typeof input.message === "string" ? input.message.trim() : "";
   if (
     action === "follow-up" &&
-    ((!message && photoIds === undefined) || typeof input.clientRequestId !== "string" ||
-      !input.clientRequestId.trim() || (photoIds !== undefined && input.clientRequestId.length > 256))
+    (!message || typeof input.clientRequestId !== "string" || !input.clientRequestId.trim())
   )
     throw new Error("A follow-up needs text or attachments and a stable clientRequestId.");
   if (
@@ -752,9 +766,6 @@ export async function controlProjectWorker(
     workerOwner(chat, environmentId, thread, runId, botThreadId)?.stopped !== false
   )) throw new Error("The worker pause changed before it could continue.");
   const commandId = action === "resume" ? `tot-worker-resume:${commandKey}` : followupCommand;
-  if (composerSend && !intake) store.set(intakeKey, {
-    identity: request, threadId, environmentId, clientRequestId: input.clientRequestId as string,
-  });
   if (action === "follow-up" && deliveryMode === "steer" && requestedModel && changesActiveModel)
     throw new Error("Steering keeps the active model. Use a handoff to apply the new selection now.");
   const handoff = modelOnlyHandoff ||
@@ -765,35 +776,7 @@ export async function controlProjectWorker(
   const resumeWorker = action === "resume" || effortHandoff || limitedSwitch;
   let mode: "auto" | "steer" | "steer_or_start" | "restart" = "auto";
   if (handoff) mode = "restart";
-  else if (photoIds !== undefined) mode = "steer";
   else if (!resumeWorker && deliveryMode === "steer") mode = "steer_or_start";
-  const attachments: NonNullable<ChatMessage["attachments"]> = [];
-  if (photoIds !== undefined) {
-    if (!active && !replay) throw new Error("That worker run finished. No attachments were sent.");
-    current();
-    const photos = store.transaction(() => {
-      const saved = store.get(intakeKey);
-      if (saved) {
-        if (saved.identity !== request) throw new Error("This follow-up's attachment list changed.");
-        return (photoIds as string[]).map((id) => {
-          const photo = store.get(`photo:${id}`);
-          if (!photo || photo.claimed !== commandId) throw new Error("The saved attachment binding changed.");
-          return photo;
-        });
-      }
-      const picked = pendingPhotos(store, photoIds, null, session.id);
-      if (picked.some((photo) => photo.uploadedByDeviceId !== clientAccess!.deviceId))
-        throw new Error("These files were uploaded by another device.");
-      store.set(intakeKey, { identity: request, threadId, environmentId, clientRequestId: input.clientRequestId as string });
-      for (const photo of picked)
-        store.set(`photo:${photo.id}`, { ...photo, claimed: commandId });
-      return picked;
-    });
-    for (const photo of photos) {
-      current();
-      attachments.push(await rpc.upload(photo, session.id, current));
-    }
-  }
   current();
   const accepted = await rpc.request(
     "orchestration.sendToThread",
@@ -812,10 +795,9 @@ export async function controlProjectWorker(
               .join("\n\n")
           : message,
       mode,
-      ...(handoff || photoIds !== undefined ? { targetRunId: runId } : {}),
-      ...(attachments.length ? { attachments } : {}),
+      ...(handoff ? { targetRunId: runId } : {}),
       ...(requestedModel ? { modelSelection: requestedModel } : {}),
-      ...(!clientAccess && thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
+      ...(thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
       ...(resumeWorker
         ? {
             resumeRunId: runId,
@@ -827,8 +809,7 @@ export async function controlProjectWorker(
     },
     { mutation: true },
   );
-  if (accepted.threadId !== threadId || accepted.messageId !== commandId ||
-    (photoIds !== undefined && (accepted.runId !== runId || accepted.delivery !== "steered")))
+  if (accepted.threadId !== threadId || accepted.messageId !== commandId)
     throw new Error("The worker continuation could not be verified.");
   store.transaction(() => {
     if (action === "resume") {

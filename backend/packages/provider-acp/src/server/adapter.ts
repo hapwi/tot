@@ -321,6 +321,11 @@ export interface AcpAdapterV2Flavor {
     readonly appendOutput: string;
   }>;
   readonly isPersistentBackgroundTool?: (toolCall: AcpToolCallState) => boolean;
+  /** Stop waiting on detached commands once their root prompt has been closed this long. */
+  readonly backgroundCommandGrace?: {
+    readonly duration: Duration.Input;
+    readonly matches: (toolCall: AcpToolCallState) => boolean;
+  };
   readonly isProviderWakeNotification?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => boolean;
@@ -1025,6 +1030,7 @@ interface ActiveAcpTurn {
   readonly pendingSubagentNotifications: Map<string, Array<EffectAcpSchema.SessionNotification>>;
   readonly toolCallIdsByBackgroundTaskId: Map<string, string>;
   readonly persistentBackgroundTaskIds: Set<string>;
+  readonly backgroundCommandTaskIds: Set<string>;
   /**
    * Monitor end events often only say "use get_command…"; keep the turn open
    * until TaskOutput hydration arrives (or the safety timeout elapses).
@@ -1050,6 +1056,7 @@ interface ActiveAcpTurn {
   finalizedStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
   promptSettled: boolean;
   promptSettledStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
+  backgroundCommandGraceExpired: boolean;
   prompt: {
     wireSettled: Deferred.Deferred<void>;
     released: Deferred.Deferred<void>;
@@ -2804,7 +2811,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (context.awaitingBackgroundHydration.size > 0) return true;
           if (context.pendingInjectedReport.size > 0) return true;
           for (const [taskId, toolCallId] of context.toolCallIdsByBackgroundTaskId) {
-            if (context.persistentBackgroundTaskIds.has(taskId)) continue;
+            if (context.persistentBackgroundTaskIds.has(taskId) ||
+              (context.backgroundCommandGraceExpired && context.backgroundCommandTaskIds.has(taskId))) continue;
             const tool = context.tools.get(toolCallId);
             if (tool === undefined) continue;
             const status = toolStatus(tool.status);
@@ -2825,6 +2833,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (hasDeferredBackgroundWork(context)) return;
             yield* scheduleDeferredFinalize(context);
           });
+
+        const startBackgroundCommandGrace = (context: ActiveAcpTurn, slot: ActiveAcpTurn["prompt"]) => {
+          const grace = flavor.backgroundCommandGrace;
+          if (!grace) return Effect.void;
+          return Effect.gen(function* () {
+            yield* Effect.sleep(grace.duration);
+            if (context.finalized || context.interrupted || context.prompt !== slot) return;
+            // Keep the command and any late result bound to its original run.
+            // This deadline ends only the root turn's wait, not the process.
+            context.backgroundCommandGraceExpired = true;
+            yield* rearmDeferredFinalize(context);
+          }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
+        };
 
         // `let` breaks circular inference from monitor hydration re-entry.
         let emitTool: (
@@ -2896,6 +2917,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const backgroundTaskId = flavor.extractBackgroundTaskId?.(toolCall);
           if (backgroundTaskId !== undefined) {
             context.toolCallIdsByBackgroundTaskId.set(backgroundTaskId, toolCall.toolCallId);
+            if (flavor.backgroundCommandGrace?.matches(toolCall)) {
+              context.backgroundCommandTaskIds.add(backgroundTaskId);
+            }
             if (flavor.isPersistentBackgroundTool?.(toolCall) === true) {
               context.persistentBackgroundTaskIds.add(backgroundTaskId);
             }
@@ -6539,6 +6563,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     context.promptSettled = true;
                     context.promptSettledStatus = status;
                     yield* closeTextStreams(context);
+                    yield* startBackgroundCommandGrace(context, slot);
                     yield* (
                       options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void
                     );
@@ -6709,6 +6734,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               pendingSubagentNotifications: new Map(),
               toolCallIdsByBackgroundTaskId: new Map(),
               persistentBackgroundTaskIds: new Set(),
+              backgroundCommandTaskIds: new Set(),
               awaitingBackgroundHydration: new Set(),
               pendingInjectedReport: new Set(),
               earlyInjectedReportObserved: false,
@@ -6718,6 +6744,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               finalizedStatus: null,
               promptSettled: false,
               promptSettledStatus: null,
+              backgroundCommandGraceExpired: false,
               prompt: { wireSettled: promptWireSettled, released: yield* Deferred.make<void>() },
               backgroundFinalizeGeneration: 0,
             };
@@ -7102,6 +7129,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 context.backgroundFinalizeGeneration += 1;
                 context.promptSettled = false;
                 context.promptSettledStatus = null;
+                context.backgroundCommandGraceExpired = false;
                 context.prompt = {
                   wireSettled: yield* Deferred.make<void>(),
                   released: yield* Deferred.make<void>(),

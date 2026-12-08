@@ -28,6 +28,7 @@ import { PiOrchestratorReplayHarness } from "../Adapters/PiAdapterV2.testkit.ts"
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { provideDeterministicTestRuntime } from "./DeterministicRuntime.ts";
 import { ORCHESTRATOR_REPLAY_FIXTURES } from "./fixtures/index.ts";
+import { GROK_BACKGROUND_BASH_PROMPT } from "./fixtures/grok_background_bash/input.ts";
 import { messageRestartInput } from "./fixtures/message_steering/input.ts";
 import {
   assertProviderNativeSubagentRootTurns,
@@ -249,6 +250,43 @@ describe("orchestrator replay fixtures", () => {
       driver: provider,
     }),
   );
+
+  const grokBackgroundBash = ORCHESTRATOR_REPLAY_FIXTURES.find(
+    (fixture) => fixture.name === "grok_background_bash",
+  )?.providers[0];
+  if (grokBackgroundBash) {
+    it.effect("finishes Grok's reply when a detached command never reports its exit", () =>
+      runFixtureProviderWithRegisteredHarness({
+        fixtureName: "grok_background_bash",
+        buildInput: () => ({ steps: [
+          { type: "message", text: GROK_BACKGROUND_BASH_PROMPT },
+          { type: "await_run_status", targetRunIndex: 1, status: "running", waitForTurnItemType: "assistant_message" },
+          { type: "advance_clock", duration: "1 minute" },
+          { type: "finish_held_run", targetRunIndex: 1, status: "completed" },
+        ] }),
+        driver: {
+          ...grokBackgroundBash,
+          assertOutput: (result, transcript) => {
+            const projection = projectionFor(result, transcript.scenario);
+            assert.deepEqual(projection.runs.map((run) => run.status), ["completed"]);
+            assert.isTrue(projection.messages.some((message) =>
+              message.role === "assistant" && message.text.includes("ROOT_DONE")));
+            assert.isTrue(projection.turnItems.some((item) =>
+              item.type === "command_execution" && item.status === "running"));
+          },
+        },
+        transformTranscript: (transcript) => {
+          const reply = transcript.entries.findIndex((entry) =>
+            entry.type === "emit_inbound" && entry.label === "response:session/prompt");
+          const close = transcript.entries.findIndex((entry) =>
+            entry.type === "expect_outbound" && entry.label === "request:session/close");
+          return { ...transcript, entries: [
+            ...transcript.entries.slice(0, reply + 1), ...transcript.entries.slice(close),
+          ] };
+        },
+      }),
+    );
+  }
 
   const steeringFixture = ORCHESTRATOR_REPLAY_FIXTURES.find(
     (fixture) => fixture.name === "message_steering",

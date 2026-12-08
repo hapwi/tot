@@ -246,6 +246,7 @@ struct State {
     away_from_latest: bool,
     show_team: bool,
     expanded_snoozed: HashSet<String>,
+    expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
     show_flight_inspector: bool,
@@ -1206,10 +1207,10 @@ impl State {
             self.wake.as_ref(),
         )
     }
-    pub(crate) fn stop_worker_thread(&mut self, thread_id: String, run_id: String) {
-        if self.worker_action.is_pending() || !self.can_operate {
-            return;
-        }
+    pub(crate) fn control_worker_thread(
+        &mut self, action: &'static str, environment: String, thread_id: String, run_id: String,
+    ) {
+        if self.worker_action.is_pending() || !self.can_operate { return; }
         self.worker_action_error = None;
         self.confirm_delete_worker = None;
         if let Some(wake) = &self.wake {
@@ -1217,7 +1218,7 @@ impl State {
         }
         let host = self.host.clone();
         self.worker_action.request((), move |_| {
-            host.stop_worker(&thread_id, &run_id)?;
+            host.control_project_worker(action, &environment, &thread_id, &run_id)?;
             Ok(None)
         });
     }
@@ -1470,7 +1471,7 @@ impl State {
         self.retry_entry(None)
     }
     fn retry_entry(&mut self, id: Option<&str>) -> bool {
-        if self.page.is_worker() && workspace_view::turn_control::worker_reply_target(self).is_none() {
+        if self.page.is_worker() {
             return false;
         }
         let direct = self.outbox.entries(&self.page).iter()
@@ -1556,12 +1557,6 @@ impl State {
                 outbox::DeliveryTarget::Project(id.clone())
             }
             Page::Persona { id, thread } if self.persona(id).is_some() => outbox::DeliveryTarget::Persona { id: id.clone(), thread: thread.clone() },
-            Page::Worker { .. } => {
-                let Some((thread, environment)) = workspace_view::turn_control::worker_reply_target(self) else {
-                    return false;
-                };
-                outbox::DeliveryTarget::Worker { thread: thread.to_owned(), environment: environment.to_owned() }
-            }
             _ => return false,
         };
         let files = if with_files {
@@ -2849,6 +2844,7 @@ impl State {
             can_operate: false,
             show_team: false,
             expanded_snoozed: HashSet::new(),
+            expanded_persona_history: HashSet::new(),
             expanded_settled: HashSet::new(),
             page: Page::Main,
             catalog: Catalog::default(),

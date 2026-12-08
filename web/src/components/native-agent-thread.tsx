@@ -213,7 +213,7 @@ export function NativeAgentThread({
   const handoffRunId = state.projection?.runs.findLast((candidate) =>
     tasks.some((task) => task.origin === "app_owned" && task.runId === candidate.id))?.id;
   async function control(
-    action: "pause" | "resume" | "set-model" | "follow-up" | "recover-worktree",
+    action: "pause" | "resume" | "set-model" | "settle" | "recover-worktree",
     selection?: WorkerSelection,
   ) {
     if (!canControl || !latestRun || controlPending) return;
@@ -227,19 +227,11 @@ export function NativeAgentThread({
         runId: latestRun.id,
         ...(selection ? { modelSelection: selection } : {}),
         ...(action === "recover-worktree" ? { worktreePath: missingWorktree } : {}),
-        ...(action === "follow-up"
-          ? {
-              mode: "restart",
-              message:
-                "Continue the current task in this checkout. Carry over progress and constraints, and finish the remaining work.",
-              clientRequestId: `worker-handoff:${latestRun.id}:${JSON.stringify(selection)}`,
-            }
-          : {}),
       });
       if (action === "pause" && ["paused", "pausing"].includes(result.status))
         setPauseRunId(latestRun.id);
       if (action === "resume") setPauseRunId(null);
-      if (action === "follow-up") setHandoff(null);
+      if (action === "set-model") setHandoff(null);
     } catch (failure) {
       setControlError(failure instanceof Error ? failure.message : "Could not update the worker.");
     } finally {
@@ -424,7 +416,7 @@ export function NativeAgentThread({
                     size="xs"
                     title="Apply the selected model and effort to the current task"
                     disabled={controlPending || hasPendingDecision || run.status !== "running"}
-                    onClick={() => void control("follow-up", draft)}
+                    onClick={() => void control("set-model", draft)}
                   >
                     Apply
                   </Button>
@@ -439,6 +431,12 @@ export function NativeAgentThread({
                 >
                   {paused ? <PlayIcon /> : <PauseIcon />}
                 </Button>
+                {paused && (
+                  <Button variant="ghost" size="xs" disabled={controlPending || hasPendingDecision}
+                    onClick={() => void control("settle")}>
+                    Settle
+                  </Button>
+                )}
               </>
             ) : (
               <span

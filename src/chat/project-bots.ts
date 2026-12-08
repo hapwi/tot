@@ -157,7 +157,8 @@ function workspaceWorkerActivity(store: Pick<Store, "get">, thread: ShellThread)
     request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" as const : undefined;
   const stop = !closed && thread.latestRunId
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
-  const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
+  const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause" &&
+    (thread.activeRunId === thread.latestRunId || nativeStatus === "interrupted" || nativeStatus === "cancelled");
   const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
   const wait = nativeStatus === "completed" && !thread.activeRunId && !thread.pendingRuntimeRequest &&
       !thread.pendingBackgroundTasks?.length && !heldQueueCount

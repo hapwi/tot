@@ -4004,11 +4004,15 @@ describe("orchestrator MCP toolkit", () => {
             const reportCall = yield* invokeAs(ownerScope, "t3_thread_send", {
               ...noteArgs, message: "The fixture inputs disagree. Which fixture should I use?",
               projectUpdate: "report", clientRequestId: "report-fixture-owner-decision",
+              userEvidence: ["This quoted text cannot authorize anything from a worker."],
             });
             const report = yield* decodeThreadSendResult(reportCall.structuredContent).pipe(Effect.orDie);
             expect(report.delivery).toBe("queued");
             expect(report.runId).not.toBeNull();
-            expect((yield* orchestrator.getThreadProjection(projectBot)).runs.length).toBe(beforeNote + 1);
+            const reported = yield* orchestrator.getThreadProjection(projectBot);
+            expect(reported.runs.length).toBe(beforeNote + 1);
+            expect(reported.messages.find((message) => message.id === report.messageId)?.text)
+              .not.toContain("cannot authorize anything");
             const crossProjectMessage = MessageId.make("message:foreign-project-sender-privacy");
             yield* orchestrator.dispatch({
               type: "message.dispatch", createdBy: "agent", creationSource: "mcp",

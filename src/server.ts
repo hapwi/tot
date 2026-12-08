@@ -2991,20 +2991,19 @@ const server = createServer(async (req, res) => {
         return json(res, 200, result);
       }
       if (url.pathname === "/api/agent/native-control") {
-        const composerSend = input.action === "follow-up" && input.runId === undefined;
         const assertWorkerAccess = () => {
           if (!access.device) return;
           const device = pairing.devices().find((row) => row.deviceId === access.device!.deviceId);
           if (!pairing.active(device) || device.tokenHash !== access.device.tokenHash ||
               !device.scopes.includes("agents:operate") ||
-              ((composerSend || input.action === "send-queued-now") && !device.scopes.includes("chat:write")))
+              (input.action === "send-queued-now" && !device.scopes.includes("chat:write")))
             throw new Error("This device no longer has access to send to or operate this worker.");
         };
         const result = await controlProjectWorker(chatProvider, input, assertWorkerAccess, undefined, undefined, {
           deviceId: access.device?.deviceId ?? null,
         });
         if (input.action !== "read" && input.action !== "list") agentsCache = null;
-        if (input.action === "follow-up" && "delivery" in result) sendChatUpdate("threads");
+        if ("delivery" in result) sendChatUpdate("threads");
         if (input.action === "stop" && result.status === "confirmed" &&
           "threadId" in result && typeof result.threadId === "string" &&
           "runId" in result && typeof result.runId === "string")
