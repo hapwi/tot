@@ -527,7 +527,7 @@ export class PersonaThreads {
     return true;
   }
 
-  activity(id: string) {
+  activity(id: string, projectId?: string) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
     const environmentId = this.main.session()?.environmentId;
@@ -599,7 +599,6 @@ export class PersonaThreads {
         ...(waiting ? { waitingForWorkers: true } : {}),
       };
     });
-    const projectId = projectBot && workers.length ? this.actAs.projectBots().find((bot) => bot.id === id)?.projectId : undefined;
     return {
       activeRunId: visibleThreads.find(thread => thread.threadId === this.actAs.threadOf(id))?.activeRunId ?? null,
       working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id),

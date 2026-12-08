@@ -3564,7 +3564,7 @@ const server = createServer(async (req, res) => {
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId,
             latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`)?.id ?? null : null,
-            ...personaThreads.activity(bot.id),
+            ...personaThreads.activity(bot.id, bot.projectId),
             ...(environment && settledProject === bot.id
               ? { settledWorkers: personaThreads.settledWorkers(bot, environment) }
               : {}),
