@@ -8,11 +8,39 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { serviceStart, serviceStatus, supervisorSpecText } from "../src/host-service.ts";
 
-type Options = { check: boolean };
+type Options =
+  | { mode: "local" | "check" }
+  | { mode: "host"; mac?: string }
+  | { mode: "connect"; port: number; instanceId: string };
+
 export function devOptions(args: string[]): Options {
-  if (args.length === 0) return { check: false };
-  if (args.length === 1 && args[0] === "--check") return { check: true };
-  throw new Error("Usage: npm run desktop:dev -- [--check]");
+  if (args.length === 0) return { mode: "local" };
+  if (args.length === 1 && args[0] === "--check") return { mode: "check" };
+  if (args[0] === "--host-only") {
+    if (args.length === 1) return { mode: "host" };
+    if (args.length === 3 && args[1] === "--mac" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(args[2]!))
+      return { mode: "host", mac: args[2] };
+  }
+  if (args.length === 3 && args[0] === "--connect") {
+    const port = Number(args[1]);
+    const instanceId = args[2]!;
+    if (
+      /^[0-9]+$/.test(args[1]!) &&
+      port >= 1024 &&
+      port <= 65535 &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(instanceId)
+    )
+      return { mode: "connect", port, instanceId };
+  }
+  throw new Error(
+    "Usage: npm run desktop:dev -- [--check | --host-only [--mac SSH_ALIAS] | --connect PORT INSTANCE_ID]",
+  );
+}
+
+// Local requests use the verified origin. A paired instance header would ask
+// the server to authenticate a remote device without providing its credential.
+export function localConnection(origin: string, instanceId: string) {
+  return { endpoint: origin, localInstanceId: instanceId, desktopNavigation: true };
 }
 
 const environmentKeys = new Set([
@@ -83,7 +111,9 @@ async function runDev(options: Options) {
     );
   // The supervisor uses a Unix socket. macOS's default TMPDIR can exceed its path limit.
   const session = await mkdtemp("/tmp/tot-dev-");
-  const env = devEnvironment(session, await availablePorts());
+  const ports =
+    options.mode === "connect" ? ([options.port, 0] as [number, number]) : await availablePorts();
+  const env = devEnvironment(session, ports);
   await Promise.all(
     [
       env.TOT_SUPERVISOR,
@@ -128,6 +158,22 @@ async function runDev(options: Options) {
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  const openWindow = async (instanceId: string) => {
+    const client = launch(app, ["--connection-stdin"], ["pipe", "inherit", "inherit"]);
+    client.child.stdin?.end(JSON.stringify(localConnection(origin, instanceId)));
+    if ((await client.completion) !== 0) throw new Error("The dev window exited unsuccessfully.");
+  };
+  const identityAtOrigin = async () => {
+    const response = await fetch(`${origin}/api/machines?identity=1`, {
+      signal: AbortSignal.timeout(1000),
+    });
+    if (!response.ok) throw new Error("The development host did not respond.");
+    return (await response.json()) as {
+      instanceId?: string;
+      host?: { sourceCommit?: string };
+      chatEnvironmentId?: string;
+    };
+  };
   try {
     const artifactFile = join(root, "out/tot-chat-artifact.json");
     const artifact = await readFile(artifactFile, "utf8").then(JSON.parse, () => null);
@@ -151,7 +197,7 @@ async function runDev(options: Options) {
         ],
         ["inherit", "inherit", "inherit"],
       ).completion,
-      ...(matching
+      ...(matching || options.mode === "connect"
         ? []
         : [
             launch(
@@ -167,6 +213,22 @@ async function runDev(options: Options) {
       throw new Error(
         "The checkout changed during the dev build. Run again from the intended revision.",
       );
+    if (options.mode === "connect") {
+      const identity = await identityAtOrigin();
+      if (
+        identity.instanceId !== options.instanceId ||
+        identity.host?.sourceCommit !== commit ||
+        !identity.chatEnvironmentId
+      )
+        throw new Error(
+          "The forwarded host is not the prepared Tot Development instance for this revision.",
+        );
+      console.log(
+        `Tot Development ${commit.slice(0, 8)} is connected to ${origin}\nIsolated client state: ${session}`,
+      );
+      await openWindow(options.instanceId);
+      return;
+    }
     const supervisor = launch(
       app,
       ["--host-supervisor", env.TOT_SUPERVISOR],
@@ -201,21 +263,13 @@ async function runDev(options: Options) {
     }
     const readHost = async () => {
       for (let attempt = 0; attempt < 45; attempt++) {
-        const response = await fetch(`${origin}/api/machines?identity=1`, {
-          signal: AbortSignal.timeout(1000),
-        }).catch(() => null);
-        if (response?.ok) {
-          const identity = (await response.json()) as {
-            instanceId?: string;
-            host?: { sourceCommit?: string };
-          };
-          if (
-            identity.instanceId &&
-            identity.host?.sourceCommit === commit &&
-            (await serviceStatus("tot-local.service", env.TOT_SUPERVISOR)) === "active"
-          )
-            return identity.instanceId;
-        }
+        const identity = await identityAtOrigin().catch(() => null);
+        if (
+          identity?.instanceId &&
+          identity.host?.sourceCommit === commit &&
+          (await serviceStatus("tot-local.service", env.TOT_SUPERVISOR)) === "active"
+        )
+          return identity.instanceId;
         await delay(250);
       }
       throw new Error(
@@ -239,22 +293,45 @@ async function runDev(options: Options) {
     console.log(
       `Tot Development ${commit.slice(0, 8)} is ready at ${origin}\nIsolated state: ${session}`,
     );
-    if (options.check) {
+    if (options.mode === "check") {
       supervisor.child.stdin?.end();
       if ((await supervisor.completion) !== 0)
         throw new Error("The dev supervisor did not shut down cleanly.");
       return;
     }
-    const client = launch(app, ["--connection-stdin"], ["pipe", "inherit", "inherit"]);
-    client.child.stdin?.end(
-      JSON.stringify({
-        endpoint: origin,
-        instanceId,
-        localInstanceId: instanceId,
-        desktopNavigation: true,
-      }),
-    );
-    if ((await client.completion) !== 0) throw new Error("The dev window exited unsuccessfully.");
+    if (options.mode === "host") {
+      if (options.mac) {
+        // Bind only the Mac's loopback address. Keep the same port so origin
+        // checks and the browser WebSocket use the exact dev host origin.
+        const port = Number(env.TOT_PORT);
+        const forward = launch(
+          "ssh",
+          [
+            "-NT",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-R",
+            `127.0.0.1:${port}:127.0.0.1:${port}`,
+            options.mac,
+          ],
+          ["ignore", "ignore", "inherit"],
+        );
+        console.log(`Mac: npm run desktop:dev -- --connect ${port} ${instanceId}`);
+        const exit = await Promise.race([forward.completion, supervisor.completion]);
+        if (exit !== 0) throw new Error("The dev host or its SSH connection stopped.");
+      } else {
+        console.log(`Dev connection: --connect ${env.TOT_PORT} ${instanceId}`);
+        await supervisor.completion;
+      }
+      return;
+    }
+    await openWindow(instanceId);
     supervisor.child.stdin?.end();
     await supervisor.completion;
   } finally {

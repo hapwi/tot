@@ -801,14 +801,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let mut primary = col().w_full().gap(1.);
     // One orb row is both Tot's identity and the way back to the main conversation.
     let home_selected = conversation_shown(s) && s.page == Page::Main;
-    let home = button(Page::Main, s, c, "Tot chat".into())
+    let home_name = if crate::development_directory().is_some() { crate::main_chat_name() } else { "Tot chat" };
+    let home = button(Page::Main, s, c, home_name.into())
         .min_h(row_h)
         .pl(RAIL_ROW_PAD)
         .py(4.)
         .key("main")
         .child(rail_mark(mark(s, None, 22., c)))
         .child(label(
-            "Tot chat",
+            home_name,
             if home_selected { NAV } else { NAV_ITEM },
             if home_selected { c.text } else { c.secondary },
         ).grow(1.))
@@ -2269,7 +2270,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let edge = if visible { right + inset + bench_width } else { -(inset + 24.) };
         let handle = el().key("work-area-resize")
             .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(edge), None)
-            .h(36.).w(inset).center().instant_entrances().frame_motion(rail_motion)
+            .h(36.).w(inset).center().instant_entrances().frame_motion(work_motion)
             .role("separator").label("Resize work area. Double-click to center")
             .hover_group()
             .on_double_press(|s: &mut State| s.work_area_state.bench.center())
@@ -2381,7 +2382,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     });
     let worker_title = worker.map(Worker::task_title);
     let title = match &s.page {
-        Page::Main => "Tot",
+        Page::Main => crate::main_chat_name(),
         Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
         Page::Worker { .. } | Page::WorkerReference { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
@@ -2472,7 +2473,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .then(|| worker_header::actions(s, project, worker, &c))
         .flatten();
     if !split && in_worker {
-        let (target, name) = project.map_or((Page::Main, "Tot"), |p| (Page::Project(p.id.clone()), p.name.as_str()));
+        let (target, name) = project.map_or((Page::Main, crate::main_chat_name()), |p| (Page::Project(p.id.clone()), p.name.as_str()));
         let back = recessed(
             row()
                 .key("open-project")

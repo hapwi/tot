@@ -160,6 +160,13 @@ stops both dev services. The terminal prints the temporary state path for findin
 Run `npm run desktop:dev -- --check` to verify startup without opening the window.
 Use a separate checkout if another worker is editing or building Tot.
 
+To run the dev host on Linux and the dev app on a Mac, check out the same revision on both.
+Run `npm run desktop:dev -- --host-only --mac mac` on Linux (where `mac` is the SSH
+alias). Run the printed `--connect PORT INSTANCE_ID` command on the Mac. The SSH
+connection forwards only the Linux dev port to Mac loopback. The app checks the specific
+dev host and source revision before opening, without using installed Tot's pairing or
+config. The host stays on Linux when the Mac window closes.
+
 ### Behavior evals
 
 `node evals/dev.ts setup` builds a disposable dev Tot (instance `dev`, ports 4417–4419, data in `~/.local/share/tot-dev`) with two small projects and snapshots it. It needs a clean checkout whose `npm run chat:build` artifact matches `HEAD`. `node evals/run.ts [scenario ...]` restores that snapshot before each scenario, sends messages the way the composer does, and checks what Tot actually did. Scenarios live in `evals/scenarios.ts`. Runs make real model calls with your configured provider.

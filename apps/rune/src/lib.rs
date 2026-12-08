@@ -45,6 +45,10 @@ pub fn development_directory() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
 }
+pub(crate) fn main_chat_name() -> &'static str {
+    if development_directory().is_some() { "Tot Dev" } else { "Tot" }
+}
+
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryError, HistoryPage, Host};
@@ -2756,7 +2760,7 @@ fn workspace(
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new(
-            if development_directory().is_some() { "Tot Development" } else { "Tot" },
+            main_chat_name(),
             (960., 680.),
             || unreachable!(),
             view,
