@@ -277,21 +277,24 @@ fn persona_row(
 ) -> El {
     let side = run.filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref());
     let page = Page::Persona { id: p.id.clone(), thread: side.map(|t| t.thread_id.clone()) };
-    let mut identity = col().grow(1.).min_w(0.)
-        .child(label(&p.name, NAV, c.text).max_lines(1));
-    if let Some(title) = side.and_then(|t| t.title.as_deref()) {
-        identity = identity.child(label(title, META, c.muted).max_lines(1));
-    }
+    let title = if let Some(thread) = side {
+        thread.title.as_deref().filter(|title| *title != p.name && !title.starts_with("Act As · "))
+            .unwrap_or("Past conversation")
+    } else {
+        &p.name
+    };
+    let identity = col().grow(1.).min_w(0.).child(label(title, NAV, c.text).max_lines(1));
     let selected = conversation_shown(s) && s.page == page;
-    let mut row = button(page, s, c, format!("Open {}", p.name))
+    let mut row = button(page, s, c, format!("Open {title}"))
         .key(format!("{}/{}", if in_flight { "flight-persona" } else { "persona" },
             side.map_or(p.id.as_str(), |t| t.thread_id.as_str())))
         .min_h(height).pl(RAIL_ROW_PAD).py(4.)
         .child(rail_mark(persona_mark(s, p, 22., c)))
         .child(identity);
-    if let Some(status) = run.and_then(PersonaThread::status).or_else(|| p.status()) {
+    if let Some(status) = run.map_or_else(|| p.status(), PersonaThread::status) {
         row = row.child(if in_flight { status_pill(s, status, c) }
-            else { activity::status_slot(&s.activity, status, 13., 16., c).label(status) });
+            else { activity::status_slot(&s.activity, status, 13., 16., c).label(status)
+                .key(format!("persona-state/{}", side.map_or(p.id.as_str(), |t| &t.thread_id))) });
     } else {
         let primary = p.threads.iter().find(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref());
         let state = side.or(primary);
@@ -617,7 +620,7 @@ fn team_worker_footer(s: &State, worker: &Worker, status: &str, active: bool, c:
         None
     } else {
         Some(row().gap(5.).items_center().shrink().min_w(0.)
-            .child(el().size(6., 6.).radius(3.).fill(c.status(status)))
+            .children((status != "Paused").then(|| el().size(6., 6.).radius(3.).fill(c.status(status))))
             .child(label(status, BADGE, c.secondary).shrink().min_w(0.).max_lines(1)))
     };
     let elapsed = elapsed_text(s, worker).filter(|text| text != status);
@@ -1284,10 +1287,26 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         empty_state(c, &icons::PERSONAS, "No saved personas yet")
     } else {
         list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
-            .children(s.catalog.personas.iter().flat_map(|p| {
-                std::iter::once(persona_row(s, p, c, 48., false, None))
-                    .chain(p.threads.iter().filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref())
-                        .map(|t| el().pl(20.).child(persona_row(s, p, c, 44., false, Some(t)))))
+            .children(s.catalog.personas.iter().map(|persona| {
+                let history = persona.threads.iter().filter(|thread|
+                    Some(thread.thread_id.as_str()) != persona.thread_id.as_deref()).collect::<Vec<_>>();
+                let expanded = s.expanded_persona_history.contains(&persona.id);
+                let mut heading = row().items_center().gap(4.).child(persona_row(s, persona, c, 48., false, None).grow(1.));
+                if !history.is_empty() {
+                    let id = persona.id.clone();
+                    heading = heading.child(row().key(format!("persona-history/{id}"))
+                        .h(32.).px(8.).gap(4.).items_center().radius(6.).hover_fill(c.hover)
+                        .focusable(true).press_on_return().cursor(Cursor::Pointer).role("button")
+                        .label(format!("{} conversation history for {}", if expanded { "Hide" } else { "Show" }, persona.name))
+                        .child(label("History", META, c.muted))
+                        .child(glyph(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
+                        .on_press(move |s: &mut State| {
+                            if !s.expanded_persona_history.remove(&id) { s.expanded_persona_history.insert(id.clone()); }
+                        }));
+                }
+                col().child(heading).children(expanded.then(|| col().pl(20.).children(
+                    history.into_iter().map(|thread| persona_row(s, persona, c, 40., false, Some(thread)))
+                )))
             }))
     };
     panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
@@ -1817,14 +1836,17 @@ fn project_team(
         );
     }
     let worker_busy = s.worker_action.is_pending();
-    for snoozed in [false, true] {
-        let workers = roster.workers.iter().copied()
-            .filter(|(_, state)| (*state == Some("Snoozed")) == snoozed);
+    for section_name in ["Working", "Paused", "Snoozed"] {
+        let workers = roster.workers.iter().copied().filter(|(_, state)| match *state {
+            Some("Paused") => section_name == "Paused",
+            Some("Snoozed") => section_name == "Snoozed",
+            _ => section_name == "Working",
+        });
         let mut workers = workers.peekable();
         if workers.peek().is_none() {
             continue;
         }
-        if snoozed {
+        if section_name == "Snoozed" {
             let expanded = s.expanded_snoozed.contains(&p.id);
             let id = p.id.clone();
             let heading = team_disclosure(s, c, "Snoozed", workers.clone().count(), expanded)
@@ -1835,7 +1857,7 @@ fn project_team(
             list = list.child(col().key("team-snoozed-heading").w_full().pt(15.).pb(5.).child(heading));
             if !expanded { continue; }
         } else {
-            list = list.child(section("Working"));
+            list = list.child(section(section_name));
         }
         let mut group = list_well(col(), c, 11.).w_full().gap(3.).padding(4.);
         for (worker, active_state) in workers {
@@ -1862,7 +1884,8 @@ fn project_team(
                 heading = heading.child(activity::working_glyph(&s.activity, 12., 16., state)
                     .key(format!("team-working/{}", worker.thread_id))
                     .a11y_hidden());
-            } else if s.can_operate {
+            }
+            if s.can_operate {
                 if confirming_delete {
                     let project_id = p.id.clone();
                     let tid = worker.thread_id.clone();
@@ -1903,52 +1926,56 @@ fn project_team(
                                 .child(glyph(&icons::CLEAR, 11., c.secondary)),
                         );
                 } else {
-                    if active && state != "Snoozed"
-                        && let Some(run_id) = worker
-                            .run
-                            .active_run_id
-                            .clone()
-                            .or_else(|| worker.run.run_id.clone())
+                    let paused = state == "Paused" && worker.run.active_run_id.is_none();
+                    if let Some(environment) = s.catalog.environment_id.as_ref()
+                        && let Some(run_id) = worker.run.exact_run_id()
+                        && (paused || matches!(state, "Working" | "Starting" | "Waiting"))
                     {
-                        let tid = worker.thread_id.clone();
+                        let actions = if paused { &["resume", "settle"][..] } else { &["pause"][..] };
+                        for &action in actions {
+                            let (label_text, icon) = match action {
+                                "resume" => ("Resume", &icons::PLAY),
+                                "settle" => ("Settle", &icons::CHECK),
+                                _ => ("Pause", &icons::STATUS_PAUSED),
+                            };
+                            let (environment, thread_id, run_id) =
+                                (environment.clone(), worker.thread_id.clone(), run_id.to_owned());
+                            heading = heading.child(
+                                el().key(format!("team-{action}/{}", worker.thread_id))
+                                    .size(24., 24.).center().radius(6.).continuous_corners()
+                                    .hover_fill(c.hover)
+                                    .cursor(if worker_busy { Cursor::Default } else { Cursor::Pointer })
+                                    .role("button").label(format!("{label_text} {title}"))
+                                    .help(format!("{label_text} worker"))
+                                    .focusable(true).disabled(worker_busy)
+                                    .on_press(move |s: &mut State| {
+                                        s.control_worker_thread(action, environment.clone(), thread_id.clone(), run_id.clone());
+                                    })
+                                    .child(glyph(icon, 12., c.secondary)),
+                            );
+                        }
+                    }
+                    if state != "Working" {
+                        let tid_del = worker.thread_id.clone();
                         heading = heading.child(
-                            el().key(format!("team-stop/{}", worker.thread_id))
+                            el().key(format!("team-delete/{}", worker.thread_id))
                                 .size(24., 24.)
                                 .center()
                                 .radius(6.)
                                 .continuous_corners()
-                                .hover_fill(c.waiting_bg)
+                                .hover_fill(c.hover)
                                 .cursor(if worker_busy { Cursor::Default } else { Cursor::Pointer })
                                 .role("button")
-                                .label(format!("Stop {title}"))
-                                .help("Stop worker")
+                                .label(format!("Delete {title}"))
+                                .help("Delete worker & clean up")
                                 .focusable(true)
                                 .disabled(worker_busy)
                                 .on_press(move |s: &mut State| {
-                                    s.stop_worker_thread(tid.clone(), run_id.clone());
+                                    s.confirm_delete_worker = Some(tid_del.clone());
                                 })
-                                .child(glyph(&icons::STATUS_STOPPED, 11., c.waiting)),
+                                .child(glyph(&icons::CLEAR, 11., c.muted)),
                         );
                     }
-                    let tid_del = worker.thread_id.clone();
-                    heading = heading.child(
-                        el().key(format!("team-delete/{}", worker.thread_id))
-                            .size(24., 24.)
-                            .center()
-                            .radius(6.)
-                            .continuous_corners()
-                            .hover_fill(c.hover)
-                            .cursor(if worker_busy { Cursor::Default } else { Cursor::Pointer })
-                            .role("button")
-                            .label(format!("Delete {title}"))
-                            .help("Delete worker & clean up")
-                            .focusable(true)
-                            .disabled(worker_busy)
-                            .on_press(move |s: &mut State| {
-                                s.confirm_delete_worker = Some(tid_del.clone());
-                            })
-                            .child(glyph(&icons::CLEAR, 11., c.muted)),
-                    );
                 }
             }
             let mut item = col()
@@ -3162,8 +3189,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
-    if (!in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()))
-        || turn_control::worker_reply_target(s).is_some() {
+    if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) {
         if s.can_chat {
             let sending = s.outbox.is_sending(&s.page);
             let ready = composer_files::send_ready(s) && !composer_commands::is_picking(s);

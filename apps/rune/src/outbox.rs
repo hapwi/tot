@@ -18,7 +18,6 @@ pub enum DeliveryTarget {
     Main,
     Addressed(crate::workspace_view::composer_commands::Recipient),
     Project(String),
-    Worker { thread: String, environment: String },
     Persona { id: String, thread: Option<String> },
 }
 
@@ -376,7 +375,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             );
             if sent_or_confirmed
                 && entry.attachments.is_empty()
-                && !matches!(entry.target, DeliveryTarget::Addressed(_) | DeliveryTarget::Worker { .. })
+                && !matches!(entry.target, DeliveryTarget::Addressed(_))
                 && !(matches!(entry.target, DeliveryTarget::Project(_))
                     && identified_text.contains(entry.text.as_str()))
                 && user_counts.get(entry.text.as_str()).copied().unwrap_or(0) > entry.baseline
@@ -439,9 +438,6 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                     }
                     DeliveryTarget::Persona { id, thread } => {
                         host.send_persona(&id, thread.as_deref(), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
-                    }
-                    DeliveryTarget::Worker { thread, environment } => {
-                        host.send_worker(&thread, &environment, &text, &req_id)
                     }
                     DeliveryTarget::Project(channel) => {
                         host.send_ordered(Some(&channel), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
@@ -519,25 +515,6 @@ mod tests {
         outbox.reconcile(&page, [&other, &echo]);
         assert!(outbox.entries(&page).is_empty());
         assert_eq!(echo.queue_status.unwrap().label(), "Queued");
-    }
-
-    #[test]
-    fn worker_echo_requires_the_exact_delivery_id_after_acceptance() {
-        let host = dummy_host();
-        let mut outbox = Outbox::default();
-        let page = "worker";
-        let target = DeliveryTarget::Worker { thread: "worker".into(), environment: "host".into() };
-        let id = outbox.enqueue(page, target, "Check mobile".into(), 0, &host, None);
-        outbox.clear_in_flight(&page);
-        assert!(outbox.apply_result(&page, &id, Ok(()), &host, None));
-        let older = user_msg("Check mobile", Some("other-device"));
-        outbox.reconcile(&page, [&older]);
-        assert!(outbox.entries(&page)[0].is_confirmed());
-        let accepted: Message = serde_json::from_value(json!({
-            "role": "user", "text": "Check mobile", "id": "native-item", "deliveryId": id,
-        })).unwrap();
-        outbox.reconcile(&page, [&older, &accepted]);
-        assert!(outbox.entries(&page).is_empty());
     }
 
     #[test]

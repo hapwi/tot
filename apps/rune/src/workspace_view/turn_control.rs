@@ -54,8 +54,6 @@ pub(crate) struct WorkerDetail {
     #[serde(default)]
     supports_exact_control: bool,
     #[serde(default)]
-    can_send: bool,
-    #[serde(default)]
     queue: Vec<QueuedRun>,
     missing_worktree: Option<String>,
     steering_notice: Option<String>,
@@ -430,12 +428,21 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
 
 pub(super) fn button(s: &State, touch: bool, c: &Colors) -> Option<El> {
     let target = Target::current(s)?;
+    if let Target::Paused { environment, thread, run } = &target {
+        let (environment, thread, run) = (environment.clone(), thread.clone(), run.clone());
+        return Some(super::worker_header::action("resume-worker", "Resume worker", touch, s.worker_action.is_pending(), c)
+            .child(glyph(&icons::PLAY, 11., c.secondary).a11y_hidden())
+            .child(label("Resume", META, c.secondary).a11y_hidden())
+            .on_press(move |s: &mut State| {
+                if Target::current(s).as_ref() == Some(&target) {
+                    s.control_worker_thread("resume", environment.clone(), thread.clone(), run.clone());
+                }
+            }));
+    }
     let busy = s.turn_control.busy(&target);
     let pending = s.turn_control.pending_on(&target);
     let (name, help) = if pending {
         ("Stop requested", "A stop was requested for this run")
-    } else if matches!(target, Target::Paused { .. }) {
-        ("Stop paused worker", "Stop this paused run without resuming it")
     } else {
         ("Stop current run", "Stop the current run and keep this worker thread")
     };
@@ -452,11 +459,6 @@ pub(super) fn button(s: &State, touch: bool, c: &Colors) -> Option<El> {
                 }
             }),
     )
-}
-
-pub(crate) fn worker_reply_target(s: &State) -> Option<(&str, &str)> {
-    let detail = s.turn_control.detail(s)?;
-    detail.can_send.then_some((&detail.thread_id, &detail.environment_id))
 }
 
 /// The composer's send button while a turn runs and the draft is empty: the same 44pt slot and
@@ -817,7 +819,7 @@ mod tests {
         for (key, label) in [
             ("worker-queue", "Queued messages"),
             ("cancel-queued/ordinal-3", "Cancel queued message 3"),
-            ("stop-turn", "Stop paused worker"),
+            ("resume-worker", "Resume worker"),
         ] {
             assert!(
                 elements

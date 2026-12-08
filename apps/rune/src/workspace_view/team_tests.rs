@@ -830,12 +830,13 @@ fn team_inset_fixture() -> super::State {
     s.can_operate = true;
     s.catalog = serde_json::from_value(serde_json::json!({
         "serverTimeMs": 740000,
+        "environmentId": "local",
         "projectBots": [{
             "id":"project", "projectId":"repo", "name":"Tot", "threadId":"bot-thread",
             "workers":[
                 {"threadId":"build", "title":"Check desktop update channels", "status":"running", "activeRunId":"run-a", "timing":{"startMs":26000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
                 {"threadId":"review", "title":"Review the merged pull request display", "status":"running", "activeRunId":"run-b", "timing":{"startMs":615000}, "driverKind":"codex", "model":"GPT-6.2 Sol"},
-                {"threadId":"paused", "title":"Redesign Rune settings", "status":"running", "paused":true},
+                {"threadId":"paused", "title":"Redesign Rune settings", "status":"interrupted", "paused":true, "runId":"paused-run"},
                 {"threadId":"starting", "title":"Make message sending feel immediate", "status":"starting", "activeRunId":"run-c", "driverKind":"codex", "model":"GPT-6.1 Sol"},
                 {"threadId":"queued", "title":"Verify the dictation controls", "status":"queued"},
                 {"threadId":"done", "title":"Show held work in In flight", "status":"completed"}
@@ -871,7 +872,7 @@ fn team_starting_worker_keeps_identity_without_a_visual_status() {
         assert!(within_card("Make message sending feel immediate"));
         assert!(within_card("6.1 Sol"));
         assert!(!within_card("Starting"));
-        assert!(find(&rt, "team-stop/starting").is_some());
+        assert!(find(&rt, "team-pause/starting").is_some());
     }
 }
 
@@ -892,7 +893,9 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     assert!(find(&rt, "elapsed/build").is_some());
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("team/build")
         && e.label.as_deref().is_some_and(|label| label.contains("Working · Codex · 6.2 Sol"))));
-    assert!(find(&rt, "team-stop/build").is_none());
+    assert!(find(&rt, "team-pause/build").is_some());
+    assert!(find(&rt, "team-resume/paused").is_some());
+    assert!(find(&rt, "team-settle/paused").is_some());
     assert!(find(&rt, "team-delete/build").is_none());
     assert!(find(&rt, "team-delete/done").is_some());
     press(&mut rt, "team-delete/done");

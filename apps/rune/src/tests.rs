@@ -270,7 +270,11 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         let mut s = state("http://127.0.0.1:1", embedded);
         s.catalog.personas.push(serde_json::from_value(json!({
             "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true,
-            "threads": [{"threadId": "persona-routine", "title": "Scheduled review", "working": true}]
+            "threads": [
+                {"threadId": "persona-thread", "title": "Act As · Reviewer"},
+                {"threadId": "persona-routine", "title": "Scheduled review", "working": true},
+                {"threadId": "old-review", "title": "Act As · Reviewer"}
+            ]
         })).unwrap());
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
@@ -293,6 +297,12 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             assert!(x >= px && x + w <= px + pw && y >= py && y + h <= py + ph && h >= 48.);
         }
         assert!(find(&rt, "message").is_none());
+        assert!(find(&rt, "persona/persona-routine").is_none());
+        press(&mut rt, "persona-history/reviewer");
+        settle(&mut rt);
+        assert!(find(&rt, "persona-state/persona-routine").is_some());
+        assert!(find(&rt, "persona/old-review").is_some());
+        assert!(find(&rt, "persona-state/old-review").is_none());
         press(&mut rt, "persona/reviewer");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });

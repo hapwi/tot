@@ -24,11 +24,6 @@ struct WorkerThreadView: View {
     var onObservedMessages: (([WorkerTranscript.Item]) -> Void)? = nil
     var onLatestRow: ((String?) -> Void)? = nil
     @State private var newReplies = UnreadReplyBoundary()
-    @State private var workerDraft = ""
-    @State private var workerSendAttempt: WorkerTranscript.Echo?
-    @State private var workerEchoes: [WorkerTranscript.Echo] = []
-    @State private var sendingWorkerReply = false
-    @State private var workerSendError: String?
     private struct QueueState: Decodable, Sendable {
         struct Entry: Decodable, Identifiable, Sendable {
             let runId: String
@@ -43,9 +38,14 @@ struct WorkerThreadView: View {
         }
         let threadId: String
         let environmentId: String
+        let runId: String
+        let status: String
+        let supportsExactControl: Bool?
+        let canSettle: Bool?
         let queue: [Entry]?
         let steeringNotice: String?
     }
+    @State private var lifecycle: QueueState?
     @State private var queue: [QueueState.Entry] = []
     @State private var queueOpen = false
     @State private var queueBusy: String?
@@ -112,13 +112,6 @@ struct WorkerThreadView: View {
     private var agent: Agent? {
         store.agents.first { $0.threadId == worker.threadId && $0.environmentId == worker.environmentId }
     }
-    private var canReplyToWorker: Bool {
-        channel == nil && fresh && !historyAccessLost && requests.isEmpty &&
-        worker.environmentId == store.personaEnvironment &&
-        store.connection?.scopes.contains("chat:write") == true &&
-        agent.map { store.canControl($0) && $0.stopMode == nil && $0.resumable != true } == true
-    }
-
     private var visibleUnreadReply: String? {
         guard fresh, scenePhase == .active, !userScrolling, (atEnd || latestReadable),
               let reply = store.unreadPersonaReply(in: worker),
@@ -240,7 +233,7 @@ struct WorkerThreadView: View {
         }
         .onChange(of: activeRunId) { _, _ in rebuildRows() }
         .onChange(of: rows.last?.id, initial: true) { _, id in onLatestRow?(id) }
-        .onChange(of: (outgoing + workerEchoes).last?.id) { _, id in
+        .onChange(of: outgoing.last?.id) { _, id in
             if id != nil { following = true; position.scrollTo(edge: .bottom) }
         }
         // A work-status update must not cancel the first read during navigation.
@@ -338,7 +331,7 @@ struct WorkerThreadView: View {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
-                    let visible = WorkerTranscript.insertEchoes(outgoing + workerEchoes, in: Array(rows[start...]), items: items)
+                    let visible = WorkerTranscript.insertEchoes(outgoing, in: Array(rows[start...]), items: items)
                     ForEach(visible) { row in
                         transcriptRow(row)
                     }
@@ -437,6 +430,24 @@ struct WorkerThreadView: View {
             .accessibilityValue(workerIsWorking ? "Working" : "")
             .accessibilityIdentifier("tot.worker-thread.header")
         }
+        if let lifecycle, lifecycle.supportsExactControl == true,
+           lifecycle.status == "paused" || lifecycle.status == "running" || lifecycle.canSettle == true {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if lifecycle.status == "paused" {
+                        Button("Resume worker", systemImage: "play") { Task { await changeLifecycle("resume", lifecycle) } }
+                    } else if lifecycle.status == "running" {
+                        Button("Pause worker", systemImage: "pause") { Task { await changeLifecycle("pause", lifecycle) } }
+                    }
+                    if lifecycle.canSettle == true {
+                        Button("Settle worker", systemImage: "checkmark") { Task { await changeLifecycle("settle", lifecycle) } }
+                    }
+                } label: {
+                    Label("Worker actions", systemImage: "ellipsis.circle")
+                }
+                .disabled(queueBusy != nil)
+            }
+        }
     }
 
     @ViewBuilder
@@ -481,27 +492,6 @@ struct WorkerThreadView: View {
             if let queueError = queueError ?? steeringNotice, !historyAccessLost {
                 Text(queueError).font(.tot(.caption)).foregroundStyle(theme.destructive)
                     .padding(.horizontal, 16).padding(.bottom, 4)
-            }
-            if canReplyToWorker || !workerDraft.isEmpty || sendingWorkerReply {
-                if let workerSendError {
-                    Text(workerSendError).font(.tot(.caption)).foregroundStyle(theme.destructive)
-                        .padding(.horizontal, 16)
-                }
-                HStack(alignment: .bottom, spacing: 10) {
-                    TextField("Message worker", text: $workerDraft, axis: .vertical)
-                        .lineLimit(1...5)
-                        .disabled(sendingWorkerReply)
-                    Button("Send to worker", systemImage: "arrow.up.circle.fill") {
-                        Task { await sendWorkerReply() }
-                    }
-                    .labelStyle(.iconOnly)
-                    .font(.title2)
-                    .disabled(!canReplyToWorker || sendingWorkerReply ||
-                              workerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(12)
-                .background(theme.card, in: .rect(cornerRadius: 14))
-                .padding(.horizontal, 16).padding(.bottom, 8)
             }
             if let error {
                 HStack(alignment: .firstTextBaseline) {
@@ -579,9 +569,42 @@ struct WorkerThreadView: View {
         ])
         guard !Task.isCancelled, store.api === api else { return }
         let matches = detail?.threadId == worker.threadId && detail?.environmentId == environmentId
+        lifecycle = matches ? detail : nil
         queue = matches ? detail?.queue ?? [] : []
         steeringNotice = matches ? detail?.steeringNotice : nil
         if queue.isEmpty { queueOpen = false }
+    }
+
+    private func changeLifecycle(_ action: String, _ target: QueueState) async {
+        guard queueBusy == nil, lifecycle?.runId == target.runId, let api = store.api else { return }
+        queueBusy = target.runId
+        queueError = nil
+        defer { queueBusy = nil }
+        do {
+            struct Receipt: Decodable, Sendable {
+                let threadId: String
+                let runId: String
+                let status: String
+                let messageId: String?
+            }
+            let receipt: Receipt = try await api.postResult("/api/agent/native-control", [
+                "action": action, "threadId": target.threadId, "environmentId": target.environmentId, "runId": target.runId,
+            ])
+            guard store.api === api else { return }
+            let confirmed = switch action {
+            case "pause": receipt.runId == target.runId && ["pausing", "paused", "completed"].contains(receipt.status)
+            case "resume": receipt.messageId != nil
+            default: receipt.runId == target.runId && receipt.status == "confirmed"
+            }
+            guard confirmed && receipt.threadId == target.threadId else {
+                throw TotError.message("Tot did not confirm the selected worker action.")
+            }
+            try? await store.refresh()
+        } catch {
+            guard store.api === api else { return }
+            queueError = error.localizedDescription
+        }
+        await readQueue(from: api, force: true)
     }
 
     private func changeQueue(_ entry: QueueState.Entry, sendNow: Bool) async {
@@ -608,40 +631,6 @@ struct WorkerThreadView: View {
             queueError = error.localizedDescription
         }
         await readQueue(from: api, force: true)
-    }
-
-    private func sendWorkerReply() async {
-        let text = workerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canReplyToWorker, !sendingWorkerReply, !text.isEmpty,
-              let environmentId = worker.environmentId, let api = store.api else { return }
-        let attempt = workerSendAttempt.flatMap { $0.text == text ? $0 : nil } ??
-            WorkerTranscript.Echo(id: UUID().uuidString, text: text, photos: [],
-                                  afterItem: rows.last?.id, afterPending: workerEchoes.last?.id)
-        workerSendAttempt = attempt
-        workerSendError = nil
-        sendingWorkerReply = true
-        workerEchoes.append(attempt)
-        workerDraft = ""
-        defer { sendingWorkerReply = false }
-        do {
-            struct Receipt: Decodable, Sendable { let threadId: String; let messageId: String }
-            let receipt: Receipt = try await api.postResult("/api/agent/native-control", [
-                "action": "follow-up", "threadId": worker.threadId, "environmentId": environmentId,
-                "message": text, "clientRequestId": attempt.id,
-            ])
-            guard store.api === api else { return }
-            guard receipt.threadId == worker.threadId else {
-                throw TotError.message("Tot did not confirm this worker message.")
-            }
-            workerSendAttempt = nil
-            await readQueue(from: api, force: true)
-            await reconcileUpdate(from: api)
-        } catch {
-            guard store.api === api else { return }
-            workerEchoes.removeAll { $0.id == attempt.id }
-            workerDraft = text
-            workerSendError = error.localizedDescription
-        }
     }
 
     private func checkWorkerQuestion() async {
@@ -1112,10 +1101,6 @@ struct WorkerThreadView: View {
     }
 
     private func rebuildRows() {
-        if !workerEchoes.isEmpty {
-            let received = Set(items.compactMap(\.clientRequestId))
-            workerEchoes.removeAll { received.contains($0.id) }
-        }
         let merged = usesWorkerProgress
             ? WorkerTranscript.mergeWorkerActivity(messages: items, activity: activityItems)
             : items

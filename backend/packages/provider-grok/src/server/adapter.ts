@@ -45,6 +45,7 @@ import {
   extractXAiKilledBackgroundTasks,
   extractXAiMonitorTaskId,
   isXAiPersistentMonitor,
+  xAiBackgroundShellTaskId,
   extractXAiExitPlanMarkdown,
   registerXAiSubagentFinished,
   makeXAiAskUserQuestionCancelledResponse,
@@ -318,6 +319,10 @@ export function makeGrokAcpAdapterFlavor(
     isPersistentBackgroundTool: isXAiPersistentMonitor,
     isProviderWakeNotification: isXAiTaskCompletedWakeNotification,
     deferFinalizeForBackgroundWork: true,
+    backgroundCommandGrace: {
+      duration: "1 minute",
+      matches: (tool) => xAiBackgroundShellTaskId(tool) !== undefined,
+    },
     enablePostSettleContinuation: true,
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
   };

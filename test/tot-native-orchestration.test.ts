@@ -4442,89 +4442,59 @@ test("missing worktree recovery requires the user and preserves worker holds and
   });
 });
 
-test("a composer message targets the worker thread and a retry survives its run changing", async (t) => {
+test("clients cannot send worker messages, attachments, or instructions disguised as resume", async (t) => {
   const f = fixture(t);
-  const threadId = "composer-worker";
-  const first = nativeRun("first", threadId, "running");
-  const worker = nativeProjection({ thread: nativeThread(threadId), runs: [first] });
-  f.projections.set(threadId, worker);
-  bindActingFor(f.store, { environmentId: "native", threadId, runId: first.id,
-    projectId: "project", originId: "input", route: "worker", dispatch: "accepted" });
-  const input = { action: "follow-up", threadId, environmentId: "native",
-    message: "Check the mobile layout too.", clientRequestId: "worker-composer-fixture" };
-  const send = (value: unknown = input, deviceId = "device") =>
-    controlProjectWorker(f.chat, value, undefined, undefined, undefined, { deviceId });
-  const request = f.chat.rpc.request.bind(f.chat.rpc);
-  const dispatches: string[] = [];
-  t.mock.method(f.chat.rpc, "request", async (method: string, body: any) => {
-    if (method !== "orchestration.sendToThread") return request(method as never, body as never);
-    assert.deepEqual([body.threadId, body.projectId, body.mode, body.text, body.targetRunId],
-      [threadId, "project", "auto", input.message, undefined]);
-    dispatches.push(body.messageId);
-    return { threadId, messageId: body.messageId, runId: first.id, status: "running", delivery: "steered" };
-  });
-  await assert.rejects(send({ ...input, environmentId: "other" }), /current Tot host/);
-  const accepted = await send();
-  first.status = "completed";
-  worker.runs.push(nativeRun("second", threadId, "running"));
-  bindActingFor(f.store, { environmentId: "native", threadId, runId: "second",
-    projectId: "project", originId: "input", route: "worker", dispatch: "next" });
-  assert.deepEqual(await send(), accepted);
-  await assert.rejects(send(input, "different-device"), /different message/);
-  assert.ok("messageId" in accepted);
-  assert.deepEqual(dispatches, [accepted.messageId]);
-  assert.equal(f.store.get(`worker-attachment-intake:${dispatches[0]}`)?.clientRequestId, input.clientRequestId);
+  const threadId = "read-only-worker";
+  const runId = "worker-run";
+  const client = { deviceId: "device" };
+  const send = (input: Record<string, unknown>) =>
+    controlProjectWorker(f.chat, { environmentId: "native", threadId, ...input },
+      undefined, undefined, undefined, client);
+  const rpc = t.mock.method(f.chat.rpc, "request", async () => { throw new Error("No client mutation should reach the runner."); });
+  for (const input of [
+    { action: "follow-up", message: "Check mobile too." },
+    { action: "follow-up", runId, photos: ["pick"] },
+    { action: "resume", runId, message: "Do more work." },
+  ]) await assert.rejects(send(input), /Worker conversations are read-only/);
+  assert.equal(rpc.mock.callCount(), 0);
 });
 
-test("worker attachment follow-ups bind ordered file-only input to the exact device and run across retry", async (t) => {
+test("settling a paused worker preserves its transcript and refuses queued or newer work", async (t) => {
   const f = fixture(t);
-  const threadId = "attachment-worker";
-  const first = nativeRun("file-run", threadId, "running");
-  const worker = nativeProjection({ thread: nativeThread(threadId, { projectId: "project" }), runs: [first] });
+  const environmentId = "native";
+  const threadId = "settle-paused-worker";
+  const paused = nativeRun("paused-run", threadId, "interrupted");
+  const queued = nativeRun("held-run", threadId, "queued", { queueHeld: true });
+  const message = nativeMessage("original-message", { threadId, runId: paused.id });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project" }),
+    runs: [paused, queued], messages: [message],
+  });
   f.projections.set(threadId, worker);
-  bindActingFor(f.store, { environmentId: "native", threadId, runId: first.id, projectId: "project", originId: "input", route: "worker", dispatch: "accepted" });
-  for (const id of ["z", "a", "foreign"]) f.store.set(`photo:${id}`, {
-    id, name: `${id}.txt`, path: `${id}.bin`, type: "file", mimeType: "text/plain", sizeBytes: 3,
-    providerSessionId: "session", uploadedByDeviceId: id === "foreign" ? "another" : "device",
-    uploadedAt: Date.now(),
+  bindActingFor(f.store, { environmentId, threadId, runId: paused.id, projectId: "project",
+    originId: "input", route: "worker", dispatch: "accepted" });
+  f.store.set(`stopped-run:${paused.id}`, { threadId, stopMode: "pause" });
+  const saved = { environmentId, threadId, runId: paused.id, status: "interrupted" };
+  const unrelated = { ...saved, environmentId: "another-environment" };
+  f.store.set("paused-agents", [saved, unrelated]);
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    if (command.type === "thread.auto-settle") worker.thread.settledAt = command.settledAt;
   });
-  const input = { action: "follow-up", mode: "steer", clientRequestId: "request-files", threadId, runId: first.id, message: "", photos: ["z", "a"] };
-  const send = (value: unknown = input, deviceId = "device") =>
-    controlProjectWorker(f.chat, value, undefined, undefined, undefined, { deviceId });
-  const uploads: string[] = [];
-  t.mock.method(f.chat.rpc, "upload", async (photo: { id: string }, sessionId: string) => {
-    assert.equal(sessionId, "session");
-    uploads.push(photo.id);
-    if (uploads.length === 2) throw new Error("second upload interrupted");
-    return { id: `pending-${photo.id}`, type: "file", name: `${photo.id}.txt`, mimeType: "text/plain", sizeBytes: 3 };
-  });
-  const request = f.chat.rpc.request.bind(f.chat.rpc);
-  const commandIds: string[] = [];
-  t.mock.method(f.chat.rpc, "request", async (method: string, body: any) => {
-    if (method !== "orchestration.sendToThread") return request(method as never, body as never);
-    assert.equal(body.threadId, threadId);
-    assert.equal(body.projectId, "project");
-    assert.equal(body.targetRunId, first.id);
-    assert.equal(body.mode, "steer");
-    assert.equal(body.text, "");
-    assert.deepEqual(body.attachments.map((item: { id: string }) => item.id), ["pending-z", "pending-a"]);
-    commandIds.push(body.commandId);
-    return { threadId, messageId: body.messageId, runId: first.id, status: "running", delivery: "steered" };
-  });
-  await assert.rejects(controlProjectWorker(f.chat, input), /only go to the exact worker run/);
-  await assert.rejects(send({ ...input, runId: "stale" }), /moved to another run/);
-  await assert.rejects(send({ ...input, photos: ["z", "foreign"] }), /another device/);
-  await assert.rejects(send({ ...input, photos: ["z", "z"] }), /Attach at most/);
-  await assert.rejects(send(), /second upload interrupted/);
-  assert.deepEqual(commandIds, []);
-  await assert.rejects(send(input, "another"), /different message or attachment list/);
-  await assert.rejects(send({ ...input, photos: ["a", "z"] }), /different message or attachment list/);
-  await assert.rejects(send({ ...input, clientRequestId: "fresh" }), /already sent/);
-  const accepted = await send();
-  assert.deepEqual(await send(), accepted);
-  assert.deepEqual(uploads, ["z", "a", "z", "a"]);
-  assert.equal(commandIds.length, 1);
-  assert.equal(f.store.get(`worker-attachment-intake:${commandIds[0]}`)?.clientRequestId, "request-files");
+  const settle = (runId = paused.id) =>
+    controlProjectWorker(f.chat, { action: "settle", environmentId, threadId, runId },
+      undefined, undefined, undefined, { deviceId: "device" });
+  await assert.rejects(settle(), /queued messages/);
+  queued.status = "cancelled";
+  await assert.rejects(settle("stale-run"), /worker changed/i);
+  assert.deepEqual(commands, []);
+  assert.equal((await settle()).status, "confirmed");
+  assert.equal((await settle()).status, "confirmed");
+  assert.deepEqual(commands.map((x) => x.type), ["thread.auto-settle"]);
+  assert.equal(worker.messages[0]?.id, message.id);
+  assert.equal(worker.runs[0]?.status, "interrupted");
+  assert.deepEqual(f.store.get("paused-agents"), [unrelated]);
 });
 
 test("an effort change confirms the pause before saving and resuming the same worker", async (t) => {

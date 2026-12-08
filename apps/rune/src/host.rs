@@ -531,7 +531,7 @@ impl Persona {
     pub fn thread_status(&self, thread: Option<&str>) -> Option<&'static str> {
         let id = thread.or(self.thread_id.as_deref());
         self.threads.iter().find(|t| Some(t.thread_id.as_str()) == id)
-            .map_or_else(|| if thread.is_none() { self.status() } else { None }, PersonaThread::status)
+            .map_or_else(|| if thread.is_none() && self.threads.is_empty() { self.status() } else { None }, PersonaThread::status)
     }
 }
 
@@ -1244,17 +1244,6 @@ impl Host {
         Ok(receipt["read"] == true)
     }
 
-    pub(crate) fn send_worker(&self, thread: &str, environment: &str, message: &str, id: &str) -> Result<(), String> {
-        let receipt: Value = self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
-            .header("x-tot-request", "1").json(&json!({
-                "action":"follow-up", "threadId":thread, "environmentId":environment,
-                "message":message, "clientRequestId":id,
-            })))?;
-        if receipt["threadId"] != thread || receipt["messageId"].as_str().is_none_or(str::is_empty) {
-            return Err("Tot did not confirm this worker message.".into());
-        }
-        Ok(())
-    }
     pub(crate) fn worker_control_detail(&self, thread: &str) -> Result<crate::workspace_view::turn_control::WorkerDetail, String> {
         self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
             .header("x-tot-request", "1").json(&json!({ "action": "read", "threadId": thread })))
@@ -1282,17 +1271,20 @@ impl Host {
             _ => Err("The host did not acknowledge the request.".into()),
         }
     }
-    pub(crate) fn stop_worker(&self, thread_id: &str, run_id: &str) -> Result<(), String> {
-        let _: Value = self.execute(
-            self.client
-                .post(self.origin.join("/api/agent/stop").unwrap())
-                .header("x-tot-request", "1")
-                .json(&json!({
-                    "threadId": thread_id,
-                    "runId": run_id,
-                    "stopMode": "stop",
-                })),
-        )?;
+    pub(crate) fn control_project_worker(&self, action: &str, environment: &str, thread: &str, run: &str) -> Result<(), String> {
+        let receipt: Value = self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
+            .header("x-tot-request", "1").json(&json!({
+                "action": action, "environmentId": environment, "threadId": thread, "runId": run,
+            })))?;
+        let confirmed = match action {
+            "pause" => receipt["runId"] == run && matches!(receipt["status"].as_str(), Some("paused" | "pausing" | "completed")),
+            "resume" => receipt["runId"].as_str().is_some_and(|id| !id.is_empty()) && receipt["messageId"].is_string(),
+            "settle" => receipt["runId"] == run && receipt["status"] == "confirmed",
+            _ => false,
+        };
+        if receipt["threadId"] != thread || !confirmed {
+            return Err("Tot did not confirm the selected worker action.".into());
+        }
         Ok(())
     }
     pub(crate) fn dismiss_worker(&self, thread_id: &str) -> Result<(), String> {

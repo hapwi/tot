@@ -3070,7 +3070,9 @@ const make = Effect.gen(function* () {
           target.thread.lineage.relationshipToParent === "subagent" &&
           target.thread.projectId === parent.thread.projectId;
         let evidence = "";
-        if (input.userEvidence) {
+        // An authenticated worker's report can quote an earlier instruction, but it
+        // does not transfer user authority back to its project bot.
+        if (input.userEvidence && !workerReport) {
           const run = parent && ThreadManagementService.latestActiveRun(parent);
           if (!projectFollowup || !run)
             return yield* failure("invalid_request", "User evidence can accompany a project bot's follow-up to its own worker.");
