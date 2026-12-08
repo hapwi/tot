@@ -8,6 +8,7 @@ import { Store } from "../src/store.ts";
 import { Connections } from "../src/connections.ts";
 import { T3 } from "../src/t3.ts";
 import { TotProjects, assertExternalProjectIdle } from "../src/projects.ts";
+import { editProjectContext, projectContext } from "../src/project-context.ts";
 import { isNativeRequest } from "../src/chat/web-client.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { DiscoveryRecord } from "../src/shared/settings.ts";
@@ -491,8 +492,12 @@ test("new project registration is independent of T3, canonicalizes aliases and r
   const alias = join(f.directory, "alias");
   await symlink(root, alias);
   const first = await f.service.add({ workspaceRoot: root, title: "New project" });
+  const initial = projectContext(f.store, "tot-env", first.id);
+  assert.match(initial.instructions, /project lead.*delegates independent tasks to workers/);
+  editProjectContext(f.store, "tot-env", first.id, { revision: initial.revision, kind: "instructions", text: "Use the release checklist." });
   const second = await f.service.add({ workspaceRoot: alias });
   assert.equal(first.id, second.id);
+  assert.equal(projectContext(f.store, "tot-env", second.id).instructions, "Use the release checklist.");
   assert.equal(f.mutations.length, 1);
   await assert.rejects(f.service.add({ workspaceRoot: "relative" }), /absolute/);
   await assert.rejects(
@@ -511,8 +516,12 @@ test("blank workspaces are independent of repositories and a retried create reta
   await f.service.initialize();
   const requestId = "11ca6123-ad9c-43b8-bc53-fa442ed6b80e";
   const first = await f.service.createWorkspace("Release research", requestId);
+  const initial = projectContext(f.store, "tot-env", first.id);
+  assert.match(initial.instructions, /project lead.*delegates independent tasks to workers/);
+  editProjectContext(f.store, "tot-env", first.id, { revision: initial.revision, kind: "instructions", text: "" });
   const second = await f.service.createWorkspace("Release research", requestId);
   assert.equal(first.id, second.id);
+  assert.equal(projectContext(f.store, "tot-env", second.id).instructions, "");
   assert.equal(first.title, "Release research");
   assert.equal(first.workspaceRoot, join(f.directory, "project-workspaces", requestId));
   assert.equal(f.mutations.length, 1);

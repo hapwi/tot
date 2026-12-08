@@ -1,5 +1,6 @@
 use super::*;
-use crate::desktop_surfaces::ui::{primary_button, secondary_button};
+use crate::desktop_surfaces::ui::neutral_focus;
+use crate::hugeicons::{CANCEL, FILE, FOLDER, PEN_LINE, PLUS};
 use rune::{FileDialogOptions, Latest, TextEdit, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ pub(crate) struct Panel {
     pub(super) project: Option<String>,
     data: Option<Snapshot>,
     instructions: TextEdit,
+    editing: bool,
     preview: Option<String>,
     remove: Option<String>,
     error: Option<String>,
@@ -41,7 +43,10 @@ impl Panel {
         let Some(result) = self.job.take() else { return false };
         match result {
             Ok((reset_instructions, data)) => {
-                if reset_instructions { self.instructions = TextEdit::new(&data.instructions); }
+                if reset_instructions {
+                    self.instructions = TextEdit::new(&data.instructions);
+                    self.editing = false;
+                }
                 self.remove = None;
                 self.data = Some(data);
                 self.error = None;
@@ -81,108 +86,200 @@ fn attach(s: &mut State, project: String, revision: u64, path: PathBuf) {
     });
 }
 
+fn icon_action(key: &str, name: &str, icon: &'static rune::Icon, size: f32, c: &Colors) -> El {
+    el().key(key).size(size, size).center().radius(7.).continuous_corners()
+        .hover_fill(c.hover).role("button").label(name).help(name)
+        .focusable(true).press_on_return().cursor(Cursor::Pointer)
+        .child(glyph(icon, 16., c.secondary).a11y_hidden())
+}
+
+fn text_action(
+    key: &str, name: &str, tone: Color, hit: f32, disabled: bool, c: &Colors,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    let text = label(name, META, if disabled { c.muted } else { tone });
+    let button = row().key(key).h(hit).px(7.).items_center()
+        .radius(5.).role("button").label(name).focusable(true).press_on_return()
+        .disabled(disabled).child(text).on_press(on_press);
+    if disabled { button } else { neutral_focus(button, c).hover_fill(c.hover).cursor(Cursor::Pointer) }
+}
+
 pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     if !s.surfaces.client.scopes().can_manage_limits { return None; }
     let id = project.project_id.clone()?;
     let selected = s.project_context.project.as_ref() == Some(&id);
-    Some(row().key("project-context-open").h(if s.embedded { 44. } else { 28. }).px(8.)
-        .items_center().radius(8.).fill(if selected { c.active } else { c.well })
-        .hover_fill(c.well_hover).role("button").label("Project context")
-        .focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .child(label("Context", NAV, c.text).max_lines(1))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            s.project_context.close();
-            if !selected {
-                s.show_team = false;
-                s.project_context.project = Some(id.clone());
-                request(s, None, true);
-                tx.focus_when_shown("project-context-close", tx.by_keys());
-            }
-            tx.instant();
-        }))
+    let name = if selected { "Hide project context" } else { "Show project context" };
+    let size = if s.embedded || s.narrow.get() { 44. } else { 28. };
+    let button = icon_action("project-context-open", name, &FOLDER, size, c);
+    let button = if selected { selected_fill(button, c) } else { button };
+    Some(button.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        s.project_context.close();
+        if !selected {
+            s.show_team = false;
+            s.project_context.project = Some(id.clone());
+            request(s, None, true);
+            tx.focus_when_shown("project-context-close", tx.by_keys());
+        }
+        tx.instant();
+    }))
+}
+
+fn open_file(s: &mut State, tx: &mut Tx, project: String, revision: u64) {
+    if s.project_context.job.is_pending() { return; }
+    let options = FileDialogOptions { title: "Add a project document".into(), ..Default::default() }
+        .filter("Text documents", &["txt", "md", "csv", "json", "log"]);
+    tx.open_file(options, move |s: &mut State, result, _| match result {
+        Ok(Some(path)) => attach(s, project, revision, path),
+        Ok(None) => {},
+        Err(error) => s.project_context.error = Some(error.to_string()),
+    });
+}
+
+fn document_view(doc: &Document, revision: u64, panel: &Panel, hit: f32, c: &Colors) -> El {
+    let busy = panel.job.is_pending();
+    let confirm = panel.remove.as_ref() == Some(&doc.id);
+    let id = doc.id.clone();
+    let doc_key = format!("project-doc/{}", id);
+    col().w_full().gap(12.)
+        .child(row().key("project-doc-back").h(30.).items_center().gap(5.).px(6.)
+            .radius(7.).hover_fill(c.hover)
+            .role("button").label("Back to documents").focusable(true).press_on_return()
+            .cursor(Cursor::Pointer)
+            .child(glyph(&icons::CHEVRON_LEFT, 14., c.secondary))
+            .child(label("Documents", NAV, c.secondary))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.project_context.preview = None;
+                s.project_context.remove = None;
+                tx.focus_when_shown(&doc_key, tx.by_keys());
+            }))
+        .child(row().w_full().items_center().gap(8.)
+            .child(glyph(&FILE, 16., c.secondary))
+            .child(label(&doc.name, TITLE, c.text).min_w(0.).wrap_anywhere()))
+        .child(well(col(), c, 8.).w_full().padding(10.)
+            .child(label(&doc.text, NAV_ITEM, c.prose).w_full().wrap_anywhere().selectable(true)))
+        .child(row().w_full().justify_end().gap(6.)
+            .children(confirm.then(|| text_action("project-doc-cancel", "Cancel", c.secondary, hit, busy, c,
+                |s| s.project_context.remove = None)))
+            .child(text_action("project-doc-remove",
+                if confirm { "Remove document" } else { "Remove" },
+                if confirm { c.error } else { c.secondary }, hit, busy, c,
+                move |s: &mut State| {
+                    if confirm {
+                        request(s, Some(json!({"revision":revision,"kind":"remove","id":id})), false);
+                    } else {
+                        s.project_context.remove = Some(id.clone());
+                    }
+                })))
 }
 
 pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
     let panel = &s.project_context;
     let busy = panel.job.is_pending();
+    let hit = if s.embedded || s.narrow.get() { 44. } else { 28. };
     let header = panel_header(c)
-        .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
+        .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 14. }).pr(10.)
+        .gap(7.)
+        .child(glyph(&FOLDER, 16., c.secondary))
         .child(label("Project context", TITLE, c.text).grow(1.).min_w(0.).max_lines(1))
-        .child(secondary_button("project-context-close".into(), "Done", false, false, c, |_: &mut State| {})
-            .press_on_return().on_press_tx(|s: &mut State, tx: &mut Tx| {
-            s.project_context.close();
-            tx.instant();
-            tx.focus_when_shown("project-context-open", tx.by_keys());
-        }));
-    let mut body = col().w_full().grow(1.).min_h(0.).padding(14.).gap(10.)
-        .scroll(ScrollSpec::default())
-        .child(label("Shared with Tot and workers in this project.", META, c.secondary).wrap());
+        .child(icon_action("project-context-close", "Close project context", &CANCEL, hit, c)
+            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                s.project_context.close();
+                tx.instant();
+                tx.focus_when_shown("project-context-open", tx.by_keys());
+            }));
+    let mut content = col().w_full().max_w(460.).gap(12.);
     if let Some(error) = &panel.error {
-        body = body.child(label(error, META, c.error).wrap().role("alert"))
-            .child(secondary_button("project-context-reload".into(), "Reload", false, busy, c,
-                |s: &mut State| request(s, None, true)));
+        content = content.child(label(error, META, c.error).wrap_anywhere().role("alert"))
+            .child(text_action("project-context-reload", "Reload", c.text, hit, busy, c,
+                |s| request(s, None, true)));
     }
     if let Some(data) = &panel.data {
         let revision = data.revision;
-        let id = panel.project.clone().unwrap_or_default();
-        body = body
-            .child(label("Instructions", SECTION, c.text))
-            .child(well(col(), c, 8.).w_full().padding(8.).child(rune::auto_grow(
-                text_input(&panel.instructions, BODY).w_full().wrap_anywhere()
-                    .key("project-context-instructions").label("Project instructions").color(c.text)
-                    .placeholder("What should Tot know about this project?", c.muted)
-                    .max_len(8192).disabled(busy)
-                    .on_edit(|s: &mut State| &mut s.project_context.instructions)
-                    .on_submit(|s: &mut State, _| { s.project_context.instructions.insert("\n"); }),
-                3, 8,
-            )))
-            .child(row().w_full().justify_end().child(primary_button(
-                "project-context-save", "Save instructions",
-                busy || panel.instructions.text.trim() == data.instructions, c, move |s: &mut State| {
-                    let text = s.project_context.instructions.text.clone();
-                    request(s, Some(json!({"revision":revision,"kind":"instructions","text":text})), true);
-                })))
-            .child(row().w_full().items_center().gap(6.)
-                .child(label("Documents", SECTION, c.text).grow(1.))
-                .child(secondary_button("project-context-upload".into(), "Upload", false, busy, c, |_: &mut State| {})
-                    .on_press_tx(move |s: &mut State, tx| {
-                        if s.project_context.job.is_pending() { return; }
-                        let project = id.clone();
-                        let options = FileDialogOptions { title: "Add a project document".into(), ..Default::default() }
-                            .filter("Text documents", &["txt", "md", "csv", "json", "log"]);
-                        tx.open_file(options, move |s: &mut State, result, _| match result {
-                            Ok(Some(path)) => attach(s, project, revision, path),
-                            Ok(None) => {},
-                            Err(error) => s.project_context.error = Some(error.to_string()),
-                        });
-                    })));
-        if data.documents.is_empty() {
-            body = body.child(label("Add a brief, notes, or a reference file. Text documents only.", META, c.muted).wrap());
-        }
-        for doc in &data.documents {
-            let open = panel.preview.as_ref() == Some(&doc.id);
-            let preview_id = doc.id.clone();
-            let remove_id = doc.id.clone();
-            let confirm = panel.remove.as_ref() == Some(&doc.id);
-            let mut card = well(col(), c, 8.).w_full().padding(6.).gap(5.)
-                .child(row().w_full().items_center().gap(5.)
-                    .child(row().key(format!("project-doc/{}", doc.id)).grow(1.).min_w(0.).min_h(29.).items_center()
-                        .role("button").label(format!("{} {}", if open { "Hide" } else { "Read" }, doc.name))
+        let project = panel.project.clone().unwrap_or_default();
+        if let Some(doc) = data.documents.iter().find(|doc| panel.preview.as_ref() == Some(&doc.id)) {
+            content = content.child(document_view(doc, revision, panel, hit, c));
+        } else {
+            let edit = icon_action("project-context-edit", "Edit instructions", &PEN_LINE, hit, c)
+                .disabled(busy).on_press_tx(|s: &mut State, tx: &mut Tx| {
+                    s.project_context.editing = true;
+                    tx.focus_when_shown("project-context-instructions", true);
+                });
+            let heading = |text: &str| label(text, LABEL, c.text).grow(1.);
+            let mut instructions = col().w_full().gap(5.)
+                .child(row().w_full().min_h(hit).items_center().child(heading("Instructions"))
+                    .children((!panel.editing).then_some(edit)));
+            if panel.editing {
+                instructions = instructions
+                    .child(well(col(), c, 8.).w_full().padding(9.).child(rune::auto_grow(
+                        text_input(&panel.instructions, NAV_ITEM).w_full().wrap_anywhere()
+                            .key("project-context-instructions").label("Project instructions").color(c.text)
+                            .placeholder("How should Tot work on this project?", c.muted)
+                            .max_len(8192).disabled(busy)
+                            .on_edit(|s: &mut State| &mut s.project_context.instructions)
+                            .on_submit(|s: &mut State, _| { s.project_context.instructions.insert("\n"); }),
+                        3, 8,
+                    )))
+                    .child(row().w_full().justify_end().gap(6.)
+                        .child(text_action("project-context-cancel", "Cancel", c.secondary, hit, busy, c,
+                            |s| {
+                                let panel = &mut s.project_context;
+                                if let Some(data) = &panel.data { panel.instructions = TextEdit::new(&data.instructions); }
+                                panel.editing = false;
+                            }))
+                        .child(text_action("project-context-save", "Save", c.accent, hit,
+                            busy || panel.instructions.text.trim() == data.instructions, c, move |s| {
+                                let text = s.project_context.instructions.text.clone();
+                                request(s, Some(json!({"revision":revision,"kind":"instructions","text":text})), true);
+                            })));
+            } else {
+                let (text, color) = if data.instructions.is_empty() {
+                    ("Tell Tot how to work on this project.", c.muted)
+                } else {
+                    (data.instructions.as_str(), c.prose)
+                };
+                instructions = instructions.child(label(text, NAV_ITEM, color)
+                    .w_full().wrap_anywhere().selectable(!data.instructions.is_empty()));
+            }
+            let mut documents = col().w_full().gap(4.)
+                .child(row().w_full().min_h(hit).items_center().gap(7.)
+                    .child(label("Documents", LABEL, c.text))
+                    .child(label(&data.documents.len().to_string(), META, c.muted))
+                    .child(el().grow(1.))
+                    .child(icon_action("project-context-upload", "Add a text document", &PLUS, hit, c)
+                        .disabled(busy)
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| open_file(s, tx, project.clone(), revision))));
+            if data.documents.is_empty() {
+                documents = documents.child(label("Add notes, briefs, or reference files.", NAV_ITEM, c.muted)
+                    .w_full().wrap());
+            } else {
+                let mut list = well(col(), c, 8.).w_full().padding(3.);
+                for doc in &data.documents {
+                    let id = doc.id.clone();
+                    list = list.child(row().key(format!("project-doc/{}", doc.id))
+                        .w_full().min_h(if hit == 44. { 44. } else { 31. })
+                        .px(7.).gap(8.).items_center().radius(5.).hover_fill(c.well_hover)
+                        .role("button").label(format!("Read {}", doc.name)).help(&doc.name)
                         .focusable(true).press_on_return().cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut State| { s.project_context.preview = if open { None } else { Some(preview_id.clone()) }; })
-                        .child(label(&doc.name, NAV, c.text).max_lines(2).wrap()))
-                    .child(secondary_button(format!("project-doc-remove/{}", doc.id),
-                        if confirm { "Confirm" } else { "Remove" }, false, busy, c, move |s: &mut State| {
-                            if confirm {
-                                request(s, Some(json!({"revision":revision,"kind":"remove","id":remove_id})), false);
-                            } else { s.project_context.remove = Some(remove_id.clone()); }
-                        })));
-            if open { card = card.child(label(&doc.text, META, c.secondary).w_full().wrap().padding(5.)); }
-            body = body.child(card);
+                        .child(glyph(&FILE, 15., c.secondary))
+                        .child(label(&doc.name, NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
+                        .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted))
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            s.project_context.preview = Some(id.clone());
+                            tx.focus_when_shown("project-doc-back", tx.by_keys());
+                        }));
+                }
+                documents = documents.child(list);
+            }
+            content = content
+                .child(instructions)
+                .child(el().w_full().h(1.).fill(c.edge_soft))
+                .child(documents);
         }
     } else if busy {
-        body = body.child(label("Loading project context…", META, c.muted).role("status"));
+        content = content.child(label("Loading project context…", META, c.muted).role("status"));
     }
-    col().key("project-context").w_full().h_full().min_h(0.).clip_rounded(PANEL_RADIUS)
+    let body = col().w_full().grow(1.).min_h(0.).px(14.).py(8.).items_center()
+        .scroll(ScrollSpec::default()).child(content);
+    col().key("project-context").w_full().h_full().min_h(0.)
         .child(header).child(body)
 }

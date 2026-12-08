@@ -1890,23 +1890,31 @@ fn project_jobs_group_work_without_losing_pause_controls() {
 
 #[test]
 fn project_context_panel_returns_to_the_same_chat_and_draft() {
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Project("project".into());
-    s.catalog.project_bots[0].project_id = Some("project-id".into());
-    s.editor = TextEdit::new("An unsent project message");
-    let mut rt = Runtime::new(s, view, (850., 760.), Env::new(true, 1.));
-    settle(&mut rt);
-    press(&mut rt, "project-context-open");
-    settle(&mut rt);
-    assert!(find(&rt, "project-context").is_some());
-    let [x, _, width, _] = find(&rt, "project-context-close").unwrap();
-    assert!(x >= 0. && x + width <= 850., "Context close button is clipped");
-    press(&mut rt, "project-context-close");
-    settle(&mut rt);
-    assert!(!rt.state.project_context.is_open());
-    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("project-context")));
-    assert_eq!(rt.state.page, Page::Project("project".into()));
-    assert_eq!(rt.state.editor.text, "An unsent project message");
+    for width in [390., 850., 1380.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        s.catalog.project_bots[0].project_id = Some("project-id".into());
+        s.editor = TextEdit::new("An unsent project message");
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "project-context-open");
+        settle(&mut rt);
+        let [x, _, w, _] = find(&rt, "project-context").unwrap();
+        let [close_x, _, close_w, _] = find(&rt, "project-context-close").unwrap();
+        assert!(close_x >= x && close_x + close_w <= x + w && x + w <= width);
+        if width == 1380. {
+            let [chat_x, _, chat_w, _] = find(&rt, "conversation-pane").unwrap();
+            assert!(chat_x + chat_w <= x + 1., "The context rail should sit to the right of chat");
+        } else {
+            assert!(find(&rt, "conversation-pane").is_none());
+        }
+        press(&mut rt, "project-context-close");
+        settle(&mut rt);
+        assert!(!rt.state.project_context.is_open());
+        assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("project-context")));
+        assert_eq!(rt.state.page, Page::Project("project".into()));
+        assert_eq!(rt.state.editor.text, "An unsent project message");
+    }
 }
 
 #[test]
