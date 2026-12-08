@@ -198,7 +198,7 @@ async function runDev(options: Options) {
           appTarget,
           "--bin",
           "tot-rune",
-          ...(process.platform === "darwin" && env.TOT_RUNE_CEF_APP
+          ...((process.platform === "darwin" || process.platform === "linux") && env.TOT_RUNE_CEF_APP
             ? ["--features", "cef-dev"]
             : []),
         ],

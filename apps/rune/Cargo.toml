@@ -33,14 +33,17 @@ tungstenite = { version = "0.29", features = ["native-tls"] }
 wry = { version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
 raw-window-handle = "0.6"
 
-# Enable WKWebView clipping and the browser's native Mac controls.
-[target.'cfg(target_os = "macos")'.dependencies]
+
+# Optional CEF broker and managed Tot Browse transport.
 anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1", optional = true }
 browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
 browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
 browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
 png = { version = "0.18", optional = true }
+
+# Enable WKWebView clipping and the browser's native Mac controls.
+[target.'cfg(target_os = "macos")'.dependencies]
 cpal = { version = "0.18", default-features = false }
 block2 = "0.6.2"
 objc2 = "0.6.4"

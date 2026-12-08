@@ -1,21 +1,30 @@
+#if defined(__APPLE__)
 #import <Cocoa/Cocoa.h>
+#include "include/cef_application_mac.h"
+#include "include/wrapper/cef_library_loader.h"
+#else
+#include "include/base/cef_bind.h"
+#include "include/base/cef_callback.h"
+#include "include/wrapper/cef_closure_task.h"
+#endif
 
 #include "include/cef_app.h"
-#include "include/cef_application_mac.h"
 #include "include/cef_client.h"
 #include "include/cef_devtools_message_observer.h"
 #include "include/cef_parser.h"
-#include "include/wrapper/cef_library_loader.h"
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <string_view>
 #include <fcntl.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
 @interface TotChromiumApplication : NSApplication <CefAppProtocol> {
   BOOL handlingSendEvent_;
 }
@@ -29,6 +38,7 @@
   [super sendEvent:event];
 }
 @end
+#endif
 
 namespace {
 constexpr int kMaxTabs = 24;
@@ -75,7 +85,7 @@ class Tab final : public CefClient, public CefDisplayHandler,
   }
 
   bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int,
-                     const CefString&, const CefString&, WindowOpenDisposition,
+                     const CefString&, const CefString&, CefLifeSpanHandler::WindowOpenDisposition,
                      bool, const CefPopupFeatures&, CefWindowInfo&,
                      CefRefPtr<CefClient>&, CefBrowserSettings&,
                      CefRefPtr<CefDictionaryValue>&, bool*) override {
@@ -180,7 +190,7 @@ class Broker {
  public:
   explicit Broker(std::filesystem::path frames) : frames_(std::move(frames)) {}
 
-  void Poll() {
+  bool Poll() {
     if (!closing_) {
       for (int reads = 0; reads < 12; ++reads) {
         char chunk[16384];
@@ -203,7 +213,7 @@ class Broker {
       }
     }
     std::erase_if(tabs_, [](const auto& entry) { return entry.second->closed; });
-    if (closing_ && tabs_.empty()) CefQuitMessageLoop();
+    return closing_ && tabs_.empty();
   }
 
  private:
@@ -224,7 +234,7 @@ class Broker {
       auto url = message->GetString("url");
       if (!Allowed(url)) return;
       CefWindowInfo window;
-      window.SetAsWindowless(nullptr);
+      window.SetAsWindowless(kNullWindowHandle);
       CefBrowserSettings settings;
       settings.windowless_frame_rate = 60;
       CefRefPtr<Tab> tab = new Tab(id, frames_);
@@ -272,35 +282,83 @@ class Broker {
   std::string input_;
   bool closing_ = false;
 };
+#if defined(__linux__)
+class LinuxApp final : public CefApp {
+ public:
+  void OnBeforeCommandLineProcessing(const CefString& process_type,
+                                     CefRefPtr<CefCommandLine> command_line) override {
+    if (!process_type.empty()) return;
+    // Rune receives software paint buffers. Don’t initialize a second GPU surface.
+    command_line->AppendSwitch("disable-gpu");
+    const char* backend = std::getenv("TOT_RUNE_WINDOW_BACKEND");
+    const std::string_view platform = backend ? backend : "";
+    if (platform == "wayland" || platform == "x11")
+      command_line->AppendSwitchWithValue("ozone-platform", backend);
+  }
+
+ private:
+  IMPLEMENT_REFCOUNTING(LinuxApp);
+};
+
+void PollOnUiThread(Broker* broker) {
+  if (broker->Poll())
+    CefQuitMessageLoop();
+  else
+    CefPostDelayedTask(TID_UI, base::BindOnce(&PollOnUiThread, broker), 4);
+}
+#endif
+
+int Run(const CefMainArgs& args, const std::filesystem::path& root) {
+  std::error_code error;
+  std::filesystem::create_directories(root / "frames", error);
+  if (error) return 4;
+  if (fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0) return 5;
+  CefSettings settings;
+  settings.windowless_rendering_enabled = true;
+  settings.command_line_args_disabled = true;
+  settings.log_severity = LOGSEVERITY_WARNING;
+  CefString(&settings.root_cache_path) = (root / "profile").string();
+  CefString(&settings.cache_path) = (root / "profile" / "Tot").string();
+  CefRefPtr<CefApp> app;
+#if defined(__linux__)
+  app = new LinuxApp();
+#endif
+  if (!CefInitialize(args, settings, app, nullptr)) return CefGetExitCode();
+  Broker broker(root / "frames");
+#if defined(__APPLE__)
+  Broker* owner = &broker;
+  NSTimer* timer = [NSTimer timerWithTimeInterval:0.004 repeats:YES block:^(NSTimer*) {
+    if (owner->Poll()) CefQuitMessageLoop();
+  }];
+  [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+#else
+  CefPostTask(TID_UI, base::BindOnce(&PollOnUiThread, &broker));
+#endif
+  Emit(0, "ready");
+  CefRunMessageLoop();
+#if defined(__APPLE__)
+  [timer invalidate];
+#endif
+  CefShutdown();
+  return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
+  const CefMainArgs args(argc, argv);
+#if defined(__linux__)
+  if (const int child = CefExecuteProcess(args, nullptr, nullptr); child >= 0) return child;
+#endif
   if (argc != 2 || !std::filesystem::path(argv[1]).is_absolute()) return 2;
+#if defined(__APPLE__)
   CefScopedLibraryLoader library;
   if (!library.LoadInMain()) return 3;
   @autoreleasepool {
     [TotChromiumApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-    const std::filesystem::path root(argv[1]);
-    std::error_code error;
-    std::filesystem::create_directories(root / "frames", error);
-    if (error) return 4;
-    if (fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0) return 5;
-    CefSettings settings;
-    settings.windowless_rendering_enabled = true;
-    settings.command_line_args_disabled = true;
-    settings.log_severity = LOGSEVERITY_WARNING;
-    CefString(&settings.root_cache_path) = (root / "profile").string();
-    CefString(&settings.cache_path) = (root / "profile" / "Tot").string();
-    if (!CefInitialize(CefMainArgs(argc, argv), settings, nullptr, nullptr)) return CefGetExitCode();
-    Broker broker(root / "frames");
-    Broker* owner = &broker;
-    NSTimer* timer = [NSTimer timerWithTimeInterval:0.004 repeats:YES block:^(NSTimer*) { owner->Poll(); }];
-    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
-    Emit(0, "ready");
-    CefRunMessageLoop();
-    [timer invalidate];
-    CefShutdown();
+    return Run(args, argv[1]);
   }
-  return 0;
+#else
+  return Run(args, argv[1]);
+#endif
 }

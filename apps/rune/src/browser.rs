@@ -1,5 +1,5 @@
-//! The Work area browser: tabs, history, address entry and shortcuts over native WebKit child
-//! views placed inside the Rune window (see `browser_engine`).
+//! The Work area browser: tabs, history, address entry and shortcuts inside the Rune window
+//! (see `browser_engine`).
 
 use crate::appearance::ThemeColors;
 use crate::browser_engine::{AnnotationMode, Cmd, Engine, Event, Shortcut, TabId, ViewportCuts, allowed, next_tab_id};
@@ -89,7 +89,9 @@ pub fn capability() -> Capability {
     if cfg!(target_os = "linux") {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-        return if wayland {
+        return if (wayland || x11) && crate::browser_engine::chromium_requested() {
+            Capability::Embedded
+        } else if wayland {
             Capability::NativeWindow
         } else if x11 {
             Capability::Embedded
@@ -112,7 +114,9 @@ pub fn prepare_process() -> Capability {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 std::env::remove_var("WAYLAND_DISPLAY");
             }
-            if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            if !crate::browser_engine::chromium_requested()
+                && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+            {
                 std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
             }
         }
@@ -209,9 +213,9 @@ pub struct Browser {
     start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
-    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     chromium_frames: std::collections::HashMap<TabId, ([f32; 2], rune::Pixels)>,
-    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     chromium_pointer: Option<(TabId, [f32; 2])>,
     generation: u64,
     rect: Option<[f32; 4]>,
@@ -331,9 +335,9 @@ impl Browser {
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
-            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             chromium_frames: Default::default(),
-            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             chromium_pointer: None,
             generation: 0,
             rect: None,
@@ -599,14 +603,14 @@ impl Browser {
     /// on screen. Returns whether browser state changed.
     pub fn pump(&mut self, visible: bool, wake: Option<&rune::Waker>) -> bool {
         let mut changed = self.settle_control_notice();
-        #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
         self.chromium_frames.retain(|id, _| self.tabs.iter().any(|tab| tab.id == *id));
         self.route_visible = visible;
         let (generation, window) = WINDOW.with(|w| w.borrow().clone());
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
             self.generation = generation;
             self.engine = None;
-            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             {
                 self.chromium_frames.clear();
                 self.chromium_pointer = None;
@@ -679,10 +683,12 @@ impl Browser {
 
     fn present(&self) {
         #[cfg(not(target_os = "macos"))]
-        self.present_at_scale(self.scale);
+        if !crate::browser_engine::chromium_requested() {
+            self.present_at_scale(self.scale);
+        }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "cef-dev")))]
     pub(crate) fn present_drawn_frame(&self, scale: f32) {
         // The drawn rect belongs to this frame. A drawn-layout event is queued
         // for the next frame, which trails the window during a live resize.
@@ -768,7 +774,7 @@ impl Browser {
             true
         }
         match event {
-            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             Event::ChromiumFrame { id } => {
                 let Some((width, height, scale, rgba)) = self.engine.as_ref().and_then(|engine| engine.take_frame(id))
                     else { return false; };
@@ -782,7 +788,7 @@ impl Browser {
                 }
                 active == Some(id)
             }
-            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             Event::ChromiumPointer { id, point } => {
                 if active != Some(id) { return false; }
                 update(&mut self.chromium_pointer, point.map(|point| (id, point)))
@@ -1255,12 +1261,12 @@ fn dev_agent_check<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             let extra = if crate::browser_engine::chromium_requested() {
                 " Then use the browser scroll tool to find “Scroll check”. Open the fixture box score from its link in the same tab and read the completions for both players from a new snapshot."
             } else { "" };
-            tx.copy(format!("Use Tot’s browser in this Mac app, not the shell or an external browser. Open a new tab at {url}. Take a snapshot, click “Run browser check”, then take another snapshot and report the result shown on the page.{extra} Leave the test tab open."));
+            tx.copy(format!("Use Tot’s browser in this desktop app, not the shell or an external browser. Open a new tab at {url}. Take a snapshot, click “Run browser check”, then take another snapshot and report the result shown on the page.{extra} Leave the test tab open."));
             get(s).notice = Some("Browser test prompt copied. Paste it into Tot Dev chat.".into());
         })))
 }
 
-#[cfg(all(target_os = "macos", feature = "cef-dev"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
 fn chromium_surface<S: 'static>(
     mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
 ) -> El {
@@ -1398,7 +1404,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 text("Page open in Tot Browser.")
                     .font(NOTE).color(c.secondary).wrap());
         }
-        #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
         if crate::browser_engine::chromium_requested() {
             viewport = chromium_surface(viewport, b, active.unwrap().id, get, c);
         }

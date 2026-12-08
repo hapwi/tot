@@ -32,7 +32,7 @@ mod mac_overlay;
 #[path = "browser_engine/mac_popup.rs"]
 mod mac_popup;
 
-#[cfg(all(target_os = "macos", feature = "cef-dev"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
 #[path = "browser_engine/chromium.rs"]
 mod chromium;
 
@@ -178,9 +178,9 @@ pub(crate) enum Shortcut {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Event {
-    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     ChromiumFrame { id: TabId },
-    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     ChromiumPointer { id: TabId, point: Option<[f32; 2]> },
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
@@ -298,7 +298,7 @@ pub(crate) const EVENT_BATCH: usize = 64;
 pub(crate) struct Engine {
     events: Receiver<Event>,
     imp: Option<imp::Engine>,
-    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     chromium: Option<chromium::Engine>,
 }
 impl Engine {
@@ -306,29 +306,29 @@ impl Engine {
         let (send, events) = channel();
         let out = Outbox { send, wake };
         if chromium_requested() {
-            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             return Ok(Self { events, imp: None, chromium: Some(chromium::Engine::start(parent, out)?) });
-            #[cfg(not(all(target_os = "macos", feature = "cef-dev")))]
+            #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev")))]
             return Err("This Tot Dev build does not include Chromium.".into());
         }
         let imp = imp::Engine::start(parent, out)?;
         Ok(Self { events, imp: Some(imp),
-            #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
             chromium: None })
 
     }
     pub(crate) fn send(&self, cmd: Cmd) {
-        #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
         if let Some(engine) = &self.chromium {
             return engine.send(cmd);
         }
         if let Some(imp) = &self.imp { imp.send(cmd); }
     }
-    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     pub(crate) fn take_frame(&self, id: TabId) -> Option<(u32, u32, f32, Vec<u8>)> {
         self.chromium.as_ref()?.take_frame(id)
     }
-    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
     pub(crate) fn chromium_input(&self, id: TabId, input: serde_json::Value) {
         if let Some(engine) = &self.chromium { engine.input(id, input); }
     }

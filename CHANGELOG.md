@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tot Dev on Apple Silicon can opt into an embedded Chromium preview with the Tot Browse agent tools and a visible agent pointer. It does not access your personal browser tabs.
+- Tot Dev on Apple Silicon and Linux can opt into an embedded Chromium preview with the Tot Browse agent tools and a visible agent pointer. It does not access your personal browser tabs.
 - Paused workers have Resume and Settle actions and no longer appear under Working. Worker transcripts are read-only. Send follow-ups through Main Tot or the project bot.
 - The Personas list shows one row per persona with optional conversation history. Inactive conversations no longer inherit a spinner from another conversation.
 - A finished Grok reply no longer keeps its worker running indefinitely while Tot waits for a detached shell command to report its exit.

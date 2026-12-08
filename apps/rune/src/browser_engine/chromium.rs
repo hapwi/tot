@@ -96,11 +96,13 @@ impl Engine {
         };
         let app = PathBuf::from(std::env::var_os("TOT_RUNE_CEF_APP").unwrap_or_default());
         if !app.is_absolute() {
-            return Err("Choose an absolute path to the Tot Chromium app bundle.".into());
+            return Err("Choose an absolute path to the Tot Chromium helper.".into());
         }
         let root = root.join("chromium");
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        let mut child = Command::new(app.join("Contents/MacOS/Tot Chromium"))
+        #[cfg(target_os = "macos")]
+        let app = app.join("Contents/MacOS/Tot Chromium");
+        let mut child = Command::new(app)
             .arg(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
