@@ -2733,6 +2733,19 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
         }
     }
 }
+#[cfg(all(target_os = "macos", feature = "cef-dev"))]
+struct ChromiumCompositor;
+
+#[cfg(all(target_os = "macos", feature = "cef-dev"))]
+impl rune::Compositor<State> for ChromiumCompositor {
+    fn render(&mut self, frame: &mut rune::Frame<'_, State>) {
+        frame.rt.state.browser.present_drawn_frame(frame.rt.input_scale());
+        frame.draw_ui();
+    }
+
+    fn draws_own(&self) -> bool { false }
+}
+
 fn workspace(
     host: Host,
     client: desktop_surfaces::DesktopClient,
@@ -2809,7 +2822,14 @@ fn workspace(
         return app;
     }
     #[cfg(target_os = "macos")]
-    let app = app.on_frame_drawn(|rt| rt.state.browser.present_drawn_frame(rt.input_scale()));
+    let app = if browser_engine::chromium_requested() {
+        #[cfg(feature = "cef-dev")]
+        { app.compositor(ChromiumCompositor) }
+        #[cfg(not(feature = "cef-dev"))]
+        { app }
+    } else {
+        app.on_frame_drawn(|rt| rt.state.browser.present_drawn_frame(rt.input_scale()))
+    };
     #[cfg(target_os = "macos")]
     let app = app
         .menu_item(rune::MenuItem::new("Settings…", |s: &mut State, _| {

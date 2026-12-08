@@ -34,7 +34,7 @@ impl PageAction {
                 !locator.is_empty() && locator.len() <= 256 && locator.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"_-#. >".contains(&c))
             };
-            if !valid { return None; }
+            if !valid && !allows_named_selector(locator) { return None; }
         }
         let point = input.contains_key("x") && input.contains_key("y");
         if input.contains_key("x") != input.contains_key("y") || (point && locator.is_some())
@@ -91,9 +91,46 @@ impl PageAction {
     }
 }
 
+fn allows_named_selector(locator: &str) -> bool {
+    #[cfg(all(target_os = "macos", feature = "cef-dev"))]
+    { super::chromium_requested() && named_selector(locator).is_some() }
+    #[cfg(not(all(target_os = "macos", feature = "cef-dev")))]
+    { let _ = locator; false }
+}
+
+/// A literal label or an exact ARIA name. No selector chaining, cross-frame
+/// traversal, arbitrary expressions, or special selector engine supplied by agents.
+#[cfg(any(test, all(target_os = "macos", feature = "cef-dev")))]
+pub(super) fn named_selector(locator: &str) -> Option<String> {
+    let (engine, name) = if let Some(text) = locator.strip_prefix("text=") {
+        ("internal:text".to_owned(), text)
+    } else {
+        let (role, name) = locator.strip_prefix("role=")?.split_once("[name=")?;
+        if !matches!(role, "link" | "button" | "tab" | "menuitem" | "heading") { return None; }
+        (format!("internal:role={role}"), name.strip_suffix(']')?)
+    };
+    let name = name.trim();
+    let name = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
+        .or_else(|| name.strip_prefix('"').and_then(|s| s.strip_suffix('"'))).unwrap_or(name);
+    if name.is_empty() || name.len() > 160 || name.contains(">>") || name.contains(['[', ']']) ||
+        name.chars().any(char::is_control) { return None; }
+    let json_name = serde_json::to_string(name).ok()?;
+    if engine == "internal:text" { Some(format!("{engine}={json_name}s")) }
+    else { Some(format!("{engine}[name={json_name}s]")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chromium_named_targets_are_exact_safe_literals() {
+        assert_eq!(named_selector("text=Box Score").as_deref(), Some("internal:text=\"Box Score\"s"));
+        assert_eq!(named_selector("role=link[name='Box Score']").as_deref(),
+            Some("internal:role=link[name=\"Box Score\"s]"));
+        assert!(named_selector("text=Box Score >> frame >> input").is_none());
+        assert!(named_selector("role=link[name='Box Score'][name='Other']").is_none());
+    }
 
     #[test]
     fn cannot_request_cdp_or_evaluate_or_smuggle_an_expression() {

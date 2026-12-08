@@ -325,7 +325,7 @@ impl Engine {
         if let Some(imp) = &self.imp { imp.send(cmd); }
     }
     #[cfg(all(target_os = "macos", feature = "cef-dev"))]
-    pub(crate) fn take_frame(&self, id: TabId) -> Option<(u32, u32, Vec<u8>)> {
+    pub(crate) fn take_frame(&self, id: TabId) -> Option<(u32, u32, f32, Vec<u8>)> {
         self.chromium.as_ref()?.take_frame(id)
     }
     #[cfg(all(target_os = "macos", feature = "cef-dev"))]

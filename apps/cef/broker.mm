@@ -133,7 +133,8 @@ class Tab final : public CefClient, public CefDisplayHandler,
         width > kMaxDimension || height > kMaxDimension) return;
     {
       std::ofstream output(staging_, std::ios::binary | std::ios::trunc);
-      const uint32_t dimensions[] = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+      const uint32_t dimensions[] = {static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+                                     static_cast<uint32_t>(scale_ * 1000)};
       output.write(reinterpret_cast<const char*>(dimensions), sizeof(dimensions));
       output.write(static_cast<const char*>(buffer), size_t{4} * width * height);
       if (!output) return;

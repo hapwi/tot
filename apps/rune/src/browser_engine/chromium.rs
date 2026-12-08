@@ -23,7 +23,7 @@ use std::{
 };
 
 const MAX_WIRE: u64 = 1024 * 1024 + 128;
-type Frame = (u32, u32, Vec<u8>);
+type Frame = (u32, u32, f32, Vec<u8>);
 
 struct Tab {
     id: TabId,
@@ -343,11 +343,13 @@ fn frame_path(root: &Path, id: TabId) -> PathBuf {
 
 fn read_frame(path: &Path) -> Result<Frame> {
     let mut file = fs::File::open(path)?;
-    let mut header = [0; 8];
+    let mut header = [0; 12];
     file.read_exact(&mut header)?;
     let width = u32::from_le_bytes(header[..4].try_into()?);
-    let height = u32::from_le_bytes(header[4..].try_into()?);
-    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+    let height = u32::from_le_bytes(header[4..8].try_into()?);
+    let scale = u32::from_le_bytes(header[8..].try_into()?) as f32 / 1000.;
+    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || !(1. ..=3.).contains(&scale)
+    {
         bail!("Invalid Chromium frame size")
     }
     let mut pixels = vec![0; (width * height * 4) as usize];
@@ -355,10 +357,10 @@ fn read_frame(path: &Path) -> Result<Frame> {
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Ok((width, height, pixels))
+    Ok((width, height, scale, pixels))
 }
 
-fn png_image((width, height, pixels): Frame) -> Result<Vec<u8>> {
+fn png_image((width, height, _, pixels): Frame) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
@@ -470,14 +472,24 @@ async fn browse(tab: Arc<Tab>, action: PageAction) -> Result<Value> {
         if let Some(reference) = locator.strip_prefix("aria-ref=") {
             options.insert("ref".into(), json!(reference));
         } else {
-            options.insert(
-                "selector".into(),
-                json!(locator.strip_prefix("css=").unwrap_or(&locator)),
-            );
+            let selector = super::safe_action::named_selector(&locator)
+                .unwrap_or_else(|| locator.strip_prefix("css=").unwrap_or(&locator).to_owned());
+            options.insert("selector".into(), json!(selector));
         }
+    }
+    if let Some(selector) = options
+        .get("selector")
+        .and_then(Value::as_str)
+        .and_then(super::safe_action::named_selector)
+    {
+        options.insert("selector".into(), json!(selector));
     }
     for ignored in ["clear", "includeImage", "confirm", "timeoutMs"] {
         options.remove(ignored);
+    }
+    if kind == "snapshot" {
+        // Expose secondary navigation such as ESPN's Box Score tab.
+        options.insert("compact".into(), json!(false));
     }
     options.insert("timeout".into(), json!(2200));
     options.insert("tab".into(), json!(tab.id));
