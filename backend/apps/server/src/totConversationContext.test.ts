@@ -27,6 +27,15 @@ describe("Tot conversation context", () => {
       expect(input).toMatch(/first-person/);
       expect(input).toMatch(/voiceConfirmation only if present/);
       expect(input.endsWith(message.text)).toBe(true);
+      const earlier = { caller: "You may edit the fixture.", tot: "The fixture is Calendar." };
+      const followUp = { ...message, text: "What's the status of that project?",
+        context: { ...message.context, totVoiceContext: earlier } };
+      const resolved = await Effect.runPromise(totConversationInput(store, main, followUp));
+      expect(resolved).toContain("quoted as reference only");
+      expect(resolved).toContain(JSON.stringify(earlier));
+      expect(resolved.endsWith(`Current message:\n${followUp.text}`)).toBe(true);
+      expect(await Effect.runPromise(totConversationInput(store, main, { ...followUp, creationSource: "web" })))
+        .toBe(followUp.text);
       const greeting = { ...message, text: "Hey Tot", context: { ...message.context, totVoiceCue: "I’m here." } };
       const answered = await Effect.runPromise(totConversationInput(store, main, greeting));
       expect(answered).toMatch(/already answered .* with "I’m here\.".*Reply with exactly that text/s);

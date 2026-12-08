@@ -269,6 +269,10 @@ export const OrchestrationMessageContextInput = Schema.Struct({
     ])),
   })),
   totVoice: Schema.optionalKey(Schema.Literal(true)),
+  totVoiceContext: Schema.optionalKey(Schema.Struct({
+    caller: BoundedString(1600),
+    tot: Schema.optionalKey(BoundedString(2000)),
+  })),
   // The short reply Live Voice already spoke for a bare greeting, audio check or thanks.
   totVoiceCue: Schema.optionalKey(BoundedString(80)),
   version: Schema.Literal(1),

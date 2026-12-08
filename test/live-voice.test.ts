@@ -99,7 +99,11 @@ test("only a bare progress preamble is held back", () => {
     "I sent that to Field Notes.", "On it.", "Which branch should I deploy?"])
     assert.equal(progressPreamble(unit), false, unit);
   assert.equal(lookupPromise("Got it—I’ll pull the latest published update for that project and then summarize it."), true);
-  assert.equal(lookupPromise("Nicolette’s latest verified merge is Admin V2."), false);
+  assert.equal(lookupPromise("The latest verified merge added offline drafts."), false);
+  assert.equal(lookupPromise("I'll pull the latest shipped update."), true);
+  assert.equal(lookupPromise("I'll pull"), false);
+  assert.equal(lookupPromise("I'll grab a pen."), false);
+  assert.equal(lookupPromise("I'll pull the key finding from my notes: the permissions differ."), false);
   assert.equal(lookupPromise("I’m checking the Phoenix forecast against the alert feed."), false);
 });
 
