@@ -60,6 +60,7 @@ impl Drop for Channel {
 
 pub(super) enum Incoming {
     Registered(String),
+    Disconnected,
     Command(Session, Value),
 }
 
@@ -87,6 +88,7 @@ impl Channel {
                     // device when this socket is offline would change the request's scope.
                     if publish(Incoming::Registered(client)) {
                         connect(url, &ticket, &cancelled, &publish);
+                        let _ = publish(Incoming::Disconnected);
                     }
                 }
                 for _ in 0..15 {

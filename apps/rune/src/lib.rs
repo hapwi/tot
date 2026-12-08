@@ -2809,6 +2809,8 @@ fn workspace(
         return app;
     }
     #[cfg(target_os = "macos")]
+    let app = app.on_frame_drawn(|rt| rt.state.browser.present_drawn_frame(rt.input_scale()));
+    #[cfg(target_os = "macos")]
     let app = app
         .menu_item(rune::MenuItem::new("Settings…", |s: &mut State, _| {
             if s.local_startup.is_none() {

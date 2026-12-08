@@ -216,7 +216,7 @@ pub struct Browser {
     drawn: rune::Live<[f32; 4]>,
     panel_rect: Option<[f32; 4]>,
     scale: f32,
-    shown: Option<Presentation>,
+    shown: std::cell::Cell<Option<Presentation>>,
     route_visible: bool,
     opened: Vec<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
@@ -332,7 +332,7 @@ impl Browser {
             drawn: rune::Live::new([0.; 4]),
             panel_rect: None,
             scale: 1.,
-            shown: None,
+            shown: Default::default(),
             route_visible: false,
             opened: vec![],
             pending_shortcuts: Default::default(),
@@ -559,7 +559,7 @@ impl Browser {
             .find(|t| t.id == id).and_then(|t| t.error.as_ref())) {
             return Err(reason.clone());
         }
-        Ok(self.shown.as_ref().is_some_and(|(shown, _, _)| *shown == id))
+        Ok(self.shown.get().is_some_and(|(shown, _, _)| shown == id))
     }
     /// Ctrl+Tab from inside web content, for the Work area to cycle its whole strip.
     pub fn take_cycle(&mut self) -> Option<bool> {
@@ -597,7 +597,7 @@ impl Browser {
             self.generation = generation;
             self.engine = None;
             self.opened.clear();
-            self.shown = None;
+            self.shown.set(None);
             self.annotation_pending = None;
             for tab in &mut self.tabs {
                 tab.floating = false;
@@ -662,9 +662,21 @@ impl Browser {
         changed
     }
 
-    fn present(&mut self) {
+    fn present(&self) {
+        #[cfg(not(target_os = "macos"))]
+        self.present_at_scale(self.scale);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn present_drawn_frame(&self, scale: f32) {
+        // The drawn rect belongs to this frame. A drawn-layout event is queued
+        // for the next frame, which trails the window during a live resize.
+        self.present_at_scale(scale);
+    }
+
+    fn present_at_scale(&self, scale: f32) {
         if self.engine.is_some() {
-            let target = self.presentation_target(self.route_visible);
+            let target = self.presentation_target_at_scale(self.route_visible, scale);
             if let Some(command) = self.presentation_change(target) {
                 self.send(command);
             }
@@ -687,11 +699,16 @@ impl Browser {
         changed
     }
 
+    #[cfg(test)]
     fn presentation_target(&self, visible: bool) -> Option<Presentation> {
+        self.presentation_target_at_scale(visible, self.scale)
+    }
+
+    fn presentation_target_at_scale(&self, visible: bool, scale: f32) -> Option<Presentation> {
         let drawn = Some(self.drawn.get()).filter(|[_, _, w, h]| *w >= 1. && *h >= 1.);
         match (visible, drawn, self.tab()) {
             (true, Some(rect), Some(t)) if t.committed && !t.blank() && !t.floating && t.error.is_none() => {
-                let s = self.scale;
+                let s = scale;
                 let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
                     let menu = (self.panel == Some(Panel::Menu)).then_some(self.menu_rect).flatten();
                     (rect, [
@@ -716,9 +733,8 @@ impl Browser {
 
     /// Preserve the last native presentation across tab changes so selecting a Rune start
     /// page parks the previous webview, even when the new tab has no viewport to lay out.
-    fn presentation_change(&mut self, target: Option<Presentation>) -> Option<Cmd> {
-        if target == self.shown { return None; }
-        self.shown = target;
+    fn presentation_change(&self, target: Option<Presentation>) -> Option<Cmd> {
+        if target == self.shown.replace(target) { return None; }
         Some(match target {
             Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
             None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] },
@@ -814,7 +830,7 @@ impl Browser {
             }
             Event::Floated { id, active } => {
                 if find(&mut self.tabs, id).is_some_and(|t| update(&mut t.floating, active)) {
-                    self.shown = None;
+                    self.shown.set(None);
                     true
                 } else {
                     false
@@ -889,7 +905,7 @@ impl Browser {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn return_embedded_keyboard(&self) {
-        if self.shown.is_some() && capability() == Capability::Embedded {
+        if self.shown.get().is_some() && capability() == Capability::Embedded {
             self.send(Cmd::FocusParent);
         }
     }
@@ -1125,6 +1141,9 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
                 )
                 .child(el().w_full().max_w(480.).child(address(b, get, c, true))),
         );
+    if let Some(check) = dev_agent_check(b, get, c) {
+        content = content.child(check);
+    }
     if !live.is_empty() {
         let mut list = col().w_full().gap(2.).padding(6.).radius(12.).continuous_corners().fill(c.well);
         for page in live {
@@ -1180,6 +1199,27 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
         .scroll(ScrollSpec::default())
         .items_center()
         .child(content)
+}
+
+/// The dev check uses a fresh agent-owned tab. It never asks the agent to take
+/// over a personal page, and it goes through the same tools as a normal chat.
+fn dev_agent_check<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> Option<El> {
+    crate::development_directory()?;
+    let url = std::env::var("TOT_RUNE_DEV_BROWSER_CHECK").ok()?;
+    let connected = b.agent_connected();
+    let status = if connected { "Connected to Tot Dev" } else { "Waiting for Tot Dev" };
+    Some(col().key("dev-browser-agent-check").w_full().gap(8.).padding(12.)
+        .radius(12.).continuous_corners().fill(c.well)
+        .child(row().items_center().gap(8.).w_full()
+            .child(text("Agent browser").font(HEADING).color(c.text).grow(1.))
+            .child(el().size(6., 6.).radius(3.).fill(if connected { c.working } else { c.muted }))
+            .child(text(status).font(NOTE).color(c.secondary)))
+        .child(text("Copy a test prompt and send it in Tot Dev to check that your model can open and click in its own tab.")
+            .font(NOTE).color(c.secondary).wrap())
+        .child(controls::button("browser-copy-dev-check", "Copy browser test prompt", connected, c, move |s: &mut S, tx| {
+            tx.copy(format!("Use Tot’s browser in this Mac app, not the shell or an external browser. Open a new tab at {url}. Take a snapshot, click “Run browser check”, then take another snapshot and report the result shown on the page. Leave the test tab open."));
+            get(s).notice = Some("Browser test prompt copied. Paste it into Tot Dev chat.".into());
+        })))
 }
 
 /// Navigation, address and the active page (or the start page for a blank tab). Page tabs live
@@ -1388,13 +1428,13 @@ mod tests {
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.select(0);
         assert!(browser.active_blank());
-        assert!(browser.shown.is_none());
+        assert!(browser.shown.get().is_none());
         browser.select(1);
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.new_tab(HOME);
         browser.close_tab(0);
         assert!(browser.active_blank());
-        assert!(browser.shown.is_none());
+        assert!(browser.shown.get().is_none());
     }
 
     #[test]

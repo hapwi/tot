@@ -72,6 +72,8 @@ export function devEnvironment(root: string, ports: [number, number], inherited 
     TOT_PORT: String(ports[0]),
     TOT_CHAT_PORT: String(ports[1]),
     TOT_DATA_DIR: join(root, "host"),
+    TOT_DEV_HOST: "1",
+    TOT_RUNE_DEV_BROWSER_CHECK: `http://127.0.0.1:${ports[0]}/dev/browser-check`,
     TOT_RUNE_DEV_DIR: join(root, "client"),
     TOT_RUNE_BROWSER_DATA: join(root, "browser"),
     TMPDIR: join(root, "tmp"),

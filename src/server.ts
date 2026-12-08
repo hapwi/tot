@@ -996,6 +996,26 @@ const server = createServer(async (req, res) => {
         requiresPairing: pairing.remoteRequest(req),
         paired: Boolean(pairing.cookieDevice(req)),
       });
+    if (url.pathname === "/dev/browser-check" && req.method === "GET" && process.env.TOT_DEV_HOST === "1") {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+      });
+      return res.end(`<!doctype html><html lang="en"><meta charset="utf-8">
+        <title>Tot Dev browser check</title>
+        <style>
+          html{color-scheme:light dark}body{font:17px system-ui;max-width:36rem;margin:12vh auto;padding:24px}
+          button{font:inherit;padding:8px 14px}h1{font-size:2rem;margin:0 0 12px}
+        </style>
+        <h1>Tot Dev browser check</h1><p id="result" role="status">Waiting for agent input</p>
+        <button id="check">Run browser check</button>
+        <script>
+          document.querySelector('#check').addEventListener('click', () => {
+            document.querySelector('#result').textContent = 'Browser check passed';
+          });
+        </script></html>`);
+    }
     // The browser receives only the one PDF selected by an already authorized client.
     if (url.pathname === "/api/document-preview/open") {
       if (req.method !== "POST" || !requestOrigin || req.headers.origin !== requestOrigin ||

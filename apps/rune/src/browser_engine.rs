@@ -1866,7 +1866,9 @@ mod imp {
                     {
                         let _ = view.set_bounds(bounds(rect));
                         overlay.update(view, rect, cuts);
-                        let _ = view.set_visible(true);
+                        if previous != Some(id) || view.webview().isHidden() {
+                            let _ = view.set_visible(true);
+                        }
                     } else {
                         overlay.clear();
                     }

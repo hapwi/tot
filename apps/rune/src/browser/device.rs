@@ -144,6 +144,9 @@ impl Browser {
         }
     }
     pub fn browser_client_id(&self) -> Option<String> { self.device.client_id.clone() }
+    pub(super) fn agent_connected(&self) -> bool {
+        self.device.session.as_ref().is_some_and(Session::live)
+    }
     pub fn take_device_reveal(&mut self) -> bool { std::mem::take(&mut self.device.reveal) }
 
     pub fn poll_device_browser(&mut self, window_visible: bool) -> bool {
@@ -165,10 +168,14 @@ impl Browser {
                     self.device.client_id = Some(id);
                 }
                 Incoming::Command(session, value) if session.live() => {
+                    changed |= !self.agent_connected();
                     self.device.session = Some(session.clone());
                     changed |= self.device_command(&session, &value, window_visible);
                 }
                 Incoming::Command(..) => {}
+                Incoming::Disconnected => {
+                    changed |= self.device.session.take().is_some();
+                }
             }
         }
         changed
@@ -357,7 +364,7 @@ impl Browser {
     }
 
     pub(super) fn device_viewport(&self, index: usize, viewport: Viewport) -> (u16, u16) {
-        let fit = self.shown.filter(|(id, ..)| *id == self.tabs[index].id)
+        let fit = self.shown.get().filter(|(id, ..)| *id == self.tabs[index].id)
             .and(self.panel_rect.map(|[_, _, w, h]| (w, h)));
         let size = match (viewport.dimensions(), fit) {
             (Some((w, h)), Some((fw, fh))) => (w.min(fw - 20.), h.min(fh - 20.)),
