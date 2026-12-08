@@ -682,7 +682,7 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             get(s).on_active(|id| Cmd::Reload { id, hard: true });
             get(s).dismiss_panel();
         }));
-    card_box(controls, c, 13.).clip_rounded(13.)
+    card_box(controls, c, 13.).fill(c.card.alpha(1.)).clip_rounded(13.)
 }
 
 #[cfg(test)]

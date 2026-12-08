@@ -142,8 +142,12 @@ class Tab final : public CefClient, public CefDisplayHandler,
                const void* buffer, int width, int height) override {
     if (type != PET_VIEW || width < 1 || height < 1 ||
         width > kMaxDimension || height > kMaxDimension) return;
-    // Chromium can deliver an already queued paint after WasResized.
-    if (std::abs(width - width_ * scale_) > 1 || std::abs(height - height_ * scale_) > 1) return;
+    // Keep intermediate frames at their native pixel size during a live drag.
+    // Only wait for matching dimensions when switching pixel density.
+    if (scale_transition_) {
+      if (std::abs(width - width_ * scale_) > 1 || std::abs(height - height_ * scale_) > 1) return;
+      scale_transition_ = false;
+    }
     {
       std::ofstream output(staging_, std::ios::binary | std::ios::trunc);
       const uint32_t dimensions[] = {static_cast<uint32_t>(width), static_cast<uint32_t>(height),
@@ -171,12 +175,13 @@ class Tab final : public CefClient, public CefDisplayHandler,
     if (width < 1 || height < 1 || scale < 1 || scale > 3 ||
         width * scale > kMaxDimension || height * scale > kMaxDimension) return;
     if (width == width_ && height == height_ && scale == scale_) return;
-    if (scale != scale_) {
-      scale_ = scale;
-      browser->GetHost()->NotifyScreenInfoChanged();
-    }
     width_ = width;
     height_ = height;
+    if (scale != scale_) {
+      scale_ = scale;
+      scale_transition_ = true;
+      browser->GetHost()->NotifyScreenInfoChanged();
+    }
     browser->GetHost()->WasResized();
   }
 
