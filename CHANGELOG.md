@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.8.0
+## 2.8.0 - 2026-12-08
 
 - Projects have a dedicated chat, shared instructions and text documents, and jobs that group the workers serving one request. Start a blank project or use an existing folder. Main Tot coordinates across projects.
 - Project context opens from the folder icon as a compact inspector beside the chat. New projects get editable starter instructions for the project lead and its workers.
@@ -19,6 +19,10 @@ Candidate: 2.8.0
 - Live Voice keeps talking while a Main lookup runs and keeps quoted call history separate from current authorization.
 - Follow-ups can join an active Grok worker at a safe point when its CLI supports steering. Ordered follow-ups still wait their turn, and Tot shows when it cannot confirm a steer.
 - Worker queues take less space in the transcript on desktop and iPhone. Read or cancel queued messages, or use Send now when the active turn can accept them without stopping.
+
+<!--
+Verified private Stable release 473511238, source ac2a88c595d80bee98f957bd8670c8092ce63289, 12 assets.
+-->
 
 ## 2.7.0 - 2026-12-07
 
