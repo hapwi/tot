@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { RefreshCwIcon } from "@/components/icons";
-import { ApiError, getJson, type Project } from "@/lib/api";
-import { apiFetch, machineStorageKey } from "@/lib/machines";
+import { getJson, type Project } from "@/lib/api";
+import { machineStorageKey } from "@/lib/machines";
 import { targetKey, type ChangeTarget } from "@/lib/workbench";
 import type { ProjectFile } from "@/lib/workbench-bridge";
 import { Markdown } from "@/components/markdown";
@@ -18,194 +18,119 @@ import { SurfaceState } from "./surface-state";
 import { workspaceQuery } from "@/lib/workbench";
 import { useSurfaceActive } from "./surface-active";
 
-type Discovery = {
-  files: string[];
-  truncated: boolean;
-  filePath?: string;
-  file?: ProjectFile;
-  fileUnchanged?: boolean;
-  fileRevision?: string;
-};
+type Discovery = { files: string[]; truncated: boolean; file?: ProjectFile };
 
-const MAX_CHANGELOG_CACHE = 16;
-const changelogFileCache = new Map<string, ProjectFile>();
-
-function cacheKey(query: string, path: string): string {
-  return `${query}\0${path}`;
-}
-
-function getCachedFile(query: string, path: string | null): ProjectFile | null {
-  if (!path) return null;
-  return changelogFileCache.get(cacheKey(query, path)) ?? null;
-}
-
-function putCachedFile(query: string, file: ProjectFile): void {
-  const key = cacheKey(query, file.path);
-  changelogFileCache.delete(key);
-  if (changelogFileCache.size >= MAX_CHANGELOG_CACHE) {
-    const oldest = changelogFileCache.keys().next().value;
-    if (oldest !== undefined) changelogFileCache.delete(oldest);
-  }
-  changelogFileCache.set(key, file);
-}
-
-async function fetchConditionalFile(
-  query: string,
-  path: string,
-  revision: string | undefined,
-  signal: AbortSignal,
-): Promise<{ unchanged: true } | { unchanged: false; file: ProjectFile }> {
-  const response = await apiFetch(
-    `/api/workbench/file?${query}&path=${encodeURIComponent(path)}`,
-    {
-      signal,
-      headers: {
-        accept: "application/json",
-        ...(revision ? { "if-none-match": `"${revision}"` } : {}),
-      },
-    },
-  );
-  if (response.status === 304) return { unchanged: true };
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new ApiError(data.error ?? "The request failed.", response.status);
-  }
-  const file = (await response.json()) as ProjectFile;
-  return { unchanged: false, file };
-}
-
-/**
- * Discovers the workspace's changelog files and loads (or live-revalidates via ETag) the
- * active changelog in one round trip, eliminating the discovery -> file waterfall.
- */
-function useChangelogDiscovery(
-  query: string,
-  preferredPath: string | null,
-  enabled: boolean,
-  retry: number,
-) {
-  const [discovery, setDiscovery] = useState<Discovery | null>(null);
-  const [initialFile, setInitialFile] = useState<{ query: string; file: ProjectFile } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const preferredRef = useRef(preferredPath);
-  preferredRef.current = preferredPath;
+/** A successful bundled response can seed the exact selection's first poll. */
+function useChangelog(query: string, storageKey: string, enabled: boolean, retry: number) {
+  const [chosen, setChosen] = useState<string | null>(() => localStorage.getItem(storageKey));
+  const [discovery, setDiscovery] = useState<{ query: string; result: Discovery } | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ query: string; file: ProjectFile } | null>(null);
+  const [confirmed, setConfirmed] = useState<{ source: Discovery; path: string } | null>(null);
+  const current = discovery?.query === query ? discovery.result : null;
+  const path = current?.files.includes(chosen ?? "") ? chosen : (current?.files[0] ?? null);
+  const bundled = useRef<Discovery | null>(null);
+  const chosenRef = useRef(chosen);
+  chosenRef.current = chosen;
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setDiscovery(null);
+      setDiscoveryError(null);
+      setFileError(null);
+      setConfirmed(null);
+      return;
+    }
     const controller = new AbortController();
-    const preferred = preferredRef.current;
-    const cached = getCachedFile(query, preferred);
     const params = new URLSearchParams({ includeFile: "1" });
-    if (preferred) params.set("preferredPath", preferred);
-    getJson<Discovery>(`/api/workbench/changelogs?${query}&${params.toString()}`, {
+    if (chosenRef.current) params.set("preferredPath", chosenRef.current);
+    getJson<Discovery>(`/api/workbench/changelogs?${query}&${params}`, {
       signal: controller.signal,
-      headers: cached?.revision ? { "if-none-match": `"${cached.revision}"` } : undefined,
-    })
-      .then((result) => {
+    }).then(
+      (result) => {
         if (controller.signal.aborted) return;
-        setDiscovery(result);
-        if (result.fileUnchanged && cached && result.filePath === cached.path) {
-          setInitialFile({ query, file: cached });
-        } else if (result.file && result.file.kind === "text") {
-          putCachedFile(query, result.file);
-          setInitialFile({ query, file: result.file });
-        }
-        setError(null);
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message);
-      });
+        bundled.current = result;
+        setDiscovery({ query, result });
+        setDiscoveryError(null);
+      },
+      (error) => {
+        if (!controller.signal.aborted) setDiscoveryError(error.message);
+      },
+    );
     return () => controller.abort();
   }, [query, enabled, retry]);
 
-  return { discovery, initialFile, error };
-}
-
-/** Polls the chosen changelog while it is visible using conditional ETag revalidation. */
-function useChangelogFile(
-  query: string,
-  path: string | null,
-  enabled: boolean,
-  retry: number,
-  storageKey: string,
-  seeded: { query: string; file: ProjectFile } | null,
-) {
-  const [loaded, setLoaded] = useState<{ query: string; file: ProjectFile } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const seededFile = seeded?.query === query && seeded.file.path === path ? seeded.file : null;
-  const loadedFile = loaded?.query === query && loaded.file.path === path ? loaded.file : null;
-  const currentFile =
-    loadedFile && (!seededFile || loadedFile.revision !== seededFile.revision)
-      ? loadedFile
-      : seededFile;
-  const seededRef = useRef(seededFile);
-  seededRef.current = seededFile;
-
   useEffect(() => {
-    if (!path || !enabled) return;
+    if (!enabled || !current || !path) return;
+    const controller = new AbortController();
+    let busy = false;
     localStorage.setItem(storageKey, path);
-    let stopped = false,
-      busy = false;
-    let controller: AbortController | null = null;
-    const refresh = async () => {
-      if (document.hidden || busy || stopped) return;
+    const accept = (next: ProjectFile) => {
+      if (next.kind !== "text") throw new Error("This changelog is no longer a text file.");
+      setLoaded((previous) =>
+        previous?.query === query &&
+        previous.file.path === path &&
+        previous.file.text === next.text &&
+        previous.file.truncated === next.truncated
+          ? previous
+          : { query, file: next },
+      );
+      setConfirmed((previous) =>
+        previous?.source === current && previous.path === path
+          ? previous
+          : { source: current, path },
+      );
+      setFileError(null);
+    };
+    const refresh = async (seed?: ProjectFile) => {
+      if (document.hidden || busy || controller.signal.aborted) return;
       busy = true;
-      controller = new AbortController();
       try {
-        const cached = getCachedFile(query, path);
-        const result = await fetchConditionalFile(query, path, cached?.revision, controller.signal);
-        if (!stopped) {
-          if (result.unchanged) {
-            if (cached) {
-              setLoaded((previous) =>
-                previous?.query === query &&
-                previous.file.revision === cached.revision &&
-                previous.file.path === cached.path
-                  ? previous
-                  : { query, file: cached },
-              );
-            }
-          } else {
-            const next = result.file;
-            if (next.kind !== "text") throw new Error("This changelog is no longer a text file.");
-            putCachedFile(query, next);
-            setLoaded((previous) =>
-              previous?.query === query &&
-              previous.file.revision === next.revision &&
-              previous.file.path === next.path
-                ? previous
-                : { query, file: next },
-            );
-          }
-          setError(null);
-        }
-      } catch (e) {
-        if (!stopped)
-          setError(
-            e instanceof Error
-              ? `${e.message} The selected changelog may have moved or been removed.`
+        const next =
+          seed ??
+          (await getJson<ProjectFile>(
+            `/api/workbench/file?${query}&path=${encodeURIComponent(path)}`,
+            { signal: controller.signal },
+          ));
+        if (!controller.signal.aborted) accept(next);
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setFileError(
+            error instanceof Error
+              ? `${error.message} The selected changelog may have moved or been removed.`
               : "Changelog unavailable.",
           );
       } finally {
         busy = false;
       }
     };
-    // Skip redundant immediate fetch when discovery already loaded or revalidated this exact file.
-    if (!seededRef.current) void refresh();
-    const timer = setInterval(refresh, 5000);
-    window.addEventListener("focus", refresh);
-    window.addEventListener("online", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const seed =
+      bundled.current === current && current.file?.path === path ? current.file : undefined;
+    bundled.current = null;
+    const poll = () => void refresh();
+    void refresh(seed);
+    const timer = setInterval(poll, 5000);
+    window.addEventListener("focus", poll);
+    window.addEventListener("online", poll);
+    document.addEventListener("visibilitychange", poll);
     return () => {
-      stopped = true;
-      controller?.abort();
+      controller.abort();
       clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("online", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", poll);
+      window.removeEventListener("online", poll);
+      document.removeEventListener("visibilitychange", poll);
     };
-  }, [query, path, enabled, retry, storageKey, seededFile]);
-  return { file: currentFile, error };
+  }, [query, path, enabled, storageKey, current]);
+
+  return {
+    discovery: current,
+    path,
+    setChosen,
+    loaded,
+    ready: confirmed?.source === current && confirmed?.path === path,
+    error: discoveryError ?? fileError,
+  };
 }
 
 function ChangelogPicker({
@@ -268,16 +193,7 @@ function ChangelogBody({
       />
     );
   if (!file) return <SurfaceState kind="loading" />;
-  return (
-    <>
-      <Markdown text={file.text ?? ""} />
-      {file.truncated && (
-        <p className="mt-4 text-xs text-muted-foreground">
-          This file exceeds the preview limit. Only the beginning is shown.
-        </p>
-      )}
-    </>
-  );
+  return null;
 }
 
 /** A project's changelog, shown as one view of its project tab in the tab's workspace. */
@@ -285,38 +201,29 @@ export function ChangelogSurface({
   projectId,
   target,
   project,
+  visible,
 }: {
   projectId: string;
   target: ChangeTarget;
   project?: Project;
+  visible: boolean;
 }) {
   const active = useSurfaceActive();
   const key = machineStorageKey(`tot:changelog:${projectId}:${targetKey(target)}`);
-  const [chosen, setChosen] = useState<string | null>(() => localStorage.getItem(key));
   const [retry, setRetry] = useState(0);
   const scroll = useRef<HTMLDivElement>(null);
   const query = workspaceQuery(projectId, target);
-  const enabled = active && Boolean(project);
-  const { discovery, initialFile, error: discoveryError } = useChangelogDiscovery(
+  const { discovery, path, setChosen, loaded, ready, error } = useChangelog(
     query,
-    chosen,
-    enabled,
-    retry,
-  );
-  // The chosen file while discovery still lists it, otherwise the first one found.
-  const path =
-    discovery && !(chosen && discovery.files.includes(chosen))
-      ? (discovery.files[0] ?? null)
-      : chosen;
-  const { file, error: fileError } = useChangelogFile(
-    query,
-    path,
-    enabled && Boolean(discovery),
-    retry,
     key,
-    initialFile,
+    active && visible && Boolean(project),
+    retry,
   );
-  const error = discoveryError ?? fileError;
+  const file =
+    !error && ready && loaded?.query === query && loaded.file.path === path ? loaded.file : null;
+  useEffect(() => {
+    if (visible && scroll.current) scroll.current.scrollTop = 0;
+  }, [visible]);
   const choose = (next: string) => {
     setChosen(next);
     if (scroll.current) scroll.current.scrollTop = 0;
@@ -353,6 +260,16 @@ export function ChangelogSurface({
           file={file}
           onRetry={again}
         />
+        {loaded?.query === query && (
+          <div hidden={!file}>
+            <Markdown text={loaded.file.text ?? ""} />
+            {loaded.file.truncated && (
+              <p className="mt-4 text-xs text-muted-foreground">
+                This file exceeds the preview limit. Only the beginning is shown.
+              </p>
+            )}
+          </div>
+        )}
         {discovery?.truncated && (
           <p className="mt-4 text-xs text-muted-foreground">
             Discovery reached its directory or file limit. This is a partial list.

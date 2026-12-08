@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { ProjectDevLinks } from "./project-dev-links";
 import { RefreshCwIcon } from "@/components/icons";
 
 import type { Project } from "@/lib/api";
-import type { ChangeTarget, ProjectSurface, ProjectView } from "@/lib/workbench";
+import { targetKey, type ChangeTarget, type ProjectSurface, type ProjectView } from "@/lib/workbench";
 import type { CapabilityState } from "@/hooks/use-workbench-capabilities";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -68,6 +69,9 @@ export function ProjectSurfaceView({
   onReference: (text: string) => void;
   onOpenFile: (path: string, target: ChangeTarget) => void;
 }) {
+  const showChangelog = surface.view === "changelog";
+  const [visitedChangelog, setVisitedChangelog] = useState(false);
+  if (showChangelog && !visitedChangelog) setVisitedChangelog(true);
   if (!project)
     return (
       <p className="px-4 py-4 text-ui text-muted-foreground">
@@ -86,8 +90,6 @@ export function ProjectSurfaceView({
       ) : (
         <SurfaceState kind="limited">Update the Tot host to see project pull requests.</SurfaceState>
       )
-    ) : surface.view === "changelog" ? (
-      <ChangelogSurface projectId={project.id} target={surface.target} project={project} />
     ) : surface.view === "files" ? (
       <ProjectFilesView
         target={surface.target}
@@ -148,9 +150,27 @@ export function ProjectSurfaceView({
             />
           </div>}
         </div>
-        <TabsContent value={surface.view} className="min-h-0 flex-1">
-          {body}
-        </TabsContent>
+        {(!showChangelog || capabilities.status !== "ready") && (
+          <TabsContent value={surface.view} className="min-h-0 flex-1">
+            {body}
+          </TabsContent>
+        )}
+        {visitedChangelog && capabilities.status === "ready" && (
+          <TabsContent
+            value="changelog"
+            forceMount
+            hidden={!showChangelog}
+            className="min-h-0 flex-1"
+          >
+            <ChangelogSurface
+              key={`${project.id}:${targetKey(surface.target)}`}
+              projectId={project.id}
+              target={surface.target}
+              project={project}
+              visible={showChangelog}
+            />
+          </TabsContent>
+        )}
       </Tabs>
     </section>
   );

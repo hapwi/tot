@@ -49,14 +49,6 @@ import { promisify } from "node:util";
 import { request } from "node:http";
 import { createHash } from "node:crypto";
 import { localWorkerConnection } from "./provider/host-source.ts";
-import {
-  beginRepoSnapshot,
-  commitNonGitDirectory,
-  commitRepoSummary,
-  readValidatedRepoSummary,
-  scanWorkingTreeDirectories,
-  type WorkingTreeSummary,
-} from "./git-working-tree-cache.ts";
 import type { Store } from "./store.ts";
 import { URL } from "node:url";
 const exec = promisify(execFile);
@@ -271,19 +263,11 @@ export async function projectFiles(
     truncated: entries.length > 500,
   };
 }
-function matchesRevision(ifNoneMatch: string | null | undefined, revision: string): boolean {
-  if (!ifNoneMatch) return false;
-  return ifNoneMatch
-    .split(",")
-    .some((tag) => tag.trim().replace(/^W\//, "").replace(/^"|"$/g, "") === revision);
-}
-
 async function fileBytes(
   store: WorkbenchStore,
   projectId: string | null,
   path: string,
   options: WorkspaceOptions,
-  ifNoneMatch?: string | null,
 ) {
   const location = await projectPath(store, projectId, path, options);
   const handle = await open(
@@ -300,18 +284,6 @@ async function fileBytes(
       fail("This file moved outside the project.", 403);
     const stat = await handle.stat();
     if (!stat.isFile()) fail("Choose a regular file.");
-    const revision = `${stat.mtimeMs}:${stat.size}`;
-    if (matchesRevision(ifNoneMatch, revision)) {
-      return {
-        ...location,
-        sizeBytes: stat.size,
-        revision,
-        mimeType: imageTypes[extname(location.path).toLowerCase()],
-        bytes: Buffer.alloc(0),
-        truncated: false,
-        notModified: true as const,
-      };
-    }
     const mimeType = imageTypes[extname(location.path).toLowerCase()];
     const limit = mimeType ? MAX_IMAGE : MAX_TEXT;
     if (mimeType && stat.size > limit) fail("This image exceeds the 16 MiB project preview limit.");
@@ -320,11 +292,10 @@ async function fileBytes(
     return {
       ...location,
       sizeBytes: stat.size,
-      revision,
+      revision: `${stat.mtimeMs}:${stat.size}`,
       mimeType,
       bytes: bytes.subarray(0, bytesRead),
       truncated: stat.size > bytesRead,
-      notModified: false as const,
     };
   } finally {
     await handle.close();
@@ -335,15 +306,8 @@ export async function projectFile(
   projectId: string | null,
   path: string,
   options: WorkspaceOptions = {},
-  ifNoneMatch?: string | null,
 ) {
-  const file = await fileBytes(store, projectId, path, options, ifNoneMatch);
-  if (file.notModified) {
-    return {
-      notModified: true as const,
-      revision: file.revision,
-    };
-  }
+  const file = await fileBytes(store, projectId, path, options);
   const base = {
     projectId,
     path: file.path,
@@ -455,6 +419,39 @@ function numstat(text: string) {
   }
   return result;
 }
+function changeFiles(status: string, counts: string, branchScope: boolean) {
+  const parts = status.split("\0").filter(Boolean),
+    files: ChangeFile[] = [],
+    stats = numstat(counts);
+  for (let i = 0; i < parts.length; i++) {
+    let xy, file, previousPath;
+    if (branchScope) {
+      xy = parts[i];
+      file = parts[++i];
+      if (/^[RC]/.test(xy)) {
+        previousPath = file;
+        file = parts[++i];
+      }
+    } else {
+      xy = parts[i].slice(0, 2);
+      file = parts[i].slice(3);
+      if (/[RC]/.test(xy)) previousPath = parts[++i];
+    }
+    try {
+      relativePath(file);
+      if (previousPath) relativePath(previousPath);
+    } catch {
+      continue;
+    }
+    files.push({
+      path: file,
+      status: statusName(xy),
+      ...(previousPath ? { previousPath } : {}),
+      ...(stats.get(file) ?? { additions: null, deletions: null }),
+    });
+  }
+  return files;
+}
 export async function projectChanges(
   store: WorkbenchStore,
   projectId: string | null,
@@ -487,36 +484,7 @@ export async function projectChanges(
       ? git(location.root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", ...range])
       : Promise.resolve({ stdout: "" }),
   ]);
-  const parts = status.split("\0").filter(Boolean),
-    files: ChangeFile[] = [],
-    stats = numstat(counts);
-  for (let i = 0; i < parts.length; i++) {
-    let xy, file, previousPath;
-    if (base) {
-      xy = parts[i];
-      file = parts[++i];
-      if (/^[RC]/.test(xy)) {
-        previousPath = file;
-        file = parts[++i];
-      }
-    } else {
-      xy = parts[i].slice(0, 2);
-      file = parts[i].slice(3);
-      if (/[RC]/.test(xy)) previousPath = parts[++i];
-    }
-    try {
-      relativePath(file);
-      if (previousPath) relativePath(previousPath);
-    } catch {
-      continue;
-    }
-    files.push({
-      path: file,
-      status: statusName(xy),
-      ...(previousPath ? { previousPath } : {}),
-      ...(stats.get(file) ?? { additions: null, deletions: null }),
-    });
-  }
+  const files = changeFiles(status, counts, Boolean(base));
   const result: {
     projectId: string | null;
     workspace: Awaited<ReturnType<typeof workspace>>;
@@ -851,11 +819,7 @@ function previewHtml(url: string | URL) {
 export async function projectChangelogs(
   store: WorkbenchStore,
   projectId: string | null,
-  options: WorkspaceOptions & {
-    includeFile?: boolean;
-    preferredPath?: string | null;
-    ifNoneMatch?: string | null;
-  } = {},
+  options: WorkspaceOptions & { includeFile?: boolean; preferredPath?: string | null } = {},
 ) {
   const location = await projectPath(store, projectId, "", options);
   const conventional =
@@ -896,189 +860,39 @@ export async function projectChangelogs(
       a.split("/").length - b.split("/").length ||
       a.localeCompare(b),
   );
-  const base = {
+  const discovery = {
     projectId,
     files,
     truncated: truncated || Boolean(queue.length && !files.some((path) => !path.includes("/"))),
     workspace: location.workspace,
   };
-  if (!options.includeFile || !files.length) return base;
-  const selectedPath =
+  if (!options.includeFile || !files.length) return discovery;
+  const path =
     options.preferredPath && files.includes(options.preferredPath)
       ? options.preferredPath
-      : files[0]!;
+      : files[0];
   try {
-    const loaded = await projectFile(
-      store,
-      projectId,
-      selectedPath,
-      options,
-      options.preferredPath === selectedPath ? options.ifNoneMatch : null,
-    );
-    if ("notModified" in loaded) {
-      return {
-        ...base,
-        filePath: selectedPath,
-        fileUnchanged: true as const,
-        fileRevision: loaded.revision,
-      };
-    }
-    return {
-      ...base,
-      filePath: selectedPath,
-      file: loaded,
-    };
+    return { ...discovery, file: await projectFile(store, projectId, path, options) };
   } catch {
-    // Let the client fall back to its normal /api/workbench/file error reporting path.
-    return base;
+    // Discovery still succeeds. The file route reports the error for the chosen path.
+    return discovery;
   }
 }
 
-/** Projects whose id also appears on another computer or an ambiguous local checkout. */
-function remoteExcludedProjectIds(
-  store: WorkbenchStore,
-  connection: ReturnType<WorkbenchStore["get"]> & { owner?: string } | null,
-  projectsById: ReadonlyMap<string, { workspaceRoot?: string }>,
-) {
-  const excluded = new Set<string>();
-  const remotes = store.get("environment-registry")?.remotes ?? [];
-  for (const entry of remotes) {
-    const savedProjects = store.get(`discovery:${entry.slot}` as `discovery:env-${string}`)?.projects;
-    if (!savedProjects?.length) continue;
-    const localRemote =
-      connection?.owner === "tot" &&
-      !entry.enabled &&
-      localWorkerConnection(store.get(`connection:${entry.slot}`));
-    for (const saved of savedProjects) {
-      const current = projectsById.get(saved.id);
-      const importedLocal = localRemote && current?.workspaceRoot === saved.workspaceRoot;
-      if (!importedLocal) excluded.add(saved.id);
-    }
-  }
-  return excluded;
-}
-
-function summarizeWorkingTreeChanges(status: string, counts: string) {
-  const parts = status.split("\0").filter(Boolean);
-  const stats = numstat(counts);
-  let totalFiles = 0;
-  let additions = 0;
-  let deletions = 0;
-  for (let i = 0; i < parts.length; i++) {
-    const xy = parts[i]!.slice(0, 2);
-    const file = parts[i]!.slice(3);
-    let previousPath: string | undefined;
-    if (/[RC]/.test(xy)) previousPath = parts[++i];
-    try {
-      relativePath(file);
-      if (previousPath) relativePath(previousPath);
-    } catch {
-      continue;
-    }
-    totalFiles++;
-    if (totalFiles <= 1000) {
-      const stat = stats.get(file);
-      if (stat) {
-        additions += stat.additions ?? 0;
-        deletions += stat.deletions ?? 0;
-      }
-    }
-  }
-  return { additions, deletions, truncated: totalFiles > 1000 };
-}
-
-function numstatAllowedTotals(text: string) {
-  const parts = text.split("\0");
-  let entries = 0;
-  let additions = 0;
-  let deletions = 0;
-  for (let i = 0; i < parts.length; i++) {
-    if (!parts[i]) continue;
-    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(parts[i]!);
-    if (!match) continue;
-    let file = match[3]!;
-    let previousPath: string | undefined;
-    if (!file) {
-      previousPath = parts[++i];
-      file = parts[++i] ?? "";
-    }
-    try {
-      relativePath(file);
-      if (previousPath) relativePath(previousPath);
-    } catch {
-      continue;
-    }
-    entries++;
-    if (match[1] !== "-") additions += Number(match[1]);
-    if (match[2] !== "-") deletions += Number(match[2]);
-  }
-  return { entries, additions, deletions };
-}
-
-async function inspectProjectWorkingTreeSummary(root: string): Promise<WorkingTreeSummary> {
-  const cached = await readValidatedRepoSummary(root);
-  if (cached) return cached;
-
-  const snapshot = beginRepoSnapshot(root);
-  let counts: string;
-  try {
-    ({ stdout: counts } = await git(root, [
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--numstat",
-      "-z",
-      "HEAD",
-    ]));
-  } catch (error) {
-    if (
-      /not a git repository/i.test(
-        isRecord(error) && typeof error.stderr === "string"
-          ? error.stderr
-          : errorMessage(error),
-      )
-    ) {
-      commitNonGitDirectory(root);
-      return { kind: "non-git" };
-    }
-    throw error;
-  }
-  const totals = numstatAllowedTotals(counts);
-  if (!(totals.additions || totals.deletions)) {
-    const clean: Extract<WorkingTreeSummary, { kind: "git" }> = {
-      kind: "git",
-      additions: 0,
-      deletions: 0,
-      truncated: false,
-    };
-    await commitRepoSummary(root, snapshot, clean, null);
-    return clean;
-  }
-
-  // If the entire non-denied working tree plus diff entries cannot exceed 1,000 files,
-  // truncation is impossible and git status --untracked-files=all is unnecessary.
-  const dirScan =
-    totals.entries <= 1000
-      ? scanWorkingTreeDirectories(root, denied, 1000 - totals.entries)
-      : null;
-  if (dirScan) {
-    const summary: Extract<WorkingTreeSummary, { kind: "git" }> = {
-      kind: "git",
-      additions: totals.additions,
-      deletions: totals.deletions,
-      truncated: false,
-    };
-    await commitRepoSummary(root, snapshot, summary, dirScan.directories);
-    return summary;
-  }
-
-  const { stdout: status } = await git(root, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=all",
+async function inspectProjectChanges(store: WorkbenchStore, projectId: string) {
+  const { root } = await projectPath(store, projectId, "");
+  const [{ stdout: status }, { stdout: counts }] = await Promise.all([
+    git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+    git(root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD"]),
   ]);
-  return { kind: "git", ...summarizeWorkingTreeChanges(status, counts) };
+  const files = changeFiles(status, counts, false);
+  let additions = 0;
+  let deletions = 0;
+  for (let i = 0; i < Math.min(files.length, 1000); i++) {
+    additions += files[i].additions ?? 0;
+    deletions += files[i].deletions ?? 0;
+  }
+  return { additions, deletions, truncated: files.length > 1000 };
 }
 
 /** Bounded, read-only inventory of authorized project checkouts with textual changes. */
@@ -1087,11 +901,9 @@ export async function changedProjects(store: WorkbenchStore) {
     discovery = store.get("discovery");
   if (!connection || discovery?.environmentId !== connection.environmentId)
     fail("Refresh the T3 connection before browsing project changes.", 403);
-  const localConnection = localWorkerConnection(connection);
-  const eligible = discovery.projects.filter(
-    (project) => !isScratchWorkspace(project.workspaceRoot),
-  );
-  const projects = eligible.slice(0, 100),
+  const projects = discovery.projects
+      .filter((project) => !isScratchWorkspace(project.workspaceRoot))
+      .slice(0, 100),
     items: {
       projectId: string;
       title: string;
@@ -1101,42 +913,24 @@ export async function changedProjects(store: WorkbenchStore) {
     }[] = [],
     unavailable: { projectId: string; title: string; error: string }[] = [],
     nonGit: { projectId: string; title: string }[] = [];
-  const projectsById = new Map(discovery.projects.map((project) => [project.id, project]));
-  const excludedIds = remoteExcludedProjectIds(store, connection, projectsById);
-  const concurrency = Math.min(projects.length, Math.max(4, Math.min(16, availableParallelism())));
   let index = 0;
+  const concurrency = Math.min(projects.length, Math.max(4, Math.min(12, availableParallelism())));
   await Promise.all(
     Array.from({ length: concurrency }, async () => {
       while (index < projects.length) {
         const project = projects[index++];
         try {
-          if (excludedIds.has(project.id))
-            fail(
-              "This project is on another computer or has an ambiguous checkout. Its files, Git changes and changelog are not available in Tot.",
-              403,
-            );
-          if (!localConnection)
-            fail(
-              "Project files and Git views require T3 on the Tot host. Remote T3 filesystem paths are unavailable here.",
-              403,
-            );
-          if (!project.workspaceRoot || !isAbsolute(project.workspaceRoot))
-            fail("This project has no authorized local root.", 403);
-          let root: string;
-          try {
-            root = await realpath(project.workspaceRoot);
-          } catch {
-            fail("This project is not available on the Tot host.", 404);
-          }
-          const changes = await inspectProjectWorkingTreeSummary(root);
-          if (changes.kind === "non-git") nonGit.push({ projectId: project.id, title: project.title });
-          else if (changes.additions || changes.deletions)
+          const { additions, deletions, truncated } = await inspectProjectChanges(
+            store,
+            project.id,
+          );
+          if (additions || deletions)
             items.push({
               projectId: project.id,
               title: project.title,
-              additions: changes.additions,
-              deletions: changes.deletions,
-              truncated: changes.truncated,
+              additions,
+              deletions,
+              truncated,
             });
         } catch (error) {
           if (
@@ -1166,7 +960,9 @@ export async function changedProjects(store: WorkbenchStore) {
     items: items.sort((a, b) => a.title.localeCompare(b.title)),
     unavailable,
     nonGit,
-    truncated: eligible.length > 100,
+    truncated:
+      discovery.projects.filter((project) => !isScratchWorkspace(project.workspaceRoot)).length >
+      100,
     scope: "working-tree",
   };
 }
