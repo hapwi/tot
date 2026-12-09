@@ -12,8 +12,8 @@ struct ComposerActivity {
 
         var title: String {
             switch self {
-            case .running(1): "1 worker in progress"
-            case .running(let count): "\(count) workers in progress"
+            case .running(1): "1 worker running"
+            case .running(let count): "\(count) workers running"
             case .snoozed(1): "1 worker snoozed"
             case .snoozed(let count): "\(count) workers snoozed"
             case .inFlight: "Work in flight"
@@ -58,9 +58,21 @@ struct AgentsBar: View {
                             .layoutPriority(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
                     }
                     if let reply = activity.reply {
-                        statusCard(reply == .working ? "\(channel?.title ?? store.nickname) is working" : reply.rawValue,
-                                   running: reply == .working)
+                        if reply == .working, channel == nil, threadId == nil {
+                            // Main chat: the live step, or a playful word while it only thinks.
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                card(StatusWords.phrase(step: store.coordinatorStep.step,
+                                                        since: store.coordinatorStep.since, now: context.date),
+                                     running: true, worker: false)
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(store.nickname) is working")
                             .accessibilityIdentifier("tot.composer-activity.reply")
+                        } else {
+                            statusCard(reply == .working ? "\(channel?.title ?? store.nickname) is working" : reply.rawValue,
+                                       running: reply == .working)
+                                .accessibilityIdentifier("tot.composer-activity.reply")
+                        }
                     }
                 }
             }
@@ -153,5 +165,36 @@ struct TaskStateMark: View {
         }
         .font(.tot(.caption)).foregroundStyle(tone(state)).tint(tone(state))
         .accessibilityHidden(true)
+    }
+}
+
+/// The words above the composer while Tot works: its current step, or, while it only thinks,
+/// a playful word that moves on every few seconds. Matches the desktop list.
+enum StatusWords {
+    static let words = [
+        "Percolating…", "Noodling…", "Mulling it over…", "Pondering…", "Tinkering…", "Simmering…",
+        "Brewing…", "Ruminating…", "Puzzling…", "Cogitating…", "Untangling…", "Connecting dots…",
+        "Sketching…", "Whittling…", "Marinating…", "Ideating…", "Concocting…", "Rummaging…",
+        "Wrangling…", "Calibrating…", "Synthesizing…", "Daydreaming productively…", "Spelunking…",
+        "Finessing…", "Orchestrating…", "Hatching a plan…", "Herding thoughts…", "Shuffling notes…",
+    ]
+    static let seconds = 6.0
+
+    static func phrase(step: String?, since: Date?, now: Date) -> String {
+        if let step, !step.isEmpty, step != "Working on it…", step != "Thinking…" {
+            return elapsed(step, since: since, now: now)
+        }
+        let started = since?.timeIntervalSince1970 ?? 0
+        let seed = Int(abs(started) / 7)
+        let tick = Int(max(0, now.timeIntervalSince1970 - started) / seconds)
+        return elapsed(words[(seed + tick * 7) % words.count], since: since, now: now)
+    }
+
+    private static func elapsed(_ text: String, since: Date?, now: Date) -> String {
+        guard let since else { return text }
+        let secs = max(0, Int(now.timeIntervalSince(since)))
+        let time = secs < 60 ? "\(secs)s" : secs < 3600 ? "\(secs / 60)m \(String(format: "%02d", secs % 60))s"
+            : "\(secs / 3600)h \(String(format: "%02d", secs % 3600 / 60))m"
+        return "\(text)  \(time)"
     }
 }

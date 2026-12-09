@@ -1001,6 +1001,16 @@ final class TotStore {
         phase == "Connected" && (personaWaiting || decisionCount > 0 ||
             agents.contains { $0.ownedByTot == true && ["approval", "question"].contains($0.attention ?? "") })
     }
+    /// The main chat's running step and when its request started, for the status line.
+    var coordinatorStep: (step: String?, since: Date?) {
+        let session = state?.coordinator?.session
+        let since = session?.stepStartedAt.flatMap { value -> Date? in
+            let precise = ISO8601DateFormatter()
+            precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return precise.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        }
+        return (session?.step, since)
+    }
     var marbleWorking: Bool {
         if threadWindow != nil || conversationTarget != nil { return foreground && (running || (threadCurrent && !startingTurns.isEmpty) || !directInFlight.isEmpty || personaWorking || !delegatedChildren.isEmpty) }
         return phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || agents.contains { $0.ownedByTot == true && $0.isExecuting })

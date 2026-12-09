@@ -6564,7 +6564,7 @@ fn refresh_gallery() {
         settle(&mut s);
         if name == "group-room-narrow" { snap_sized(name, s, (390., 760.)); } else { snap(name, s); }
     }
-    for name in ["review-list", "review-detail"] {
+    for name in ["review-list", "review-detail", "review-detail-narrow"] {
         let mut s = state(&endpoint, false);
         live(&mut s);
         s.catalog_loaded = true;
@@ -6589,7 +6589,7 @@ fn refresh_gallery() {
             item(37, "Daily Golf", "Bump dependencies", "needs-review", green.clone(), 0, None),
             item(212, "nfl-pickem", "Live scores without refresh", "changes-requested", green.clone(), 2, Some("Live scores")),
         ]);
-        let detail = (name == "review-detail").then(|| {
+        let detail = name.starts_with("review-detail").then(|| {
             let mut detail = items[0].clone();
             detail["body"] = serde_json::json!("## What changed\n- A chat can name a project; its bot joins and everyone is told who owns it.\n- Project pages get a Chat button.\n- The chat header shows avatars and a people count.\n\n## Checks\n- node --test test/group-rooms.test.ts (4 pass)\n- cargo test group_chat whimsy (5 pass)");
             detail["allChecks"] = serde_json::json!([
@@ -6603,7 +6603,7 @@ fn refresh_gallery() {
         });
         s.review.load_for_test(serde_json::json!({"items": items, "waiting": 3, "errors": []}), detail);
         settle(&mut s);
-        snap(name, s);
+        if name.ends_with("narrow") { snap_sized(name, s, (390., 760.)); } else { snap(name, s); }
     }
     for (name, done) in [("update-running", false), ("update-done", true)] {
         let mut s = state(&endpoint, false);

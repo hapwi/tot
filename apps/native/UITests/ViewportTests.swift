@@ -397,7 +397,7 @@ final class ViewportTests: XCTestCase {
         app.buttons["Activity"].tap()
         let worker = app.buttons["tot.composer-activity"]
         XCTAssertTrue(worker.waitForExistence(timeout: 5))
-        XCTAssertEqual(worker.label, "1 worker in progress")
+        XCTAssertEqual(worker.label, "1 worker running")
         XCTAssertLessThan(worker.frame.maxX, reply.frame.minX, "Work and reply remain separate, left to right")
         XCTAssertEqual(worker.frame.midY, reply.frame.midY, accuracy: 2)
         XCTAssertTrue(worker.isHittable)
@@ -410,7 +410,7 @@ final class ViewportTests: XCTestCase {
         capture("native-thread-card-details")
         app.buttons["Done"].tap()
         app.buttons["Working"].tap()
-        XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker in progress")
+        XCTAssertEqual(app.buttons["tot.composer-activity"].label, "1 worker running")
         XCTAssertTrue(reply.waitForNonExistence(timeout: 3))
         XCTAssertTrue(card.exists, "Finishing the conversation turn must not remove the worker result")
         capture("native-thread-and-project-cards")
@@ -426,7 +426,7 @@ final class ViewportTests: XCTestCase {
             let status = app.buttons["tot.composer-activity"]
             if count > 0 {
                 XCTAssertTrue(status.waitForExistence(timeout: 10))
-                XCTAssertEqual(status.label, count == 1 ? "1 worker in progress" : "2 workers in progress")
+                XCTAssertEqual(status.label, count == 1 ? "1 worker running" : "2 workers running")
                 XCTAssertGreaterThanOrEqual(status.frame.height, 44)
                 XCTAssertLessThan(status.frame.width, app.frame.width * 0.75)
                 capture("composer-activity-\(count)")
@@ -470,7 +470,7 @@ final class ViewportTests: XCTestCase {
                     app.buttons.containing(.staticText, identifier: "Calendar").firstMatch.tap()
                     let projectStatus = app.buttons["tot.composer-activity"]
                     XCTAssertTrue(projectStatus.waitForExistence(timeout: 5))
-                    XCTAssertEqual(projectStatus.label, "1 worker in progress")
+                    XCTAssertEqual(projectStatus.label, "1 worker running")
                     let projectAttach = app.buttons["tot.channel.attach"]
                     XCTAssertTrue(projectAttach.waitForExistence(timeout: 5))
                     XCTAssertEqual(projectStatus.frame.minX, projectAttach.frame.midX, accuracy: 2)
@@ -514,13 +514,13 @@ final class ViewportTests: XCTestCase {
             button.tap()
         }
         XCTAssertTrue(card.waitForExistence(timeout: 10))
-        XCTAssertEqual(card.label, "1 worker in progress")
+        XCTAssertEqual(card.label, "1 worker running")
         let mainY = mainComposer.frame.minY
         refresh(0)
-        XCTAssertEqual(card.label, "1 worker in progress", "An incomplete worker snapshot does not settle active work")
+        XCTAssertEqual(card.label, "1 worker running", "An incomplete worker snapshot does not settle active work")
         openChannel(projectRoute)
         XCTAssertTrue(teamButton.waitForExistence(timeout: 5))
-        XCTAssertEqual(card.label, "1 worker in progress")
+        XCTAssertEqual(card.label, "1 worker running")
         let projectY = projectComposer.frame.minY
         refresh(1)
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
@@ -602,7 +602,7 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(flight.waitForNonExistence(timeout: 5))
         let banner = app.buttons["Dismiss error"]
         XCTAssertFalse(banner.waitForExistence(timeout: 2), "Closing a drawer with a pending read must not show an error")
-        XCTAssertEqual(card.label, "1 worker in progress")
+        XCTAssertEqual(card.label, "1 worker running")
 
         card.tap()
         XCTAssertTrue(flight.waitForExistence(timeout: 5))
@@ -738,7 +738,7 @@ final class ViewportTests: XCTestCase {
         let composer = app.textViews["tot.composer"]
         let transcript = app.scrollViews["tot.transcript"]
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
-        XCTAssertEqual(pill.label, "8 workers in progress")
+        XCTAssertEqual(pill.label, "8 workers running")
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
         XCTAssertLessThan(pill.frame.width, app.frame.width * 0.75)
         let attach = app.buttons["tot.attach"]
