@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The iPhone app catches up with the desktop. Main chat's status line shows the same live step or playful thinking words with elapsed time, running workers read "N workers running", and the sidebar has Chats and Review, including proof screenshots and the project page's Chat button.
 - Review queue. A new compact Review page in the sidebar lists every open pull request on your projects, grouped by project, with a count of how many wait for you. Tabs separate To review, Sent back, Merging and Done. Opening one shows the agents' proof (screenshots, and recordings you can save and play), what the work was for, its checks and description. You can:
   - **Merge.** It merges at once, or merges on its own when its checks pass. It refuses if the branch changed since you looked or it has conflicts. Failing checks need a second click to approve anyway.
   - **Request changes.** Your feedback goes to the project's bot to fix on the same branch, and is also commented on the pull request. The pull request comes back marked "Updated" as soon as the branch moves.
