@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.9.0
+## 2.9.0 - 2026-12-08
 
 - Project workers open a PR for checked work by default instead of waiting for you to ask, and still merge into main only with your approval. Merged worktrees and branches are cleaned up without asking. Cleanup is no longer blocked by installed dependencies or build output, by delivery notices older than a week, by workers that switched branches, or by Tot's own release-record branches.
 
@@ -10,6 +10,10 @@ Candidate: 2.9.0
 - Settings has a cleaner, more compact layout. Each page has a one-line summary, section labels are easier to scan, and setting groups sit on raised cards.
 - Buttons, fields, switches and tabs have a consistent tactile style across the app. Buttons are raised and press in when clicked, and fields and switch tracks are inset.
 - Menus, popovers, dialogs, the composer and conversation cards share a lit top edge. Header icon buttons lift on hover and stay pressed in while their panel is open. Segmented pickers across Settings and the model picker use the same inset rail with a raised choice.
+
+<!--
+Verified private Stable release 474642181, source 303ac5e2c46edde147e782e9ba9e7440af0b969f, 12 assets.
+-->
 
 ## 2.8.0 - 2026-12-08
 
