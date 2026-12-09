@@ -116,7 +116,7 @@ import {
 import type { RequestReview, RetainedRequest } from "./requests.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { stopRun } from "../run-stop.ts";
-import { publicChatActivity } from "./activity.ts";
+import { chatStep, publicChatActivity } from "./activity.ts";
 import { LiveThread } from "./live.ts";
 import { WorkerMcp } from "./worker-mcp.ts";
 import { ThreadWatchHost } from "./thread-watch-host.ts";
@@ -2963,6 +2963,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
   }
+  /** The running turn's current step and when its request started, for the status line. */
+  private liveStep(session: { state: string; activeInputId?: string | null; activeRunId?: string | null }) {
+    if (session.state !== "running" || !session.activeRunId || !session.activeInputId) return {};
+    const workId = this.store.get(`provider-input:${session.activeInputId}`)?.workId;
+    const work = workId ? this.store.all("work", "id=?", workId)[0] : undefined;
+    if (!work) return {};
+    let activity: { type?: string; title?: string; status?: string | null }[] = [];
+    try { activity = JSON.parse(work.activity); } catch {}
+    return { step: chatStep(activity), stepStartedAt: work.created_at };
+  }
   receiveRequest(request: ChatRuntimeRequest) {
     const session = this.requireSession();
     if (request.threadId && request.threadId !== session.threadId) return;
@@ -5128,6 +5138,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             state: session.state,
             activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null,
             activeRunId: session.activeRunId,
+            ...this.liveStep(session),
             executing: session.state === "running" && !!session.activeRunId &&
               this.store.get(`chat-run:${session.id}:${session.activeRunId}`)?.status === "running",
             instructionHash: session.instructionHash,
