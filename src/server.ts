@@ -297,6 +297,8 @@ const coordinatorSourceForAction = (record: CoordinatorBinding) =>
   coordinatorSource(store, t3, record).verify();
 const clients = new Set<ServerResponse>();
 const chatUpdateClients = new Set<ServerResponse>();
+/** Change-feed clients that also take Tot's live thread frames, so streamed text needs no refetch. */
+const liveChatUpdateClients = new Set<ServerResponse>();
 const sendChatUpdate = (update: "main" | "projects" | "threads" | "both" | "activity") => {
   for (const client of chatUpdateClients) writeEvent(client, `data: ${update}\n\n`);
 };
@@ -4042,8 +4044,14 @@ const server = createServer(async (req, res) => {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
         pairing.stream(access.device, res);
         chatUpdateClients.add(res);
-        res.once("close", () => chatUpdateClients.delete(res));
+        const live = url.searchParams.get("live") === "1";
+        if (live) liveChatUpdateClients.add(res);
+        res.once("close", () => {
+          chatUpdateClients.delete(res);
+          liveChatUpdateClients.delete(res);
+        });
         writeEvent(res, "data: ready\n\n");
+        if (live && chatProvider.active()) writeEvent(res, threadFrame(chatProvider.live.snapshot()));
         return;
       }
       const revision = stateFeed.snapshot().rev;
@@ -4316,6 +4324,7 @@ const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
   const text = threadFrame(frame);
   for (const response of clients) if (!nativeClients.has(response)) writeEvent(response, text);
+  for (const response of liveChatUpdateClients) writeEvent(response, text);
 });
 const heartbeat = setInterval(() => {
   threadUpdates.heartbeat();

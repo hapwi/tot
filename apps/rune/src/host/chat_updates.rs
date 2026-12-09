@@ -19,6 +19,8 @@ struct Pending {
     /// The event stream is open. Each (re)connect starts with a full `ready` signal.
     connected: AtomicBool,
     history: Mutex<(Option<HistoryPage>, bool)>,
+    /// Tot's live thread frames for the main conversation, oldest first, as raw JSON.
+    live: Mutex<Vec<String>>,
 }
 
 pub(crate) struct ChatUpdates(Arc<Pending>);
@@ -119,7 +121,7 @@ impl ChatUpdates {
                         request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
-                    host.sse_client.get(host.origin.join("/api/events?chatUpdates=1").unwrap())
+                    host.sse_client.get(host.origin.join("/api/events?chatUpdates=1&live=1").unwrap())
                 };
                 request = request
                     .header("accept", "text/event-stream")
@@ -148,6 +150,7 @@ impl ChatUpdates {
                     let mut history_event = None;
                     let mut compact = ScopedHistory::default();
                     let mut history_data = None;
+                    let mut thread_event = false;
                     'stream: loop {
                         let chunk = match runtime.block_on(response.chunk()) {
                             Ok(Some(bytes)) => bytes,
@@ -163,6 +166,23 @@ impl ChatUpdates {
                             let line = line.trim_end_matches(['\n', '\r']);
                             if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
                                 history_data = Some(data.to_owned());
+                                continue;
+                            }
+                            if scope.is_none() && line == "event: thread" {
+                                thread_event = true;
+                                continue;
+                            }
+                            if thread_event {
+                                if let Some(data) = line.strip_prefix("data: ") {
+                                    let mut live = pending.live.lock().unwrap();
+                                    // A client that stopped reading keeps the newest frames; a
+                                    // snapshot or the next history read repairs the rest.
+                                    if live.len() >= 4096 { live.drain(..2048); }
+                                    live.push(data.to_owned());
+                                    drop(live);
+                                    wake();
+                                }
+                                if line.is_empty() { thread_event = false; }
                                 continue;
                             }
                             if matches!(line, "event: thread-history" | "event: thread-history-v1") {
@@ -235,6 +255,8 @@ impl ChatUpdates {
         self.0.flags.fetch_and(!flag, Ordering::AcqRel) & flag != 0
     }
     pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.0.history.lock().unwrap()) }
+    /// Live thread frames received since the last call, oldest first.
+    pub(crate) fn live_frames(&self) -> Vec<String> { std::mem::take(&mut *self.0.live.lock().unwrap()) }
     pub(crate) fn content_live(&self) -> bool { self.0.content_live.load(Ordering::Acquire) }
     pub(crate) fn connected(&self) -> bool { self.0.connected.load(Ordering::Acquire) }
     #[cfg(test)]
