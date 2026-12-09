@@ -1761,22 +1761,21 @@ fn team_live_count(roster: &TeamRoster<'_>, c: &Colors) -> El {
 
 fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
     let accessible = if roster.running > 0 {
-        format!("Show project team, {}", roster.running_label())
+        format!("Show project work, {}", roster.running_label())
     } else {
-        "Show project team".to_owned()
+        "Show project work".to_owned()
     };
-    let face = well(el().key("team-inset-button").pin(Some(0.), Some(0.), Some(0.), Some(0.)), c, 9.)
-        .hover_fill(c.well_hover);
     let mut contents = row().h(28.).px(8.).gap(6.).items_center()
-        .child(face.a11y_hidden())
-        .child(glyph(&icons::PROJECT_TEAM, 14., c.secondary).a11y_hidden())
-        .child(label("Jobs", NAV, c.text).a11y_hidden());
+        .child(glyph(&icons::PROJECT_TEAM, 15., c.secondary).a11y_hidden())
+        .child(label("Work", NAV, c.text).a11y_hidden());
     if roster.running > 0 {
         contents = contents.child(team_live_count(roster, c).key("team-trigger-count").a11y_hidden());
     }
-    row().key("open-team").h(if s.embedded { 44. } else { 28. }).items_center()
-        .radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer)
-        .role("button").label(accessible).focusable(true).press_on_return()
+    let open = row().key("open-team").h(if s.embedded { 44. } else { 28. }).items_center()
+        .radius(8.).continuous_corners().hover_fill(c.hover).cursor(Cursor::Pointer).no_window_drag()
+        .help("Project work · the workers this project's bot started");
+    let open = if s.show_team { selected_fill(open, c) } else { open };
+    open.role("button").label(accessible).focusable(true).press_on_return()
         .on_press_tx(open_team)
         .child(contents.transition(rune::Transition::none()))
 }
@@ -1936,6 +1935,11 @@ fn project_team(
             _ => section_name == "Working",
         }).collect();
         if !workers.is_empty() { groups.push((None, section_name, workers)); }
+    }
+    if roster.workers.is_empty() {
+        list = list.child(col().key("team-empty").w_full().px(10.).pt(16.).gap(4.)
+            .child(label("Nothing running", LABEL, c.secondary))
+            .child(label("Workers the project bot starts for a task show up here while they run.", META, c.muted).w_full().wrap()));
     }
     for (job, section_name, workers) in groups {
         if let Some(job) = job {

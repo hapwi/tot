@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The project page's folder icon is now a labeled "Knowledge" button. It opens Project knowledge: instructions and documents that the project's bot and every worker read on each task, on top of the repo's AGENTS.md or CLAUDE.md. The panel explains this, and empty sections offer "Add instructions" and "Add document" in place of a blank line.
+- The project "Jobs" button is now "Work" and matches the other header buttons. The Work pane says when nothing is running.
 - The Personas page is a roster like a chat app: each persona shows its picture, name, when it last replied, and its job, or "Working…" or "Needs you" when that applies. Busy and unread personas come first. "New persona" opens the creator, and older routine threads sit under one "Earlier threads" section instead of a History button on every row.
 - Tot can create and refine personas on its own when a job calls for one, and tells you what it made and how to call it. Sending work to a persona and deleting one still follow your words, and a stopped request can't save a persona.
 - Each persona is one continuous conversation. Scheduled routine runs post into it, queued behind any live turn, instead of opening a new thread every run.

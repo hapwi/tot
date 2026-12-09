@@ -1494,7 +1494,7 @@ fn team_control_hovers_and_points_on_the_capsule_it_draws() {
     let mut rt = Runtime::new(s, view, (900., 760.), Env::new(true, 1.));
     rt.frame(0.);
     let team = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("open-team")).unwrap();
-    assert_eq!(team.label.as_deref(), Some("Show project team"));
+    assert_eq!(team.label.as_deref(), Some("Show project work"));
     let [x, y, w, h] = team.rect;
     assert!(h <= 30., "hit target {h} is taller than the capsule");
     rt.pointer_move(x + w / 2., y + h / 2.);
