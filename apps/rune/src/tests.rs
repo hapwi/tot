@@ -6509,6 +6509,26 @@ fn refresh_gallery() {
         }
         snap("personas", s);
     }
+    {
+        let mut s = state(&endpoint, false);
+        live(&mut s);
+        if let Ok(page) = s.host.history_with_receipt(None, false, None, None, None) { s.recent_loaded(page); }
+        s.catalog_loaded = true;
+        let started = time::OffsetDateTime::now_utc() - time::Duration::seconds(37);
+        s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+            state: "running".into(),
+            executing: Some(true),
+            step: Some("Looking into it\u{2026}".into()),
+            step_started_at: started.format(&time::format_description::well_known::Rfc3339).ok(),
+            ..Default::default()
+        }));
+        s.catalog.activity_workers = serde_json::from_value(serde_json::json!([
+            {"threadId":"gallery-w1","rootThreadId":"gallery-root"},
+            {"threadId":"gallery-w2","rootThreadId":"gallery-root"}
+        ])).ok();
+        s.catalog.activity_workers_current = Some(true);
+        snap("composer-status", s);
+    }
     for (name, done) in [("update-running", false), ("update-done", true)] {
         let mut s = state(&endpoint, false);
         live(&mut s);
