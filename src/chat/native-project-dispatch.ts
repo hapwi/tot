@@ -23,6 +23,8 @@ export async function dispatchNativeProject(
     environmentId: string;
     runtimeMode: string;
     interactionMode: string;
+    /** A read-only review: Tot's host runs it in the read-only sandbox without approval prompts. */
+    readOnly?: boolean;
     assertCurrent: () => void;
   },
 ): Promise<McpResult> {
@@ -79,7 +81,7 @@ export async function dispatchNativeProject(
     if (interactionMode !== "default" && interactionMode !== "plan")
       throw new Error("Choose the native worker's default or Plan interaction mode.");
     checkMode(args.runtimeMode, interactionMode);
-    const threadId = `tot-worker:${id}`;
+    const threadId = owner.readOnly ? `tot-worker:read-only:${id}` : `tot-worker:${id}`;
     const payload: Launch = {
       commandId,
       threadId,

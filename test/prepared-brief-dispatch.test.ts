@@ -443,6 +443,7 @@ test("project routine intake prepares its own contract and dispatches one exact 
   assert.equal(f.calls.length, 0);
   assert.equal(native[0].interactionMode, "plan");
   assert.equal(native[0].runtimeMode, "approval-required");
+  assert.match(native[0].threadId, /^tot-worker:read-only:/);
   assert.equal(f.store.get("workers:A")?.[0]?.runId, "scheduled-worker-run");
   await assert.rejects(
     f.bridge.call(

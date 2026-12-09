@@ -60,13 +60,16 @@ export const layer: Layer.Layer<RuntimePolicyV2> = Layer.succeed(RuntimePolicyV2
 });
 
 /**
- * Nobody watches a Tot worker's thread to answer approval prompts, so an approval-required
- * worker (a read-only review) runs in the read-only sandbox without asking: reads run,
- * writes are refused and reported, and the run never stalls on a prompt nobody sees.
+ * Nobody watches a Tot worker's thread to answer approval prompts. A read-only review (and any
+ * worker the user's grant holds to Supervised) runs in the read-only sandbox without asking:
+ * reads run, writes are refused and reported, and the run never stalls on a prompt nobody sees.
  */
-const isTotWorker = (threadId: string) =>
+const totWorker = (threadId: string) =>
   Boolean(process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("tot-worker:"));
-const unattendedReadOnly = { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } } as const;
+const unattendedReadOnly = (threadId: string, runtimeMode: RuntimeMode) =>
+  totWorker(threadId) &&
+  (threadId.startsWith("tot-worker:read-only:") || runtimeMode === "approval-required");
+const readOnlyWithoutPrompts = { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } } as const;
 
 function providerRuntimeMode(
   runtimeMode: RuntimeMode,
@@ -125,9 +128,7 @@ export const layerFromProjectStore: Layer.Layer<
           runtimeMode,
           interactionMode: input.thread.interactionMode,
           cwd,
-          ...(runtimeMode === "approval-required" && isTotWorker(input.thread.id)
-            ? unattendedReadOnly
-            : {}),
+          ...(unattendedReadOnly(input.thread.id, runtimeMode) ? readOnlyWithoutPrompts : {}),
         });
       }),
     });

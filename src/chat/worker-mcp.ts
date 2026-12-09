@@ -1077,8 +1077,13 @@ export class WorkerMcp {
       }
       args.runtimeMode ??= projectRoutine?.target.runtimeMode ?? session.selection.runtimeMode;
       // A read-only worker shares a live checkout with its writers, so its claim is enforced by
-      // the provider's read-only runtime (sandboxed or approval-gated writes), not only its brief.
-      if (contract?.readOnly) args.runtimeMode = "approval-required";
+      // the provider's read-only runtime, not only its brief. Tot's own host runs it in the
+      // read-only sandbox without prompts (see dispatchNativeProject); another T3 host only offers
+      // approval-gated writes, which its own UI can answer.
+      const nativeDispatch =
+        worker.connection()?.owner === "tot" &&
+        store.get("tot-native-project-dispatch")?.environmentId === environmentId;
+      if (contract?.readOnly && !nativeDispatch) args.runtimeMode = "approval-required";
       if (projectRoutine?.target.interactionMode === "plan") args.interactionMode ??= "plan";
       if (projectRoutine)
         assertProjectRoutineTarget(store, sourceWorkId, {
@@ -1433,6 +1438,7 @@ export class WorkerMcp {
                     ? verified.thread.runtimeMode
                     : (chat.requireSession().selection.runtimeMode ?? "approval-required"),
                 interactionMode: verified.thread.interactionMode,
+                readOnly: contract?.readOnly === true,
                 assertCurrent: () => {
                   authority.assertCurrent();
                   assertPrepared();

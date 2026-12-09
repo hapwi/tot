@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read-only project checks run in your normal access mode instead of the Supervised (approval-required) mode, with read-only enforced by the sandbox, so they never wait on prompts. Tot's worker status now says when a project thread is blocked on an approval instead of reporting it as still running.
 - Attaching files from the paperclip works in the installed desktop app. Release builds were missing the native file picker, so clicking attach showed "file dialogs need Rune's native-file-dialog feature".
 - Read-only project checks no longer stall. Tot's background read-only workers used to stop at command approval prompts that nobody could see, so a question like "is the uncommitted work needed in prod?" never finished. They now run in a read-only sandbox without prompts: reads go through, and any write is refused and reported.
 

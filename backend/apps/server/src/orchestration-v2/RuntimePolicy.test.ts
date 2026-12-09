@@ -152,7 +152,7 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
     }),
   );
 
-  it.effect("runs a supervised Tot worker read-only without prompts nobody would answer", () =>
+  it.effect("runs Tot read-only and supervised workers read-only without prompts nobody would answer", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;
       const now = yield* DateTime.now;
@@ -164,6 +164,10 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
         const worker = yield* resolve("tot-worker:review", "approval-required");
         assert.equal(worker.approvalPolicy, "never");
         assert.deepEqual(worker.sandboxPolicy, { type: "readOnly" });
+        const review = yield* resolve("tot-worker:read-only:review", "full-access");
+        assert.equal(review.runtimeMode, "full-access");
+        assert.equal(review.approvalPolicy, "never");
+        assert.deepEqual(review.sandboxPolicy, { type: "readOnly" });
         const writer = yield* resolve("tot-worker:build", "full-access");
         assert.equal(writer.approvalPolicy, undefined);
         assert.equal(writer.sandboxPolicy, undefined);
