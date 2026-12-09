@@ -12,7 +12,7 @@ const META: TextStyle = TextStyle::new(12., 400.).lh(17.);
 const BIG: TextStyle = TextStyle::new(25., 600.).lh(32.);
 const TEMP: TextStyle = TextStyle::new(40., 600.).lh(47.);
 
-pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str, palette: &str, message: &crate::transcript::Message) -> El {
+pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str, palette: &str, message: &crate::transcript::Message, streaming: bool) -> El {
     let scope = crate::reply_body_key(entry);
     let mut expanded: Vec<&str> = state.expanded_messages.iter()
         .filter(|key| key.starts_with(&scope)).map(String::as_str).collect();
@@ -27,9 +27,14 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
     } else { Vec::new() };
     let versions: Vec<_> = images.iter().map(|(src, image)| (src.as_str(), image.id())).collect();
     // A loaded or replaced image invalidates this reply, not every animation frame.
-    rune::memo::memo(&scope, (body, c.dark, palette, &expanded, &versions), || {
+    rune::memo::memo(&scope, (body, c.dark, palette, &expanded, &versions, streaming), || {
         let mut markdown = decorated(body, *c, scope.clone(), expanded.iter()
             .map(|id| (*id).to_owned()).collect());
+        // While text arrives, an open emphasis or code span draws styled without its markers,
+        // a half-arrived table row waits, and each new word fades in.
+        if streaming {
+            markdown = markdown.streaming(true).reveal(super::WORD_FADE);
+        }
         if body.contains("![") {
             markdown = markdown.missing_image(rune_kit::markdown::MissingImage::AltText);
             if !images.is_empty() {

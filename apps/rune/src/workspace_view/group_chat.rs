@@ -56,6 +56,8 @@ enum Done {
 pub(crate) struct Panel {
     pub(crate) room: Option<String>,
     messages: Vec<Message>,
+    /// The open room's messages have been read once, so later ones are new arrivals.
+    loaded: bool,
     /// The catalog state the transcript was read at: its latest message and who was replying.
     seen: Option<String>,
     draft: TextEdit,
@@ -70,6 +72,13 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
+    /// Members' messages, for the stream pacer.
+    pub(crate) fn reveal_parts(&self) -> impl Iterator<Item = crate::stream_reveal::Part<'_>> {
+        let tail = self.messages.len().saturating_sub(8);
+        self.messages[tail..].iter().filter(|m| matches!(m.author, Author::Bot { .. }))
+            .map(|m| crate::stream_reveal::Part { key: &m.id, text: &m.text, live: false })
+    }
+
     #[cfg(test)]
     pub(crate) fn toggle_picker_for_test(&mut self) {
         if let Some(creator) = &mut self.creator { creator.picking = !creator.picking; }
@@ -90,6 +99,7 @@ impl Panel {
     fn leave_room(&mut self) {
         self.room = None;
         self.messages.clear();
+        self.loaded = false;
         self.seen = None;
         self.confirm_delete = false;
         self.error = None;
@@ -107,7 +117,17 @@ pub(crate) fn poll(s: &mut State) -> bool {
         changed = true;
         match result {
             Ok(Done::Read(room, messages)) if s.group_chat.room.as_ref() == Some(&room) => {
+                // Members' new messages flow in; the first read of a room shows as it is.
+                if s.group_chat.loaded {
+                    for message in &messages {
+                        if matches!(message.author, Author::Bot { .. })
+                            && !s.group_chat.messages.iter().any(|old| old.id == message.id) {
+                            s.stream_reveal.arrive_whole(&message.id);
+                        }
+                    }
+                }
                 s.group_chat.messages = messages;
+                s.group_chat.loaded = true;
                 s.group_chat.error = None;
             }
             Ok(Done::Read(..)) => {}
@@ -514,7 +534,7 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
     let stamp = |m: &Message| crate::work_area_project::models::parse_timestamp(&m.created_at);
     let continued = previous.is_some_and(|p| p.author == message.author &&
         match (stamp(p), stamp(message)) { (Some(a), Some(b)) => b - a < GROUP_SECONDS, _ => message.created_at.is_empty() });
-    let body = label(&message.text, BUBBLE_BODY, c.prose).w_full().wrap_anywhere().selectable(true);
+    let body = message_body(s, message, c);
     if continued {
         return row().w_full().pl(46.).child(col().grow(1.).min_w(0.).child(body));
     }
@@ -533,6 +553,24 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
                 .child(label(&name, LABEL, c.text))
                 .child(label(&when(&message.created_at, now), META, c.muted)))
             .child(body))
+}
+
+/// A member's words as Markdown, flowing in while the stream pacer reveals them. The user's own
+/// words stay plain text.
+fn message_body(s: &State, message: &Message, c: &Colors) -> El {
+    if let Author::User = message.author {
+        return label(&message.text, BUBBLE_BODY, c.prose).w_full().wrap_anywhere().selectable(true);
+    }
+    let paced = s.stream_reveal.shown(&message.id);
+    let text = paced_slice(&message.text, &message.text, paced);
+    rune::memo::memo(&format!("group-body/{}", message.id), (text, c.dark, paced.is_some()), || {
+        let markdown = rune_kit::Markdown::new(text).wrap_anywhere(true).autolink(true).selectable(true)
+            .on_link_tx(|s: &mut State, target, tx| {
+                if let crate::ChatLink::System(url) = s.route_chat_link(target) { let _ = tx.open_url(&url); }
+            });
+        let markdown = if paced.is_some() { markdown.streaming(true).reveal(WORD_FADE) } else { markdown };
+        markdown.render(&prose_style(c, BUBBLE_BODY)).w_full()
+    })
 }
 
 fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
@@ -601,7 +639,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
             .children(room.project.as_ref().map(|p| label(&format!("About {}", p.name), META, c.muted).max_lines(1))))
         .child(if panel.details { selected_fill(details, c) } else { details });
 
-    let mut transcript = col().w_full().max_w(760.).gap(4.).px(4.);
+    let mut transcript = col().w_full().max_w(760.).gap(4.).px(4.).growth(rune::GrowthSpec::default());
     if panel.messages.is_empty() && !panel.job.is_pending() {
         transcript = transcript.child(col().w_full().gap(8.).pt(24.).pb(12.)
             .child(faces(s, room, 34., c))
@@ -611,7 +649,9 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
     }
     let mut previous: Option<&Message> = None;
     for message in &panel.messages {
-        transcript = transcript.child(message_view(s, message, previous, room, now, c).key(format!("group-message/{}", message.id)));
+        let view = message_view(s, message, previous, room, now, c).key(format!("group-message/{}", message.id));
+        let arriving = s.stream_reveal.shown(&message.id).is_some();
+        transcript = transcript.child(if arriving { view.streaming(true) } else { view.arrives_whole() });
         previous = Some(message);
     }
     let typing = if room.working.is_empty() { None } else {

@@ -1196,6 +1196,35 @@ fn utility(route_name: &'static str, name: &str, c: &Colors) -> El {
         .hover_fill(c.hover)
 }
 
+/// The Markdown style replies are drawn in, at `body` size.
+pub(crate) fn prose_style(c: &Colors, body: TextStyle) -> rune_kit::MarkdownStyle {
+    rune_kit::MarkdownStyle::neutral(c.dark)
+        .text(c.prose)
+        .muted(c.muted)
+        .body_font(body)
+        .link(c.action)
+        .link_underline(c.action.alpha(0.35))
+        .inline_code_bg(c.raised)
+        .code_block(c.card, c.edge)
+        .code_block_radius(8.)
+        .quote(c.edge_top, 2., 12., c.secondary)
+        .paragraph_margin(0., 10.)
+}
+
+/// How long a newly arrived word takes to fade in while a reply streams.
+pub(crate) const WORD_FADE: f32 = 0.18;
+
+/// The part of `body` (a slice of the message's `text`) that the stream pacer shows: its first
+/// `paced` bytes of `text`, or all of it when nothing paces it.
+pub(crate) fn paced_slice<'a>(text: &str, body: &'a str, paced: Option<usize>) -> &'a str {
+    let Some(paced) = paced else { return body };
+    let offset = (body.as_ptr() as usize).wrapping_sub(text.as_ptr() as usize);
+    if offset > text.len() { return body; }
+    let mut end = paced.saturating_sub(offset).min(body.len());
+    while !body.is_char_boundary(end) { end -= 1; }
+    &body[..end]
+}
+
 pub(crate) fn message_row_id(message: &crate::transcript::Message) -> Option<&str> {
     if message.is_own_message() {
         message.delivery_id.as_deref().or(message.id.as_deref())
@@ -2875,17 +2904,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         title
     };
     let (_, palette) = s.surfaces.appearance.resolve_palette(cx.system_dark());
-    let prose = rune_kit::MarkdownStyle::neutral(c.dark)
-        .text(c.prose)
-        .muted(c.muted)
-        .body_font(BODY)
-        .link(c.action)
-        .link_underline(c.action.alpha(0.35))
-        .inline_code_bg(c.raised)
-        .code_block(c.card, c.edge)
-        .code_block_radius(8.)
-        .quote(c.edge_top, 2., 12., c.secondary)
-        .paragraph_margin(0., 10.);
+    let prose = prose_style(&c, BODY);
 
     let mut previous_speaker = None;
     let mut previous_project_reply = None;
@@ -2899,11 +2918,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
     }
+    // Rows sit in a growth stack: a streaming reply's row eases taller and its newest lines
+    // reveal through a feathered edge instead of jumping a line at a time.
     let (scroll, mut transcript) = if s.transcript_windowed == Some(true) {
         (Some(transcript), col().key("transcript-rows").w_full().gap(18.).items_center()
             .growth(rune::GrowthSpec::default()).virtualize(104.).virtual_overscan(0.5, 0.5))
     } else {
-        (None, transcript)
+        (None, transcript.growth(rune::GrowthSpec::default()))
     };
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
@@ -2992,7 +3013,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut render_outgoing = |transcript: El, entry: &outbox::OutboxEntry| {
         let primary_failed = entry.is_failed() && !first_failed_used;
         first_failed_used |= primary_failed;
-        transcript.child(outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width))
+        transcript.child(outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width).arrives_whole())
     };
     let mut latest_has_live_work = false;
     while let Some((index, message)) = entries.next() {
@@ -3048,6 +3069,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             merge_run = None;
         }
         latest_has_live_work = message.streaming;
+        let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
+        let streaming = message.streaming || paced.is_some();
+        let paced_body = paced_slice(&message.text, body, paced);
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
         let trailing = mine || in_worker && handoff;
@@ -3125,7 +3149,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 let overview = voice_overview_message(message, body);
                 let inset = handoff && overview.is_none();
-                let content = result_cards::markdown(overview.map_or(body, |(_, _, body)| body), &prose, &c, s, &entry, &palette.id, message);
+                let shown = overview.map_or(paced_body, |(_, _, body)| body);
+                let content = result_cards::markdown(shown, &prose, &c, s, &entry, &palette.id, message, streaming);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
@@ -3193,7 +3218,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rune::memo::memo(
                 &entry,
                 (
-                    (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request),
+                    (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
                     (expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply),
                 ),
@@ -3204,7 +3229,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         previous_speaker = Some(speaker_group);
         previous_project_reply = project_reply;
-        transcript = transcript.child(item);
+        // A reply still arriving grows through the feathered edge; finished rows glide in whole.
+        transcript = transcript.child(if streaming && !trailing { item.streaming(true) } else { item.arrives_whole() });
         rendered_entries += 1;
     }
 

@@ -6639,3 +6639,57 @@ fn refresh_gallery() {
     }
     snap("main", s);
 }
+
+#[test]
+fn a_streamed_reply_flows_in_steadily_between_uneven_batches() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.window_actions.visible = true;
+    s.history_loaded = true;
+    let reply = |text: &str, streaming: bool| -> crate::transcript::Message {
+        serde_json::from_value(json!({"role":"assistant","id":"r1","text":text,"streaming":streaming})).unwrap()
+    };
+    let user = || -> crate::transcript::Message {
+        serde_json::from_value(json!({"role":"user","id":"u1","text":"Plan the launch"})).unwrap()
+    };
+    s.messages = vec![user()];
+    let mut rt = Runtime::new(s, view, (1100., 740.), Env::new(true, 1.));
+    let mut now = 0.0;
+    super::poll_stream_reveal(&mut rt.state, now);
+    rt.frame(0.);
+    let shown = |rt: &Runtime<State>| rt.elements().iter().filter_map(|e| e.text.as_deref())
+        .filter(|t| t.contains("Launch") || t.contains("checklist") || t.contains("rollback"))
+        .map(str::len).sum::<usize>();
+    // Text arrives in three big, uneven batches, as refetched history delivers it.
+    let batches = [
+        "Launch plan, step one: freeze the branch, write the checklist and tag the build. ",
+        "Launch plan, step one: freeze the branch, write the checklist and tag the build. Then run the smoke tests on staging and post the results in the channel before lunch. ",
+        "Launch plan, step one: freeze the branch, write the checklist and tag the build. Then run the smoke tests on staging and post the results in the channel before lunch. Finally, write the rollback note, flip the flag at noon and watch the error rate for an hour.",
+    ];
+    let mut samples = Vec::new();
+    for (i, text) in batches.iter().enumerate() {
+        rt.state.messages = vec![user(), reply(text, true)];
+        for _ in 0..24 {
+            let (changed, _) = super::poll_stream_reveal(&mut rt.state, now);
+            if changed { rt.invalidate(); }
+            rt.frame(1. / 60.);
+            now += 1. / 60.;
+            samples.push(shown(&rt));
+        }
+        assert!(samples.last().copied().unwrap_or(0) <= text.len(), "batch {i} showed text that had not arrived");
+    }
+    rt.state.messages = vec![user(), reply(batches[2], false)];
+    for _ in 0..40 {
+        let (changed, _) = super::poll_stream_reveal(&mut rt.state, now);
+        if changed { rt.invalidate(); }
+        rt.frame(1. / 60.);
+        now += 1. / 60.;
+        samples.push(shown(&rt));
+    }
+    assert!(samples.windows(2).all(|w| w[1] >= w[0]), "the reveal went backwards: {samples:?}");
+    let distinct = samples.iter().collect::<std::collections::BTreeSet<_>>().len();
+    assert!(distinct >= 20, "text should flow through many lengths, not three jumps: {distinct} in {samples:?}");
+    let largest = samples.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+    assert!(largest < 60, "no frame should add a whole batch at once (largest step {largest}): {samples:?}");
+    assert!(!rt.state.stream_reveal.active(), "a finished reply stops pacing");
+    assert!(samples.last().unwrap() + 4 >= batches[2].len(), "the whole reply shows at the end: {samples:?}");
+}

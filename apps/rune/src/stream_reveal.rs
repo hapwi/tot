@@ -1,0 +1,362 @@
+//! Paces streamed reply text so it flows at a steady speed instead of landing in fetch-sized
+//! chunks.
+//!
+//! Text reaches the app in uneven batches: a pushed thread page every few hundred
+//! milliseconds, or a refetched history after a change ping. Each reply that is still
+//! streaming keeps a reveal cursor. Every frame, the cursor moves toward the text that has
+//! arrived at a speed fitted to how often batches come, so one batch has flowed in about when
+//! the next lands. The cursor never passes text that has arrived. It stops on word
+//! boundaries and holds back a bare list, heading, quote or fence marker, or an unfinished
+//! table row, so a new block never mounts half-formed. When a reply finishes, whatever is
+//! still held back flows out over a short, size-scaled drain.
+//!
+//! Adapted from OpenCode Rune's Adaptive Drip (`crates/session-view/src/line_reveal.rs`,
+//! MIT, Copyright (c) 2026 Anomaly). Tot's version keys reveals by message, tolerates the
+//! slower refetch cadence and scales its drain to the backlog.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
+
+/// One display frame at 60 Hz: how often a moving reveal asks for the next frame.
+const FRAME: f64 = 1.0 / 60.0;
+/// Shortest and longest time a reveal spends catching up to the text that has arrived.
+const LAG_MIN: f64 = 0.055;
+const LAG_MAX: f64 = 0.6;
+/// The slowest a reveal moves while it is behind, in bytes per second.
+const RATE_FLOOR: f64 = 60.0;
+/// How quickly the reveal speeds up and slows down toward its target speed (seconds).
+const SPEED_UP: f64 = 0.035;
+const SLOW_DOWN: f64 = 0.11;
+/// A finished reply's remaining text flows out over this long, plus a little per byte, capped.
+const DRAIN_MIN: f64 = 0.08;
+const DRAIN_PER_BYTE: f64 = 0.0004;
+const DRAIN_MAX: f64 = 0.32;
+/// After a frame gap this long (a blocked main thread, a hidden window), held text shows at once
+/// instead of racing to catch up.
+const STALL: f64 = 0.25;
+/// A reply first seen with at most this much text reveals from its start; a longer one shows
+/// all but this much at once and reveals the rest.
+const FIRST_SIGHT: usize = 320;
+/// Replies remembered as already shown, so revisiting a page never replays them.
+const SEEN_CAP: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Streaming,
+    Draining { start: f64, from: usize, length: f64 },
+}
+
+#[derive(Clone, Debug)]
+struct Reveal {
+    phase: Phase,
+    cursor: f64,
+    rate: f64,
+    arrived: usize,
+    last_arrival: f64,
+    gap: f64,
+    last_tick: f64,
+    shown: usize,
+    /// Arrived whole (a posted message): it flows in at reading speed as if it streamed.
+    whole: bool,
+}
+
+impl Reveal {
+    fn new(text: &str, fresh: bool, now: f64) -> Self {
+        let start = if fresh { text.len().saturating_sub(FIRST_SIGHT) } else { text.len() };
+        let start = snap(text, start);
+        Self {
+            phase: Phase::Streaming,
+            cursor: start as f64,
+            rate: 120.0,
+            arrived: text.len(),
+            last_arrival: now,
+            gap: 0.25,
+            last_tick: now,
+            shown: start,
+            whole: false,
+        }
+    }
+
+    fn behind(&self) -> bool { self.shown < self.arrived }
+
+    /// Moves the reveal toward `text`. Returns whether the shown length changed.
+    fn step(&mut self, text: &str, live: bool, now: f64) -> bool {
+        let len = text.len();
+        let before = self.shown;
+        let live = live || self.whole && self.behind();
+        let was_behind = self.behind() || self.cursor < self.arrived as f64;
+        let stalled = was_behind && now - self.last_tick > STALL;
+        if len < self.arrived || stalled || !text.is_char_boundary(self.shown.min(len)) {
+            self.cursor = len as f64;
+            self.shown = len;
+            self.arrived = len;
+            self.last_arrival = now;
+            self.last_tick = now;
+            return self.shown != before;
+        }
+        if len > self.arrived {
+            let gap = (now - self.last_arrival).clamp(0.012, 1.0);
+            self.gap = self.gap * 0.7 + gap * 0.3;
+            self.last_arrival = now;
+            self.arrived = len;
+        }
+        self.phase = match (self.phase, live) {
+            (_, true) => Phase::Streaming,
+            (Phase::Streaming, false) => {
+                let backlog = len.saturating_sub(self.shown);
+                Phase::Draining {
+                    start: now,
+                    from: self.shown,
+                    length: (DRAIN_MIN + backlog as f64 * DRAIN_PER_BYTE).min(DRAIN_MAX),
+                }
+            }
+            (draining, false) => draining,
+        };
+        // A caught-up reveal sleeps between batches; it resumes one frame's step, not the pause.
+        let dt = if was_behind { (now - self.last_tick).clamp(0.0, 0.1) } else { FRAME };
+        self.last_tick = now;
+        let target = match self.phase {
+            Phase::Streaming => {
+                let backlog = (len as f64 - self.cursor).max(0.0);
+                if backlog > 0.0 {
+                    let lag = (self.gap * 1.15).clamp(LAG_MIN, LAG_MAX);
+                    let wanted = (backlog / lag).max(RATE_FLOOR);
+                    let ease = if wanted > self.rate { SPEED_UP } else { SLOW_DOWN };
+                    self.rate += (wanted - self.rate) * (1.0 - (-dt / ease).exp());
+                    self.cursor = (self.cursor + self.rate * dt).min(len as f64);
+                }
+                self.cursor.floor() as usize
+            }
+            Phase::Draining { start, from, length } => {
+                let done = ((now - start) / length).clamp(0.0, 1.0);
+                let at = from as f64 + len.saturating_sub(from) as f64 * done;
+                self.cursor = at.max(self.cursor).min(len as f64);
+                if done >= 1.0 { len } else { self.cursor.floor() as usize }
+            }
+        };
+        let finishing = matches!(self.phase, Phase::Draining { .. }) && target >= len;
+        self.shown = if finishing { len } else { snap(text, target).max(self.shown.min(len)) };
+        self.shown != before
+    }
+
+    fn done(&self, live: bool) -> bool { (!live || self.whole) && !self.behind() }
+}
+
+/// The reveal state for the conversation on screen.
+#[derive(Default)]
+pub(crate) struct StreamReveal {
+    scope: Option<String>,
+    reveals: HashMap<String, Reveal>,
+    seen: HashSet<String>,
+    seen_order: VecDeque<String>,
+    arriving: HashSet<String>,
+}
+
+/// One reply the pacer looks at: its row key, its text so far, and whether more is coming.
+pub(crate) struct Part<'a> {
+    pub key: &'a str,
+    pub text: &'a str,
+    pub live: bool,
+}
+
+impl StreamReveal {
+    /// How many bytes of the reply keyed `key` show now, while it is being paced.
+    pub(crate) fn shown(&self, key: &str) -> Option<usize> {
+        self.reveals.get(key).map(|reveal| reveal.shown)
+    }
+
+    /// True while any reply is still flowing in.
+    pub(crate) fn active(&self) -> bool { !self.reveals.is_empty() }
+
+    /// Advances every pacing reply in `scope`. `parts` are the conversation's replies, newest
+    /// last; only the trailing ones that are live or already pacing matter. With `motion` off
+    /// or a new scope, text shows at once. Returns whether anything visible changed and when
+    /// the next frame is needed.
+    pub(crate) fn poll<'a>(
+        &mut self,
+        scope: Option<&str>,
+        parts: impl IntoIterator<Item = Part<'a>>,
+        motion: bool,
+        now: f64,
+    ) -> (bool, Option<Duration>) {
+        if self.scope.as_deref() != scope || !motion || scope.is_none() {
+            let changed = !self.reveals.is_empty();
+            for key in std::mem::take(&mut self.reveals).into_keys() { self.mark_seen(key); }
+            self.arriving.clear();
+            self.scope = scope.map(str::to_owned);
+            // Everything on screen when a conversation opens, or with motion off, is shown.
+            for part in parts { self.mark_seen(part.key.to_owned()); }
+            return (changed, None);
+        }
+        let mut changed = false;
+        let mut live = HashMap::new();
+        for part in parts {
+            live.insert(part.key, part.live);
+            if let Some(reveal) = self.reveals.get_mut(part.key) {
+                changed |= reveal.step(part.text, part.live, now);
+                continue;
+            }
+            if part.text.trim().is_empty() { continue; }
+            let whole = self.arriving.remove(part.key);
+            if !part.live && !whole {
+                self.mark_seen(part.key.to_owned());
+                continue;
+            }
+            // A reply already on screen keeps what it shows and paces only what comes next.
+            let mut reveal = Reveal::new(part.text, whole || !self.seen.contains(part.key), now);
+            if whole {
+                reveal.whole = true;
+                reveal.gap = (part.text.len() as f64 / 900.0).clamp(0.2, LAG_MAX / 1.15);
+            }
+            reveal.step(part.text, part.live, now);
+            changed = true;
+            self.reveals.insert(part.key.to_owned(), reveal);
+        }
+        let finished: Vec<String> = self.reveals.iter()
+            .filter(|(key, reveal)| live.get(key.as_str()).is_none_or(|live| reveal.done(*live)))
+            .map(|(key, _)| key.clone()).collect();
+        for key in finished {
+            self.reveals.remove(&key);
+            self.mark_seen(key);
+            changed = true;
+        }
+        let wake = self.reveals.values().any(|reveal| reveal.behind() || matches!(reveal.phase, Phase::Draining { .. }))
+            .then(|| Duration::from_secs_f64(FRAME));
+        (changed, wake)
+    }
+
+    /// A message that arrives whole (a group chat post) flows in at reading speed, as if it
+    /// streamed, the next time the conversation is polled.
+    pub(crate) fn arrive_whole(&mut self, key: &str) {
+        if !self.seen.contains(key) && !self.reveals.contains_key(key) { self.arriving.insert(key.to_owned()); }
+    }
+
+    fn mark_seen(&mut self, key: String) {
+        if !self.seen.insert(key.clone()) { return; }
+        self.seen_order.push_back(key);
+        if self.seen_order.len() > SEEN_CAP && let Some(oldest) = self.seen_order.pop_front() {
+            self.seen.remove(&oldest);
+        }
+    }
+}
+
+/// Moves `n` back to a clean stop: a character boundary, then the end of the last word when it
+/// is close, and never just after a bare block marker or inside an unfinished table row.
+fn snap(text: &str, mut n: usize) -> usize {
+    if n >= text.len() { return text.len(); }
+    while n > 0 && !text.is_char_boundary(n) { n -= 1; }
+    let bytes = text.as_bytes();
+    let mut word = n;
+    while word > 0 && n - word < 16 {
+        if b" \n\t.,!?;:)]".contains(&bytes[word - 1]) { break; }
+        word -= 1;
+    }
+    if word > 0 && n - word < 16 && text.is_char_boundary(word) { n = word; }
+    loop {
+        let trimmed = text[..n].trim_end_matches([' ', '\t']);
+        let start = trimmed.rfind('\n').map_or(0, |i| i + 1);
+        let line = trimmed[start..].trim();
+        let open_row = line.starts_with('|') && line.len() < 280;
+        if start > 0 && (bare_block_marker(line) || open_row && !trimmed.ends_with('\n')) {
+            n = start - 1;
+            continue;
+        }
+        if start == 0 && bare_block_marker(line) && !line.is_empty() { return 0; }
+        break;
+    }
+    n
+}
+
+fn bare_block_marker(line: &str) -> bool {
+    if line.is_empty() || line.bytes().all(|b| b == b'#') { return true; }
+    if matches!(line, "-" | "*" | "+" | ">" | "|" | "---" | "***" | "___") { return true; }
+    let number = line.strip_suffix('.').or_else(|| line.strip_suffix(')')).unwrap_or(line);
+    if !number.is_empty() && number.len() <= 4 && number.bytes().all(|b| b.is_ascii_digit()) { return true; }
+    if line.starts_with('|') && line.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ')) { return true; }
+    (line.starts_with("```") || line.starts_with("~~~")) && !line.contains(' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(reveal: &mut StreamReveal, text: &str, live: bool, now: f64) -> Option<usize> {
+        reveal.poll(Some("chat"), [Part { key: "a", text, live }], true, now);
+        reveal.shown("a")
+    }
+
+    #[test]
+    fn a_reply_flows_in_over_frames_and_never_passes_arrived_text() {
+        let mut reveal = StreamReveal::default();
+        reveal.poll(Some("chat"), [], true, 0.0);
+        let text = "Hello there, this is a reply that streams in over a few frames.";
+        let first = step(&mut reveal, text, true, 0.0).unwrap();
+        assert!(first < text.len());
+        let mut last = first;
+        let mut now = 0.0;
+        while let Some(shown) = step(&mut reveal, text, true, now) {
+            assert!(shown >= last && shown <= text.len());
+            last = shown;
+            now += FRAME;
+            if now > 2.0 { break; }
+        }
+        assert_eq!(last, text.len());
+    }
+
+    #[test]
+    fn a_finished_reply_drains_and_is_never_replayed() {
+        let mut reveal = StreamReveal::default();
+        reveal.poll(Some("chat"), [], true, 0.0);
+        let text = "Short reply.";
+        step(&mut reveal, text, true, 0.0);
+        let mut now = 0.0;
+        while reveal.active() && now < 1.0 {
+            now += FRAME;
+            step(&mut reveal, text, false, now);
+        }
+        assert!(!reveal.active());
+        // Seen again while live, it keeps showing in full rather than replaying.
+        assert_eq!(step(&mut reveal, text, true, now + 1.0), Some(text.len()));
+    }
+
+    #[test]
+    fn opening_a_conversation_shows_its_text_at_once() {
+        let mut reveal = StreamReveal::default();
+        let (_, wake) = reveal.poll(Some("chat"), [Part { key: "a", text: "Already here", live: true }], true, 0.0);
+        assert_eq!(wake, None);
+        assert_eq!(reveal.shown("a"), None);
+        assert_eq!(step(&mut reveal, "Already here", true, 0.1), Some("Already here".len()));
+    }
+
+    #[test]
+    fn no_motion_shows_text_at_once() {
+        let mut reveal = StreamReveal::default();
+        reveal.poll(Some("chat"), [], true, 0.0);
+        reveal.poll(Some("chat"), [Part { key: "a", text: "Hi there", live: true }], false, 0.0);
+        assert_eq!(reveal.shown("a"), None);
+    }
+
+    #[test]
+    fn a_whole_message_flows_in_then_settles() {
+        let mut reveal = StreamReveal::default();
+        reveal.poll(Some("chat"), [], true, 0.0);
+        let text = "A posted message that arrives all at once.";
+        reveal.arrive_whole("a");
+        let first = step(&mut reveal, text, false, 0.0).unwrap();
+        assert!(first < text.len());
+        let mut now = 0.0;
+        while reveal.active() && now < 5.0 {
+            now += FRAME;
+            step(&mut reveal, text, false, now);
+        }
+        assert!(!reveal.active());
+    }
+
+    #[test]
+    fn stops_hold_back_bare_markers_and_open_table_rows() {
+        assert_eq!(snap("Intro\n- item", 8), 5);
+        assert_eq!(snap("Intro\n| a | b |\n", 12), 5);
+        assert_eq!(snap("Intro\n1. one", 8), 5);
+        assert_eq!(&"Hello wonderful world"[..snap("Hello wonderful world", 12)], "Hello ");
+    }
+}
