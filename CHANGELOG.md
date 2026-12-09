@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Desktop Settings refresh: on/off settings are now sliding switches instead of "● On" pills, text fields sit softer inside their cards, and Save stays quiet until you change a name.
+- Host & devices shows an icon and pairing age for each device, lists the newest pairing first, and tags older duplicate pairings so stale ones are easy to revoke. A host whose Tailscale is set up outside Tot shows "Managed by host" instead of a switch that only produced an error.
+- "What's new" after an update no longer gets stuck on "Loading notes…". It stops waiting after a few seconds with a Try again button, and still shows the installed version's notes when a newer release is already out.
+
 ## 2.9.1 - 2026-12-08
 
 - Tot uses much less background CPU while idle. Projects you aren't viewing check their remote every 10 minutes instead of every 30 seconds (auto-pull projects keep the faster check, and a merge still refreshes its project right away). Folders without a usable remote are checked hourly, and failing checks back off. The desktop app stops re-reading the full sidebar every 5 seconds when its live update feed is connected and nothing is running.

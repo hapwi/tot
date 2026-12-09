@@ -62,6 +62,20 @@ impl NoteSection {
     }
 }
 
+/// The check narrowed to `target`: unchanged when it already offers `target`, or rebuilt from
+/// its release history when a newer version has been published since. `None` when the check
+/// knows nothing about `target`.
+pub(super) fn check_for_target(mut check: DesktopReleaseCheck, target: &str) -> Option<DesktopReleaseCheck> {
+    if check.version.as_deref() == Some(target) {
+        return Some(check);
+    }
+    let release = check.releases.as_ref()?.iter().find(|release| release.version == target)?.clone();
+    check.version = Some(release.version);
+    check.notes = release.notes;
+    check.notes_truncated = release.notes_truncated;
+    Some(check)
+}
+
 pub(super) fn stable_history(
     check: &DesktopReleaseCheck,
     installed: &str,
@@ -350,6 +364,27 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::{Value, json};
+
+    #[test]
+    fn finished_update_notes_stop_at_the_installed_version_when_a_newer_one_exists() {
+        let check: DesktopReleaseCheck = serde_json::from_value(json!({
+            "available": true, "version": "2.9.1", "notes": "- Newest",
+            "releases": [
+                {"version":"2.9.1", "notes":"- Newest"},
+                {"version":"2.9.0", "notes":"- Installed now."},
+                {"version":"2.8.1", "notes":"- Skipped over."}
+            ]
+        }))
+        .unwrap();
+        let narrowed = check_for_target(check.clone(), "2.9.0").unwrap();
+        let history = stable_history(&narrowed, "2.8.0", false);
+        assert_eq!(
+            history.sections.iter().map(|section| section.title.as_str()).collect::<Vec<_>>(),
+            ["v2.9.0", "v2.8.1"]
+        );
+        assert_eq!(history.sections[0].notes.as_ref().unwrap().items, ["Installed now."]);
+        assert!(check_for_target(check, "3.0.0").is_none());
+    }
 
     #[test]
     fn update_notes_stable_keeps_missed_versions_and_names_missing_and_shortened_notes() {

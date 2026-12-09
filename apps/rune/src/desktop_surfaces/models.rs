@@ -1396,6 +1396,8 @@ pub struct PairedDeviceEntry {
     pub revoked_at: Option<u64>,
     #[serde(default)]
     pub last_used_at: Option<u64>,
+    #[serde(default)]
+    pub created_at: Option<u64>,
 }
 
 /// Wire payload returned by `POST /api/machines/invite` for pairing the user's own Mac/iPhone.

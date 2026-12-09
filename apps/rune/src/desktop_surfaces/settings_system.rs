@@ -119,11 +119,14 @@ pub fn settings_host_devices_body<S: 'static>(
                 ));
             }
 
-            let active_devices: Vec<_> = machines
+            let mut active_devices: Vec<_> = machines
                 .devices
                 .iter()
                 .filter(|d| d.revoked_at.is_none())
                 .collect();
+            // Newest pairing first, so a re-paired device's live entry leads its older ones.
+            active_devices.sort_by_key(|d| std::cmp::Reverse(d.created_at.unwrap_or(0)));
+            let mut seen_names = std::collections::HashSet::new();
 
             if active_devices.is_empty() {
                 card = card.child(
@@ -156,33 +159,34 @@ pub fn settings_host_devices_body<S: 'static>(
                         &device.device_id
                     };
                     let expired_device = device.expires_at.is_some_and(|exp| exp <= now_ms);
-                    let scope_summary = if expired_device {
+                    let older = !seen_names.insert(display_name.to_lowercase());
+                    let mut details = vec![if device.scopes.len() <= 1 { "Read only" } else { "Chat and control" }.to_owned()];
+                    if let Some(paired) = device.created_at.map(|at| paired_ago(at, now_ms)) {
+                        details.push(paired);
+                    }
+                    let detail = if expired_device {
                         "Access expired. Pair it again.".to_owned()
                     } else {
-                        let role = if device.scopes.len() <= 1 {
-                            "Read only"
-                        } else {
-                            "Chat and control"
-                        };
-                        if device.expires_at.is_none() {
-                            format!("{role} · Trusted until revoked")
-                        } else {
-                            role.to_owned()
-                        }
+                        details.join(" · ")
                     };
                     let mut name_row = row()
                         .gap(6.)
                         .items_center()
-                        .child(txt(display_name, LABEL, c.text));
+                        .min_w(0.)
+                        .child(txt(display_name, LABEL, c.text).shrink().min_w(0.).truncate());
                     if is_mine {
-                        name_row = name_row.child(badge_pill("This device", c.pill, c.secondary));
+                        name_row = name_row.child(badge_pill("This device", c.working_bg, c.working));
+                    } else if older {
+                        name_row = name_row.child(badge_pill("Older pairing", c.pill, c.secondary)
+                            .help("This name was paired again later. Revoke this entry if the old pairing is no longer used."));
                     }
                     card = card.child(
                         row()
                             .key(format!("device-row-{}", device.device_id))
                             .w_full()
-                            .gap(8.)
+                            .gap(10.)
                             .items_center()
+                            .child(device_glyph(display_name, c))
                             .child(
                                 col()
                                     .grow(1.)
@@ -190,11 +194,11 @@ pub fn settings_host_devices_body<S: 'static>(
                                     .min_w(0.)
                                     .gap(2.)
                                     .child(name_row)
-                                    .child(txt(&scope_summary, META, c.muted)),
+                                    .child(txt(&detail, META, if expired_device { c.waiting } else { c.muted })),
                             )
                             .child(secondary_button(
                                 format!("device-revoke-{}", device.device_id),
-                                if is_mine { "Unpair device" } else { "Revoke" },
+                                if is_mine { "Unpair" } else { "Revoke" },
                                 confirming,
                                 !can_manage_devices || busy,
                                 c,
@@ -547,6 +551,35 @@ pub fn settings_host_devices_body<S: 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A device's icon, guessed from the name it paired with.
+fn device_glyph(name: &str, c: &ThemeColors) -> El {
+    let lower = name.to_lowercase();
+    let glyph = if ["iphone", "ipad", "android", "phone", "pixel"].iter().any(|k| lower.contains(k)) {
+        &crate::hugeicons::SMARTPHONE
+    } else if ["browser", "chrome", "safari", "firefox", "web"].iter().any(|k| lower.contains(k)) {
+        &crate::hugeicons::GLOBE
+    } else {
+        &crate::hugeicons::LAPTOP
+    };
+    super::ui::field_box(
+        row().size(32., 32.).items_center().justify_center().child(rune::icon(glyph, 16.).color(c.secondary)),
+        c,
+        8.,
+    )
+}
+
+fn paired_ago(at_ms: u64, now_ms: u64) -> String {
+    let days = now_ms.saturating_sub(at_ms) / 86_400_000;
+    match days {
+        0 => "Paired today".into(),
+        1 => "Paired yesterday".into(),
+        2..=29 => format!("Paired {days} days ago"),
+        30..=59 => "Paired a month ago".into(),
+        60..=364 => format!("Paired {} months ago", days / 30),
+        _ => "Paired over a year ago".into(),
+    }
+}
+
 fn host_network_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -565,8 +598,9 @@ fn host_network_card<S: 'static>(
         .child(
             row()
                 .w_full()
-                .gap(8.)
+                .gap(10.)
                 .items_center()
+                .child(device_glyph(&host.name, c))
                 .child(
                     col()
                         .grow(1.)
@@ -653,7 +687,7 @@ fn host_network_card<S: 'static>(
                     "On. Your other Tailscale devices can reach this host.".to_owned()
                 }
             } else if host.network_managed {
-                "Managed by this host’s existing network configuration.".to_owned()
+                "Set up outside Tot by this host’s own Tailscale configuration.".to_owned()
             } else if !net_available {
                 net.and_then(|n| n.error.clone()).unwrap_or_else(|| {
                     "Install Tailscale and sign in on this host to pair devices.".into()
@@ -679,14 +713,19 @@ fn host_network_card<S: 'static>(
                     .child(txt("Private connection", LABEL, c.text))
                     .child(txt(&description, META, c.secondary).w_full().wrap()),
             )
-            .child(toggle_pill(
-                "network-tailscale-toggle",
-                "Enable Tailscale HTTPS",
-                net_enabled,
-                busy || (!net_available && !net_enabled) || host.network_managed,
-                c,
-                move |root: &mut S| write(root).toggle_private_network(!net_enabled),
-            )),
+            .child(if host.network_managed {
+                badge_pill("Managed by host", c.pill, c.secondary)
+                    .help("This host sets TOT_PUBLIC_ORIGIN, so its Tailscale listener is configured outside Tot.")
+            } else {
+                toggle_pill(
+                    "network-tailscale-toggle",
+                    "Enable Tailscale HTTPS",
+                    net_enabled,
+                    busy || (!net_available && !net_enabled),
+                    c,
+                    move |root: &mut S| write(root).toggle_private_network(!net_enabled),
+                )
+            }),
     );
 
     if !host.network_managed {
@@ -1429,6 +1468,8 @@ fn client_self_update_section<S: 'static>(
 fn update_notes_panel<S: 'static>(
     key: String,
     history: Option<&super::update_notes::UpdateHistory>,
+    pending: bool,
+    retry: impl Fn(&mut S) + 'static,
     height: f32,
     c: &ThemeColors,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -1474,8 +1515,12 @@ fn update_notes_panel<S: 'static>(
             }
             content = content.child(release);
         }
-    } else {
+    } else if pending {
         content = content.child(txt("Loading notes…", META, c.secondary).role("status").label("Loading notes"));
+    } else {
+        content = content.child(row().w_full().gap(8.).items_center()
+            .child(txt("Notes didn’t load.", META, c.secondary).grow(1.).min_w(0.).wrap().role("status"))
+            .child(secondary_button(format!("{key}-retry"), "Try again", false, false, c, retry)));
     }
     col().key(key.clone()).max_h(height).w_full().scroll(rune::ScrollSpec::default())
         .on_key(move |_: &mut S, event, tx| {
@@ -1541,7 +1586,7 @@ fn settings_notes_inset<S: 'static>(
     let heading = txt("What’s new", SECTION_TITLE, c.text).w_full().wrap().role("heading").level(2);
     Some(well_box(col().key(key).w_full()
         .child(row().w_full().px(10.).py(8.).border_sides([0., 0., 1., 0.], c.edge_soft).child(heading))
-        .child(update_notes_panel::<S>(format!("{key}-scroll"), Some(history), 280., c, write))
+        .child(update_notes_panel::<S>(format!("{key}-scroll"), Some(history), false, |_: &mut S| {}, 280., c, write))
         .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
         .fill(c.card.mix(c.well, 0.45)))
 }
@@ -1572,8 +1617,10 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
             s.fleet.sidebar_notes_open = !open;
             if !open { s.open_latest_notes(); }
         });
+    let pending = s.latest_notes_load.is_pending();
     let panel = open.then(|| update_notes_panel::<S>(
-        format!("{key}-scroll"), history, 175., c, write,
+        format!("{key}-scroll"), history, pending,
+        move |root: &mut S| write(root).open_latest_notes(), 175., c, write,
     ).min_h(0.).shrink().scroll_edge_fade(12.).border_sides([1., 0., 0., 0.], c.edge_soft));
     let earlier = open.then(|| earlier_desktop_notes(key, s, history, write, c)).flatten();
     let stable_version_unavailable = offer.snapshot.is_some() && offer.stable_label_version.is_none();
@@ -1599,8 +1646,13 @@ pub(super) fn host_notes_disclosure<S: 'static>(
     let key = format!("{surface}-notes-{installed}-{target}");
     let open = s.fleet.host_notes_open.as_deref() == Some(&key);
     let history = s.host_notes.as_ref().filter(|(stored, _)| stored == &key).map(|(_, history)| history);
-    let panel = open.then(|| update_notes_panel::<S>(format!("{key}-scroll"), history, height, c, write).border(1., c.edge_soft));
     let (installed, target) = (installed.to_owned(), target.to_owned());
+    let pending = s.host_notes_load.is_pending();
+    let retry = {
+        let (key, installed, target) = (key.clone(), installed.clone(), target.clone());
+        move |root: &mut S| write(root).load_host_update_notes(key.clone(), installed.clone(), target.clone())
+    };
+    let panel = open.then(|| update_notes_panel::<S>(format!("{key}-scroll"), history, pending, retry, height, c, write).border(1., c.edge_soft));
     col().w_full().gap(6.)
         .child(row().w_full().child(secondary_button(key.clone(), "What’s new", open, false, c,
             move |root: &mut S| write(root).toggle_host_update_notes(key.clone(), installed.clone(), target.clone()))

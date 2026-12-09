@@ -42,6 +42,13 @@ pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
         })
 }
 
+/// A text field's inset: the well's bevel, lifted toward the card so fields inside a card read
+/// as gently recessed rather than as black holes.
+pub fn field_box(node: El, c: &ThemeColors, radius: f32) -> El {
+    let fill = if c.dark { c.well.mix(c.card, 0.8) } else { c.well.mix(c.card, 0.45) };
+    well_box(node, c, radius).fill(fill).hover_fill(fill.mix(c.hover, 0.5))
+}
+
 /// Raised card inside the inset panel with lit top edge, quiet bottom edge, and subtle 3D depth.
 pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
     let shadow_alpha = if c.dark { 0.21 } else { 0.07 };
@@ -366,6 +373,8 @@ pub fn external_url_button<S: 'static>(
         })
 }
 
+/// A sliding switch: an inset track that fills with the action color when on, with a raised
+/// knob that sits at the leading edge when off and the trailing edge when on.
 pub fn toggle_pill<S: 'static>(
     key: impl Into<String>,
     label_text: &str,
@@ -374,45 +383,50 @@ pub fn toggle_pill<S: 'static>(
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    let (track_bg, thumb_fg, top_border, bottom_border) = match (checked, disabled) {
-        (true, false) => (c.action, c.on_action, c.action_top, c.action),
-        // Keep an On toggle visibly filled even when locked/disabled so it never looks hollowed out.
+    let (track_bg, top_border, bottom_border) = match (checked, disabled) {
+        (true, false) => (c.action, c.action_top, c.action),
+        // Keep an On switch visibly filled even when locked so it never reads as Off.
         (true, true) => (
             c.action.alpha(if c.dark { 0.45 } else { 0.55 }),
-            c.on_action.alpha(0.82),
             c.action_top.alpha(0.55),
             c.action.alpha(0.5),
         ),
-        (false, false) => (c.well, c.secondary, c.well_top, c.well_rim),
-        (false, true) => (c.well.alpha(0.68), c.muted, c.edge_soft, c.edge_soft),
+        (false, false) => (c.well, c.well_top, c.well_rim),
+        (false, true) => (c.well.alpha(0.68), c.edge_soft, c.edge_soft),
     };
-    let mut pill = neutral_focus(row(), c)
+    let knob_fill = match (checked, disabled) {
+        (_, true) => c.card.mix(c.muted, 0.18),
+        (true, false) => Color::WHITE,
+        (false, false) => if c.dark { c.secondary.mix(Color::WHITE, 0.35) } else { Color::WHITE },
+    };
+    let knob = el()
+        .size(18., 18.)
+        .radius(9.)
+        .fill(knob_fill)
+        .border(1., c.shadow.alpha(if c.dark { 0.35 } else { 0.10 }))
+        .shadow(1., 2., c.shadow.alpha(if c.dark { 0.5 } else { 0.22 }));
+    let mut track = neutral_focus(row(), c)
         .key(key.into())
-        .size(56., 30.)
-        .px(10.)
-        .gap(6.)
+        .size(40., 24.)
+        .padding(3.)
         .items_center()
-        .radius(13.)
-        .continuous_corners()
+        .radius(12.)
         .fill(track_bg)
         .border_gradient(1., top_border, bottom_border)
         .role("switch")
         .checked(checked)
         .label(label_text)
+        .help(label_text)
         .focusable(true)
         .disabled(disabled)
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
-        .child(el().size(7., 7.).radius(4.).fill(thumb_fg))
-        .child(txt(if checked { "On" } else { "Off" }, META_ON, thumb_fg))
+        .cursor(if disabled { Cursor::Default } else { Cursor::Pointer })
         .on_press(on_press);
+    track = if checked { track.justify_end() } else { track.justify_start() };
+    track = track.child(knob);
     if checked && !disabled {
-        pill = pill.hover_fill(c.action_top).press_fill(c.action.mix(Color::BLACK, 0.12)).shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
+        track = track.hover_fill(c.action_top).press_fill(c.action.mix(Color::BLACK, 0.12));
     } else if !checked {
-        pill = pill.box_shadow(Shadow {
+        track = track.box_shadow(Shadow {
             x: 0.,
             y: 1.,
             blur: 2.,
@@ -421,10 +435,10 @@ pub fn toggle_pill<S: 'static>(
             inset: true,
         });
         if !disabled {
-            pill = pill.hover_fill(c.well_hover);
+            track = track.hover_fill(c.well_hover);
         }
     }
-    pill
+    track
 }
 
 pub fn banner(message: &str, is_error: bool, c: &ThemeColors) -> El {
@@ -459,7 +473,7 @@ pub fn input_field<S: 'static>(
     c: &ThemeColors,
     on_edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
 ) -> El {
-    well_box(
+    field_box(
         neutral_focus(text_input(edit, BODY).single_line(), c)
             .key(key.into())
             .w_full()

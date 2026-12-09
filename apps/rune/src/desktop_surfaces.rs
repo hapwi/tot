@@ -3262,14 +3262,26 @@ impl DesktopSurfacesState {
             return;
         }
         self.fleet.host_notes_open = Some(key.clone());
+        self.load_host_update_notes(key, installed, target);
+    }
+
+    /// Reads the published notes for an update the host just finished. The host may be
+    /// restarting, so the read gives up quickly and the panel offers a retry; when a newer
+    /// release has since been published, the notes stop at the version that was installed.
+    pub(super) fn load_host_update_notes(&mut self, key: String, installed: String, target: String) {
         let client = self.client.clone();
         self.host_notes = None;
         self.host_notes_load.request((), move |_| {
-            let history = match client.fetch_desktop_update_check(&installed, false) {
-                Ok(check) if check.version.as_deref() == Some(target.as_str()) =>
-                    update_notes::stable_history(&check, &installed, false),
-                _ => update_notes::UpdateHistory {
-                    notice: Some(format!("Could not read published notes for v{target}.")),
+            let history = match client.fetch_update_notes_check(&installed) {
+                Ok(check) => match update_notes::check_for_target(check, &target) {
+                    Some(check) => update_notes::stable_history(&check, &installed, false),
+                    None => update_notes::UpdateHistory {
+                        notice: Some(format!("Notes for v{target} aren’t published yet.")),
+                        ..Default::default()
+                    },
+                },
+                Err(_) => update_notes::UpdateHistory {
+                    notice: Some(format!("Couldn’t reach the host to read notes for v{target}. Close and reopen What’s new to try again.")),
                     ..Default::default()
                 },
             };
