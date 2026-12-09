@@ -168,6 +168,12 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
         assert.equal(review.runtimeMode, "full-access");
         assert.equal(review.approvalPolicy, "never");
         assert.deepEqual(review.sandboxPolicy, { type: "readOnly" });
+        const consult = yield* resolve(
+          "thread:delegated-task:command%3Amcp%3Ax%3Adelegate-task%3Apersona-consult%253Aabc",
+          "approval-required",
+        );
+        assert.equal(consult.approvalPolicy, "never");
+        assert.deepEqual(consult.sandboxPolicy, { type: "readOnly" });
         const writer = yield* resolve("tot-worker:build", "full-access");
         assert.equal(writer.approvalPolicy, undefined);
         assert.equal(writer.sandboxPolicy, undefined);
