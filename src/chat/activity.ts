@@ -48,3 +48,36 @@ export function publicChatActivity(
       previous?.createdAt ?? (typeof item.startedAt === "string" ? item.startedAt : observedAt),
   };
 }
+
+const settled = new Set(["completed", "failed", "cancelled", "canceled", "interrupted", "declined"]);
+const phrases: [RegExp, string][] = [
+  [/search|google|lookup/, "Searching the web…"],
+  [/fetch|browser|preview|navigate|page/, "Browsing…"],
+  [/worker thread launch|thread launch|thread send|assignment|route|dispatch/, "Starting a worker…"],
+  [/act as|personas|specialist|consult/, "Asking a teammate…"],
+  [/project status|project overview|project evidence|project files|context|status/, "Looking into it…"],
+  [/memory|remember|recall/, "Checking memory…"],
+  [/routine|schedule/, "Updating routines…"],
+  [/usage|limits/, "Checking usage…"],
+  [/pull request|\bpr\b|review/, "Checking pull requests…"],
+  [/image/, "Making an image…"],
+];
+
+/**
+ * What the coordinator is doing right now, as a short phrase, from its active request's own
+ * recorded activity: the latest step while it runs, or thinking between steps.
+ */
+export function chatStep(activity: { type?: string; title?: string; status?: string | null }[]) {
+  const latest = activity.at(-1);
+  if (!latest || settled.has(latest.status ?? "")) return "Thinking…";
+  switch (latest.type) {
+    case "reasoning": return "Thinking…";
+    case "command_execution": return "Running a command…";
+    case "file_change": return "Editing files…";
+    case "subagent": return "Delegating…";
+    case "todo_list":
+    case "proposed_plan": return "Planning…";
+  }
+  const title = (latest.title ?? "").toLowerCase();
+  return phrases.find(([pattern]) => pattern.test(title))?.[1] ?? "Working on it…";
+}
