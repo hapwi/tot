@@ -40,6 +40,9 @@ struct Transcript {
 struct Creator {
     name: TextEdit,
     members: BTreeSet<String>,
+    /// The project bot whose project the chat is about.
+    project: Option<String>,
+    all_projects: bool,
 }
 
 enum Done {
@@ -182,14 +185,37 @@ fn update(s: &mut State, change: Value) {
 
 fn create(s: &mut State) {
     let Some(creator) = &s.group_chat.creator else { return };
-    if creator.members.is_empty() || s.group_chat.job.is_pending() { return; }
+    if (creator.members.is_empty() && creator.project.is_none()) || s.group_chat.job.is_pending() { return; }
     let mut members = vec![TOT.to_owned()];
     members.extend(creator.members.iter().cloned());
     let name = creator.name.text.trim().to_owned();
-    run(s, json!({"action": "create", "name": name, "memberIds": members}), |value| {
+    let project = creator.project.clone();
+    run(s, json!({"action": "create", "name": name, "memberIds": members, "projectBotId": project}), |value| {
         value.get("id").and_then(Value::as_str).map(|id| Done::Opened(id.to_owned()))
             .ok_or_else(|| "The chat was not created.".into())
     });
+}
+
+/// Opens Chats for a project: its most recent chat, or a new chat about it.
+pub(crate) fn open_for_project(s: &mut State, bot: &str) {
+    let latest = s.catalog.groups.iter().filter(|room| room.project.as_ref().is_some_and(|p| p.id == bot))
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at)).map(|room| room.id.clone());
+    s.open_groups();
+    s.group_chat.details = false;
+    match latest {
+        Some(id) => open(s, id),
+        None => {
+            s.group_chat.leave_room();
+            s.group_chat.creator = Some(Creator {
+                members: BTreeSet::from([bot.to_owned()]), project: Some(bot.to_owned()), ..Creator::default()
+            });
+        }
+    }
+}
+
+/// How many chats are about `bot`'s project.
+pub(crate) fn project_chat_count(s: &State, bot: &str) -> usize {
+    s.catalog.groups.iter().filter(|room| room.project.as_ref().is_some_and(|p| p.id == bot)).count()
 }
 
 fn room<'a>(s: &'a State) -> Option<&'a GroupRoom> {
@@ -274,10 +300,13 @@ fn primary_button(key: &str, name: &str, ready: bool, c: &Colors) -> El {
 
 fn faces(s: &State, room: &GroupRoom, size: f32, c: &Colors) -> El {
     let shown = room.members.len().min(3);
-    let width = size + shown.saturating_sub(1) as f32 * size * 0.6;
-    let mut stack = row().w(width).h(size + 4.).items_center().gap(-size * 0.4);
-    for member in room.members.iter().take(3) {
-        stack = stack.child(el().radius(size / 2. + 2.).border(2., c.card)
+    let ring = 2.;
+    let step = size * 0.62;
+    let mut stack = el().w(size + 2. * ring + shown.saturating_sub(1) as f32 * step).h(size + 2. * ring);
+    // Later faces sit under earlier ones, so the first (Tot) leads.
+    for (i, member) in room.members.iter().take(3).enumerate().rev() {
+        stack = stack.child(el().size(size + 2. * ring, size + 2. * ring).center().radius(size / 2. + ring)
+            .fill(c.panel).absolute(i as f32 * step, 0.)
             .child(member_mark(s, &member.id, &member.name, size, c)));
     }
     stack.a11y_hidden()
@@ -331,14 +360,16 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
                 .child(label(&format!("{who} replying…"), META, c.working).min_w(0.).max_lines(1))
         };
         let mut heading = row().w_full().gap(6.).items_center()
-            .child(label(&room.name, NAV, c.text).grow(1.).min_w(0.).max_lines(1));
+            .child(label(&room.name, NAV, c.text).shrink().min_w(0.).max_lines(1))
+            .children(room.project.as_ref().map(|p| project_tag(&p.name, c)))
+            .child(el().grow(1.));
         if let Some(latest) = &room.latest {
             heading = heading.child(label(&when(&latest.at, now), META, c.muted));
         }
         let row_el = row().key(format!("group/{}", room.id)).w_full().min_h(52.).px(8.).py(7.).gap(10.)
             .items_center().radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return()
             .role("button").label(format!("Open chat {}", room.name))
-            .child(row().w(42.).items_center().child(faces(s, room, 22., c)))
+            .child(row().w(54.).items_center().child(faces(s, room, 22., c)))
             .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 open(s, id.clone());
@@ -349,6 +380,12 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
     col().key("group-list").w_full().h_full().min_h(0.)
         .child(header)
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list))
+}
+
+fn project_tag(name: &str, c: &Colors) -> El {
+    row().h(18.).px(6.).gap(4.).items_center().radius(5.).fill(c.well).shrink().min_w(0.)
+        .child(glyph(&crate::hugeicons::FOLDER, 10., c.muted).a11y_hidden())
+        .child(label(name, BADGE, c.secondary).max_lines(1).min_w(0.))
 }
 
 fn back_button(c: &Colors) -> El {
@@ -376,7 +413,38 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
                 }
             }));
     }
-    let ready = !creator.members.is_empty() && !busy;
+    // The most recently active projects, plus the chosen one; the rest behind "More".
+    const RECENT: usize = 6;
+    let mut ranked = s.catalog.project_bots.iter().collect::<Vec<_>>();
+    ranked.sort_by(|a, b| b.last_activity_at_ms.cmp(&a.last_activity_at_ms));
+    let total = ranked.len();
+    let projects = ranked.into_iter().enumerate()
+        .filter(|(i, p)| creator.all_projects || *i < RECENT || creator.project.as_ref() == Some(&p.id))
+        .map(|(_, p)| (p.id.clone(), p.name.clone())).collect::<Vec<_>>();
+    let mut about = row().w_full().gap(6.).flex_wrap()
+        .child(about_chip("group-about/none", "Anything", creator.project.is_none(), c, |s: &mut State| {
+            if let Some(creator) = &mut s.group_chat.creator { creator.project = None; }
+        }));
+    for (id, name) in projects {
+        let on = creator.project.as_ref() == Some(&id);
+        about = about.child(about_chip(&format!("group-about/{id}"), &name, on, c, move |s: &mut State| {
+            if let Some(creator) = &mut s.group_chat.creator {
+                creator.project = Some(id.clone());
+                creator.members.insert(id.clone());
+            }
+        }));
+    }
+    if total > RECENT {
+        let all = creator.all_projects;
+        about = about.child(row().key("group-about-more").h(30.).px(10.).items_center().radius(15.)
+            .hover_fill(c.hover).cursor(Cursor::Pointer).role("button").focusable(true).press_on_return()
+            .label(if all { "Fewer projects".to_owned() } else { format!("All {total} projects") })
+            .child(label(&if all { "Fewer".to_owned() } else { format!("All {total}…") }, NAV_ITEM, c.muted))
+            .on_press(|s: &mut State| {
+                if let Some(creator) = &mut s.group_chat.creator { creator.all_projects = !creator.all_projects; }
+            }));
+    }
+    let ready = (!creator.members.is_empty() || creator.project.is_some()) && !busy;
     let mut create_button = primary_button("group-create", "Create chat", ready, c);
     if ready { create_button = create_button.on_press(create); }
     let body = col().w_full().max_w(560.).gap(14.)
@@ -385,6 +453,12 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
                 .color(c.text).placeholder("Name it, or leave blank to use everyone's names", c.muted).max_len(60)
                 .on_edit(|s: &mut State| &mut s.group_chat.creator.get_or_insert_default().name)
                 .on_submit(|s: &mut State, _| create(s))))
+        .child(col().w_full().gap(8.)
+            .child(label("What's it about", SECTION, c.muted))
+            .child(about)
+            .children(creator.project.is_some().then(|| label(
+                "The project's bot joins and everyone is told it owns the project's code, tasks and pull requests.",
+                META, c.muted).wrap())))
         .child(label("Who's in it", SECTION, c.muted))
         .child(choices)
         .children(s.group_chat.error.as_ref().map(|e| label(e, META, c.error).wrap().role("alert")))
@@ -395,6 +469,15 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
         .child(header.child(label("New chat", LABEL, c.text).grow(1.)))
         .child(col().w_full().grow(1.).min_h(0.).px(16.).pt(14.).pb(24.).items_center()
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
+}
+
+fn about_chip(key: &str, name: &str, on: bool, c: &Colors, pick: impl Fn(&mut State) + 'static) -> El {
+    let chip = row().key(key).h(30.).px(11.).gap(6.).items_center().radius(15.).continuous_corners()
+        .border(1., if on { c.accent } else { c.edge }).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .role("radio").checked(on).label(name).focusable(true).press_on_return()
+        .child(label(name, NAV_ITEM, if on { c.text } else { c.secondary }).max_lines(1))
+        .on_press(pick);
+    if on { chip.fill(c.active) } else { chip }
 }
 
 fn member_toggle(
@@ -468,13 +551,17 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
         }
         stack = stack.child(list);
     }
-    stack.child(well(row(), c, 12.).w_full().min_h(46.).pl(14.).pr(6.).py(6.).gap(8.).items_end()
-        .child(rune::auto_grow(text_input(&panel.draft, BUBBLE_BODY).grow(1.).wrap_anywhere()
+    // Styled like the main composer: same card, type size and centred single line.
+    stack.child(row().key("group-composer").w_full().min_h(52.).pl(16.).pr(8.).py(8.).gap(8.).items_center()
+        .radius(16.).continuous_corners().fill(c.composer).border_gradient(1., c.edge_top, c.edge)
+        .shadow(4., 16., c.shadow)
+        .on_background_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("group-input", false))
+        .child(rune::auto_grow(text_input(&panel.draft, BODY).w_full().wrap_anywhere()
             .key("group-input").label(format!("Message {}", room.name)).color(c.text)
-            .placeholder(&format!("Message {}  ·  @ to mention", room.name), c.muted).max_len(20_000)
+            .placeholder(&format!("Message {}", room.name), c.muted).max_len(20_000)
             .on_edit(|s: &mut State| &mut s.group_chat.draft)
-            .on_submit(|s: &mut State, _| send(s)), 1, 8))
-        .child(el().key("group-send").size(34., 34.).center().radius(9.)
+            .on_submit(|s: &mut State, _| send(s)), 1, 8).grow(1.).min_w(0.))
+        .child(el().key("group-send").size(34., 34.).center().radius(17.).self_end()
             .fill(if can_send { c.accent } else { c.well_hover }).role("button").label("Send")
             .disabled(!can_send).focusable(true).press_on_return().cursor(Cursor::Pointer)
             .child(glyph(&icons::ARROW_UP, 15., if can_send { c.card } else { c.muted }))
@@ -487,17 +574,23 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
     let people = format!("{} {}", room.members.len(), if room.members.len() == 1 { "member" } else { "members" });
     let mut header = header(narrow && docked, c);
     if narrow { header = header.child(back_button(c)); }
-    let details = row().key("group-details").h(32.).pl(4.).pr(10.).gap(8.).items_center().radius(8.)
+    // Avatars and a people count, as in a modern chat header; the button opens the members.
+    let details = row().key("group-details").h(34.).pl(4.).pr(8.).gap(6.).items_center().radius(17.)
+        .continuous_corners().border(1., c.edge_soft)
         .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
-        .expanded(panel.details).label(format!("{people}. Show chat details"))
-        .child(faces(s, room, 22., c))
-        .child(label(&people, META, c.secondary))
+        .expanded(panel.details).label(format!("{people}. Show chat details")).help("Members and chat details")
+        .child(faces(s, room, 24., c))
+        .child(row().gap(3.).items_center().a11y_hidden()
+            .child(glyph(&crate::hugeicons::USER_MULTIPLE, 14., c.secondary))
+            .child(label(&room.members.len().to_string(), NAV_ITEM, c.secondary)))
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
             s.group_chat.details = !s.group_chat.details;
             if s.group_chat.details { tx.focus_when_shown("group-details-close", tx.by_keys()); }
         });
     header = header
-        .child(label(&room.name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
+        .child(col().grow(1.).min_w(0.).gap(1.)
+            .child(label(&room.name, LABEL, c.text).max_lines(1))
+            .children(room.project.as_ref().map(|p| label(&format!("About {}", p.name), META, c.muted).max_lines(1))))
         .child(if panel.details { selected_fill(details, c) } else { details });
 
     let mut transcript = col().w_full().max_w(760.).gap(4.).px(4.);
@@ -569,6 +662,13 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
                 }))
         }
     });
+    if let Some(project) = &room.project {
+        body = body.child(col().w_full().gap(2.)
+            .child(label("Project", META, c.muted))
+            .child(row().gap(8.).items_center()
+                .child(member_mark(s, &project.id, &project.name, 20., c))
+                .child(label(&project.name, NAV_ITEM, c.text).max_lines(1))));
+    }
     // Members.
     let others = room.members.iter().filter(|m| m.id != TOT).count();
     let mut members = col().w_full().gap(2.)
@@ -760,6 +860,32 @@ mod tests {
     }
 
     #[test]
+    fn a_project_page_opens_its_chat_or_starts_one_about_it() {
+        let mut s = room_state();
+        s.show_groups = false;
+        let bot = s.catalog.project_bots[0].clone();
+        s.open(crate::Page::Project(bot.id.clone()));
+        let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "project-chats");
+        settle(&mut rt);
+        assert!(rt.state.show_groups);
+        let creator = rt.state.group_chat.creator.as_ref().expect("no chat about it yet, so the creator opens");
+        assert_eq!(creator.project.as_deref(), Some(bot.id.as_str()));
+        assert!(creator.members.contains(&bot.id), "the project's bot is already in");
+        assert!(find(&rt, &format!("group-about/{}", bot.id)).is_some());
+
+        rt.state.catalog.groups[0].project = Some(crate::host::GroupMember { id: bot.id.clone(), name: bot.name.clone() });
+        rt.state.open(crate::Page::Project(bot.id.clone()));
+        rt.invalidate();
+        settle(&mut rt);
+        press(&mut rt, "project-chats");
+        settle(&mut rt);
+        assert_eq!(rt.state.group_chat.room.as_deref(), Some("g1"), "its existing chat opens");
+        assert!(rt.state.group_chat.creator.is_none());
+    }
+
+    #[test]
     fn the_creator_needs_a_member_before_it_can_create() {
         let mut rt = Runtime::new(room_state(), view, (1100., 760.), Env::new(true, 1.));
         settle(&mut rt);
@@ -779,5 +905,20 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert!(result.is_err(), "a chat with a member is sent to the host (unreachable here)");
+    }
+}
+
+#[cfg(test)]
+mod whimsy_tests {
+    #[test]
+    fn generic_thinking_steps_read_as_rotating_words() {
+        let now = crate::work_area_project::models::now_secs();
+        let fmt = |secs: i64| time::OffsetDateTime::from_unix_timestamp(secs).unwrap()
+            .format(&time::format_description::well_known::Rfc3339).unwrap();
+        let word = crate::workspace_view::whimsy_for_test(Some(&fmt(now)));
+        assert!(word.ends_with('…') && word != "Thinking…");
+        let later = crate::workspace_view::whimsy_for_test(Some(&fmt(now - 7)));
+        assert_ne!(word, later, "the word moves on after a few seconds");
+        assert!(!crate::workspace_view::whimsy_for_test(None).is_empty());
     }
 }

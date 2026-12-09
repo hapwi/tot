@@ -97,3 +97,21 @@ test("replies land in the room, pass stays quiet and bot hand-offs pause after t
   assert.equal(groups.read(room.id).messages.at(-1)!.author.kind, "bot");
   assert.equal(sent.at(-1)!.id, "nova");
 });
+
+test("a chat about a project brings its bot in and tells every member who owns the project", async (t) => {
+  const { groups, sent } = rooms(t);
+  const room = groups.create("", ["nova", TOT_MEMBER], "project-bot-pickem");
+  assert.equal(room.name, "nfl-pickem chat");
+  assert.deepEqual(room.memberIds, ["nova", TOT_MEMBER, "project-bot-pickem"]);
+  assert.deepEqual(groups.list()[0]!.project, { id: "project-bot-pickem", name: "nfl-pickem" });
+  assert.throws(() => groups.create("x", ["nova"], "nova"), /project is unavailable/);
+
+  groups.post(room.id, "How do picks lock?", "msg-0000000000000006");
+  await settle();
+  assert.match(sent.find((item) => item.id === "nova")!.text, /about the project nfl-pickem\. @nfl-pickem is its project bot/);
+  assert.match(sent.find((item) => item.id === "project-bot-pickem")!.text, /about your project, nfl-pickem/);
+
+  // Removing the project's bot ends the project focus.
+  assert.equal(groups.update(room.id, { memberIds: ["nova", TOT_MEMBER] }).projectBotId, undefined);
+  assert.equal(groups.update(room.id, { projectBotId: "project-bot-pickem" }).memberIds.includes("project-bot-pickem"), true);
+});

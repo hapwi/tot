@@ -28,7 +28,15 @@ export type GroupMessage = {
   addressed?: string[];
   hop?: number;
 };
-export type GroupRoom = { id: string; name: string; memberIds: string[]; createdAt: string; updatedAt: string };
+export type GroupRoom = {
+  id: string;
+  name: string;
+  memberIds: string[];
+  /** The project bot whose project this chat is about. It is always a member. */
+  projectBotId?: string;
+  createdAt: string;
+  updatedAt: string;
+};
 type Pending = {
   roomId: string;
   memberId: string;
@@ -131,6 +139,7 @@ export class GroupRooms {
       return {
         ...room,
         members: room.memberIds.map((id) => ({ id, name: this.member(id)?.name ?? "Removed member" })),
+        project: room.projectBotId ? { id: room.projectBotId, name: this.member(room.projectBotId)?.name ?? "Removed project" } : null,
         working: [...new Set(pending.filter((item) => item.roomId === room.id).map((item) => item.memberId))],
         latest: last ? { text: last.text.slice(0, 240), at: last.createdAt, author: this.authorName(last.author) } : null,
       };
@@ -143,17 +152,22 @@ export class GroupRooms {
     return { room, messages: this.messages(id).slice(-Math.min(Math.max(limit, 1), MAX_MESSAGES)) };
   }
 
-  create(name: unknown, memberIds: unknown) {
-    const members = this.validMembers(memberIds);
+  create(name: unknown, memberIds: unknown, projectBotId?: unknown) {
+    const project = this.projectBot(projectBotId);
+    const members = this.validMembers(project && Array.isArray(memberIds) ? [...memberIds, project.id] : memberIds);
     const title = typeof name === "string" && name.trim() ? name.trim().slice(0, 60)
+      : project ? `${project.name} chat`.slice(0, 60)
       : members.map((id) => this.member(id)?.name).join(", ").slice(0, 60);
-    const room: GroupRoom = { id: `group-${randomUUID()}`, name: title, memberIds: members, createdAt: now(), updatedAt: now() };
+    const room: GroupRoom = {
+      id: `group-${randomUUID()}`, name: title, memberIds: members,
+      ...(project ? { projectBotId: project.id } : {}), createdAt: now(), updatedAt: now(),
+    };
     this.store.set(ROOMS, [...this.rooms(), room]);
     this.host.changed();
     return room;
   }
 
-  update(id: string, changes: { name?: unknown; memberIds?: unknown }) {
+  update(id: string, changes: { name?: unknown; memberIds?: unknown; projectBotId?: unknown }) {
     const room = this.room(id);
     const next: GroupRoom = {
       ...room,
@@ -161,6 +175,17 @@ export class GroupRooms {
       ...(changes.memberIds !== undefined ? { memberIds: this.validMembers(changes.memberIds) } : {}),
       updatedAt: now(),
     };
+    if (changes.projectBotId !== undefined) {
+      const project = this.projectBot(changes.projectBotId);
+      delete next.projectBotId;
+      if (project) {
+        next.projectBotId = project.id;
+        if (!next.memberIds.includes(project.id)) next.memberIds = this.validMembers([...next.memberIds, project.id]);
+      }
+    } else if (next.projectBotId && !next.memberIds.includes(next.projectBotId)) {
+      // Removing the project's bot ends the chat's project focus with it.
+      delete next.projectBotId;
+    }
     this.store.set(ROOMS, this.rooms().map((item) => (item.id === id ? next : item)));
     if (changes.memberIds !== undefined)
       this.setPending(this.pending().filter((item) => item.roomId !== id || next.memberIds.includes(item.memberId)));
@@ -187,6 +212,14 @@ export class GroupRooms {
     if (stopped.length) this.append(id, { kind: "system" }, "Stopped waiting for replies.");
     this.host.changed();
     return { stopped: stopped.length };
+  }
+
+  /** The project bot a chat is about, or null for none. */
+  private projectBot(value: unknown) {
+    if (value === undefined || value === null || value === "") return null;
+    const bot = typeof value === "string" ? this.member(value) : undefined;
+    if (!bot?.projectBot) throw new Error("That project is unavailable for a group chat.");
+    return bot;
   }
 
   private validMembers(value: unknown) {
@@ -286,8 +319,14 @@ export class GroupRooms {
       .map((message) => `${this.authorName(message.author)}: ${message.text}`).join("\n\n");
     const roster = others.map((member) => `@${member.name}${member.description ? ` (${member.description})` : ""}`).join(", ");
     const directed = source?.addressed && source.addressed.length < room.memberIds.length;
+    const project = room.projectBotId ? this.member(room.projectBotId) : undefined;
+    const about = !project ? ""
+      : project.id === memberId
+        ? `This chat is about your project, ${project.name}. Answer from its code, tasks, pull requests and knowledge, and look things up in the project before answering when facts matter.`
+        : `This chat is about the project ${project.name}. @${project.name} is its project bot and knows its code, tasks and pull requests: ask it for project facts rather than guessing.`;
     return [
       `Group chat "${room.name}". You are ${me.name}. Also here: the user and ${roster}.`,
+      about,
       recent ? `Recent messages:\n${recent}` : "",
       `${source ? this.authorName(source.author) : "The user"} wrote${directed ? " to you" : " to the group"}:\n${source?.text ?? ""}`,
       memberId === TOT_MEMBER
@@ -376,7 +415,7 @@ export class GroupRooms {
 export const groupRoomsTool: McpTool = {
   name: "tot_groups",
   description:
-    "Group chats where the user, you, personas and project bots talk together. list shows rooms with members and who is replying. read shows a room's recent messages. post sends your message to a room: @mention members by name to bring them in (@everyone for all). When a room message addresses you, answer there with post. create makes a room from member IDs (persona IDs, project bot IDs, and \"tot\" for you) when the user asks for a group or a conversation between several bots. Members answer in their own threads and the room collects their replies; bot-to-bot hand-offs pause after a few turns until the user replies.",
+    "Group chats where the user, you, personas and project bots talk together. list shows rooms with members and who is replying. read shows a room's recent messages. post sends your message to a room: @mention members by name to bring them in (@everyone for all). When a room message addresses you, answer there with post. create makes a room from member IDs (persona IDs, project bot IDs, and \"tot\" for you) when the user asks for a group or a conversation between several bots; pass project (a project bot ID) when the chat is about one project, which adds its bot. Members answer in their own threads and the room collects their replies; bot-to-bot hand-offs pause after a few turns until the user replies.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -387,6 +426,7 @@ export const groupRoomsTool: McpTool = {
       text: { type: "string", minLength: 1, maxLength: 8000, description: "post: your message." },
       name: { type: "string", maxLength: 60, description: "create: the room's name." },
       members: { type: "array", items: { type: "string" }, maxItems: 12, description: "create: member IDs." },
+      project: { type: "string", description: "create: the project bot ID when the chat is about one project." },
     },
   },
 };
@@ -397,7 +437,7 @@ export function callGroupRoomsTool(rooms: GroupRooms, args: Record<string, unkno
   if (args.action === "post") return rooms.postAsTot(String(args.id), args.text);
   if (args.action === "create") {
     const members = Array.isArray(args.members) ? args.members : [];
-    return rooms.create(args.name, [...new Set([TOT_MEMBER, ...members])]);
+    return rooms.create(args.name, [...new Set([TOT_MEMBER, ...members])], args.project);
   }
   throw new Error("Choose list, read, post or create.");
 }

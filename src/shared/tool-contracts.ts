@@ -389,7 +389,7 @@ type ChatRecord27 = {
 export type TotToolArguments = {
   tot_routine: ChatRecord2;
   tot_act_as: ChatRecord3;
-  tot_groups: { action: "list" | "read" | "post" | "create"; id?: string; text?: string; name?: string; members?: string[] };
+  tot_groups: { action: "list" | "read" | "post" | "create"; id?: string; text?: string; name?: string; members?: string[]; project?: string };
   tot_ui_theme: {
     action: "read" | "append" | "set" | "undo" | "reset";
     offset?: number;

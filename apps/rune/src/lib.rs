@@ -1863,7 +1863,7 @@ impl State {
         self.surfaces.close();
         self.show_personas = true;
     }
-    fn open_groups(&mut self) {
+    pub(crate) fn open_groups(&mut self) {
         self.leave_for_surface();
         self.surfaces.close();
         self.show_groups = true;
