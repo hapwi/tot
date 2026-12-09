@@ -59,6 +59,15 @@ export const layer: Layer.Layer<RuntimePolicyV2> = Layer.succeed(RuntimePolicyV2
     }),
 });
 
+/**
+ * Nobody watches a Tot worker's thread to answer approval prompts, so an approval-required
+ * worker (a read-only review) runs in the read-only sandbox without asking: reads run,
+ * writes are refused and reported, and the run never stalls on a prompt nobody sees.
+ */
+const isTotWorker = (threadId: string) =>
+  Boolean(process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("tot-worker:"));
+const unattendedReadOnly = { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } } as const;
+
 function providerRuntimeMode(
   runtimeMode: RuntimeMode,
   supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined,
@@ -111,10 +120,14 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const runtimeMode = providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode,
           interactionMode: input.thread.interactionMode,
           cwd,
+          ...(runtimeMode === "approval-required" && isTotWorker(input.thread.id)
+            ? unattendedReadOnly
+            : {}),
         });
       }),
     });

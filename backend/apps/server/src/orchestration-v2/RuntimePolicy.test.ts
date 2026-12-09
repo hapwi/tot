@@ -30,8 +30,9 @@ function makeThread(input: {
   readonly now: DateTime.Utc;
   readonly worktreePath: string | null;
   readonly runtimeMode?: RuntimeMode;
+  readonly id?: string;
 }): OrchestrationV2AppThread {
-  const threadId = ThreadId.make("thread:runtime-policy");
+  const threadId = ThreadId.make(input.id ?? "thread:runtime-policy");
   return {
     createdBy: "user",
     creationSource: "web",
@@ -148,6 +149,30 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.equal(yield* modeFor(grokInstanceId, "auto"), "auto");
       assert.equal(yield* modeFor(grokInstanceId, "full-access"), "full-access");
       assert.equal(yield* modeFor(providerInstanceId, "auto-accept-edits"), "auto-accept-edits");
+    }),
+  );
+
+  it.effect("runs a supervised Tot worker read-only without prompts nobody would answer", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const previous = process.env.TOT_CHAT_GATEWAY_URL;
+      process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:1/gateway";
+      try {
+        const resolve = (id: string, runtimeMode: RuntimeMode) =>
+          policy.resolve({ thread: makeThread({ now, worktreePath: null, runtimeMode, id }), modelSelection });
+        const worker = yield* resolve("tot-worker:review", "approval-required");
+        assert.equal(worker.approvalPolicy, "never");
+        assert.deepEqual(worker.sandboxPolicy, { type: "readOnly" });
+        const writer = yield* resolve("tot-worker:build", "full-access");
+        assert.equal(writer.approvalPolicy, undefined);
+        assert.equal(writer.sandboxPolicy, undefined);
+        const person = yield* resolve("thread:supervised", "approval-required");
+        assert.equal(person.approvalPolicy, undefined);
+      } finally {
+        if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+        else process.env.TOT_CHAT_GATEWAY_URL = previous;
+      }
     }),
   );
 });
