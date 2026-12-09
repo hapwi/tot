@@ -149,6 +149,9 @@ struct BackendState: Decodable, Sendable {
             let threadId: String?
             let activeWorkId: String?
             let activeRunId: String?
+            /// What the running turn is doing now, such as "Searching the web…".
+            let step: String?
+            let stepStartedAt: String?
         }
     }
 }

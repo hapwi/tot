@@ -1808,14 +1808,14 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
 /// Opens Chats about this project: its latest chat, or a new one with its bot in it.
 fn project_chats_button(s: &State, project: &Channel, c: &Colors) -> El {
     let count = group_chat::project_chat_count(s, &project.id);
-    let compact = s.narrow.get();
+    let compact = s.narrow.get() || s.embedded;
     let name = if count == 0 { format!("Start a chat about {}", project.name) } else { format!("Chats about {}", project.name) };
     let mut contents = row().h(28.).px(8.).gap(6.).items_center()
         .child(glyph(&crate::hugeicons::MESSAGE_SQUARE_TEXT, 15., c.secondary).a11y_hidden());
     if !compact { contents = contents.child(label("Chat", NAV, c.text).a11y_hidden()); }
     if count > 0 { contents = contents.child(label(&count.to_string(), META, c.muted).a11y_hidden()); }
     let bot = project.id.clone();
-    row().key("project-chats").h(28.).items_center().radius(8.).continuous_corners().hover_fill(c.hover)
+    row().key("project-chats").h(if s.embedded { 44. } else { 28. }).items_center().radius(8.).continuous_corners().hover_fill(c.hover)
         .cursor(Cursor::Pointer).no_window_drag()
         .help("Group chat about this project with Tot, personas and its bot")
         .role("button").label(name).focusable(true).press_on_return()
@@ -2787,7 +2787,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         heading = heading.child(button);
     }
-    if matches!(s.page, Page::Project(_)) && !s.embedded && let Some(project) = project {
+    if matches!(s.page, Page::Project(_)) && let Some(project) = project {
         heading = heading.child(project_chats_button(s, project, &c));
     }
     if let Some((project, project_id)) = project_pulls {

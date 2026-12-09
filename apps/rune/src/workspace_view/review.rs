@@ -361,7 +361,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     let due = if s.show_review { REFRESH_OPEN } else { REFRESH_CLOSED };
-    if s.catalog_loaded && s.surfaces.client.scopes().can_read && !s.embedded
+    if s.catalog_loaded && s.surfaces.client.scopes().can_read
         && s.review.loaded_at.is_none_or(|at| at.elapsed() >= due) {
         refresh(s);
     }
@@ -663,7 +663,7 @@ fn proof_view(s: &State, detail: &Detail, c: &Colors) -> El {
     for proof in &detail.proof {
         let id = proof.id.clone();
         let tile = if proof.is_image() {
-            let frame = el().size(168., 108.).radius(8.).continuous_corners().clip_rounded(8.).fill(c.well).border(1., c.edge_soft);
+            let frame = el().size(160., 104.).radius(8.).continuous_corners().clip_rounded(8.).fill(c.well).border(1., c.edge_soft);
             let picture = match s.review.images.get(&proof.id) {
                 Some(Ok(image)) => frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
                 Some(Err(_)) => frame.center().child(glyph(&crate::hugeicons::IMAGE, 18., c.muted)),
@@ -675,7 +675,7 @@ fn proof_view(s: &State, detail: &Detail, c: &Colors) -> El {
                 .on_press(move |s: &mut State| s.review.viewer = Some(id.clone()))
         } else {
             let file = proof.clone();
-            col().key(format!("review-proof/{}", proof.id)).w(168.).h(108.).padding(12.)
+            col().key(format!("review-proof/{}", proof.id)).w(160.).h(104.).padding(12.)
                 .radius(8.).continuous_corners().fill(c.well).border(1., c.edge_soft).hover_fill(c.well_hover)
                 .cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
                 .label(format!("Save {}", proof.name)).help(format!("Save {}", proof.name))
