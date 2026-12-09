@@ -1,3 +1,4 @@
+import { groupRoomsTool } from "../chat/group-rooms.ts";
 import { resultTool } from "../request-command-schema.ts";
 import { issueTools } from "../task-issues.ts";
 import { workTool } from "../work-owners.ts";
@@ -83,6 +84,7 @@ const tools = [
   ...issueTools,
   ...routineTools,
   ...actAsTools,
+  groupRoomsTool,
   ...uiThemeTools,
   ...processTools,
   projectStatusTool,

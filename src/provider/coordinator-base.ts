@@ -1,3 +1,4 @@
+import { callGroupRoomsTool, type GroupRooms } from "../chat/group-rooms.ts";
 import { translateCommand } from "../request-commands.ts";
 import { recordedOwner } from "../request-owner.ts";
 import { isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
@@ -110,6 +111,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   routines?: RoutineScheduler;
   processes?: Processes;
   actAs?: ActAs;
+  groupRooms?: GroupRooms;
   /** Read-only installed native integrations for the currently selected provider profile. */
   appCatalog?: (query: string) => Promise<unknown>;
   store: Store;
@@ -409,6 +411,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         authority.assertCurrent();
       }
       return uiThemeCommand(this.store, rawArgs);
+    }
+    if (rawName === "tot_groups") {
+      if (!this.groupRooms) throw new Error("Group chats are unavailable on this host.");
+      if (rawArgs.action === "create" && this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+        throw new Error("This background turn cannot create a group chat.");
+      return callGroupRoomsTool(this.groupRooms, rawArgs);
     }
     if (rawName === "tot_act_as") {
       if (!this.actAs) throw new Error("Act As is unavailable on this host.");

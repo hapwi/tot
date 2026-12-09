@@ -278,6 +278,7 @@ struct State {
     away_from_latest: bool,
     show_team: bool,
     project_context: workspace_view::project_context::Panel,
+    group_chat: workspace_view::group_chat::Panel,
     expanded_snoozed: HashSet<String>,
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
@@ -1953,6 +1954,8 @@ impl State {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
+        } else if self.show_personas && self.group_chat.is_open() {
+            self.group_chat.close();
         } else if self.show_personas {
             self.show_personas = false;
         } else if let Page::Worker { project, .. } = &self.page {
@@ -2087,6 +2090,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= in_flight::poll(s, now);
     changed |= s.project_context.poll();
+    changed |= workspace_view::group_chat::poll(s);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
     if pins_changed {
@@ -2911,6 +2915,7 @@ impl State {
             can_operate: false,
             show_team: false,
             project_context: Default::default(),
+            group_chat: Default::default(),
             expanded_snoozed: HashSet::new(),
             expanded_persona_history: HashSet::new(),
             expanded_settled: HashSet::new(),

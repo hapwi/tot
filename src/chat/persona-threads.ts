@@ -1395,6 +1395,34 @@ export class PersonaThreads {
   }
 
   /** Tot owns every persona: it can read any persona's thread at any time. */
+  /** One delivered message's outcome: still working, or how it ended and the reply it ended with. */
+  async replyTo(threadId: string, messageId: string): Promise<
+    { state: "working" } | { state: "done"; status: string; text: string } | null
+  > {
+    const projectBot = threadId.startsWith("tot-project-bot:");
+    const projection: ChatProjection | null = await this.main.rpc
+      .request("orchestration.getThreadProjection", {
+        threadId,
+        ...(projectBot ? { recoverProjectBotCompletions: true, projectBotMessageIds: [messageId] } : {}),
+      })
+      .catch(() => null);
+    if (!projection) return null;
+    const runs = runsOf(projection);
+    const messageRunId = projection.messages.find(
+      (message) => message.id === messageId && message.role === "user",
+    )?.runId;
+    const run = runs.find((item) => item.userMessageId === messageId) ??
+      runs.find((item) => item.id === messageRunId);
+    if (!run || !terminalRunStatuses.has(run.status)) return { state: "working" };
+    const outcome = projectBotOutcomeRun(projection, run.id);
+    if (!outcome) return { state: "working" };
+    const text = outcome.status === "completed"
+      ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
+        .map((reply) => reply.text.trim()).filter(Boolean).join("\n\n")
+      : "";
+    return { state: "done", status: outcome.status, text };
+  }
+
   async read(id: string, limit = 20, selectedThreadId?: string) {
     const persona = this.actAs.recipient(id);
     const threadId = selectedThreadId ?? this.actAs.threadOf(id) ?? this.actAs.threadIdsOf(id)[0];

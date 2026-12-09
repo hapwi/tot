@@ -423,6 +423,12 @@ impl DesktopClient {
         self.post_json("/api/projects/context", &request)
     }
 
+    /// One group chat action: list, read, create, update, delete, post or stop.
+    pub(crate) fn groups<T: serde::de::DeserializeOwned>(&self, body: Value) -> Result<T, String> {
+        if !self.scopes.can_chat { return Err("Group chats require access to chat.".into()); }
+        self.post_json("/api/groups", &body)
+    }
+
     pub fn project_profile(&self, id: &str, change: Option<Value>) -> Result<ProjectProfile, String> {
         if !self.scopes.can_manage_limits { return Err("Project settings require full control.".into()); }
         let mut data = json!({"projectId": id});
