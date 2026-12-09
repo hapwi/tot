@@ -24,7 +24,7 @@ export const readPullRequestTool: McpTool = {
 
 export const createPullRequestTool: McpTool = {
   name: "tot_pr_create",
-  description: "Open or reuse a GitHub PR from your already-pushed, assigned branch and link it to this worker. Only for an authorized PR. Never pushes, merges or changes an existing PR. Read the receipt before retrying.",
+  description: "Open or reuse a GitHub PR from your already-pushed, assigned branch and link it to this worker. Open one for checked, committed work unless the request says to keep it local. Never pushes, merges or changes an existing PR. Read the receipt before retrying.",
   inputSchema: {
     type: "object", additionalProperties: false,
     properties: {
@@ -140,9 +140,13 @@ export async function readTotPullRequest(
 }
 
 
-export function authorizesOpeningPullRequest(request: string) {
-  // This shortcut is for direct user instructions. Prohibitions and conditional approvals stay with the normal workflow.
-  if (/\b(?:don['’]t|do not|never|without|not yet|hold|wait|until|before|unless|after|once)\b[^.?!\n]{0,80}\b(?:PR|pull request|push|publish|open|create)\b/iu.test(request))
-    return false;
-  return /(?:^|[.!?;\n]|\band\s+)(?:\s*(?:please|then|can you|could you))?\s*(?:(?:ask|tell) [^.?!\n]{1,80}? to )?(?:open|create|file|raise|submit)\b[^.?!\n]{0,44}\b(?:PR|pull request)\b/iu.test(request);
+/**
+ * Opening a PR for checked work is routine delivery for a full-access worker, so it needs no
+ * separate approval. Only a request that holds or forbids pushing or a PR keeps the work local.
+ */
+export function allowsOpeningPullRequest(request: string) {
+  return !(
+    /\b(?:don['’]t|do not|never|without|not yet|hold|wait|until|before|unless)\b[^.?!\n]{0,80}\b(?:PRs?|pull requests?|push|publish)\b/iu.test(request) ||
+    /\b(?:keep|leave)\b[^.?!\n]{0,40}\blocal(?:ly)?\b/iu.test(request)
+  );
 }

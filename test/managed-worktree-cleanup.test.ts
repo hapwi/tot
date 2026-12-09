@@ -297,6 +297,9 @@ test("cleanup follows current handoff delivery instead of its initial report cop
   await assert.rejects(cleanupManagedWorktree(f.store, f.target), /unresolved result delivery/);
   f.store.set(key, { phase: "delivered" } as never);
   assert.deepEqual(await cleanupManagedWorktree(f.store, f.target), f.result);
+  // Settled wakes are deleted after a week; the stale "pending" report copy no longer blocks.
+  f.store.delete(key);
+  assert.deepEqual(await cleanupManagedWorktree(f.store, f.target), f.result);
 });
 
 for (const scenario of [

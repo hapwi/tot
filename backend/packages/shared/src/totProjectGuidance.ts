@@ -51,8 +51,15 @@ export function workerUserEvidence(excerpts: unknown, requests: readonly string[
 export const workerUiGuidance =
   "For UI work, start from the user's reference, the existing interface and its components. Choose the primary action and visual hierarchy first. Use one clear title and plain labels. Cut eyebrows, redundant subtitles, decorative badges and nested cards. Keep text that helps users navigate, act or recover. Inspect the changed surface at the relevant sizes when tools and scope permit; report what you actually saw or could not verify. Use your own Tot browser tab for requested visual checks and close it when finished.";
 
+/**
+ * The standing delivery policy for project work: work locally, deliver through a PR, merge only
+ * with the user's approval, and clean up after a merge without asking.
+ */
+export const projectDeliveryDefaults =
+  "Delivery defaults. Work like a senior developer on the team. Do the work locally, commit it on its own branch, and when the project has a GitHub remote, push that branch and open a PR with a clear title and description once the focused checks pass. Opening or updating a PR needs no approval. Merging into the default branch needs the user's explicit approval for that merge; a release, deployment, installation or restart needs its own approval. After a PR merges, remove its worktree, local branch and remote branch without asking. Keep a checkout or branch that holds unmerged commits or uncommitted work. On a shared repository, follow its contribution guide, PR template, CODEOWNERS and required reviews, and check your real access (for example gh repo view --json viewerPermission) instead of assuming you can push to it or merge. A user instruction or repository rule such as keep it local or don't push wins over these defaults.";
+
 export const localGitHandoffGuidance =
-  "For implementation in an assigned Tot Git checkout, inspect git status before editing and again at handoff. By default, commit only the checked changes you own on the assigned branch, locally, before calling the work complete. Explicit no-commit instructions, repository rules and approval gates take precedence. Never include pre-existing staged changes, unrelated edits, secrets or generated files merely to make the tree clean. In your final reply, lead with one short, plain paragraph about what changed and any action the user needs to take. Put the checkout, branch, exact commit SHA and any remaining changes or reason you could not safely commit below it. A local checkpoint never authorizes pushing, opening a PR, merging, publishing or deploying.";
+  `For implementation in an assigned Tot Git checkout, inspect git status before editing and again at handoff. Commit only the checked changes you own on the assigned branch. Never include pre-existing staged changes, unrelated edits, secrets or generated files merely to make the tree clean. ${projectDeliveryDefaults} In your final reply, lead with one short, plain paragraph about what changed and any action the user needs to take. Put the checkout, branch, exact commit SHA, PR link and any remaining changes or reason you could not safely commit or open the PR below it.`;
 
 /**
  * When a reply should be prose, a native result card or an inline visual.

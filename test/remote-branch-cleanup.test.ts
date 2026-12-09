@@ -141,3 +141,26 @@ test("a real expected-head lease preserves a remote branch changed during cleanu
   );
   assert.equal((await git("ls-remote", "origin", "refs/heads/feature")).split("\t")[0], changed);
 });
+
+test("release-line branches stay protected while merged release-record PR branches can be retired", async () => {
+  const head = "a".repeat(40);
+  const run = async (_command: string, args: string[]) => {
+    if (args.includes("get-url")) return "https://github.com/owner/repo.git";
+    if (args.includes("--symref")) return `ref: refs/heads/main\tHEAD\n${head}\tHEAD`;
+    return "";
+  };
+  for (const branch of ["release", "release/2.0", "release-v3.1"])
+    await assert.rejects(
+      cleanupRemoteBranch("/repo", branch, head, () => {}, run),
+      /Preserve the live default and release branches/,
+      branch,
+    );
+  const record = await cleanupRemoteBranch(
+    "/repo",
+    "release/record-1.17.0-publication",
+    head,
+    () => {},
+    run,
+  );
+  assert.equal(record.status, "absent");
+});

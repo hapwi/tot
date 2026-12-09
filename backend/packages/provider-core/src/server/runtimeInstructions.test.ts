@@ -79,7 +79,7 @@ describe("buildRuntimeInstructions", () => {
       const delegated = totChatApplicationInstructions("/projects/example", "thread:delegated-task:1");
       expect(delegated).not.toContain("App references.");
       expect(delegated).toContain("tot_shadcn_skill");
-      expect(delegated).toContain("PR links.");
+      expect(delegated).toContain("open its PR with tot_pr_create");
       expect(delegated).toContain("Batch independent read-only tool calls");
     } finally {
       if (priorGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
