@@ -1003,7 +1003,7 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
   assert.equal(read.threads.length, 2);
 });
 
-test("persona routines use independent persistent threads without relaunching duplicate occurrences", async (t) => {
+test("persona routines run in the persona's one conversation without relaunching duplicate occurrences", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-routine-threads-"));
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
@@ -1047,9 +1047,9 @@ test("persona routines use independent persistent threads without relaunching du
   await threads.routineRunner().start({ ...run, id: "occurrence-two" });
   const dispatches = commands.filter((command) => command.type === "message.dispatch");
   assert.equal(dispatches.length, 3);
-  assert.notEqual(dispatches[0].threadId, dispatches[1].threadId);
+  assert.equal(dispatches[0].threadId, dispatches[1].threadId, "a routine run and chat share one conversation");
   assert.equal(dispatches[0].threadId, dispatches[2].threadId);
-  assert.equal(commands.filter((command) => command.type === "thread.create").length, 2);
+  assert.equal(commands.filter((command) => command.type === "thread.create").length, 1);
   assert.deepEqual(browserBindings.map((args) => args.slice(2)), [
     ["original-scheduling-input", "linux-rune"],
     [undefined, undefined],

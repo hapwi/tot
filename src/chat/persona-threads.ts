@@ -658,7 +658,7 @@ export class PersonaThreads {
         try {
           sent = await this.send(
             run.actAs!,
-            `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). Keep the result in this routine thread. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
+            `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). Post the result in this conversation. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
             source,
             run.sourceWorkId,
             [],
@@ -730,7 +730,9 @@ export class PersonaThreads {
         projectId,
       );
     const scope = projectId ? `project:${projectId}` : null;
-    const job = options.jobKey ? `${options.jobKey}${scope ? `:${scope}` : ""}` : null;
+    // A persona is one continuous conversation: scheduled routine runs queue into it behind any
+    // live turn instead of opening a thread per routine. Older routine threads stay readable.
+    const job: string | null = null;
     const key = job
       ? `act-as-job-thread:${id}:${job}`
       : scope

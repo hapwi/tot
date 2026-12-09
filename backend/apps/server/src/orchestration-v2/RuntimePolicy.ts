@@ -66,9 +66,15 @@ export const layer: Layer.Layer<RuntimePolicyV2> = Layer.succeed(RuntimePolicyV2
  */
 const totWorker = (threadId: string) =>
   Boolean(process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("tot-worker:"));
+// A persona consultation is advice from a saved specialist: a delegated child Tot reserves
+// under a persona-consult receipt, answered without acting.
+const personaConsultation = (threadId: string) =>
+  Boolean(process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("thread:delegated-task:") &&
+    threadId.includes("persona-consult"));
 const unattendedReadOnly = (threadId: string, runtimeMode: RuntimeMode) =>
-  totWorker(threadId) &&
-  (threadId.startsWith("tot-worker:read-only:") || runtimeMode === "approval-required");
+  personaConsultation(threadId) ||
+  (totWorker(threadId) &&
+    (threadId.startsWith("tot-worker:read-only:") || runtimeMode === "approval-required"));
 const readOnlyWithoutPrompts = { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } } as const;
 
 function providerRuntimeMode(

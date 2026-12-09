@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Each persona is one continuous conversation. Scheduled routine runs post into it, queued behind any live turn, instead of opening a new thread every run.
+- Tot uses its personas and project bots as a team. When a persona's job or a project bot's project matches part of what you asked, Tot asks it directly and tells you who it asked, without waiting to be told.
+- Persona consultations (one bot asking another for advice) run read-only without approval prompts, so they no longer stall.
 - Voice calls know Main chat is their own chat area. Tot on a call can read what you typed, pasted or attached in Main chat, and what Main chat answered, and can post lists, links, code or anything else you ask for into the chat.
 - Read-only project checks run in your normal access mode instead of the Supervised (approval-required) mode, with read-only enforced by the sandbox, so they never wait on prompts. Tot's worker status now says when a project thread is blocked on an approval instead of reporting it as still running.
 - Attaching files from the paperclip works in the installed desktop app. Release builds were missing the native file picker, so clicking attach showed "file dialogs need Rune's native-file-dialog feature".
