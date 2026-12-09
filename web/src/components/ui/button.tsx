@@ -9,10 +9,9 @@ const buttonVariants = cva(
     variants: {
       variant: {
         floating: "tot-floating-button pointer-events-auto",
-        default:
-          "bg-primary text-primary-foreground shadow-xs hover:bg-primary/88 dark:shadow-none",
+        default: "bg-primary text-primary-foreground hover:bg-primary/88",
         outline:
-          "border-[color-mix(in_srgb,var(--foreground)_46%,var(--background))] bg-background shadow-xs hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-secondary dark:shadow-none dark:hover:bg-input/50",
+          "bg-(--tot-floating-surface) hover:bg-(--tot-floating-hover) hover:text-foreground aria-expanded:bg-(--tot-floating-hover) aria-expanded:text-foreground",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:

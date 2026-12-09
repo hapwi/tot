@@ -73,7 +73,7 @@ export function HapstackSettings({
   const usage = hapstack?.usage;
   return (
     <>
-      <section className="overflow-hidden rounded-xl border bg-card">
+      <section className="tot-settings-card overflow-hidden rounded-xl bg-card">
         <div className="flex items-start gap-3 p-4">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-foreground [&_svg]:size-[18px]">
             <PackageCheckIcon />
@@ -182,7 +182,7 @@ function HapstackContents({
   const items = contents[kind].filter(matches);
   return (
     <SettingsSection title="In this bundle" bare>
-      <div className="overflow-hidden rounded-xl border bg-card">
+      <div className="tot-settings-card overflow-hidden rounded-xl bg-card">
         <div className="flex flex-wrap items-center gap-2 border-b border-border/60 p-2">
           <div
             role="tablist"

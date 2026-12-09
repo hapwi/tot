@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settings has a cleaner, more compact layout. Each page has a one-line summary, section labels are easier to scan, and setting groups sit on raised cards.
+- Buttons, fields, switches and tabs have a consistent tactile style across the app. Buttons are raised and press in when clicked, and fields and switch tracks are inset.
+
 ## 2.8.0 - 2026-12-08
 
 - Projects have a dedicated chat, shared instructions and text documents, and jobs that group the workers serving one request. Start a blank project or use an existing folder. Main Tot coordinates across projects.

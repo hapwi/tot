@@ -324,7 +324,10 @@ function Editor({
         id: draft.id,
         name: draft.name,
         description: draft.description,
-        capabilities: draft.capabilities.split(",").map((label) => label.trim()).filter(Boolean),
+        capabilities: draft.capabilities
+          .split(",")
+          .map((label) => label.trim())
+          .filter(Boolean),
         instructions: draft.instructions,
         icon: draft.icon ?? "",
         color: draft.color,
@@ -716,7 +719,7 @@ export function ActAsSettings() {
           </div>
         )
       ) : personas.length ? (
-        <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border bg-card">
+        <ul className="tot-settings-card divide-y divide-border/60 overflow-hidden rounded-xl bg-card">
           {personas.map((persona) => (
             <PersonaRow
               key={persona.id}

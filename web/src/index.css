@@ -124,6 +124,52 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   color: var(--foreground);
 }
 
+/* Tactile controls, shared by every Rune primitive. Shadows compose through --tw-shadow so focus
+   rings still draw, and a call site's own shadow utility (shadow-none) still wins. */
+@layer components {
+  [data-slot="button"]:is([data-variant="outline"], [data-variant="secondary"]) {
+    --tw-shadow: var(--tot-raise);
+    box-shadow: var(--tw-shadow);
+    background-image: linear-gradient(to bottom, rgb(255 255 255 / 4%), transparent);
+  }
+  [data-slot="button"][data-variant="default"] {
+    --tw-shadow: var(--tot-raise-solid);
+    box-shadow: var(--tw-shadow);
+    background-image: linear-gradient(to bottom, rgb(255 255 255 / 9%), transparent);
+  }
+  [data-slot="button"]:is([data-variant="default"], [data-variant="outline"], [data-variant="secondary"]):enabled:active {
+    --tw-shadow: var(--tot-press);
+    background-image: none;
+  }
+  :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"], [data-slot="input-group"]) {
+    --tw-shadow: var(--tot-well);
+    box-shadow: var(--tw-shadow);
+  }
+  [data-slot="switch"] {
+    --tw-shadow: var(--tot-well);
+    box-shadow: var(--tw-shadow);
+  }
+  [data-slot="switch-thumb"] {
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 1px 2px rgb(0 0 0 / 25%);
+  }
+  /* Segmented rails: the rail is a well and the chosen segment is raised out of it. */
+  [data-slot="tabs-list"][data-variant="default"] {
+    box-shadow: var(--tot-well);
+  }
+  [data-slot="tabs-list"][data-variant="default"] > [data-slot="tabs-trigger"][data-state="active"] {
+    --tw-shadow: var(--tot-raise);
+    box-shadow: var(--tw-shadow);
+  }
+  [data-slot="toggle-group-item"][data-variant="selection"] {
+    border-color: transparent;
+    --tw-shadow: var(--tot-raise);
+    box-shadow: var(--tw-shadow);
+  }
+  [data-slot="toggle-group-item"][data-variant="selection"][data-state="on"] {
+    --tw-shadow: var(--tot-raise-solid);
+  }
+}
+
 @layer components {
   /* Conversation cards: every result, report, request and status card in a thread uses this one
      surface, so threads read as one family. Interactive cards lift their border on hover. */
@@ -465,6 +511,13 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   --tot-shadow-composer: 0 1px 2px rgb(0 0 0 / 5%), 0 6px 16px -6px rgb(0 0 0 / 10%);
   --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px -6px rgb(0 0 0 / 12%);
   --tot-shadow-dialog: 0 2px 6px rgb(0 0 0 / 4%), 0 24px 64px -12px rgb(0 0 0 / 22%);
+  /* Tactile controls: raised surfaces catch light on their top edge and cast a short shadow;
+     wells (fields, tracks, segmented rails) sit just below the surface around them. */
+  --tot-raise: inset 0 1px 0 rgb(255 255 255 / 80%), 0 0 0 1px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 7%);
+  --tot-raise-solid: inset 0 1px 0 rgb(255 255 255 / 16%), inset 0 -1px 0 rgb(0 0 0 / 18%), 0 1px 2px rgb(0 0 0 / 18%);
+  --tot-press: inset 0 1px 2px rgb(0 0 0 / 14%);
+  --tot-well: inset 0 1px 2px rgb(0 0 0 / 6%);
+  --tot-well-surface: color-mix(in srgb, var(--background) 95%, black);
 }
 
 :root[data-tot-color="sky"] {
@@ -548,6 +601,11 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   --tot-shadow-composer: 0 4px 16px -6px rgb(0 0 0 / 32%);
   --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px -8px rgb(0 0 0 / 55%);
   --tot-shadow-dialog: 0 2px 8px rgb(0 0 0 / 40%), 0 32px 80px -16px rgb(0 0 0 / 70%);
+  --tot-raise: inset 0 1px 0 rgb(255 255 255 / 7%), 0 0 0 1px rgb(0 0 0 / 35%), 0 1px 2px rgb(0 0 0 / 35%);
+  --tot-raise-solid: inset 0 1px 0 rgb(255 255 255 / 35%), inset 0 -1px 0 rgb(0 0 0 / 14%), 0 1px 2px rgb(0 0 0 / 45%);
+  --tot-press: inset 0 1px 3px rgb(0 0 0 / 45%);
+  --tot-well: inset 0 1px 3px rgb(0 0 0 / 40%), 0 1px 0 rgb(255 255 255 / 4%);
+  --tot-well-surface: color-mix(in srgb, var(--background) 78%, black);
 }
 
 @layer base {
@@ -1428,6 +1486,16 @@ html.tot-switching-theme *::after {
   background: linear-gradient(to bottom, color-mix(in srgb, var(--tot-floating-surface) 96%, white), var(--tot-floating-surface));
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), inset 0 0 0 1px var(--tot-floating-border),
     0 1px 2px rgb(0 0 0 / 20%);
+}
+.tot-settings-page-header {
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--border) 70%, transparent);
+}
+.tot-settings-card {
+  box-shadow: var(--tot-raise);
+}
+.tot-settings-frame :is([data-slot="tabs-content"], nav > div) {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
 }
 .tot-settings-tab[data-state="active"]:focus-visible {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), inset 0 0 0 1px var(--tot-focus),
