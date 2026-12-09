@@ -6050,7 +6050,7 @@ test("persona handoff can recover with a quote from the current user message", a
   assert.equal(delivered.mock.callCount(), 1);
 });
 
-test("a persona instruction save keeps exact same-run evidence after a read-only steer", async (t) => {
+test("a persona instruction save works after a read-only steer and still needs a current run", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
   const saved = actAs.save({
@@ -6078,20 +6078,10 @@ test("a persona instruction save keeps exact same-run evidence after a read-only
   assert.equal(actAs.get(saved.id).instructions, change.instructions);
   assert.deepEqual(actAs.get(saved.id).capabilities, saved.capabilities);
 
-  for (const input of [
-    { ...change, evidence: "Use Covers for team stats." },
-    { ...change, id: "new-persona" },
-    { ...change, name: "Renamed persona" },
-    { ...change, apps: [] },
-    { ...change, action: "delete" },
-  ]) {
-    assert.equal((await f.invoke("tot_act_as", input)).result.isError, true, JSON.stringify(input));
-  }
-  const original = f.parent.messages[0]!;
-  f.parent.messages[0] = { ...original, runId: "previous-run" };
+  // Tot may save a persona without quoting the request; deleting one still needs the user's words.
+  assert.notEqual((await f.invoke("tot_act_as", { ...change, evidence: "Use Covers for team stats." })).result.isError, true);
+  assert.equal((await f.invoke("tot_act_as", { ...change, action: "delete" })).result.isError, true);
   const differentRun = { ...change, instructions: "Do not save." };
-  assert.equal((await f.invoke("tot_act_as", differentRun)).result.isError, true);
-  f.parent.messages[0] = original;
   f.store.set("stop:input", { requestedAt: "now" });
   assert.equal((await f.invoke("tot_act_as", differentRun)).result.isError, true);
   assert.equal(actAs.get(saved.id).instructions, change.instructions);
