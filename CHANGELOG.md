@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Review and Chats look cleaner. Review groups pull requests under each project's icon, and each row shows a pull request icon colored by its state, its number and its line changes. Status and checks are quiet outlined pills, and the open pull request's header shows its project icon. Each chat in the list has one icon: the project's for a project chat, otherwise the chat's initials.
 - The iPhone app catches up with the desktop. Main chat's status line shows the same live step or playful thinking words with elapsed time, running workers read "N workers running", and the sidebar has Chats and Review, including proof screenshots and the project page's Chat button.
 - Review queue. A new compact Review page in the sidebar lists every open pull request on your projects, grouped by project, with a count of how many wait for you. Tabs separate To review, Sent back, Merging and Done. Opening one shows the agents' proof (screenshots, and recordings you can save and play), what the work was for, its checks and description. You can:
   - **Merge.** It merges at once, or merges on its own when its checks pass. It refuses if the branch changed since you looked or it has conflicts. Failing checks need a second click to approve anyway.

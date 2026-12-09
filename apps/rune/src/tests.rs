@@ -6531,6 +6531,19 @@ fn refresh_gallery() {
         s.catalog.activity_workers_current = Some(true);
         snap("composer-status", s);
     }
+    {
+        let mut s = state(&endpoint, false);
+        live(&mut s);
+        if let Ok(page) = s.host.history_with_receipt(None, false, None, None, None) { s.recent_loaded(page); }
+        s.catalog_loaded = true;
+        let started = time::OffsetDateTime::now_utc() - time::Duration::seconds(12);
+        s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+            state: "running".into(), executing: Some(true), step: Some("Thinking\u{2026}".into()),
+            step_started_at: started.format(&time::format_description::well_known::Rfc3339).ok(),
+            ..Default::default()
+        }));
+        snap("composer-thinking", s);
+    }
     for name in ["group-room", "group-details", "group-room-narrow", "group-project-new"] {
         let mut s = state(&endpoint, false);
         live(&mut s);

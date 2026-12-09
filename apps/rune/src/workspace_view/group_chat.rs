@@ -312,6 +312,14 @@ fn faces(s: &State, room: &GroupRoom, size: f32, c: &Colors) -> El {
     stack.a11y_hidden()
 }
 
+/// One icon per chat: the project's for a project chat, otherwise the chat's own monogram.
+fn room_mark(s: &State, room: &GroupRoom, size: f32, c: &Colors) -> El {
+    match &room.project {
+        Some(project) => member_mark(s, &project.id, &project.name, size, c),
+        None => identity_mark(&room.name, None, None, size, c),
+    }.a11y_hidden()
+}
+
 /// A pane header; when it is the leftmost pane under the docked sidebar toggle it clears it.
 fn header(docked: bool, c: &Colors) -> El {
     row().w_full().min_h(52.).pr(12.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 12. }).gap(8.).items_center()
@@ -361,7 +369,6 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
         };
         let mut heading = row().w_full().gap(6.).items_center()
             .child(label(&room.name, NAV, c.text).shrink().min_w(0.).max_lines(1))
-            .children(room.project.as_ref().map(|p| project_tag(&p.name, c)))
             .child(el().grow(1.));
         if let Some(latest) = &room.latest {
             heading = heading.child(label(&when(&latest.at, now), META, c.muted));
@@ -369,7 +376,7 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
         let row_el = row().key(format!("group/{}", room.id)).w_full().min_h(52.).px(8.).py(7.).gap(10.)
             .items_center().radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return()
             .role("button").label(format!("Open chat {}", room.name))
-            .child(row().w(54.).items_center().child(faces(s, room, 22., c)))
+            .child(room_mark(s, room, 34., c))
             .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 open(s, id.clone());
@@ -380,12 +387,6 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
     col().key("group-list").w_full().h_full().min_h(0.)
         .child(header)
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list))
-}
-
-fn project_tag(name: &str, c: &Colors) -> El {
-    row().h(18.).px(6.).gap(4.).items_center().radius(5.).fill(c.well).shrink().min_w(0.)
-        .child(glyph(&crate::hugeicons::FOLDER, 10., c.muted).a11y_hidden())
-        .child(label(name, BADGE, c.secondary).max_lines(1).min_w(0.))
 }
 
 fn back_button(c: &Colors) -> El {

@@ -204,6 +204,15 @@ fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
     identity_mark(&channel.name, image, None, size, colors)
 }
 
+/// A project's icon by its project id (or bot id, or name), as the sidebar shows it.
+pub(crate) fn project_mark(s: &State, project_id: &str, name: &str, size: f32, colors: &Colors) -> El {
+    let bots = &s.catalog.project_bots;
+    let channel = bots.iter().find(|p| p.project_id.as_deref() == Some(project_id) || p.id == project_id)
+        .or_else(|| bots.iter().find(|p| p.name.eq_ignore_ascii_case(name)));
+    if let Some(channel) = channel { return mark(s, Some(channel), size, colors); }
+    identity_mark(name, s.marks.get(project_id).and_then(Option::as_ref), None, size, colors)
+}
+
 #[cfg(target_os = "macos")]
 fn automatic_period(s: &mut State, ev: &rune::KeyEvent) -> bool {
     use objc2_foundation::{NSString, NSUserDefaults};
