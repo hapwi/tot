@@ -3603,6 +3603,7 @@ const server = createServer(async (req, res) => {
           ...persona,
           threadId: actAs.threadOf(persona.id),
           latestReplyId: store.get(`project-last-reply:${actAs.threadOf(persona.id)}`)?.id ?? null,
+          latestReplyAt: store.get(`project-last-reply:${actAs.threadOf(persona.id)}`)?.at ?? null,
           ...personaThreads.activity(persona.id),
           routineIds: routines
             .list()

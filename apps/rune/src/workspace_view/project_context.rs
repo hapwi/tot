@@ -68,6 +68,14 @@ fn request(s: &mut State, change: Option<Value>, reset_instructions: bool) {
         .map(|data| (reset_instructions, data)));
 }
 
+/// Opens the panel for `project` and reads it, for gallery captures.
+#[cfg(test)]
+pub(crate) fn open_for_test(s: &mut State, project: String) {
+    s.project_context.close();
+    s.project_context.project = Some(project);
+    request(s, None, true);
+}
+
 fn attach(s: &mut State, project: String, revision: u64, path: PathBuf) {
     let panel = &mut s.project_context;
     if panel.project.as_ref() != Some(&project) || panel.job.is_pending() ||
