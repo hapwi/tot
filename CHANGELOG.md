@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.9.0
+
 - Project workers open a PR for checked work by default instead of waiting for you to ask, and still merge into main only with your approval. Merged worktrees and branches are cleaned up without asking. Cleanup is no longer blocked by installed dependencies or build output, by delivery notices older than a week, by workers that switched branches, or by Tot's own release-record branches.
 
 - Tot's worker briefs now say whether a job should finish quickly or take the time it needs. Workers finish the assigned outcome instead of stopping at a plan, a partial sample or a fixable check. Tot splits work into parallel tracks only when the parts need different context or can be checked on their own. Briefs carry what Tot already found so workers don't repeat the investigation, and Tot's instructions no longer state the same rules in several places.
