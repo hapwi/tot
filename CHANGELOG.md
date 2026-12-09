@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot can create and refine personas on its own when a job calls for one, and tells you what it made and how to call it. Sending work to a persona and deleting one still follow your words, and a stopped request can't save a persona.
 - Each persona is one continuous conversation. Scheduled routine runs post into it, queued behind any live turn, instead of opening a new thread every run.
 - Tot uses its personas and project bots as a team. When a persona's job or a project bot's project matches part of what you asked, Tot asks it directly and tells you who it asked, without waiting to be told.
 - Persona consultations (one bot asking another for advice) run read-only without approval prompts, so they no longer stall.

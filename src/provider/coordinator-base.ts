@@ -428,8 +428,15 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       if (!["list", "get", "read"].includes(String(rawArgs.action))) {
         if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
           throw new Error("This background turn cannot authorize an Act As change.");
+        // Tot manages its own team: it may create or refine a persona from a live request without
+        // quoting it. Sending work and deleting a persona still follow the user's words.
+        // A save needs no quote but still belongs to a live request: none in its run was stopped.
+        const sameRun = work.run_id ? this.store.all("work", "run_id=?", work.run_id) : [work];
+        if (rawArgs.action === "save" &&
+            [binding.sourceWorkId ?? work.id, ...sameRun.map((item) => item.id)].some((id) => this.store.get(`stop:${id}`)))
+          throw new Error("This request was stopped, so the persona was not saved.");
         const evidence = typeof rawArgs.evidence === "string" ? rawArgs.evidence.trim() : "";
-        if (!evidence || !work.request.includes(evidence))
+        if (rawArgs.action !== "save" && (!evidence || !work.request.includes(evidence)))
           throw new Error(
             `Act As did not run the action because evidence ${evidence ? "does not match the current user message" : "is missing"}. If the current user message authorizes this action, retry with a contiguous quote from that message in the evidence field. Keep the other fields the same.`,
           );
