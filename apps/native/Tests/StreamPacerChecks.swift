@@ -42,6 +42,11 @@ enum StreamPacerChecks {
         // Stops hold back bare markers and open table rows, and land on word ends.
         check(StreamPacer.snap("Intro\n- item", 8) == 5)
         check(StreamPacer.snap("Intro\n| a | b |\n", 12) == 5)
+        let table = "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\nDone" as NSString
+        let cut = { (at: String) in table.substring(to: StreamPacer.snap(table as String, table.range(of: at).location)) }
+        check(cut("|---") == "Intro")
+        check(cut("| 3") == "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |")
+        check(cut(" 4 |") == "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |")
         check(StreamPacer.snap("Intro\n1. one", 8) == 5)
         check(StreamPacer.snap("Hello wonderful world", 12) == 6)
         print("stream pacer checks passed: \(samples.count) frames")
