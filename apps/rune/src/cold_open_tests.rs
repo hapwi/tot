@@ -1157,3 +1157,46 @@ fn chat_updates_sse_recovers_from_silent_hang_using_read_timeout() {
     }
     assert!(connections.load(Ordering::Relaxed) >= 2);
 }
+
+#[test]
+fn main_chat_stream_carries_live_reply_text_without_a_refetch() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (asked, asked_live) = mpsc::channel();
+    thread::spawn(move || {
+        let Some(Ok(mut stream)) = listener.incoming().next() else { return };
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        let _ = asked.send(request.contains("chatUpdates=1") && request.contains("live=1"));
+        let mut line = String::new();
+        while let Ok(n) = reader.read_line(&mut line) {
+            if n <= 2 { break; }
+            line.clear();
+        }
+        let id = "tot-chat-message:env:m1";
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ready\n\n");
+        let _ = write!(stream, "event: thread\ndata: {}\n\n", json!({"type":"snapshot","threadId":"t","runs":[],"activity":[],
+            "replies":[{"id":id,"runId":"r","workId":null,"text":"Launch","streaming":true,"createdAt":""}]}));
+        for (base, text) in [(6, " plan: freeze"), (19, " the branch"), (30, ", then ship.")] {
+            thread::sleep(Duration::from_millis(30));
+            let _ = write!(stream, "event: thread\ndata: {}\n\n", json!({"type":"append","id":id,"base":base,"text":text}));
+        }
+        let _ = write!(stream, "event: thread\ndata: {}\n\n", json!({"type":"run","run":{"id":"r","status":"running"}}));
+        thread::sleep(Duration::from_secs(2));
+    });
+    let host = Host::new(host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+    let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {})).unwrap();
+    assert!(asked_live.recv_timeout(Duration::from_secs(3)).unwrap(), "the main stream asks for live frames");
+    let mut live = crate::live_replies::LiveReplies::default();
+    let mut messages: Vec<crate::transcript::Message> = vec![serde_json::from_value(
+        json!({"role":"assistant","id":"tot-chat-message:env:m1","text":"Launch","streaming":true})).unwrap()];
+    let start = Instant::now();
+    while messages[0].text != "Launch plan: freeze the branch, then ship." {
+        assert!(start.elapsed() < Duration::from_secs(3), "live text never arrived: {:?}", messages[0].text);
+        live.apply(updates.live_frames());
+        live.overlay(&mut messages);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(messages[0].streaming && live.flowing());
+}

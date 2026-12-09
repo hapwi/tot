@@ -208,6 +208,13 @@ test("isolated HTTP actions reject malformed input and conversation creation wit
   try {
     assert.match(new TextDecoder().decode((await reader.read()).value), /data: ready\n\n/);
   } finally { await reader.cancel(); }
+  // A client that asks for live frames gets the same change feed.
+  const live = await fetch(endpoint + "/api/events?chatUpdates=1&live=1", {signal: AbortSignal.timeout(3000)});
+  assert.equal(live.headers.get("content-type"), "text/event-stream");
+  const liveReader = live.body!.getReader();
+  try {
+    assert.match(new TextDecoder().decode((await liveReader.read()).value), /data: ready\n\n/);
+  } finally { await liveReader.cancel(); }
   for (const [path, input] of [
     ["/api/message", []],
     ["/api/message", { id: "invalid-chat-window-id", text: "hello", chatWindow: { windowKey: "unusable" } }],

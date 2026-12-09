@@ -20,6 +20,7 @@ mod outbox;
 mod project_pin;
 mod project_visits;
 mod startup_cache;
+mod live_replies;
 mod stream_reveal;
 mod provider_icons;
 mod transcript;
@@ -66,6 +67,8 @@ use transcript::Message;
 use host_quit::view;
 
 const MAIN_CHAT_REFRESH_SECONDS: f64 = 0.10;
+/// While live frames carry a streaming reply's text, history only needs reading this often.
+const LIVE_MAIN_CHAT_REFRESH_SECONDS: f64 = 1.0;
 /// With the host's update feed open and nothing working, changes arrive as push signals, so the
 /// full catalog, history and decision reads only back that feed up (as T3 clients resync on
 /// reconnect instead of polling). Active work keeps the 5s read for activity the feed omits.
@@ -282,6 +285,8 @@ struct State {
     group_chat: workspace_view::group_chat::Panel,
     /// Paces streamed reply text on the conversation shown so it flows in steadily.
     stream_reveal: stream_reveal::StreamReveal,
+    /// Main chat's streaming replies as the host's live frames extend them.
+    live_replies: live_replies::LiveReplies,
     expanded_snoozed: HashSet<String>,
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
@@ -2556,7 +2561,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if !main_visible {
             updates.take(MAIN);
         } else if now >= s.next_main_chat_update && !s.history_pending() && updates.take(MAIN) {
-            s.next_main_chat_update = now + MAIN_CHAT_REFRESH_SECONDS;
+            s.next_main_chat_update = now + if s.live_replies.flowing() { LIVE_MAIN_CHAT_REFRESH_SECONDS } else { MAIN_CHAT_REFRESH_SECONDS };
             s.load();
         }
     }
@@ -2709,6 +2714,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
+    if let Some(updates) = &s.chat_updates {
+        let frames = updates.live_frames();
+        if !frames.is_empty() { s.live_replies.apply(frames); }
+    }
+    if s.page == Page::Main && !s.live_replies.is_empty() {
+        changed |= s.live_replies.overlay(&mut s.messages);
+    }
     let (reveal_changed, reveal_wake) = poll_stream_reveal(s, now);
     changed |= reveal_changed;
     if let Some(d) = reveal_wake {
@@ -2973,6 +2985,7 @@ impl State {
             project_context: Default::default(),
             group_chat: Default::default(),
             stream_reveal: Default::default(),
+            live_replies: Default::default(),
             expanded_snoozed: HashSet::new(),
             expanded_persona_history: HashSet::new(),
             expanded_settled: HashSet::new(),
