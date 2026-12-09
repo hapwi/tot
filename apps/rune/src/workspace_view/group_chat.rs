@@ -1,5 +1,6 @@
-//! Group chats: one room where the user, Tot, personas and project bots talk. Lives in the
-//! Personas pane: the roster lists rooms above personas, and a room opens in place of the roster.
+//! Group chats: rooms where the user, Tot, personas and project bots talk, laid out like a team
+//! chat app. Chats has its own sidebar destination: the room list sits beside the open room, and
+//! a details panel holds the members, renaming and deleting.
 
 use super::*;
 use crate::host::GroupRoom;
@@ -10,6 +11,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 pub(crate) const TOT: &str = "tot";
+/// Messages from one author this close together share a single name line.
+const GROUP_SECONDS: i64 = 5 * 60;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -42,7 +45,7 @@ struct Creator {
 enum Done {
     Read(String, Vec<Message>),
     Opened(String),
-    Posted,
+    Saved,
     Deleted,
 }
 
@@ -54,19 +57,34 @@ pub(crate) struct Panel {
     seen: Option<String>,
     draft: TextEdit,
     creator: Option<Creator>,
+    /// The details panel: members, rename and delete.
+    details: bool,
+    adding: Option<BTreeSet<String>>,
+    rename: Option<TextEdit>,
     confirm_delete: bool,
     error: Option<String>,
     job: Latest<Result<Done, String>>,
 }
 
 impl Panel {
-    pub(crate) fn is_open(&self) -> bool {
-        self.room.is_some() || self.creator.is_some()
+    #[cfg(test)]
+    pub(crate) fn toggle_details_for_test(&mut self) { self.details = !self.details; }
+
+    /// Something above the room list is open: the creator, a room's details or (narrow) a room.
+    pub(crate) fn back(&mut self, narrow: bool) -> bool {
+        if self.creator.take().is_some() { return true; }
+        if self.adding.take().is_some() || self.rename.take().is_some() { return true; }
+        if self.details { self.details = false; return true; }
+        if narrow && self.room.is_some() { self.leave_room(); return true; }
+        false
     }
 
-    pub(crate) fn close(&mut self) {
-        let draft = std::mem::take(&mut self.draft);
-        *self = Self { draft, ..Self::default() };
+    fn leave_room(&mut self) {
+        self.room = None;
+        self.messages.clear();
+        self.seen = None;
+        self.confirm_delete = false;
+        self.error = None;
     }
 }
 
@@ -87,11 +105,17 @@ pub(crate) fn poll(s: &mut State) -> bool {
             Ok(Done::Read(..)) => {}
             Ok(Done::Opened(room)) => {
                 s.group_chat.creator = None;
-                s.group_chat.room = Some(room);
-                s.group_chat.seen = None;
+                open(s, room);
             }
-            Ok(Done::Posted) => s.group_chat.seen = None,
-            Ok(Done::Deleted) => s.group_chat.close(),
+            Ok(Done::Saved) => {
+                s.group_chat.seen = None;
+                s.group_chat.adding = None;
+                s.group_chat.rename = None;
+            }
+            Ok(Done::Deleted) => {
+                s.group_chat.leave_room();
+                s.group_chat.details = false;
+            }
             Err(error) => s.group_chat.error = Some(error),
         }
     }
@@ -120,11 +144,21 @@ fn read(s: &mut State, id: String) {
 }
 
 fn open(s: &mut State, id: String) {
-    s.group_chat.close();
-    s.group_chat.room = Some(id);
+    let panel = &mut s.group_chat;
+    if panel.room.as_ref() != Some(&id) {
+        panel.leave_room();
+        panel.room = Some(id);
+    }
+    panel.creator = None;
+    panel.adding = None;
+    panel.rename = None;
 }
 
 fn send(s: &mut State) {
+    if let Some(first) = suggestions(s).into_iter().next() {
+        complete(s, &first.1);
+        return;
+    }
     let Some(id) = s.group_chat.room.clone() else { return };
     let text = s.group_chat.draft.text.trim().to_owned();
     if text.is_empty() || s.group_chat.job.is_pending() { return; }
@@ -132,21 +166,77 @@ fn send(s: &mut State) {
     let message_id = uuid::Uuid::new_v4().to_string();
     // Show the post at once; the reread replaces it with the saved one.
     s.group_chat.messages.push(Message {
-        id: message_id.clone(), author: Author::User, text: text.clone(),
-        created_at: String::new(),
+        id: message_id.clone(), author: Author::User, text: text.clone(), created_at: String::new(),
     });
-    run(s, json!({"action": "post", "id": id, "text": text, "messageId": message_id}), |_| Ok(Done::Posted));
+    run(s, json!({"action": "post", "id": id, "text": text, "messageId": message_id}), |_| Ok(Done::Saved));
+}
+
+fn update(s: &mut State, change: Value) {
+    let Some(id) = s.group_chat.room.clone() else { return };
+    let mut body = json!({"action": "update", "id": id});
+    if let (Some(body), Some(change)) = (body.as_object_mut(), change.as_object()) {
+        body.extend(change.clone());
+    }
+    run(s, body, |_| Ok(Done::Saved));
 }
 
 fn create(s: &mut State) {
     let Some(creator) = &s.group_chat.creator else { return };
+    if creator.members.is_empty() || s.group_chat.job.is_pending() { return; }
     let mut members = vec![TOT.to_owned()];
     members.extend(creator.members.iter().cloned());
     let name = creator.name.text.trim().to_owned();
     run(s, json!({"action": "create", "name": name, "memberIds": members}), |value| {
         value.get("id").and_then(Value::as_str).map(|id| Done::Opened(id.to_owned()))
-            .ok_or_else(|| "The group was not created.".into())
+            .ok_or_else(|| "The chat was not created.".into())
     });
+}
+
+fn room<'a>(s: &'a State) -> Option<&'a GroupRoom> {
+    let id = s.group_chat.room.as_ref()?;
+    s.catalog.groups.iter().find(|room| &room.id == id)
+}
+
+/// Everyone who could be in a chat: personas, then project bots.
+fn candidates(s: &State) -> Vec<(String, String, &'static str)> {
+    s.catalog.personas.iter().map(|p| (p.id.clone(), p.name.clone(), "Persona"))
+        .chain(s.catalog.project_bots.iter().map(|p| (p.id.clone(), p.name.clone(), "Project bot")))
+        .collect()
+}
+
+fn kind_of(s: &State, id: &str) -> &'static str {
+    if id == TOT { return "Your lead"; }
+    if s.catalog.project_bots.iter().any(|p| p.id == id) { "Project bot" } else { "Persona" }
+}
+
+/// The `@word` being typed at the end of the draft, if any.
+fn mention_query(draft: &str) -> Option<(usize, &str)> {
+    let at = draft.rfind('@')?;
+    if at > 0 && !draft[..at].ends_with(|c: char| c.is_whitespace() || "([{\"'".contains(c)) { return None; }
+    let query = &draft[at + 1..];
+    if query.contains('\n') || query.chars().count() > 40 { return None; }
+    Some((at, query))
+}
+
+/// Members whose name continues the `@` being typed: (id, name).
+fn suggestions(s: &State) -> Vec<(String, String)> {
+    let Some(room) = room(s) else { return Vec::new() };
+    let Some((_, query)) = mention_query(&s.group_chat.draft.text) else { return Vec::new() };
+    let q = query.to_lowercase();
+    let mut found = room.members.iter()
+        .filter(|m| m.name.to_lowercase().starts_with(&q) && !m.name.eq_ignore_ascii_case(query.trim_end()))
+        .map(|m| (m.id.clone(), m.name.clone()))
+        .collect::<Vec<_>>();
+    if "everyone".starts_with(&q) && q != "everyone" { found.push(("everyone".into(), "everyone".into())); }
+    // A finished mention followed by a space is not a query any more.
+    if query.ends_with(' ') && found.is_empty() { return Vec::new(); }
+    found
+}
+
+fn complete(s: &mut State, name: &str) {
+    let draft = s.group_chat.draft.text.clone();
+    let Some((at, _)) = mention_query(&draft) else { return };
+    s.group_chat.draft = TextEdit::new(&format!("{}@{name} ", &draft[..at]));
 }
 
 fn member_mark(s: &State, id: &str, name: &str, size: f32, c: &Colors) -> El {
@@ -162,251 +252,435 @@ fn member_name(s: &State, id: &str) -> String {
         .unwrap_or_else(|| "Removed member".into())
 }
 
-fn small_button(key: &str, name: &str, icon: Option<&'static rune::Icon>, c: &Colors) -> El {
-    let mut button = row().key(key).h(28.).px(10.).gap(6.).items_center().radius(7.).continuous_corners()
-        .fill(c.well).hover_fill(c.hover).focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .role("button").label(name).no_window_drag();
-    if let Some(icon) = icon { button = button.child(glyph(icon, 13., c.secondary)); }
-    button.child(label(name, SECTION, c.secondary))
+fn icon_button(key: &str, name: &str, icon: &'static rune::Icon, c: &Colors) -> El {
+    el().key(key).size(30., 30.).center().radius(7.).continuous_corners().hover_fill(c.hover)
+        .role("button").label(name).help(name).focusable(true).press_on_return().cursor(Cursor::Pointer)
+        .no_window_drag().child(glyph(icon, 15., c.secondary).a11y_hidden())
+}
+
+fn quiet_button(key: &str, name: &str, tone: Color, c: &Colors) -> El {
+    row().key(key).h(30.).px(10.).items_center().radius(7.).continuous_corners().hover_fill(c.hover)
+        .role("button").label(name).focusable(true).press_on_return().cursor(Cursor::Pointer)
+        .child(label(name, SECTION, tone))
+}
+
+fn primary_button(key: &str, name: &str, ready: bool, c: &Colors) -> El {
+    let button = row().key(key).h(32.).px(14.).items_center().radius(8.).continuous_corners()
+        .fill(if ready { c.accent } else { c.well }).role("button").label(name).focusable(true)
+        .press_on_return().disabled(!ready)
+        .child(label(name, SECTION, if ready { c.card } else { c.muted }));
+    if ready { button.cursor(Cursor::Pointer) } else { button }
 }
 
 fn faces(s: &State, room: &GroupRoom, size: f32, c: &Colors) -> El {
     let shown = room.members.len().min(3);
-    let width = size + (shown.saturating_sub(1)) as f32 * size * 0.6;
+    let width = size + shown.saturating_sub(1) as f32 * size * 0.6;
     let mut stack = row().w(width).h(size + 4.).items_center().gap(-size * 0.4);
     for member in room.members.iter().take(3) {
-        stack = stack.child(el().radius(size / 2. + 2.).border(2., c.card).child(member_mark(s, &member.id, &member.name, size, c)));
+        stack = stack.child(el().radius(size / 2. + 2.).border(2., c.card)
+            .child(member_mark(s, &member.id, &member.name, size, c)));
     }
     stack.a11y_hidden()
 }
 
-/// The roster's group section: each room, and the button that starts one.
-pub(super) fn roster(s: &State, c: &Colors, now: i64) -> El {
-    let section = col().w_full().gap(6.)
-        .child(row().w_full().min_h(28.).px(4.).gap(8.).items_center()
-            .child(label("Group chats", SECTION, c.muted))
-            .child(el().grow(1.))
-            .child(small_button("group-new", "New group", Some(&PLUS), c).on_press_tx(|s: &mut State, tx: &mut Tx| {
-                s.group_chat.close();
-                s.group_chat.creator = Some(Creator::default());
-                tx.focus_when_shown("group-create-name", true);
-            })));
-    if s.catalog.groups.is_empty() {
-        return section.child(label("Put Tot, personas and project bots in one chat. @mention someone to ask them, or just talk to everyone.",
-            META, c.muted).w_full().wrap().px(4.));
-    }
+/// A pane header; when it is the leftmost pane under the docked sidebar toggle it clears it.
+fn header(docked: bool, c: &Colors) -> El {
+    row().w_full().min_h(52.).pr(12.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 12. }).gap(8.).items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+}
+
+fn when(at: &str, now: i64) -> String {
+    if at.is_empty() { return "now".into(); }
+    crate::work_area_project::models::relative_time(at, now)
+}
+
+/// The room list: every chat, most active first, with who is replying.
+fn room_list(s: &State, c: &Colors, docked: bool) -> El {
+    let now = crate::work_area_project::models::now_secs();
+    let header = row().w_full().min_h(52.).pr(10.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
+        .gap(8.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(label("Chats", LABEL, c.text).grow(1.))
+        .child(icon_button("group-new", "New chat", &PLUS, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.group_chat.creator = Some(Creator::default());
+            tx.focus_when_shown("group-create-name", true);
+        }));
     let mut rooms = s.catalog.groups.iter().collect::<Vec<_>>();
     rooms.sort_by(|a, b| (a.working.is_empty(), &b.updated_at).cmp(&(b.working.is_empty(), &a.updated_at)));
-    let mut list = list_well(col(), c, 12.).w_full().padding(4.).gap(2.);
+    let mut list = col().w_full().px(8.).py(8.).gap(2.);
+    if rooms.is_empty() {
+        list = list.child(col().w_full().px(8.).pt(12.).gap(10.)
+            .child(label("Put Tot, personas and project bots in one conversation. Talk to everyone, or @mention someone to ask just them.",
+                META, c.muted).w_full().wrap())
+            .child(row().child(primary_button("group-start", "Start a chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+                s.group_chat.creator = Some(Creator::default());
+                tx.focus_when_shown("group-create-name", true);
+            }))));
+    }
     for room in rooms {
         let id = room.id.clone();
+        let selected = s.group_chat.room.as_ref() == Some(&room.id) && s.group_chat.creator.is_none();
         let line = if room.working.is_empty() {
             let text = room.latest.as_ref().map_or_else(
                 || room.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "),
                 |latest| format!("{}: {}", latest.author, latest.text.lines().next().unwrap_or("")));
-            row().w_full().min_w(0.).child(label(&text, META, c.muted).grow(1.).min_w(0.).max_lines(1))
+            label(&text, META, c.muted).w_full().min_w(0.).max_lines(1)
         } else {
             let who = room.working.iter().map(|id| member_name(s, id)).collect::<Vec<_>>().join(", ");
-            row().gap(5.).items_center().min_w(0.)
-                .child(activity::working_glyph(&s.activity, 11., 12., "Working"))
+            row().w_full().gap(5.).items_center().min_w(0.)
+                .child(activity::working_glyph(&s.activity, 10., 11., "Working"))
                 .child(label(&format!("{who} replying…"), META, c.working).min_w(0.).max_lines(1))
         };
-        let mut heading = row().w_full().gap(8.).items_center()
-            .child(label(&room.name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1));
+        let mut heading = row().w_full().gap(6.).items_center()
+            .child(label(&room.name, NAV, c.text).grow(1.).min_w(0.).max_lines(1));
         if let Some(latest) = &room.latest {
-            heading = heading.child(label(&crate::work_area_project::models::relative_time(&latest.at, now), META, c.muted));
+            heading = heading.child(label(&when(&latest.at, now), META, c.muted));
         }
-        list = list.child(row().key(format!("group/{}", room.id)).w_full().min_h(56.).px(10.).py(8.).gap(12.)
+        let row_el = row().key(format!("group/{}", room.id)).w_full().min_h(52.).px(8.).py(7.).gap(10.)
             .items_center().radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return()
-            .role("button").label(format!("Open group chat {}", room.name))
-            .child(row().w(56.).items_center().child(faces(s, room, 24., c)))
+            .role("button").label(format!("Open chat {}", room.name))
+            .child(row().w(42.).items_center().child(faces(s, room, 22., c)))
             .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 open(s, id.clone());
                 tx.focus_when_shown("group-input", true);
-            }));
+            });
+        list = list.child(if selected { selected_fill(row_el, c) } else { row_el });
     }
-    section.child(list)
+    col().key("group-list").w_full().h_full().min_h(0.)
+        .child(header)
+        .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list))
 }
 
-fn header(title: El, c: &Colors, docked: bool) -> El {
-    row().w_full().min_h(52.).pr(12.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 12. }).gap(8.).items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(el().key("group-back").size(30., 30.).center().radius(7.).hover_fill(c.hover)
-            .role("button").label("Back to personas").focusable(true).press_on_return().cursor(Cursor::Pointer)
-            .child(glyph(&icons::CHEVRON_LEFT, 15., c.secondary))
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                s.group_chat.close();
-                tx.focus_when_shown("group-new", tx.by_keys());
-            }))
-        .child(title)
+fn back_button(c: &Colors) -> El {
+    icon_button("group-back", "Back to chats", &icons::CHEVRON_LEFT, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+        let narrow = s.narrow.get();
+        s.group_chat.back(narrow);
+        tx.focus_when_shown("group-new", tx.by_keys());
+    })
 }
 
-fn creator_view(s: &State, creator: &Creator, c: &Colors, docked: bool) -> El {
+fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: bool) -> El {
     let busy = s.group_chat.job.is_pending();
     let mut choices = list_well(col(), c, 12.).w_full().padding(4.).gap(2.);
     choices = choices.child(row().w_full().min_h(44.).px(10.).gap(10.).items_center()
         .child(mark(s, None, 26., c))
         .child(label("Tot", LABEL, c.text).grow(1.))
         .child(label("Always here", META, c.muted)));
-    let candidates = s.catalog.personas.iter().map(|p| (p.id.clone(), p.name.clone(), p.description.clone().unwrap_or_default()))
-        .chain(s.catalog.project_bots.iter().map(|p| (p.id.clone(), p.name.clone(), "Project bot".to_owned())));
-    for (id, name, about) in candidates {
+    for (id, name, kind) in candidates(s) {
         let on = creator.members.contains(&id);
-        let toggle = id.clone();
-        choices = choices.child(row().key(format!("group-member/{id}")).w_full().min_h(44.).px(10.).gap(10.).items_center()
-            .radius(8.).hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return()
-            .role("checkbox").checked(on).label(format!("Add {name}"))
-            .child(member_mark(s, &id, &name, 26., c))
-            .child(col().grow(1.).min_w(0.).gap(1.)
-                .child(label(&name, LABEL, c.text).max_lines(1))
-                .children((!about.trim().is_empty()).then(|| label(&about, META, c.muted).max_lines(1))))
-            .child(el().size(18., 18.).radius(5.).center().border(1.5, if on { c.accent } else { c.edge })
-                .fill(if on { c.accent } else { c.card })
-                .children(on.then(|| glyph(&icons::CHECK, 11., c.card))))
-            .on_press(move |s: &mut State| {
-                if let Some(creator) = &mut s.group_chat.creator && !creator.members.remove(&toggle) {
-                    creator.members.insert(toggle.clone());
+        let key = id.clone();
+        choices = choices.child(member_toggle(s, &key, &name, kind, on, c,
+            move |s: &mut State| {
+                if let Some(creator) = &mut s.group_chat.creator && !creator.members.remove(&id) {
+                    creator.members.insert(id.clone());
                 }
             }));
     }
     let ready = !creator.members.is_empty() && !busy;
-    let mut create = row().key("group-create").h(34.).px(14.).items_center().radius(8.).continuous_corners()
-        .fill(if ready { c.accent } else { c.well }).role("button").label("Create group").focusable(true)
-        .press_on_return().disabled(!ready)
-        .child(label("Create group", SECTION, if ready { c.card } else { c.muted }));
-    if ready { create = create.cursor(Cursor::Pointer).on_press(create_pressed); }
+    let mut create_button = primary_button("group-create", "Create chat", ready, c);
+    if ready { create_button = create_button.on_press(create); }
     let body = col().w_full().max_w(560.).gap(14.)
         .child(well(row(), c, 9.).w_full().px(12.).h(40.).items_center().child(
-            text_input(&creator.name, NAV_ITEM).w_full().key("group-create-name").label("Group name")
-                .color(c.text).placeholder("Name it, or leave blank to use the members' names", c.muted).max_len(60)
+            text_input(&creator.name, NAV_ITEM).w_full().key("group-create-name").label("Chat name")
+                .color(c.text).placeholder("Name it, or leave blank to use everyone's names", c.muted).max_len(60)
                 .on_edit(|s: &mut State| &mut s.group_chat.creator.get_or_insert_default().name)
-                .on_submit(|s: &mut State, _| create_pressed(s))))
+                .on_submit(|s: &mut State, _| create(s))))
         .child(label("Who's in it", SECTION, c.muted))
         .child(choices)
         .children(s.group_chat.error.as_ref().map(|e| label(e, META, c.error).wrap().role("alert")))
-        .child(row().w_full().justify_end().child(create));
+        .child(row().w_full().justify_end().child(create_button));
+    let mut header = header(narrow && docked, c);
+    if narrow { header = header.child(back_button(c)); }
     col().key("group-creator").w_full().h_full().min_h(0.)
-        .child(header(label("New group chat", LABEL, c.text).grow(1.), c, docked))
+        .child(header.child(label("New chat", LABEL, c.text).grow(1.)))
         .child(col().w_full().grow(1.).min_h(0.).px(16.).pt(14.).pb(24.).items_center()
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
-fn create_pressed(s: &mut State) {
-    if s.group_chat.creator.as_ref().is_some_and(|c| !c.members.is_empty()) && !s.group_chat.job.is_pending() {
-        create(s);
-    }
-}
-
-fn bubble(s: &State, message: &Message, room: &GroupRoom, width: f32, c: &Colors) -> El {
-    match &message.author {
-        Author::System => row().w_full().justify_center().py(2.)
-            .child(label(&message.text, META, c.muted).wrap().max_w(width)),
-        Author::User => row().w_full().justify_end().child(
-            col().max_w(width * 0.8).px(14.).py(9.).corners([16., 16., 6., 16.]).continuous_corners().fill(c.raised)
-                .child(label(&message.text, BUBBLE_BODY, c.text).wrap_anywhere().selectable(true))),
-        Author::Bot { id, name } => {
-            let name = room.members.iter().find(|m| &m.id == id).map_or(name.as_str(), |m| m.name.as_str());
-            row().w_full().gap(10.).items_start()
-                .child(member_mark(s, id, name, 26., c))
-                .child(col().grow(1.).shrink().min_w(0.).gap(3.)
-                    .child(label(name, LABEL, c.text))
-                    .child(label(&message.text, BUBBLE_BODY, c.prose).w_full().wrap_anywhere().selectable(true)))
-        }
-    }
-}
-
-fn room_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
-    let panel = &s.group_chat;
-    let names = room.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
-    let mut title = row().grow(1.).min_w(0.).gap(10.).items_center()
-        .child(faces(s, room, 22., c))
+fn member_toggle(
+    s: &State, id: &str, name: &str, kind: &str, on: bool, c: &Colors,
+    toggle: impl Fn(&mut State) + 'static,
+) -> El {
+    row().key(format!("group-member/{id}")).w_full().min_h(44.).px(10.).gap(10.).items_center()
+        .radius(8.).hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return()
+        .role("checkbox").checked(on).label(format!("{name}, {kind}"))
+        .child(member_mark(s, id, name, 26., c))
         .child(col().grow(1.).min_w(0.).gap(1.)
-            .child(label(&room.name, LABEL, c.text).max_lines(1))
-            .child(label(&names, META, c.muted).max_lines(1)));
-    if !room.working.is_empty() {
-        let id = room.id.clone();
-        title = title.child(small_button("group-stop", "Stop", None, c).on_press(move |s: &mut State| {
-            run(s, json!({"action": "stop", "id": id}), |_| Ok(Done::Posted));
-        }));
+            .child(label(name, LABEL, c.text).max_lines(1))
+            .child(label(kind, META, c.muted).max_lines(1)))
+        .child(el().size(18., 18.).radius(5.).center().border(1.5, if on { c.accent } else { c.edge })
+            .fill(if on { c.accent } else { c.card })
+            .children(on.then(|| glyph(&icons::CHECK, 11., c.card))))
+        .on_press(toggle)
+}
+
+/// One message line in the room: avatar, name and time open a run of messages from one author.
+fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: &GroupRoom, now: i64, c: &Colors) -> El {
+    if let Author::System = message.author {
+        return row().w_full().justify_center().py(4.)
+            .child(label(&message.text, META, c.muted).wrap().max_w(520.));
     }
-    let id = room.id.clone();
-    title = title.child(small_button("group-delete", if panel.confirm_delete { "Delete group" } else { "Delete" }, None, c)
-        .on_press(move |s: &mut State| {
-            if s.group_chat.confirm_delete {
-                run(s, json!({"action": "delete", "id": id}), |_| Ok(Done::Deleted));
-            } else {
-                s.group_chat.confirm_delete = true;
-            }
-        }));
-    let width = 640.;
-    let mut transcript = col().w_full().max_w(width).gap(16.);
+    let stamp = |m: &Message| crate::work_area_project::models::parse_timestamp(&m.created_at);
+    let continued = previous.is_some_and(|p| p.author == message.author &&
+        match (stamp(p), stamp(message)) { (Some(a), Some(b)) => b - a < GROUP_SECONDS, _ => message.created_at.is_empty() });
+    let body = label(&message.text, BUBBLE_BODY, c.prose).w_full().wrap_anywhere().selectable(true);
+    if continued {
+        return row().w_full().pl(46.).child(col().grow(1.).min_w(0.).child(body));
+    }
+    let (avatar, name) = match &message.author {
+        Author::User => (identity_mark("You", None, None, 34., c), "You".to_owned()),
+        Author::Bot { id, name } => {
+            let name = room.members.iter().find(|m| &m.id == id).map_or(name.clone(), |m| m.name.clone());
+            (member_mark(s, id, &name, 34., c), name)
+        }
+        Author::System => unreachable!(),
+    };
+    row().w_full().gap(12.).items_start().pt(6.)
+        .child(el().size(34., 34.).child(avatar))
+        .child(col().grow(1.).shrink().min_w(0.).gap(2.)
+            .child(row().gap(8.).items_center()
+                .child(label(&name, LABEL, c.text))
+                .child(label(&when(&message.created_at, now), META, c.muted)))
+            .child(body))
+}
+
+fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
+    let panel = &s.group_chat;
+    let can_send = !panel.draft.text.trim().is_empty();
+    let found = suggestions(s);
+    let mut stack = col().w_full().gap(6.);
+    if !found.is_empty() {
+        let mut list = list_well(col(), c, 10.).key("group-mentions").w_full().max_w(360.).padding(4.).gap(1.)
+            .role("listbox").label("People to mention");
+        for (i, (id, name)) in found.iter().enumerate() {
+            let pick = name.clone();
+            let mut item = row().key(format!("group-suggest/{id}")).w_full().h(34.).px(8.).gap(8.).items_center()
+                .radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer).role("option").label(format!("Mention {name}"))
+                .focusable(true).press_on_return()
+                .child(if id == "everyone" { glyph(&icons::PERSONAS, 16., c.secondary) } else { member_mark(s, id, name, 20., c) })
+                .child(label(name, NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    complete(s, &pick);
+                    tx.focus_when_shown("group-input", true);
+                });
+            if i == 0 { item = item.fill(c.well_hover).child(label("Enter", META, c.muted)); }
+            list = list.child(item);
+        }
+        stack = stack.child(list);
+    }
+    stack.child(well(row(), c, 12.).w_full().min_h(46.).pl(14.).pr(6.).py(6.).gap(8.).items_end()
+        .child(rune::auto_grow(text_input(&panel.draft, BUBBLE_BODY).grow(1.).wrap_anywhere()
+            .key("group-input").label(format!("Message {}", room.name)).color(c.text)
+            .placeholder(&format!("Message {}  ·  @ to mention", room.name), c.muted).max_len(20_000)
+            .on_edit(|s: &mut State| &mut s.group_chat.draft)
+            .on_submit(|s: &mut State, _| send(s)), 1, 8))
+        .child(el().key("group-send").size(34., 34.).center().radius(9.)
+            .fill(if can_send { c.accent } else { c.well_hover }).role("button").label("Send")
+            .disabled(!can_send).focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .child(glyph(&icons::ARROW_UP, 15., if can_send { c.card } else { c.muted }))
+            .on_press(send)))
+}
+
+fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool) -> El {
+    let panel = &s.group_chat;
+    let now = crate::work_area_project::models::now_secs();
+    let people = format!("{} {}", room.members.len(), if room.members.len() == 1 { "member" } else { "members" });
+    let mut header = header(narrow && docked, c);
+    if narrow { header = header.child(back_button(c)); }
+    let details = row().key("group-details").h(32.).pl(4.).pr(10.).gap(8.).items_center().radius(8.)
+        .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
+        .expanded(panel.details).label(format!("{people}. Show chat details"))
+        .child(faces(s, room, 22., c))
+        .child(label(&people, META, c.secondary))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.group_chat.details = !s.group_chat.details;
+            if s.group_chat.details { tx.focus_when_shown("group-details-close", tx.by_keys()); }
+        });
+    header = header
+        .child(label(&room.name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
+        .child(if panel.details { selected_fill(details, c) } else { details });
+
+    let mut transcript = col().w_full().max_w(760.).gap(4.).px(4.);
     if panel.messages.is_empty() && !panel.job.is_pending() {
-        transcript = transcript.child(col().w_full().items_center().gap(8.).pt(40.)
+        transcript = transcript.child(col().w_full().gap(8.).pt(24.).pb(12.)
             .child(faces(s, room, 34., c))
-            .child(label("Say hi to the group", LABEL, c.text))
-            .child(label("Everyone here answers a message with no @mention. @mention someone to ask just them. Bots can @mention each other too.",
-                META, c.muted).max_w(380.).wrap()));
+            .child(label(&format!("This is the start of {}", room.name), TITLE, c.text))
+            .child(label("Message everyone, or @mention someone to ask just them. Members can @mention each other to hand off.",
+                META, c.muted).max_w(460.).wrap()));
     }
+    let mut previous: Option<&Message> = None;
     for message in &panel.messages {
-        transcript = transcript.child(bubble(s, message, room, width, c).key(format!("group-message/{}", message.id)));
+        transcript = transcript.child(message_view(s, message, previous, room, now, c).key(format!("group-message/{}", message.id)));
+        previous = Some(message);
     }
-    if !room.working.is_empty() {
+    let typing = if room.working.is_empty() { None } else {
         let who = room.working.iter().map(|id| member_name(s, id)).collect::<Vec<_>>();
-        let text = if who.len() == 1 { format!("{} is replying…", who[0]) } else { format!("{} are replying…", who.join(", ")) };
-        transcript = transcript.child(row().key("group-working").gap(8.).items_center().role("status").label(text.clone())
-            .child(activity::working_glyph(&s.activity, 14., 15., "Working").a11y_hidden())
-            .child(shimmer_text(s, "group-working-text", &text, META, c, c.secondary).a11y_hidden()));
-    }
+        let text = match who.as_slice() {
+            [one] => format!("{one} is replying…"),
+            [a, b] => format!("{a} and {b} are replying…"),
+            _ => format!("{} people are replying…", who.len()),
+        };
+        Some(row().key("group-working").h(20.).gap(7.).items_center().role("status").label(text.clone())
+            .child(activity::working_glyph(&s.activity, 12., 13., "Working").a11y_hidden())
+            .child(shimmer_text(s, "group-working-text", &text, META, c, c.secondary).a11y_hidden()))
+    };
     if let Some(error) = &panel.error {
         transcript = transcript.child(label(error, META, c.error).wrap().role("alert"));
     }
-    let chips = room.members.iter().map(|member| {
-        let insert = format!("@{} ", member.name);
-        row().key(format!("group-mention/{}", member.id)).h(26.).px(8.).gap(5.).items_center().radius(13.)
-            .fill(c.well).hover_fill(c.hover).cursor(Cursor::Pointer).role("button")
-            .label(format!("Mention {}", member.name)).focusable(true).press_on_return()
-            .child(member_mark(s, &member.id, &member.name, 16., c))
-            .child(label(&format!("@{}", member.name), META, c.secondary))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                s.group_chat.draft.insert(&insert);
-                tx.focus_when_shown("group-input", true);
-            })
-    });
-    let can_send = !panel.draft.text.trim().is_empty();
-    let composer = col().w_full().max_w(width).gap(8.)
-        .child(row().w_full().gap(6.).wrap().children(chips))
-        .child(well(row(), c, 14.).w_full().min_h(48.).pl(14.).pr(6.).py(6.).gap(8.).items_end()
-            .child(rune::auto_grow(text_input(&panel.draft, BUBBLE_BODY).grow(1.).wrap_anywhere()
-                .key("group-input").label(format!("Message {}", room.name)).color(c.text)
-                .placeholder("Message the group, or @mention someone", c.muted).max_len(20_000)
-                .on_edit(|s: &mut State| &mut s.group_chat.draft)
-                .on_submit(|s: &mut State, _| send(s)), 1, 8))
-            .child(el().key("group-send").size(34., 34.).center().radius(17.)
-                .fill(if can_send { c.accent } else { c.well_hover }).role("button").label("Send")
-                .disabled(!can_send).focusable(true).press_on_return().cursor(Cursor::Pointer)
-                .child(glyph(&icons::ARROW_UP, 15., if can_send { c.card } else { c.muted }))
-                .on_press(send)));
     col().key("group-room").w_full().h_full().min_h(0.)
-        .child(header(title, c, docked))
-        .child(col().key("group-transcript").w_full().grow(1.).shrink().min_h(0.).px(16.).pt(16.).pb(12.)
+        .child(header)
+        .child(col().key("group-transcript").w_full().grow(1.).shrink().min_h(0.).px(16.).pt(12.).pb(8.)
             .items_center().scroll(ScrollSpec { stick_bottom: true }).child(transcript))
-        .child(col().w_full().px(16.).pb(14.).items_center().child(composer))
+        .child(col().w_full().px(16.).pb(12.).gap(4.).items_center()
+            .child(row().w_full().max_w(760.).h(20.).px(4.).children(typing))
+            .child(col().w_full().max_w(760.).child(composer(s, room, c))))
 }
 
-/// The open room or the creator, in place of the persona roster.
-pub(super) fn view(s: &State, c: &Colors, docked: bool) -> Option<El> {
-    if let Some(creator) = &s.group_chat.creator { return Some(creator_view(s, creator, c, docked)); }
-    let id = s.group_chat.room.as_ref()?;
-    let room = s.catalog.groups.iter().find(|room| &room.id == id)?;
-    Some(room_view(s, room, c, docked))
+/// The details panel: members (add, remove), the chat's name and deleting it.
+fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
+    let panel = &s.group_chat;
+    let busy = panel.job.is_pending();
+    let mut body = col().w_full().gap(14.).px(14.).py(12.);
+    // Name.
+    body = body.child(match &panel.rename {
+        Some(edit) => col().w_full().gap(6.)
+            .child(well(row(), c, 8.).w_full().px(10.).h(36.).items_center().child(
+                text_input(edit, NAV_ITEM).w_full().key("group-rename").label("Chat name").color(c.text).max_len(60)
+                    .on_edit(|s: &mut State| s.group_chat.rename.get_or_insert_default())
+                    .on_submit(|s: &mut State, _| {
+                        let name = s.group_chat.rename.as_ref().map(|e| e.text.trim().to_owned()).unwrap_or_default();
+                        if !name.is_empty() { update(s, json!({"name": name})); }
+                    })))
+            .child(row().w_full().justify_end().gap(4.)
+                .child(quiet_button("group-rename-cancel", "Cancel", c.secondary, c).on_press(|s: &mut State| s.group_chat.rename = None))
+                .child(quiet_button("group-rename-save", "Save", c.accent, c).on_press(|s: &mut State| {
+                    let name = s.group_chat.rename.as_ref().map(|e| e.text.trim().to_owned()).unwrap_or_default();
+                    if !name.is_empty() { update(s, json!({"name": name})); }
+                }))),
+        None => {
+            let name = room.name.clone();
+            row().w_full().gap(8.).items_center()
+                .child(col().grow(1.).min_w(0.).gap(2.)
+                    .child(label("Name", META, c.muted))
+                    .child(label(&room.name, LABEL, c.text).max_lines(2).wrap()))
+                .child(quiet_button("group-rename-open", "Rename", c.secondary, c).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    s.group_chat.rename = Some(TextEdit::new(&name));
+                    tx.focus_when_shown("group-rename", true);
+                }))
+        }
+    });
+    // Members.
+    let others = room.members.iter().filter(|m| m.id != TOT).count();
+    let mut members = col().w_full().gap(2.)
+        .child(row().w_full().min_h(30.).items_center()
+            .child(label(&format!("Members · {}", room.members.len()), SECTION, c.muted).grow(1.))
+            .children(panel.adding.is_none().then(|| quiet_button("group-add-open", "Add people", c.secondary, c)
+                .on_press(|s: &mut State| s.group_chat.adding = Some(BTreeSet::new())))));
+    for member in &room.members {
+        let replying = room.working.contains(&member.id);
+        let mut line = row().key(format!("group-person/{}", member.id)).w_full().min_h(44.).px(6.).gap(10.)
+            .items_center().radius(8.)
+            .child(member_mark(s, &member.id, &member.name, 28., c))
+            .child(col().grow(1.).min_w(0.).gap(1.)
+                .child(label(&member.name, NAV_ITEM, c.text).max_lines(1))
+                .child(if replying { label("Replying…", META, c.working) } else { label(kind_of(s, &member.id), META, c.muted) }));
+        if member.id != TOT && others > 1 {
+            let remove = member.id.clone();
+            let keep = room.members.iter().filter(|m| m.id != remove).map(|m| m.id.clone()).collect::<Vec<_>>();
+            line = line.child(quiet_button(&format!("group-remove/{}", member.id), "Remove", c.secondary, c)
+                .disabled(busy).on_press(move |s: &mut State| update(s, json!({"memberIds": keep}))));
+        }
+        members = members.child(line);
+    }
+    body = body.child(members);
+    if let Some(adding) = &panel.adding {
+        let inside = room.members.iter().map(|m| m.id.as_str()).collect::<BTreeSet<_>>();
+        let mut list = list_well(col(), c, 10.).w_full().padding(4.).gap(1.);
+        let choices = candidates(s).into_iter().filter(|(id, ..)| !inside.contains(id.as_str())).collect::<Vec<_>>();
+        if choices.is_empty() {
+            list = list.child(label("Everyone is already here.", META, c.muted).px(8.).py(8.));
+        }
+        for (id, name, kind) in choices {
+            let on = adding.contains(&id);
+            let key = id.clone();
+            list = list.child(member_toggle(s, &key, &name, kind, on, c, move |s: &mut State| {
+                if let Some(adding) = &mut s.group_chat.adding && !adding.remove(&id) { adding.insert(id.clone()); }
+            }));
+        }
+        let ready = !adding.is_empty() && !busy;
+        let mut all = room.members.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        all.extend(adding.iter().cloned());
+        let mut add = primary_button("group-add", "Add", ready, c);
+        if ready { add = add.on_press(move |s: &mut State| update(s, json!({"memberIds": all.clone()}))); }
+        body = body.child(col().w_full().gap(8.).child(list).child(row().w_full().justify_end().gap(4.)
+            .child(quiet_button("group-add-cancel", "Cancel", c.secondary, c).on_press(|s: &mut State| s.group_chat.adding = None))
+            .child(add)));
+    }
+    // Delete.
+    let id = room.id.clone();
+    body = body.child(el().w_full().h(1.).fill(c.edge_soft)).child(row().w_full().gap(6.)
+        .children(panel.confirm_delete.then(|| quiet_button("group-delete-cancel", "Keep it", c.secondary, c)
+            .on_press(|s: &mut State| s.group_chat.confirm_delete = false)))
+        .child(quiet_button("group-delete", if panel.confirm_delete { "Delete chat and its history" } else { "Delete chat" }, c.error, c)
+            .disabled(busy).on_press(move |s: &mut State| {
+                if s.group_chat.confirm_delete {
+                    run(s, json!({"action": "delete", "id": id}), |_| Ok(Done::Deleted));
+                } else {
+                    s.group_chat.confirm_delete = true;
+                }
+            })));
+    col().key("group-details-panel").w_full().h_full().min_h(0.)
+        .child(header(docked, c)
+            .child(label("Details", LABEL, c.text).grow(1.))
+            .child(icon_button("group-details-close", "Close details", &crate::hugeicons::CANCEL, c)
+                .on_press(|s: &mut State| s.group_chat.details = false)))
+        .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
+}
+
+fn empty_main(c: &Colors) -> El {
+    col().w_full().h_full().center().gap(10.)
+        .child(empty_state(c, &icons::PERSONAS, "Pick a chat, or start one"))
+        .child(primary_button("group-start-main", "New chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.group_chat.creator = Some(Creator::default());
+            tx.focus_when_shown("group-create-name", true);
+        }))
+}
+
+/// The whole Chats page.
+pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
+    let panel = &s.group_chat;
+    let narrow = width < 760.;
+    let details_open = panel.details && panel.creator.is_none() && room(s).is_some();
+    // A room with its details open needs the width; the list steps aside below this.
+    let list_shown = !narrow && !(details_open && width < 1180.);
+    let main_docked = docked && !list_shown;
+    let main = if let Some(creator) = &panel.creator {
+        Some(creator_view(s, creator, c, narrow, main_docked))
+    } else {
+        room(s).map(|room| room_view(s, room, c, narrow, main_docked))
+    };
+    let details = details_open.then(|| room(s)).flatten().map(|room| details_view(s, room, c, narrow && docked));
+    let body = if narrow {
+        details.or(main).unwrap_or_else(|| room_list(s, c, docked))
+    } else {
+        let mut layout = row().w_full().h_full().min_h(0.);
+        if list_shown {
+            layout = layout.child(col().w(280.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(room_list(s, c, docked)));
+        }
+        layout = layout.child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(|| empty_main(c))));
+        if let Some(details) = details {
+            layout = layout.child(col().w(300.).h_full().min_h(0.).border_sides([0., 0., 0., 1.], c.edge_soft).child(details));
+        }
+        layout
+    };
+    panel_frame(col().key("group-chats").grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(body), c)
 }
 
 /// Opens `room` with `messages` (the server's JSON), for gallery captures and tests.
 #[cfg(test)]
 pub(crate) fn show_for_test(s: &mut State, room: &str, messages: Value) {
-    s.group_chat.close();
-    s.group_chat.room = Some(room.to_owned());
+    s.show_groups = true;
+    open(s, room.to_owned());
     s.group_chat.messages = serde_json::from_value(messages).unwrap();
     s.group_chat.seen = s.catalog.groups.iter().find(|r| r.id == room).map(signature);
 }
@@ -414,14 +688,15 @@ pub(crate) fn show_for_test(s: &mut State, room: &str, messages: Value) {
 #[cfg(test)]
 mod tests {
     use super::super::super::{on_key, view};
+    use super::{mention_query, suggestions};
     use crate::tests::{find, press, settle, state};
-    use rune::{Env, Key, KeyEvent, Runtime};
+    use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
     use serde_json::json;
 
     fn room_state() -> super::State {
         let mut s = state("http://127.0.0.1:1", false);
         s.catalog_loaded = true;
-        s.show_personas = true;
+        s.show_groups = true;
         let bot = s.catalog.project_bots[0].clone();
         s.catalog.groups = serde_json::from_value(json!([{
             "id": "g1", "name": "Launch crew", "updatedAt": "2026-12-09T10:00:00Z", "working": [],
@@ -432,29 +707,55 @@ mod tests {
     }
 
     #[test]
-    fn a_room_opens_from_the_roster_takes_mentions_and_escape_returns_to_it() {
+    fn mention_queries_only_follow_a_word_boundary() {
+        assert_eq!(mention_query("hey @To"), Some((4, "To")));
+        assert_eq!(mention_query("@"), Some((0, "")));
+        assert_eq!(mention_query("mail a@b"), None);
+        assert_eq!(mention_query("no mention"), None);
+    }
+
+    #[test]
+    fn a_chat_opens_from_its_list_completes_mentions_and_escape_steps_back() {
         for width in [1100., 390.] {
             let mut rt = Runtime::new(room_state(), view, (width, 760.), Env::new(true, 1.));
             rt.on_key = Some(on_key);
             settle(&mut rt);
-            assert!(find(&rt, "group/g1").is_some(), "{width}: the roster lists the room");
+            rt.state.sidebar = false;
+            rt.invalidate();
+            settle(&mut rt);
+            assert!(find(&rt, "group/g1").is_some(), "{width}: the list shows the chat");
             press(&mut rt, "group/g1");
             settle(&mut rt);
-            assert!(find(&rt, "group-room").is_some() && find(&rt, "persona-directory").is_none());
+            assert!(find(&rt, "group-room").is_some());
+            assert_eq!(find(&rt, "group/g1").is_some(), width > 600., "{width}: the list stays beside a wide room");
             let bot = rt.state.catalog.project_bots[0].clone();
-            press(&mut rt, &format!("group-mention/{}", bot.id));
+            let prefix: String = bot.name.chars().take(2).collect();
+            rt.state.group_chat.draft = TextEdit::new(&format!("hi @{prefix}"));
+            rt.invalidate();
             settle(&mut rt);
-            assert_eq!(rt.state.group_chat.draft.text, format!("@{} ", bot.name));
-            // A narrow layout's open sidebar takes the first Escape.
-            rt.state.sidebar = false;
-            // The focused message box takes the first Escape, as the main composer does.
-            for _ in 0..2 {
+            assert_eq!(suggestions(&rt.state).first().map(|s| s.1.clone()), Some(bot.name.clone()));
+            assert!(find(&rt, "group-mentions").is_some(), "the mention list opens while typing @: {:?}", rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| k.starts_with("group")).collect::<Vec<_>>());
+            press(&mut rt, &format!("group-suggest/{}", bot.id));
+            settle(&mut rt);
+            assert_eq!(rt.state.group_chat.draft.text, format!("hi @{} ", bot.name));
+            assert!(find(&rt, "group-mentions").is_none());
+
+            press(&mut rt, "group-details");
+            settle(&mut rt);
+            assert!(find(&rt, "group-details-panel").is_some());
+            assert!(find(&rt, "group-stop").is_none(), "chats have no stop control");
+            let escape = |rt: &mut Runtime<super::State>| {
                 rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
-                settle(&mut rt);
+                settle(rt);
+            };
+            while find(&rt, "group-details-panel").is_some() { escape(&mut rt); }
+            assert!(rt.state.show_groups && rt.state.group_chat.room.is_some(), "Escape closes the details first");
+            if width < 600. {
+                escape(&mut rt);
+                assert!(rt.state.show_groups && rt.state.group_chat.room.is_none(), "then steps back to the list");
             }
-            assert!(find(&rt, "group-room").is_none() && find(&rt, "group/g1").is_some(), "{width}: Escape returns to the roster (open {:?}, personas {})", rt.state.group_chat.room, rt.state.show_personas);
-            assert_eq!(rt.state.group_chat.draft.text, format!("@{} ", bot.name), "the draft survives");
-            assert!(rt.state.show_personas);
+            escape(&mut rt);
+            assert!(!rt.state.show_groups, "and finally leaves Chats");
         }
     }
 
@@ -466,19 +767,17 @@ mod tests {
         settle(&mut rt);
         press(&mut rt, "group-create");
         settle(&mut rt);
-        assert!(rt.state.group_chat.error.is_none() && !rt.state.group_chat.job.is_pending(), "an empty group is not created");
+        assert!(rt.state.group_chat.error.is_none() && !rt.state.group_chat.job.is_pending(), "an empty chat is not created");
         let bot = rt.state.catalog.project_bots[0].id.clone();
         press(&mut rt, &format!("group-member/{bot}"));
         settle(&mut rt);
-        assert!(rt.state.group_chat.creator.as_ref().unwrap().members.contains(&bot));
         press(&mut rt, "group-create");
-        settle(&mut rt);
         let start = std::time::Instant::now();
         let result = loop {
             if let Some(result) = rt.state.group_chat.job.take() { break result; }
             assert!(start.elapsed().as_secs() < 10, "the create request never finished");
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        assert!(result.is_err(), "a group with a member is sent to the host (unreachable here)");
+        assert!(result.is_err(), "a chat with a member is sent to the host (unreachable here)");
     }
 }
