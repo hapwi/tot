@@ -44,6 +44,10 @@ export function activeProjectWork(
       project, title: thread.title?.slice(0, 180) || "Untitled work", status,
       kind: thread.id.startsWith("tot-project-bot:") ? "project-bot" as const : "worker" as const,
       ...(worker?.run.reasoningLabel ? { reasoning: worker.run.reasoningLabel } : {}),
+      // A run blocked on a prompt is not making progress; say so instead of "still running".
+      ...(thread.pendingRuntimeRequest
+        ? { blockedOn: `${thread.pendingRuntimeRequest.kind} approval in the project thread` }
+        : {}),
     }];
   });
 }
