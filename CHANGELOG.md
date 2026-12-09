@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.9.1
+
 - Tot uses much less background CPU while idle. Projects you aren't viewing check their remote every 10 minutes instead of every 30 seconds (auto-pull projects keep the faster check, and a merge still refreshes its project right away). Folders without a usable remote are checked hourly, and failing checks back off. The desktop app stops re-reading the full sidebar every 5 seconds when its live update feed is connected and nothing is running.
 
 ## 2.9.0 - 2026-12-08
