@@ -46,3 +46,28 @@ export function needsVoiceCallContext(text: string) {
   if (referencesCallTopic(text)) return false;
   return /\b(?:that|this|it|again|the same)\b/iu.test(text);
 }
+
+const chatPlace = "(?:the |my |our |your )?(?:main )?(?:tot )?chat";
+const readChat = new RegExp(
+  `^(?:(?:read|check|look at|look in|open|scroll) ${chatPlace}|what(?:'s| is| came| landed)(?: (?:new|back))? (?:in|on) ${chatPlace}(?: now)?|` +
+  `(?:did|can) you see (?:what|the (?:thing|file|link|image|screenshot)) i (?:just )?(?:sent|pasted|put|attached|dropped|typed)|` +
+  `what did i (?:just )?(?:send|paste|put|attach|drop|type)(?: (?:in|into) ${chatPlace})?|what did ${chatPlace} (?:say|find|finish))$`,
+  "iu",
+);
+
+/** A question about what is in Main chat, which voice can read itself. */
+export function readsMainChat(text: string) {
+  const request = text.trim().replace(/[’‘]/gu, "'").replace(/[.!?]+$/u, "").replace(
+    /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would|will) you )+/iu, "",
+  );
+  return readChat.test(request);
+}
+
+/** "Put/post <content> in the chat" for content other than the last answer, which voice can post itself. */
+export function postsIntoMainChat(text: string) {
+  const request = text.trim().replace(/[.!?]+$/u, "").replace(
+    /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would|will) you )+/iu, "",
+  );
+  return /^(?:put|post|drop|write|type|add) .+ (?:in|into|to) (?:the )?(?:main )?(?:tot )?chat(?: please)?$/iu.test(request) &&
+    spokenMainRequest(text) !== "display";
+}

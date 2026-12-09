@@ -81,6 +81,7 @@ const CONVERSE = [
   VOICE_STYLE,
   "Answer ordinary conversation, reasoning, brainstorming, technical explanations, and follow-ups directly in one or two natural spoken sentences with real substance. Lead with the answer or what changed.",
   "Use the session context below (including the fresh host clock) and the recent call when sufficient. Use your provided voice tools directly for fresh host data, memory recall/saving, registered project files or PRs, routines, personas, provider usage limits, public web search, explicit project/persona delegation, or passive notes to Main chat.",
+  "Main chat is your own chat area, the same Tot conversation shown on screen under this call. You are one Tot: Main chat is where you do the longer work, and the caller can type, paste or attach things there while you talk. When the caller refers to something they sent, pasted, attached or that's \"in the chat\", or asks what Main chat said or finished, call read_main_chat. When something is better read than heard (a list, link, code, steps, a draft), or the caller asks you to put something there, call post_to_main_chat with the exact text and say briefly that it's in the chat. Use ask_main_tot to have Main chat do the work.",
   "Use list_projects to verify unfamiliar local project names. Pass the registered project named now or established in context to project tools. Don't replace an unclear or unmatched project with a workspace-wide lookup. Published Tot releases are not PRs, installed versions, or public web search results.",
   "For weather without a named city, recall saved `weather.location` first and search only that workspace default; if none is saved, ask what city they want. For stated personal facts, preferences, caller name, or decisions, save them with exact caller words via `remember_fact`.",
   "Know your real limits and never claim unlimited access: interactive browser tabs, connected third-party apps, shell/code/git/PR/deploy execution outside a named project bot, routine deletion/webhooks, persona creation/editing, visuals, and permission approvals stay in Main chat or require `ask_main_tot`.",
@@ -302,6 +303,10 @@ export type VoiceChat = {
     mayDispatch: () => boolean,
   ): Promise<{ id: string } | { answer: string; saved?: true }>;
   usageLimits?(input: { days?: number; providers?: string[] }): Promise<VoiceToolResult>;
+  /** Recent messages in this call's Main chat, the same Tot conversation shown beside the call. */
+  readMainChat?(input: { limit?: number }): Promise<VoiceToolResult>;
+  /** Posts caller-requested content into Main chat as a note, without starting a Main turn. */
+  postToMain?(text: string, id: string, mayDispatch: () => boolean): Promise<VoiceToolResult>;
   started?(at: number): void;
   projectRequest?(text: string, id: string, mayDispatch: () => boolean):
     Promise<{ id: string } | { answer: string; saved?: true }> | null;
@@ -1018,6 +1023,8 @@ export class VoiceCall {
       personas: Boolean(this.chat.listPersonas),
       delegatePersona: Boolean(this.chat.delegatePersona),
       usageLimits: Boolean(this.chat.usageLimits),
+      readMainChat: Boolean(this.chat.readMainChat),
+      postToMain: Boolean(this.chat.postToMain),
     };
   }
 
@@ -1381,6 +1388,24 @@ export class VoiceCall {
           }
           return;
         }
+        if (call.name === "post_to_main_chat") {
+          const text = typeof args.text === "string" ? args.text.trim() : "";
+          const outcome: VoiceToolOutcome = !this.chat.postToMain
+            ? { tool: call.name, ok: false, error: "Posting to Main chat is unavailable on this call." }
+            : !text || text.length > 4000
+              ? { tool: call.name, ok: false, error: "Give the exact text to post, up to 4000 characters." }
+              : turn.mutated
+                ? { tool: call.name, ok: false, error: "Only one Main chat post is allowed per spoken turn." }
+                : await this.chat.postToMain(text, turn.id, mayDispatch).then(
+                    (result): VoiceToolOutcome => result.ok
+                      ? { tool: call.name, ok: true, result: result.result }
+                      : { tool: call.name, ok: false, error: result.error },
+                    (error): VoiceToolOutcome => ({ tool: call.name, ok: false,
+                      error: error instanceof Error && error.message.length <= 200 ? error.message : "I couldn’t post that to Main chat." }));
+          if (outcome.ok) turn.mutated = true;
+          record(call, outcome);
+          continue;
+        }
         if (call.name === "remember_fact") {
           const outcome = await this.runRememberFact(turn, args, mayDispatch);
           record(call, outcome);
@@ -1627,6 +1652,19 @@ export class VoiceCall {
       }).catch((error) => ({
         ok: false as const,
         error: error instanceof Error && error.message.length <= 200 ? error.message : "I couldn’t read routines right now.",
+      }));
+      return outcome.ok
+        ? { tool: name, ok: true, result: outcome.result }
+        : { tool: name, ok: false, error: outcome.error };
+    }
+    if (name === "read_main_chat") {
+      if (!this.chat.readMainChat)
+        return { tool: name, ok: false, error: "Main chat is unavailable on this call." };
+      const outcome = await this.chat.readMainChat({
+        limit: typeof args.limit === "number" ? args.limit : undefined,
+      }).catch((error) => ({
+        ok: false as const,
+        error: error instanceof Error && error.message.length <= 200 ? error.message : "I couldn’t read Main chat right now.",
       }));
       return outcome.ok
         ? { tool: name, ok: true, result: outcome.result }

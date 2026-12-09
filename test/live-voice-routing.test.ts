@@ -14,7 +14,7 @@ import {
   type VoiceLatency,
   type VoiceReply,
 } from "../src/voice/live-voice.ts";
-import { exactReleaseQuestion, routeVoiceTurn, type VoiceToolCapabilities } from "../src/voice/routing.ts";
+import { exactReleaseQuestion, routeVoiceTurn, voiceRealtimeTools, type VoiceToolCapabilities } from "../src/voice/routing.ts";
 import { openAIVoiceWebSearch, type VoiceSearchResult } from "../src/voice/web-search.ts";
 
 class Inbox {
@@ -681,6 +681,20 @@ test("VoiceCall supports bounded multi-round tools, live caller memory updates, 
     active: true,
     hasObserve: true,
   });
+
+  // Main chat is the call's own chat area: reading it and posting into it stay in voice.
+  const withMainChat = (text: string) => routeVoiceTurn(text, {
+    directCue: null, context: null, wallNow: () => Date.parse("2026-12-07T15:00:00Z"), timeZone: "America/Phoenix",
+    capabilities: { ...fullCapabilities, readMainChat: true, postToMain: true }, active: true, hasObserve: true,
+  });
+  for (const text of ["Check the main chat", "What's in the chat?", "Did you see what I just sent?",
+    "What did I paste in the chat?", "Put the deploy steps in the chat", "Post the link into main chat please"])
+    assert.deepEqual(withMainChat(text), { kind: "voice_agent" }, `expected voice to handle: ${text}`);
+  assert.deepEqual(withMainChat("Put that in the chat"), { kind: "share_to_main" });
+  assert.equal(withMainChat("Ask main Tot to deploy it").kind, "main_chat");
+  assert.equal(route("Check the main chat").kind, "main_chat", "without the tools, Main still handles it");
+  const tools = voiceRealtimeTools({ ...fullCapabilities, readMainChat: true, postToMain: true }).map((tool) => tool.name);
+  assert.ok(tools.includes("read_main_chat") && tools.includes("post_to_main_chat"));
 
   // With memory + web search + PR + file tools enabled, read-only queries stay in voice_agent.
   assert.deepEqual(route("What's the weather?"), { kind: "voice_agent" });
