@@ -20,6 +20,7 @@ mod outbox;
 mod project_pin;
 mod project_visits;
 mod startup_cache;
+mod stream_reveal;
 mod provider_icons;
 mod transcript;
 #[cfg(not(target_os = "ios"))]
@@ -279,6 +280,8 @@ struct State {
     show_team: bool,
     project_context: workspace_view::project_context::Panel,
     group_chat: workspace_view::group_chat::Panel,
+    /// Paces streamed reply text on the conversation shown so it flows in steadily.
+    stream_reveal: stream_reveal::StreamReveal,
     expanded_snoozed: HashSet<String>,
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
@@ -2706,6 +2709,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && !(gtk_host::selected() && s.browser_route_visible() && !s.browser.start_page_shown());
     let orb_wake = s.orb.poll(now, &evidence, orb_motion, tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
+    let (reveal_changed, reveal_wake) = poll_stream_reveal(s, now);
+    changed |= reveal_changed;
+    if let Some(d) = reveal_wake {
+        next_wake = next_wake.min(d);
+    }
     if let Some(opening) = &s.transcript_opening && s.history_loaded && s.transcript_shown() {
         next_wake = next_wake.min(opening.expires.saturating_duration_since(std::time::Instant::now()));
     }
@@ -2756,6 +2764,24 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     tx.wake_after(next_wake);
     changed
 }
+/// Advances streamed text on the conversation or group chat on screen.
+fn poll_stream_reveal(s: &mut State, now: f64) -> (bool, Option<Duration>) {
+    use stream_reveal::Part;
+    let motion = s.surfaces.motion_enabled() && s.window_actions.visible;
+    if s.show_groups {
+        let scope = s.group_chat.room.as_ref().map(|room| format!("group/{room}"));
+        let parts = s.group_chat.reveal_parts();
+        return s.stream_reveal.poll(scope.as_deref(), parts, motion, now);
+    }
+    let scope = workspace_view::conversation_shown(s).then(|| format!("{:?}", s.page));
+    // Only the newest replies can still be arriving.
+    let tail = s.messages.len().saturating_sub(6);
+    let parts = s.messages[tail..].iter()
+        .filter(|message| message.role != "user" && !message.is_own_message())
+        .filter_map(|message| Some(Part { key: message.id.as_deref()?, text: &message.text, live: message.streaming }));
+    s.stream_reveal.poll(scope.as_deref(), parts, motion, now)
+}
+
 fn setup_workspace(s: &mut State, w: rune::Waker) {
     if s.can_chat {
         let host = s.host.clone();
@@ -2946,6 +2972,7 @@ impl State {
             show_team: false,
             project_context: Default::default(),
             group_chat: Default::default(),
+            stream_reveal: Default::default(),
             expanded_snoozed: HashSet::new(),
             expanded_persona_history: HashSet::new(),
             expanded_settled: HashSet::new(),

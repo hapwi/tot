@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Replies stream in smoothly in every conversation: main chat, projects, personas, workers and group chats. Text flows at a steady pace instead of landing in chunks, each new word fades in, the reply's bottom edge glides open as it grows, and half-written formatting such as an open bold, a bare list marker or a half-arrived table row waits until it's complete. New messages in group chats flow in the same way and now show their Markdown formatting. With motion turned off, text appears at once as before.
 - Chat details use icons: a pencil to rename, an add-person icon to add members, a minus to remove someone, and a trash icon in the header to delete, with a short confirm bar. A new chat picks its project from one Project field that opens into a list with each project's icon. The old row of project chips and its explanation are gone, and Create sits in the header.
 - Review and Chats look cleaner. Review groups pull requests under each project's icon, and each row shows a pull request icon colored by its state, its number and its line changes. Status and checks are quiet outlined pills, and the open pull request's header shows its project icon. Each chat in the list has one icon: the project's for a project chat, otherwise the chat's initials.
 - The iPhone app catches up with the desktop. Main chat's status line shows the same live step or playful thinking words with elapsed time, running workers read "N workers running", and the sidebar has Chats and Review, including proof screenshots and the project page's Chat button.
