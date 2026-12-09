@@ -481,14 +481,21 @@ fn chip(text: &str, fg: Color, bg: Color) -> El {
         .child(label(text, BADGE, fg).max_lines(1))
 }
 
+/// A quiet outlined pill, with a colored dot when it carries a state.
+fn pill(text: &str, dot: Option<Color>, c: &Colors) -> El {
+    row().h(24.).px(9.).gap(6.).items_center().radius(7.).continuous_corners().border(1., c.edge)
+        .children(dot.map(|dot| el().size(6., 6.).radius(3.).fill(dot).a11y_hidden()))
+        .child(label(text, BADGE, c.secondary).max_lines(1))
+}
+
 fn checks_chip(counts: &Counts, c: &Colors) -> Option<El> {
     if counts.total == 0 { return None; }
     Some(if counts.failed > 0 {
-        chip(&format!("{} failing", counts.failed), c.error, c.error.alpha(0.12))
+        pill(&format!("{} failing", counts.failed), Some(c.error), c)
     } else if counts.pending > 0 {
-        chip(&format!("{} running", counts.pending), c.secondary, c.well)
+        pill(&format!("{} running", counts.pending), Some(c.paused), c)
     } else {
-        chip("Checks passed", c.working, c.working_bg)
+        pill("Checks passed", Some(c.working), c)
     })
 }
 
@@ -594,18 +601,19 @@ fn list_view(s: &State, c: &Colors, docked: bool) -> El {
                     .child(glyph(&icons::CHECK, 18., c.muted).a11y_hidden())
                     .child(label(if panel.filter == Filter::ToReview { "All caught up" } else { "Nothing here" }, NAV_ITEM, c.muted)));
             }
-            let mut projects: Vec<(&str, Vec<&Item>)> = Vec::new();
+            let mut projects: Vec<(&str, &str, Vec<&Item>)> = Vec::new();
             for item in items {
                 let title = item.project.title.as_deref().unwrap_or("Project");
-                match projects.iter_mut().find(|(t, _)| *t == title) {
-                    Some((_, list)) => list.push(item),
-                    None => projects.push((title, vec![item])),
+                match projects.iter_mut().find(|(t, _, _)| *t == title) {
+                    Some((_, _, list)) => list.push(item),
+                    None => projects.push((title, &item.pr.project_id, vec![item])),
                 }
             }
-            for (title, list) in projects {
+            for (title, project_id, list) in projects {
                 let mut group = col().w_full().gap(1.)
-                    .child(row().w_full().px(10.).h(22.).gap(6.).items_center()
-                        .child(label(title, BADGE, c.muted).grow(1.).min_w(0.).max_lines(1))
+                    .child(row().w_full().px(10.).h(28.).gap(8.).items_center()
+                        .child(project_mark(s, project_id, title, 18., c))
+                        .child(label(title, NAV_ITEM, c.secondary).grow(1.).min_w(0.).max_lines(1))
                         .child(label(&list.len().to_string(), BADGE, c.muted)));
                 for item in list { group = group.child(list_row(s, item, now, c)); }
                 body = body.child(group);
@@ -625,8 +633,11 @@ fn list_view(s: &State, c: &Colors, docked: bool) -> El {
 fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     let selected = s.review.selected.as_ref() == Some(&item.key);
     let tone = status_tone(&item.status, c);
-    let mut meta = row().w_full().gap(6.).items_center().min_w(0.)
-        .child(label(&format!("#{}", item.pr.number), META, c.muted));
+    let mut meta = row().w_full().gap(8.).items_center().min_w(0.)
+        .child(label(&format!("#{}", item.pr.number), CODE_META, c.muted))
+        .child(row().gap(3.).items_center()
+            .child(label(&format!("+{}", item.additions), CODE_META, c.working.alpha(0.85)))
+            .child(label(&format!("−{}", item.deletions), CODE_META, c.error.alpha(0.8))));
     if item.status == "updated" { meta = meta.child(label("Updated", META, c.accent)); }
     if item.status == "changes-requested" { meta = meta.child(label("Waiting on agent", META, c.paused)); }
     if item.mergeability == "conflicting" { meta = meta.child(label("Conflicts", META, c.error)); }
@@ -638,10 +649,10 @@ fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     }
     if let Some(mark) = checks_mark(&item.checks, s, c) { marks = marks.child(mark); }
     let pick = item.clone();
-    let row_el = row().key(format!("review/{}", item.key)).w_full().min_h(54.).px(10.).py(8.).gap(10.).items_center().radius(9.)
+    let row_el = row().key(format!("review/{}", item.key)).w_full().min_h(54.).px(10.).py(8.).gap(10.).items_start().radius(9.)
         .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
         .label(format!("{}, {}", item.title, status_text(&item.status)))
-        .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
+        .child(el().size(18., 20.).center().child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 15., tone)).a11y_hidden())
         .child(col().grow(1.).shrink().min_w(0.).gap(2.)
             .child(row().w_full().gap(8.).items_center()
                 .child(label(&item.title, NAV, c.text).grow(1.).shrink().min_w(0.).max_lines(1))
@@ -778,6 +789,7 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: boo
     }
     top = top
         .child(row().grow(1.).shrink().min_w(0.).gap(6.).items_center()
+            .child(project_mark(s, &item.pr.project_id, item.project.title.as_deref().unwrap_or("Project"), 20., c))
             .child(label(item.project.title.as_deref().unwrap_or(""), LABEL, c.text).max_lines(1).shrink().min_w(0.))
             .child(label(&format!("#{}", item.pr.number), LABEL, c.muted))
             .child(label(&item.head_branch, CODE_META, c.muted).max_lines(1).shrink().min_w(0.)))
@@ -806,14 +818,13 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: boo
         .w_full().wrap().focusable(true).selectable(true));
     let tone = status_tone(&item.status, c);
     let mut chips = row().w_full().gap(6.).items_center().flex_wrap()
-        .child(chip(status_text(&item.status), tone, tone.alpha(0.14)));
+        .child(pill(status_text(&item.status), Some(tone), c));
     if let Some(checks) = checks_chip(&item.checks, c) { chips = chips.child(checks); }
     for blocker in item.blockers.iter().filter(|b| !b.kind.starts_with("checks")) {
-        chips = chips.child(chip(&blocker.text, if blocker.blocking { c.error } else { c.secondary },
-            if blocker.blocking { c.error.alpha(0.12) } else { c.well }));
+        chips = chips.child(pill(&blocker.text, blocker.blocking.then_some(c.error), c));
     }
-    chips = chips.child(chip(&format!("+{} −{}", item.additions, item.deletions), c.secondary, c.well))
-        .child(chip(&format!("{} files", item.changed_files), c.secondary, c.well));
+    chips = chips.child(pill(&format!("+{} −{}", item.additions, item.deletions), None, c))
+        .child(pill(&format!("{} files", item.changed_files), None, c));
     if let Some(decision) = item.decision.as_ref().filter(|_| item.status != "needs-review") {
         chips = chips.child(label(&when(&decision.at, now), META, c.muted));
     }
