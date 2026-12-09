@@ -6,12 +6,14 @@ import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   localGitHandoffGuidance,
+  workerCompletionGuidance,
   workerUiGuidance,
 } from "../backend/packages/shared/src/totProjectGuidance.ts";
 
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
 const workerRole =
-  "Worker handoff\nYou are Tot’s project worker. Tot is the user’s project lead. Own the change and check it. Reuse the checkout, findings and decisions that still apply. Delegate only when the user requests it or an allowed workflow calls for it. Isolate concurrent writers and own integration. Write back in plain language. Say what changed, how you checked it and what still needs doing. Respect user stops, approval gates and read-only scope.";
+  "Worker handoff\nYou are Tot’s project worker. Tot is the user’s project lead. Own the change and check it. Reuse the checkout, findings and decisions that still apply. Delegate only when the user requests it or an allowed workflow calls for it. Isolate concurrent writers and own integration. Write back in plain language. Say what changed, how you checked it and what still needs doing. Respect user stops, approval gates and read-only scope. " +
+  workerCompletionGuidance;
 export { workerUiGuidance };
 const externalDelivery =
   "Tot owns delivery. Do not commit, push, release, settle threads or clean up worktrees.";
