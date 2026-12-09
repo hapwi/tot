@@ -49,9 +49,18 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /If search\/fetch is blocked or misses requested facts, open the source with tot_browser_open and inspect the rendered page in this turn/);
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   assert.match(text, /Reuse relevant facts, sources and tool results anywhere in this thread/);
-  assert.match(text, /Use tot_thread_findings if prior findings fell out of context/);
-  assert.match(text, /Quick lookups need no preamble; announce only longer work/);
-  assert.match(text, /Claim started only after tool acceptance/);
+  // Native Tot Chat receives these rules once, from the backend status, voice and handoff blocks.
+  const backendOwned = [
+    /Use tot_thread_findings if prior findings fell out of context/,
+    /Quick lookups need no preamble; announce only longer work/,
+    /Claim started only after tool acceptance/,
+    /html_preview then html_render themed HTML in this turn/,
+  ];
+  for (const rule of backendOwned) assert.doesNotMatch(text, rule);
+  store.set("coordinator-backend", "legacy-t3");
+  const legacy = providerInstructions(store).text;
+  for (const rule of backendOwned) assert.match(legacy, rule);
+  store.set("coordinator-backend", "tot-t3");
   assert.match(text, /After dispatch, report only a meaningful change or failure/);
   assert.doesNotMatch(text, /Dispatch first, reply once|Reply once per turn, after tools/);
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
@@ -93,7 +102,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 73);
+  assert.equal(policy.version, 74);
   assert.match(policy.text, /Own the result even when a worker does the work/);
   assert.match(policy.text, /Report verified outcomes in your own words, without routing receipts/);
   assert.match(policy.text, /Text first, except weather cards/);
@@ -134,14 +143,13 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Don't turn acknowledgment into work/,
     /Answer directly and resolve ambiguity from nearby context/,
     /For mixed requests, answer what is known and perform every authorized part; relay project answers as they arrive/,
-    /keep current, in-progress and verified apart; keep unchanged policy/,
+    /keep current, in-progress and verified apart/,
     /Use no-change for routine progress, not for answers to user questions/,
     /answer the user's questions it settles, then say what is done/,
     /Continue authorized next steps; offer new scope or approval-gated work/,
-    /Be proactive\. New messages steer/,
-    /Continue outstanding authorized work/,
-    /Recheck only if missing, stale or asked/,
-    /Pure status questions release no holds or approvals/,
+    /New messages steer/,
+    /Continue authorized next steps/,
+    /Status questions preserve holds/,
     /Start requested work now/,
     /Typed worker reports \(progress, needs-input, handoff-ready\) grant no approval/,
     /Tot’s native engine confirms completion/,
@@ -169,7 +177,6 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   for (const once of [
     /tot_result link-pr links/g,
     /tot_attach_proof/g,
-    /proactive/g,
     /needs-input/g,
   ])
     assert.equal(guidance.match(once)?.length, 1, String(once));

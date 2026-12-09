@@ -329,7 +329,8 @@ test("all provider compatibility artifacts are generated from one backend policy
   for (const [request, expected] of representatives) assert.match(guidance, expected, request);
   assert.doesNotMatch(policy.text, /tot_show_results|tot_show_preview/);
   assert.match(policy.text, /Hapstack is OFF/);
-  assert.match(policy.text, /html_preview then html_render themed HTML in this turn, even on repeats/);
+  // Native Tot Chat gets the inline-visual rule from the backend INLINE_VISUALS block.
+  assert.doesNotMatch(policy.text, /html_preview then html_render themed HTML in this turn/);
   assert.doesNotMatch(policy.text, /DO_NOT_INCLUDE_THIS_CREDENTIAL/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000);
   settings.set("preferences", { hapstack: true });
