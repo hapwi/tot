@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.10.0
+## 2.10.0 - 2026-12-08
 
 - Tot answers quick project status questions itself, but when an answer needs commands or file reads across a project's checkouts, it asks that project instead. Tot says it asked and stays free for your next message, and the answer arrives as a notification.
 - The update popover matches the new Updates page: each device is a row with an icon, name and version, a colored status dot, and a progress bar only while it's downloading. The empty gaps and dark boxes are gone, and "What's new" sits in a lighter card.
@@ -12,6 +12,10 @@ Candidate: 2.10.0
 - Desktop Settings refresh: on/off settings are now sliding switches instead of "● On" pills, text fields sit softer inside their cards, and Save stays quiet until you change a name.
 - Host & devices shows an icon and pairing age for each device, lists the newest pairing first, and tags older duplicate pairings so stale ones are easy to revoke. A host whose Tailscale is set up outside Tot shows "Managed by host" instead of a switch that only produced an error.
 - "What's new" after an update no longer gets stuck on "Loading notes…". It stops waiting after a few seconds with a Try again button, and still shows the installed version's notes when a newer release is already out.
+
+<!--
+Verified private Stable release 474778488, source 5f29e749ce31974bcf76bc0d6d31a1baf288aa3a, 12 assets.
+-->
 
 ## 2.9.1 - 2026-12-08
 
