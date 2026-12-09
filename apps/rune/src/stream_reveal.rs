@@ -8,7 +8,7 @@
 //! the next lands. The cursor never passes text that has arrived. It stops on word
 //! boundaries and holds back a bare list, heading, quote or fence marker, or an unfinished
 //! table row, so a new block never mounts half-formed. When a reply finishes, whatever is
-//! still held back flows out over a short, size-scaled drain.
+//! still held back keeps flowing at the speed the reply streamed.
 //!
 //! Adapted from OpenCode Rune's Adaptive Drip (`crates/session-view/src/line_reveal.rs`,
 //! MIT, Copyright (c) 2026 Anomaly). Tot's version keys reveals by message, tolerates the
@@ -27,10 +27,11 @@ const RATE_FLOOR: f64 = 60.0;
 /// How quickly the reveal speeds up and slows down toward its target speed (seconds).
 const SPEED_UP: f64 = 0.035;
 const SLOW_DOWN: f64 = 0.11;
-/// A finished reply's remaining text flows out over this long, plus a little per byte, capped.
-const DRAIN_MIN: f64 = 0.08;
-const DRAIN_PER_BYTE: f64 = 0.0004;
-const DRAIN_MAX: f64 = 0.32;
+/// A finished reply's remaining text keeps flowing at the speed it streamed, but no slower than
+/// this many bytes per second, and over this long at least and at most.
+const DRAIN_RATE_FLOOR: f64 = 450.0;
+const DRAIN_MIN: f64 = 0.15;
+const DRAIN_MAX: f64 = 1.2;
 /// After a frame gap this long (a blocked main thread, a hidden window), held text shows at once
 /// instead of racing to catch up.
 const STALL: f64 = 0.25;
@@ -107,7 +108,9 @@ impl Reveal {
                 Phase::Draining {
                     start: now,
                     from: self.shown,
-                    length: (DRAIN_MIN + backlog as f64 * DRAIN_PER_BYTE).min(DRAIN_MAX),
+                    // The last batch often carries a paragraph or a whole table. Flushing it
+                    // at once reads as a jump right where the reply should settle.
+                    length: (backlog as f64 / self.rate.max(DRAIN_RATE_FLOOR)).clamp(DRAIN_MIN, DRAIN_MAX),
                 }
             }
             (draining, false) => draining,
@@ -256,12 +259,17 @@ fn snap(text: &str, mut n: usize) -> usize {
         let trimmed = text[..n].trim_end_matches([' ', '\t']);
         let start = trimmed.rfind('\n').map_or(0, |i| i + 1);
         let line = trimmed[start..].trim();
-        let open_row = line.starts_with('|') && line.len() < 280;
-        if start > 0 && (bare_block_marker(line) || open_row && !trimmed.ends_with('\n')) {
+        // Rows reveal one at a time: only the row being cut is held back, and a header row
+        // waits for its separator and first row so it never shows as a line of pipes.
+        let complete = text[trimmed.len()..].trim_start_matches([' ', '\t']).starts_with('\n');
+        let row = line.starts_with('|') && line.len() < 280;
+        let above = text[..start.saturating_sub(1)].rsplit('\n').next().unwrap_or("").trim();
+        let held_row = row && (!complete || !above.starts_with('|'));
+        if start > 0 && (bare_block_marker(line) || held_row) {
             n = start - 1;
             continue;
         }
-        if start == 0 && bare_block_marker(line) && !line.is_empty() { return 0; }
+        if start == 0 && (bare_block_marker(line) && !line.is_empty() || row) { return 0; }
         break;
     }
     n
@@ -320,6 +328,28 @@ mod tests {
     }
 
     #[test]
+    fn a_large_final_batch_keeps_flowing_instead_of_popping_in() {
+        let mut reveal = StreamReveal::default();
+        reveal.poll(Some("chat"), [], true, 0.0);
+        let full = "word ".repeat(300);
+        let streamed = &full[..250];
+        let mut now = 0.0;
+        while now < 1.0 {
+            step(&mut reveal, streamed, true, now);
+            now += FRAME;
+        }
+        let start = step(&mut reveal, &full, false, now).unwrap();
+        let at = |reveal: &mut StreamReveal, t: f64| step(reveal, &full, false, t);
+        let quarter = at(&mut reveal, now + 0.25).unwrap();
+        assert!(quarter < start + 300, "1250 bytes must not flush within a quarter second: {quarter}");
+        assert!(quarter > start, "the drain starts flowing right away");
+        let mut t = now + 0.25;
+        while at(&mut reveal, t).is_some() && t < now + 2.0 { t += FRAME; }
+        assert!(t <= now + DRAIN_MAX + 2.0 * FRAME, "it still settles promptly: {t}");
+        assert!(!reveal.active());
+    }
+
+    #[test]
     fn opening_a_conversation_shows_its_text_at_once() {
         let mut reveal = StreamReveal::default();
         let (_, wake) = reveal.poll(Some("chat"), [Part { key: "a", text: "Already here", live: true }], true, 0.0);
@@ -356,6 +386,11 @@ mod tests {
     fn stops_hold_back_bare_markers_and_open_table_rows() {
         assert_eq!(snap("Intro\n- item", 8), 5);
         assert_eq!(snap("Intro\n| a | b |\n", 12), 5);
+        let table = "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\nDone";
+        let cut = |at: &str| snap(table, table.find(at).unwrap());
+        assert_eq!(&table[..cut("|---")], "Intro", "a header waits for its separator and first row");
+        assert_eq!(&table[..cut("| 3")], "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |", "finished rows stay shown");
+        assert_eq!(&table[..cut(" 4 |")], "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |", "the row being cut is held");
         assert_eq!(snap("Intro\n1. one", 8), 5);
         assert_eq!(&"Hello wonderful world"[..snap("Hello wonderful world", 12)], "Hello ");
     }

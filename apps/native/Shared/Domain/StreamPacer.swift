@@ -5,7 +5,7 @@ import Foundation
 /// Every frame the reveal moves toward the text that has arrived, at a speed fitted to how often
 /// batches come, so one batch has flowed in about when the next lands. It never passes text that
 /// has arrived, stops at word ends, and holds back a bare list, heading, quote or fence marker or
-/// an unfinished table row. When the reply ends, the rest flows out over a short drain. Offsets
+/// an unfinished table row. When the reply ends, the rest keeps flowing at the reply's speed. Offsets
 /// are UTF-16, as `NSString` counts them.
 ///
 /// The desktop's pacer (`apps/rune/src/stream_reveal.rs`) works the same way. Both adapt
@@ -18,9 +18,11 @@ final class StreamPacer {
     private static let rateFloor = 60.0
     private static let speedUp = 0.035
     private static let slowDown = 0.11
-    private static let drainMin = 0.08
-    private static let drainPerUnit = 0.0004
-    private static let drainMax = 0.32
+    /// A finished reply's remaining text keeps its streaming speed, no slower than this many
+    /// UTF-16 units a second, over this long at least and at most.
+    private static let drainRateFloor = 450.0
+    private static let drainMin = 0.15
+    private static let drainMax = 1.2
     private static let stall = 0.25
     private static let firstSight = 320
 
@@ -81,7 +83,7 @@ final class StreamPacer {
         case (_, true): phase = .streaming
         case (.streaming, false):
             let backlog = Double(max(0, length - shown))
-            phase = .draining(start: now, from: shown, length: min(Self.drainMin + backlog * Self.drainPerUnit, Self.drainMax))
+            phase = .draining(start: now, from: shown, length: min(max(backlog / max(rate, Self.drainRateFloor), Self.drainMin), Self.drainMax))
         default: break
         }
         // A caught-up reveal sleeps between batches; it resumes one frame's step, not the pause.
@@ -140,12 +142,19 @@ final class StreamPacer {
             let newline = tns.range(of: "\n", options: .backwards)
             let start = newline.location == NSNotFound ? 0 : newline.location + 1
             let line = tns.substring(from: start).trimmingCharacters(in: .whitespaces)
-            let openRow = line.hasPrefix("|") && line.utf16.count < 280
-            if start > 0, bareMarker(line) || (openRow && !trimmed.hasSuffix("\n")) {
+            // Rows reveal one at a time: only the row being cut is held back, and a header row
+            // waits for its separator and first row so it never shows as a line of pipes.
+            let rest = ns.substring(from: tns.length).drop { $0 == " " || $0 == "\t" }
+            let complete = rest.hasPrefix("\n")
+            let row = line.hasPrefix("|") && line.utf16.count < 280
+            let before = start > 0 ? tns.substring(to: start - 1) : ""
+            let above = (before.components(separatedBy: "\n").last ?? "").trimmingCharacters(in: .whitespaces)
+            let heldRow = row && (!complete || !above.hasPrefix("|"))
+            if start > 0, bareMarker(line) || heldRow {
                 n = start - 1
                 continue
             }
-            if start == 0, !line.isEmpty, bareMarker(line) { return 0 }
+            if start == 0, (!line.isEmpty && bareMarker(line)) || row { return 0 }
             return n
         }
     }
