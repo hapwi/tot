@@ -6439,18 +6439,20 @@ fn refresh_gallery() {
             thread::sleep(Duration::from_millis(50));
         }
     };
-    let snap = |name: &str, s: State| {
+    let snap_sized = |name: &str, s: State, (w, h): (f32, f32)| {
         if only.as_deref().is_some_and(|o| !name.contains(o)) { return; }
         let spec = rune::AppSpec {
             fonts: crate::APP_FONTS,
             families: crate::APP_FAMILIES,
-            ..rune::AppSpec::new("Gallery", (1100., 734.), || unreachable!(), view)
+            ..rune::AppSpec::new("Gallery", (w, h), || unreachable!(), view)
         };
         let path = format!("{dir}/{name}.png");
+        let size = format!("{w}x{h}");
         rune::App::new(spec).init(move || s)
-            .args(["--snap", &path, "--size", "1100x734", "--theme", &theme, "--settle"].map(String::from))
+            .args(["--snap", &path, "--size", &size, "--theme", &theme, "--settle"].map(String::from))
             .try_run().unwrap();
     };
+    let snap = |name: &str, s: State| snap_sized(name, s, (1100., 734.));
     let live = |s: &mut State| {
         if let Ok(catalog) = s.host.catalog(false, None) { s.catalog = catalog; }
     };
@@ -6529,11 +6531,11 @@ fn refresh_gallery() {
         s.catalog.activity_workers_current = Some(true);
         snap("composer-status", s);
     }
-    for name in ["groups-roster", "group-room"] {
+    for name in ["group-room", "group-details", "group-room-narrow"] {
         let mut s = state(&endpoint, false);
         live(&mut s);
         s.catalog_loaded = true;
-        s.show_personas = true;
+        s.show_groups = true;
         let mut members = vec![serde_json::json!({"id": "tot", "name": "Tot"})];
         members.extend(s.catalog.personas.iter().take(2).map(|p| serde_json::json!({"id": p.id, "name": p.name})));
         members.extend(s.catalog.project_bots.iter().take(1).map(|p| serde_json::json!({"id": p.id, "name": p.name})));
@@ -6546,16 +6548,18 @@ fn refresh_gallery() {
             {"id": "g-weekend", "name": "Weekend plans", "members": members[..2], "working": [],
              "latest": {"text": "Booked for Saturday 9am.", "at": at, "author": names[1]}, "updatedAt": at},
         ])).unwrap();
-        if name == "group-room" {
+        {
             let bot = |i: usize, text: &str| serde_json::json!({"id": format!("m{i}"), "author": {"kind": "bot", "id": ids[i], "name": names[i]}, "text": text, "createdAt": at});
             crate::workspace_view::group_chat::show_for_test(&mut s, "g-launch", serde_json::json!([
                 {"id": "u1", "author": {"kind": "user"}, "text": format!("We're launching Friday. @{} can you draft the announcement? Everyone else, shout if something's missing.", names[1]), "createdAt": at},
                 bot(1, &format!("On it. Draft: \"Friday we ship. Faster picks, live scores, zero refresh.\" @{} is the live-scores part actually done?", names[names.len() - 1])),
                 bot(0, "Two things missing from the checklist: the changelog entry and a rollback note. I can add both once the draft is final."),
+                bot(0, "Also: the release notes link in the footer still points at last month."),
             ]));
+            if name == "group-details" { s.group_chat.toggle_details_for_test(); }
         }
         settle(&mut s);
-        snap(name, s);
+        if name == "group-room-narrow" { snap_sized(name, s, (390., 760.)); } else { snap(name, s); }
     }
     for (name, done) in [("update-running", false), ("update-done", true)] {
         let mut s = state(&endpoint, false);

@@ -754,7 +754,7 @@ fn rail_mark(icon: El) -> El {
 /// its row may read as selected. The Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
 fn conversation_shown_under_work_area(s: &State) -> bool {
-    !s.show_personas && !s.surfaces.is_open()
+    !s.show_personas && !s.show_groups && !s.surfaces.is_open()
 }
 
 pub(crate) fn conversation_shown(s: &State) -> bool {
@@ -875,7 +875,17 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
     }
-    nav = nav.child(primary.child(if s.show_personas { rail_selected(personas, c) } else { personas }));
+    let primary = primary.child(if s.show_personas { rail_selected(personas, c) } else { personas });
+    let foreground = if s.show_groups { c.text } else { c.secondary };
+    let mut chats = utility("open-groups", "Chats", c)
+        .min_h(row_h)
+        .on_press(State::open_groups)
+        .child(rail_mark(glyph(&crate::hugeicons::MESSAGE_SQUARE_TEXT, 16., foreground)))
+        .child(label("Chats", if s.show_groups { NAV } else { NAV_ITEM }, foreground).grow(1.));
+    if s.catalog.groups.iter().any(|g| !g.working.is_empty()) {
+        chats = chats.child(activity::working_glyph(&s.activity, 10., 11., "Working"));
+    }
+    nav = nav.child(primary.child(if s.show_groups { rail_selected(chats, c) } else { chats }));
 
     let total_projects = s.catalog.project_bots.len();
     let mut projects_header = row()
@@ -1337,9 +1347,6 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
 }
 
 fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
-    if let Some(room) = group_chat::view(s, c, docked) {
-        return panel_frame(room.grow(1.).shrink().min_w(0.), c);
-    }
     let side = if narrow { 12. } else { 24. };
     let mut header = col().w_full().px(side).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
@@ -1368,7 +1375,6 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     let earlier = personas.iter().flat_map(|p| p.threads.iter()
         .filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref()).map(move |t| (*p, t)))
         .collect::<Vec<_>>();
-    let groups = group_chat::roster(s, c, now);
     let body = if personas.is_empty() {
         col().w_full().max_w(640.).items_center().gap(12.)
             .child(empty_state(c, &icons::PERSONAS, "No personas yet"))
@@ -1401,7 +1407,7 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)
             .items_center().px(side).pt(12.).pb(24.)
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(col().w_full().max_w(640.).gap(18.).items_center().child(groups).child(body))), c)
+            .child(col().w_full().max_w(640.).gap(18.).items_center().child(body))), c)
 }
 
 fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
@@ -2422,7 +2428,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, None, dock);
     }
     let work_beside = s.work_area && (bench_split || mini);
-    if s.surfaces.is_open() || s.show_personas {
+    if s.surfaces.is_open() || s.show_personas || s.show_groups {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let pane_docked = docked && !full_work_area;
         let mut panel_dock = dock;
@@ -2437,7 +2443,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let pane = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact, &s.marks, dock_room);
             let pane = if pane_docked && settings && settings_dock.is_none() { pane.pt(SIDEBAR_DOCK_HEIGHT) } else { pane };
             panel_frame(pane.key("desktop-surface"), &c)
-        } else { persona_directory(s, &c, narrow, pane_docked) };
+        } else if s.show_groups { group_chat::page(s, &c, left_width, pane_docked) }
+        else { persona_directory(s, &c, narrow, pane_docked) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
             panels = panels.child(work_space());
