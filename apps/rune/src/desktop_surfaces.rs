@@ -34,6 +34,7 @@ pub use client::{AccessScopes, DesktopClient};
 pub use models::DesktopSurface;
 pub(crate) use models::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
 pub(crate) use models::HostUpdateDecision;
+pub(crate) use models::{MemoryEntry, MemoryViewTab};
 #[cfg(test)]
 pub(crate) use models::SettingsTab;
 pub(crate) use ui::usage_ring;
@@ -1872,6 +1873,13 @@ impl DesktopSurfacesState {
         self.memory_editing_id = None;
         self.memory_confirm_forget_id = None;
         self.request_memory_load();
+    }
+
+    /// Selects Settings › Memory filtered to one project, ready to open.
+    pub(crate) fn select_project_memory(&mut self, scope: String) {
+        self.memory_scope = scope;
+        self.memory_page = 0;
+        self.select_settings_tab(SettingsTab::Memory);
     }
 
     pub(crate) fn set_memory_scope(&mut self, scope: String) {
