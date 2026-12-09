@@ -316,7 +316,7 @@ test("all provider compatibility artifacts are generated from one backend policy
     assert.ok(!generated.includes(policy.text));
   }
   const representatives = [
-    ["prompt request", /complete self-contained prompt in ONE fenced text block/],
+    ["prompt request", /complete self-contained prompt in one fenced text block/],
     ["just the prompt", /output only that fenced block/],
     [
       "prompt revision",

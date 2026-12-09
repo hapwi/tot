@@ -8,6 +8,7 @@ import {
   projectActionAuthority,
   projectBuildStorageGuidance,
   projectVerificationGuidance,
+  workerCompletionGuidance,
   workerUiGuidance,
 } from "../../../shared/src/totProjectGuidance.ts";
 import { TOT_RESULT_CARD_GUIDANCE } from "../../../shared/src/totResultCard.ts";
@@ -228,10 +229,10 @@ ${workerUiGuidance}`;
 When Hapstack is on, open the attached route directly with tot_skills. For other engineering work with Hapstack on, start with hapstack:hap-mode and its runtime reference. If Hapstack is off or unavailable, follow repository rules without it. Report what the workflow guided.
 Verify the bound checkout before writing. Use tot_project_board to see other live owners and record your own scope or dependency. Do not send roster or routine logistics messages. Send the owning lead real decisions and blockers, plus results, checks and any scoped commit or PR. Opening or updating a PR does not authorize merging. An explicitly authorized merge needs the exact PR, required checks and cleared holds.`
       : "";
-    return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with available tools. Investigate without writing unless the user authorized implementation. Do not delegate again unless this assignment explicitly requests it. Try the bounded authorized shell step before calling it blocked. Follow applicable skills and repository rules. Preserve permissions, stops and scope. Verify results before reporting.${gitHandoff}`;
+    return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with available tools. Investigate without writing unless the user authorized implementation. Do not delegate again unless this assignment explicitly requests it. Try the bounded authorized shell step before calling it blocked. Follow applicable skills and repository rules. Preserve permissions, stops and scope. ${workerCompletionGuidance} Report what you checked against the assignment's completion criteria.${gitHandoff}`;
   }
   if (!isTotConversationWorkspace(workspace))
-    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; keep project execution inside Tot. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
+    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${workerCompletionGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; keep project execution inside Tot. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
   return `${readCoordinatorPolicyFile()}\n\n${TOT_CHAT_VOICE}\n\n${TOT_STATUS_FOLLOWUPS}`;
 }
 

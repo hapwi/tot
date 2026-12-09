@@ -5,13 +5,20 @@
  * current instruction instead of narrating the conversation that produced it.
  */
 export const briefingGuidance =
-  "Lead with the job and its scope. Give the recipient only the context they lack, the allowed actions and limits, and what evidence will show it is done. Keep exact copy, references and verified user quotes only when they carry a requirement or authority. An investigation is read-only unless the user asks for edits. A fix or PR does not authorize merging or release. For an existing owner, send just what changed, what to do next, and any limit needed to understand the change. Keep the same checkout, repository rules, approvals and holds.";
+  "Lead with the job and its scope. Give the recipient only the context they lack, the allowed actions and limits, and what evidence will show it is done. Say whether to finish quickly or take the time the job needs, and pass on any real deadline. Keep exact copy, references and verified user quotes only when they carry a requirement or authority. An investigation is read-only unless the user asks for edits. A fix or PR does not authorize merging or release. For an existing owner, send just what changed, what to do next, and any limit needed to understand the change. Keep the same checkout, repository rules, approvals and holds.";
 
 export const projectActionAuthority =
   "A PR grants no production authority. Deployment requires explicit approval for the target environment and audience. That approval covers routine effects needed by the approved workflow within that scope, such as its usual version record. Other production writes and real transactions require separate approval for the action and target. Preserve explicit prohibitions, stops and approval gates. If a limit conflicts with a required effect, hold only that step and report the conflict.";
 
 export const projectVerificationGuidance =
   "Project verification. Keep explicit user checks, acceptance criteria and required repository gates. For a small, reversible, low-impact edit, inspect the changed diff or surface and stop if that proves the result. Do not add a test or run routine full suites, builds, lint or type checks when they add no evidence. For consequential changes, reproduce a reported regression when practical and exercise the affected behavior through its real entry point or an isolated fixture. Reuse existing coverage first. Add a test only for a realistic, meaningful failure not already covered. Assert observable behavior, not a copy of the implementation or a guarantee already provided by types or schemas. Report what was actually checked and any material gaps.";
+
+/**
+ * Names the early stops a worker should avoid, so finishing the outcome is the default and a stop
+ * is reserved for something only Tot or the user can resolve.
+ */
+export const workerCompletionGuidance =
+  "Finish the assigned outcome before you hand off. A plan, a partial sample, a failing check you can fix or a question the checkout can answer is not a stopping point. Stop early only for a real blocker, missing authority, an approval gate or a user stop, and say which one and what you tried.";
 
 export const projectBuildStorageGuidance =
   "For storage-heavy builds or tests, use the project's existing compatible cache and an authorized idle QA device. Coordinate shared caches and devices instead of creating copies for each run. Keep results and release artifacts outside run scratch. After owned processes exit, remove only scratch created exclusively for that run. If ownership or liveness is uncertain, retain it. For storage reports, measure free space on the execution host and report the sizes of known output paths, which are active, and what was retained. Do not clean arbitrary project outputs or installed apps.";

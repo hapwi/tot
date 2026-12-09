@@ -93,7 +93,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 72);
+  assert.equal(policy.version, 73);
   assert.match(policy.text, /Own the result even when a worker does the work/);
   assert.match(policy.text, /Report verified outcomes in your own words, without routing receipts/);
   assert.match(policy.text, /Text first, except weather cards/);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot's worker briefs now say whether a job should finish quickly or take the time it needs. Workers finish the assigned outcome instead of stopping at a plan, a partial sample or a fixable check. Tot splits work into parallel tracks only when the parts need different context or can be checked on their own.
 - Settings has a cleaner, more compact layout. Each page has a one-line summary, section labels are easier to scan, and setting groups sit on raised cards.
 - Buttons, fields, switches and tabs have a consistent tactile style across the app. Buttons are raised and press in when clicked, and fields and switch tracks are inset.
 - Menus, popovers, dialogs, the composer and conversation cards share a lit top edge. Header icon buttons lift on hover and stay pressed in while their panel is open. Segmented pickers across Settings and the model picker use the same inset rail with a raised choice.
