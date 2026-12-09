@@ -1301,6 +1301,40 @@ fn empty_state(c: &Colors, icon: &'static rune::Icon, title: &str) -> El {
         .child(label(title, LABEL, c.secondary))
 }
 
+/// A roster row: avatar, name and last reply time, then what it is doing or its job.
+fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
+    let page = Page::Persona { id: p.id.clone(), thread: None };
+    let primary = p.threads.iter().find(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref());
+    let unread = primary.is_some_and(|t| t.unread == Some(true));
+    let status = p.status();
+    let when = p.latest_reply_at.as_deref()
+        .map(|at| crate::work_area_project::models::relative_time(at, now));
+    let line = match status {
+        Some(status) => row().gap(5.).items_center().min_w(0.)
+            .child(if status == "Working" { activity::working_glyph(&s.activity, 11., 12., status) }
+                else { el().size(6., 6.).radius(3.).fill(c.status(status)) })
+            .child(label(if status == "Working" { "Working…" } else { status }, META, c.status(status)).min_w(0.).max_lines(1)),
+        None => row().w_full().min_w(0.).child(label(
+            p.description.as_deref().filter(|d| !d.trim().is_empty()).unwrap_or(&format!("/{}", p.id)),
+            META, c.muted).grow(1.).min_w(0.).max_lines(1)),
+    };
+    let mut heading = row().w_full().gap(8.).items_center()
+        .child(label(&p.name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1));
+    if let Some(when) = when {
+        heading = heading.child(label(&when, META, c.muted).max_lines(1));
+    }
+    let mut mark = el().size(34., 34.).center().child(persona_mark(s, p, 32., c));
+    if unread {
+        mark = mark.child(el().key(format!("persona-unread/{}", p.id)).size(9., 9.).radius(5.)
+            .fill(c.working).border(2., c.card).absolute(25., 0.).a11y_hidden());
+    }
+    button(page, s, c, format!("Open {}{}", p.name, if unread { " (unread)" } else { "" }))
+        .key(format!("persona/{}", p.id))
+        .min_h(56.).px(10.).py(8.).gap(12.)
+        .child(mark)
+        .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
+}
+
 fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     let side = if narrow { 12. } else { 24. };
     let mut header = col().w_full().px(side).items_center()
@@ -1311,32 +1345,51 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     let heading_left = if docked { (SIDEBAR_DOCK_CLEARANCE - side).max(12.) } else { 12. };
     header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).pl(heading_left).gap(8.).items_center()
         .child(label("Personas", LABEL, c.text))
-        .child(label(&s.catalog.personas.len().to_string(), META, c.muted)));
-    let body = if s.catalog.personas.is_empty() {
-        empty_state(c, &icons::PERSONAS, "No saved personas yet")
+        .child(label(&s.catalog.personas.len().to_string(), META, c.muted))
+        .child(el().grow(1.))
+        .child(row().key("persona-new").h(28.).px(10.).gap(6.).items_center().radius(7.).continuous_corners()
+            .fill(c.well).hover_fill(c.hover).focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .role("button").label("New persona").no_window_drag()
+            .child(glyph(&crate::hugeicons::PLUS, 13., c.secondary))
+            .child(label("New persona", SECTION, c.secondary))
+            .on_press(composer_commands::open_creator)));
+    let now = crate::work_area_project::models::now_secs();
+    let mut personas = s.catalog.personas.iter().collect::<Vec<_>>();
+    // Busy and unread first, then the most recent conversation.
+    personas.sort_by(|a, b| {
+        let rank = |p: &Persona| (p.status().is_none(),
+            !p.threads.iter().any(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref() && t.unread == Some(true)));
+        rank(a).cmp(&rank(b)).then_with(|| b.latest_reply_at.cmp(&a.latest_reply_at))
+    });
+    let earlier = personas.iter().flat_map(|p| p.threads.iter()
+        .filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref()).map(move |t| (*p, t)))
+        .collect::<Vec<_>>();
+    let body = if personas.is_empty() {
+        col().w_full().max_w(640.).items_center().gap(12.)
+            .child(empty_state(c, &icons::PERSONAS, "No personas yet"))
+            .child(label("A persona is a bot with its own job, instructions and conversation. Tot and your project bots can ask it for help.",
+                META, c.muted).max_w(360.))
     } else {
-        list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
-            .children(s.catalog.personas.iter().map(|persona| {
-                let history = persona.threads.iter().filter(|thread|
-                    Some(thread.thread_id.as_str()) != persona.thread_id.as_deref()).collect::<Vec<_>>();
-                let expanded = s.expanded_persona_history.contains(&persona.id);
-                let mut heading = row().items_center().gap(4.).child(persona_row(s, persona, c, 48., false, None).grow(1.));
-                if !history.is_empty() {
-                    let id = persona.id.clone();
-                    heading = heading.child(row().key(format!("persona-history/{id}"))
-                        .h(32.).px(8.).gap(4.).items_center().radius(6.).hover_fill(c.hover)
-                        .focusable(true).press_on_return().cursor(Cursor::Pointer).role("button")
-                        .label(format!("{} conversation history for {}", if expanded { "Hide" } else { "Show" }, persona.name))
-                        .child(label("History", META, c.muted))
-                        .child(glyph(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
-                        .on_press(move |s: &mut State| {
-                            if !s.expanded_persona_history.remove(&id) { s.expanded_persona_history.insert(id.clone()); }
-                        }));
-                }
-                col().child(heading).children(expanded.then(|| col().pl(20.).children(
-                    history.into_iter().map(|thread| persona_row(s, persona, c, 40., false, Some(thread)))
-                )))
-            }))
+        let mut list = col().w_full().max_w(640.).gap(14.)
+            .child(list_well(col(), c, 12.).w_full().padding(4.).gap(2.)
+                .children(personas.iter().map(|p| persona_roster_row(s, p, c, now))));
+        if !earlier.is_empty() {
+            const EARLIER: &str = "__earlier__";
+            let expanded = s.expanded_persona_history.contains(EARLIER);
+            list = list.child(col().w_full().gap(4.)
+                .child(row().key("persona-earlier").h(28.).px(10.).gap(6.).items_center().radius(6.)
+                    .hover_fill(c.hover).focusable(true).press_on_return().cursor(Cursor::Pointer).role("button")
+                    .label(format!("{} earlier threads", if expanded { "Hide" } else { "Show" }))
+                    .child(glyph(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
+                    .child(label("Earlier threads", SECTION, c.muted))
+                    .child(label(&earlier.len().to_string(), META, c.muted))
+                    .on_press(|s: &mut State| {
+                        if !s.expanded_persona_history.remove(EARLIER) { s.expanded_persona_history.insert(EARLIER.into()); }
+                    }))
+                .children(expanded.then(|| list_well(col(), c, 12.).w_full().padding(4.).gap(2.)
+                    .children(earlier.iter().map(|(p, t)| persona_row(s, p, c, 40., false, Some(t)))))));
+        }
+        list
     };
     panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
         .child(header)

@@ -315,7 +315,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         }
         assert!(find(&rt, "message").is_none());
         assert!(find(&rt, "persona/persona-routine").is_none());
-        press(&mut rt, "persona-history/reviewer");
+        press(&mut rt, "persona-earlier");
         settle(&mut rt);
         assert!(find(&rt, "persona-state/persona-routine").is_some());
         assert!(find(&rt, "persona/old-review").is_some());
@@ -6468,6 +6468,42 @@ fn refresh_gallery() {
     settle(&mut s);
     s.surfaces.open_usage_providers_for_test();
     snap("usage-providers", s);
+    let mut s = state(&endpoint, false);
+    live(&mut s);
+    let pick = s.catalog.project_bots.iter()
+        .find(|p| p.name.contains("pickem")).or(s.catalog.project_bots.first())
+        .map(|p| (p.id.clone(), p.project_id.clone()));
+    if let Some((bot, project)) = pick {
+        for panel in ["project-chat", "project-jobs", "project-context"] {
+            let mut s = state(&endpoint, false);
+            live(&mut s);
+            s.page = Page::Project(bot.clone());
+            s.catalog_loaded = true;
+            s.show_team = panel == "project-jobs";
+            if panel == "project-context" && let Some(project) = project.clone() {
+                crate::workspace_view::project_context::open_for_test(&mut s, project);
+            }
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(settle_ms) {
+                s.project_context.poll();
+                s.surfaces.poll(start.elapsed().as_secs_f64());
+                thread::sleep(Duration::from_millis(50));
+            }
+            snap(panel, s);
+        }
+    }
+    {
+        let mut s = state(&endpoint, false);
+        live(&mut s);
+        s.catalog_loaded = true;
+        s.show_personas = true;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(settle_ms) {
+            s.surfaces.poll(start.elapsed().as_secs_f64());
+            thread::sleep(Duration::from_millis(50));
+        }
+        snap("personas", s);
+    }
     for (name, done) in [("update-running", false), ("update-done", true)] {
         let mut s = state(&endpoint, false);
         live(&mut s);

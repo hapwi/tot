@@ -501,6 +501,12 @@ pub struct Persona {
     pub updated_at: Option<String>,
     pub thread_id: Option<String>,
     pub latest_reply_id: Option<String>,
+    /// When the persona last replied in its conversation.
+    #[serde(default, skip_serializing)]
+    pub latest_reply_at: Option<String>,
+    /// The persona's job, one sentence.
+    #[serde(default, skip_serializing)]
+    pub description: Option<String>,
     pub attention: Option<String>,
     #[serde(default, skip_serializing)]
     pub working: bool,
