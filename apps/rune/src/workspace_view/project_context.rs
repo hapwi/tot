@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop_surfaces::{MemoryEntry, MemoryViewTab};
 use crate::desktop_surfaces::ui::neutral_focus;
 use crate::hugeicons::{BOOK_OPEN, CANCEL, FILE, PEN_LINE, PLUS};
 use rune::{FileDialogOptions, Latest, TextEdit, Tx};
@@ -30,6 +31,10 @@ pub(crate) struct Panel {
     remove: Option<String>,
     error: Option<String>,
     job: Latest<Result<(bool, Snapshot), String>>,
+    /// What Tot and the project's bot remember about this project.
+    memory: Option<Result<Vec<MemoryEntry>, String>>,
+    forget: Option<String>,
+    memory_job: Latest<Result<Vec<MemoryEntry>, String>>,
 }
 
 impl Panel {
@@ -40,7 +45,11 @@ impl Panel {
     pub(crate) fn is_open(&self) -> bool { self.project.is_some() }
 
     pub(crate) fn poll(&mut self) -> bool {
-        let Some(result) = self.job.take() else { return false };
+        let memory = self.memory_job.take().map(|result| {
+            self.forget = None;
+            self.memory = Some(result);
+        }).is_some();
+        let Some(result) = self.job.take() else { return memory };
         match result {
             Ok((reset_instructions, data)) => {
                 if reset_instructions {
@@ -68,12 +77,29 @@ fn request(s: &mut State, change: Option<Value>, reset_instructions: bool) {
         .map(|data| (reset_instructions, data)));
 }
 
-/// Opens the panel for `project` and reads it, for gallery captures.
-#[cfg(test)]
-pub(crate) fn open_for_test(s: &mut State, project: String) {
+/// Reads the project's memory, after forgetting `forget` when given.
+fn request_memory(s: &mut State, forget: Option<MemoryEntry>) {
+    let panel = &mut s.project_context;
+    let Some(project) = panel.project.clone() else { return };
+    let client = s.surfaces.client.clone();
+    if let Some(wake) = &s.wake { panel.memory_job.set_waker(wake.clone()); }
+    panel.memory_job.request((), move |_| {
+        if let Some(entry) = forget { client.mutate_memory(&entry, "forget", None)?; }
+        client.fetch_memory(MemoryViewTab::Current, &project, "", 0).map(|page| page.entries)
+    });
+}
+
+fn open(s: &mut State, project: String) {
     s.project_context.close();
     s.project_context.project = Some(project);
     request(s, None, true);
+    request_memory(s, None);
+}
+
+/// Opens the panel for `project` and reads it, for gallery captures.
+#[cfg(test)]
+pub(crate) fn open_for_test(s: &mut State, project: String) {
+    open(s, project);
 }
 
 fn attach(s: &mut State, project: String, revision: u64, path: PathBuf) {
@@ -133,8 +159,7 @@ pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
         s.project_context.close();
         if !selected {
             s.show_team = false;
-            s.project_context.project = Some(id.clone());
-            request(s, None, true);
+            open(s, id.clone());
             tx.focus_when_shown("project-context-close", tx.by_keys());
         }
         tx.instant();
@@ -203,6 +228,66 @@ fn document_view(doc: &Document, revision: u64, panel: &Panel, hit: f32, c: &Col
                         s.project_context.remove = Some(id.clone());
                     }
                 })))
+}
+
+fn category_name(category: Option<&str>) -> &'static str {
+    match category {
+        Some("decision") => "Decision",
+        Some("commitment") => "Commitment",
+        Some("preference") => "Preference",
+        Some("profile") => "About you",
+        _ => "Note",
+    }
+}
+
+/// What Tot and the project's bot remember about this project, each item forgettable, like a
+/// Claude project's memory. Settings › Memory holds the full history and review queue.
+fn memory_section(s: &State, project: &str, hit: f32, c: &Colors) -> El {
+    let panel = &s.project_context;
+    let busy = panel.memory_job.is_pending();
+    let entries = match &panel.memory { Some(Ok(entries)) => Some(entries), _ => None };
+    let project = project.to_owned();
+    let mut section = col().w_full().gap(5.)
+        .child(row().w_full().min_h(hit).items_center().gap(7.)
+            .child(label("Memory", LABEL, c.text))
+            .children(entries.map(|e| label(&e.len().to_string(), META, c.muted)))
+            .child(el().grow(1.))
+            .child(text_action("project-memory-all", "Open in Settings", c.secondary, hit, false, c, move |s: &mut State| {
+                s.project_context.close();
+                s.surfaces.select_project_memory(project.clone());
+                s.open_surface(crate::desktop_surfaces::DesktopSurface::Settings);
+            })))
+        .child(label("Decisions, commitments and preferences Tot and this project's bot learned from you. Every task here starts with them.",
+            META, c.muted).w_full().wrap());
+    match &panel.memory {
+        Some(Err(error)) => section = section.child(label(error, META, c.error).wrap_anywhere().role("alert")),
+        None => section = section.child(label("Loading memory…", META, c.muted).role("status")),
+        Some(Ok(entries)) if entries.is_empty() => section = section.child(well(col(), c, 10.).w_full().padding(12.)
+            .child(label("Nothing remembered yet. Tell the project bot a decision or a preference, like \"we use pnpm\", and it's kept here.",
+                NAV_ITEM, c.secondary).w_full().wrap())),
+        Some(Ok(entries)) => {
+            let mut list = well(col(), c, 8.).w_full().padding(3.);
+            for entry in entries.iter().take(12) {
+                let id = entry.stable_id();
+                let confirm = panel.forget.as_ref() == Some(&id);
+                let forget = entry.clone();
+                let key = id.clone();
+                list = list.child(row().key(format!("project-memory/{id}")).w_full().min_h(36.).px(8.).py(6.).gap(8.)
+                    .items_start()
+                    .child(col().grow(1.).shrink().min_w(0.).gap(2.)
+                        .child(label(category_name(entry.category.as_deref()), META, c.muted))
+                        .child(label(entry.current_value.as_deref().unwrap_or(&entry.value), NAV_ITEM, c.prose)
+                            .w_full().wrap_anywhere().selectable(true)))
+                    .child(text_action(&format!("project-memory-forget/{id}"), if confirm { "Forget it" } else { "Forget" },
+                        if confirm { c.error } else { c.secondary }, hit, busy, c, move |s: &mut State| {
+                            if confirm { request_memory(s, Some(forget.clone())); }
+                            else { s.project_context.forget = Some(key.clone()); }
+                        })));
+            }
+            section = section.child(list);
+        }
+    }
+    section
 }
 
 pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
@@ -321,7 +406,9 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
             content = content
                 .child(instructions)
                 .child(el().w_full().h(1.).fill(c.edge_soft))
-                .child(documents);
+                .child(documents)
+                .child(el().w_full().h(1.).fill(c.edge_soft))
+                .child(memory_section(s, &project, hit, c));
         }
     } else if busy {
         content = content.child(label("Loading project context…", META, c.muted).role("status"));
