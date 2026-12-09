@@ -115,6 +115,8 @@ fn coordinator_approval_status(status: &str, live: bool) -> CoordinatorStatus {
             active_work_id: None,
             active_run_id: Some("coord-run-1".into()),
             executing: Some(false),
+            step: None,
+            step_started_at: None,
         }),
         pending: vec![CoordinatorPendingRequest {
             key: "perm-req-1".into(),
@@ -497,6 +499,8 @@ fn host_responding_stubs(count: usize) -> CoordinatorStatus {
             active_work_id: None,
             active_run_id: Some("coord-run-1".into()),
             executing: Some(false),
+            step: None,
+            step_started_at: None,
         }),
         pending: (0..count)
             .map(|idx| CoordinatorPendingRequest {
@@ -1129,6 +1133,8 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
                     active_work_id: None,
                     active_run_id: Some("coord-run-1".into()),
                     executing: Some(false),
+                    step: None,
+                    step_started_at: None,
                 }),
                 pending: vec![
                     CoordinatorPendingRequest {

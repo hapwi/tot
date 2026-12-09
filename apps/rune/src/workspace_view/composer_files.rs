@@ -642,7 +642,7 @@ mod tests {
             let mut rt = Runtime::new(drawer_fixture(1), view, size, Env::new(true, 1.));
             settle(&mut rt);
             let composer = find(&rt, "composer").unwrap();
-            let status = find(&rt, "composer-activity").unwrap();
+            let status = find(&rt, "composer-activity-slot").unwrap();
             let input = find(&rt, "composer-input-row").unwrap();
             let single = find(&rt, "attachment-strip").unwrap();
             assert!(single[2] <= 48. && single[3] <= 48., "{size:?}: {single:?}");
@@ -659,7 +659,7 @@ mod tests {
             });
             settle(&mut rt);
             assert_eq!(find(&rt, "composer").unwrap(), composer);
-            assert_eq!(find(&rt, "composer-activity").unwrap(), status);
+            assert_eq!(find(&rt, "composer-activity-slot").unwrap(), status);
             let full = find(&rt, "attachment-strip").unwrap();
             assert!(full[2] > single[2] && full[0] + full[2] <= composer[0] + composer[2] - 8.);
             assert_eq!(full[3], single[3]);

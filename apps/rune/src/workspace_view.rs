@@ -3632,52 +3632,89 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
         .then(|| "Work in flight".into())
 }
 
+/// Text with a soft light sweep across it while work runs, like a live status line.
+fn shimmer_text(s: &State, key: &str, text: &str, style: TextStyle, c: &Colors, color: Color) -> El {
+    let mut node = el().key(key).shrink().min_w(0.).clip_rounded(0.)
+        .child(label(text, style, color).max_lines(1));
+    if s.activity.motion_allowed(s.surfaces.motion_enabled()) {
+        let sweep = |from, to| rune::LoopSpec::slide(2.4, [from, 0.], [to, 0.]).easing(rune::Easing::LINEAR);
+        node = node.child(
+            el().key(format!("{key}-sweep")).pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .clip_fade(24., 0., 24., 0.).looping(sweep(-1., 1.))
+                .child(el().w_full().h_full().looping(sweep(1., -1.))
+                    .child(label(text, style, c.text).max_lines(1))),
+        );
+    }
+    node
+}
+
+/// `12s`, `1m 05s` or `1h 02m` since `started`.
+fn elapsed_since(started: &str) -> Option<String> {
+    let at = crate::work_area_project::models::parse_timestamp(started)?;
+    let secs = (crate::work_area_project::models::now_secs() - at).max(0);
+    Some(match secs {
+        0..60 => format!("{secs}s"),
+        60..3_600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3_600, secs % 3_600 / 60),
+    })
+}
+
+/// The live status line above the composer: what this chat is doing now, and the workers
+/// running for it. Plain text on the page, not boxed cards.
 fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> Option<El> {
     let activity = activity::composer_activity(s);
     let waiting = (!activity.has_workers()).then(|| main_flight_wait_label(s)).flatten();
     let can_open = activity.has_workers() || waiting.is_some();
-    let worker_label = waiting.or_else(|| activity.worker_label());
+    let worker_label = waiting.or_else(|| activity.worker_label())
+        .map(|label| label.replace(" in progress", " running"));
     let reply = activity.reply_label();
     if worker_label.is_none() && reply.is_none() { return None; }
-    let surface = |key: &'static str| well(row().key(key).h(ACTIVITY_CARD_HEIGHT)
-        .px(9.).gap(6.).items_center(), c, 8.);
+    let line = row().key("composer-activity-slot").w(column).h(ACTIVITY_CARD_HEIGHT)
+        .px(6.).gap(8.).items_center();
     let bot = reply.map(|reply| {
-        let status = if reply == "Working" { format!("{title} is working") } else { reply.to_owned() };
-        let mut bot = surface("composer-bot-activity").shrink().min_w(0.)
-            .role("status").label(status.clone());
-        if matches!(reply, "Working" | "Starting") {
+        let working = matches!(reply, "Working" | "Starting");
+        let session = (s.page == Page::Main).then(|| s.activity.coordinator_session()).flatten();
+        let phrase = match reply {
+            "Working" => session.and_then(|session| session.step.clone()).unwrap_or_else(|| "Working on it…".into()),
+            "Starting" => "Starting…".into(),
+            other => other.to_owned(),
+        };
+        // A steady label, so assistive tech is not re-announced on every step change.
+        let status = if reply == "Working" { format!("{title} is working") } else { phrase.clone() };
+        let key = if reply == "Working" { "working-indicator" } else { "composer-send-status" };
+        let mut bot = row().key("composer-bot-activity").gap(7.).items_center().shrink().min_w(0.)
+            .role("status").label(status);
+        if working {
             bot = bot.child(activity::working_glyph(&s.activity, 14., 15., reply).a11y_hidden());
         }
-        let key = if reply == "Working" { "working-indicator" } else { "composer-send-status" };
-        bot.child(label(&status, META, c.text).key(key)
-            .max_lines(1).shrink().min_w(0.).a11y_hidden())
+        bot = bot.child(if working {
+            shimmer_text(s, key, &phrase, META, c, c.secondary).a11y_hidden()
+        } else {
+            label(&phrase, META, c.secondary).key(key).max_lines(1).shrink().min_w(0.).a11y_hidden()
+        });
+        if let Some(elapsed) = working.then(|| session.and_then(|session| session.step_started_at.as_deref())
+            .and_then(elapsed_since)).flatten()
+        {
+            bot = bot.child(label(&elapsed, META, c.muted).key("composer-elapsed").a11y_hidden());
+        }
+        bot
     });
-    let cards = row().key("composer-activity-slot").w(column).h(ACTIVITY_CARD_HEIGHT)
-        .gap(5.).items_center();
-    let Some(workers) = worker_label else { return Some(cards.children(bot)); };
-    let mut card = surface("composer-activity").max_w(column).shrink().min_w(0.);
-    if activity.has_workers() {
-        card = card.child(activity::working_glyph(&s.activity, 14., 15., "Work in progress").a11y_hidden());
-    }
-    let count = label(&workers, META, c.secondary).max_lines(1);
-    let mut text = el().key("project-workers-indicator").shrink().min_w(0.).clip_rounded(0.).child(count);
-    if activity.has_workers() && s.activity.motion_allowed(s.surfaces.motion_enabled()) {
-        let sweep = |from, to| rune::LoopSpec::slide(2.7, [from, 0.], [to, 0.]).easing(rune::Easing::LINEAR);
-        text = text.child(
-            el().key("worker-count-sweep").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                .clip_fade(24., 0., 24., 0.).looping(sweep(-1., 1.))
-                .child(el().w_full().h_full().looping(sweep(1., -1.))
-                    .child(label(&workers, META, c.text.alpha(0.65)).max_lines(1))),
-        );
-    }
-    card = card.child(text.a11y_hidden());
-
+    let line = line.children(bot).child(el().grow(1.));
+    let Some(workers) = worker_label else { return Some(line); };
+    let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
+        .radius(7.).continuous_corners().shrink().min_w(0.);
+    card = card.child(if activity.has_workers() {
+        el().size(6., 6.).radius(3.).fill(c.working).a11y_hidden()
+    } else {
+        el().size(6., 6.).radius(3.).fill(c.muted).a11y_hidden()
+    });
+    card = card.child(label(&workers, META, c.secondary).key("project-workers-indicator").max_lines(1).min_w(0.).a11y_hidden());
     match (can_open, &s.page) {
         (true, Page::Main | Page::Project(_)) => {
             let project = matches!(s.page, Page::Project(_));
             let action = if project { "Open project team" } else { "Inspect work in flight" };
             card = card.role("button").label(format!("{workers}. {action}"))
-                .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.well_hover)
+                .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
                 .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                     if project {
                         open_team(s, tx);
@@ -3687,14 +3724,14 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
                         tx.focus_when_shown("close-flight-inspector", tx.by_keys());
                     }
                 })
-                .child(glyph(if project { &icons::CHEVRON_RIGHT } else { &icons::CHEVRON_UP }, 11., c.secondary).a11y_hidden());
+                .child(glyph(if project { &icons::CHEVRON_RIGHT } else { &icons::CHEVRON_UP }, 11., c.muted).a11y_hidden());
             if !project {
                 card = card.has_popup(rune::HasPopup::Dialog);
             }
         }
         _ => card = card.role("status").label(workers),
     }
-    Some(cards.child(card).children(bot))
+    Some(line.child(card))
 }
 
 fn message_bubble(node: El, handoff: bool, c: &Colors) -> El {

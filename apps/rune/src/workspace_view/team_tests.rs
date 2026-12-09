@@ -101,7 +101,7 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     let transcript = find(&rt, "transcript").unwrap();
     let composer = find(&rt, "composer").unwrap();
     assert_eq!(running.role, "button");
-    assert_eq!(running.label.as_deref(), Some("2 workers in progress. Open project team"));
+    assert_eq!(running.label.as_deref(), Some("2 workers running. Open project team"));
     assert!(running.rect[1] >= transcript[1] + transcript[3] - 0.5);
     assert!(running.rect[1] + running.rect[3] <= composer[1] + 0.5);
     assert!(find(&rt, "working-indicator").is_none(), "the project bot is not replying");
@@ -109,7 +109,7 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
 
     rt.update(|s, _| s.catalog.project_bots[0].workers[1].run.status = "completed".into());
     settle(&mut rt);
-    assert_eq!(indicator(&rt).and_then(|e| e.label).as_deref(), Some("1 worker in progress. Open project team"));
+    assert_eq!(indicator(&rt).and_then(|e| e.label).as_deref(), Some("1 worker running. Open project team"));
 
     rt.update(|s, _| {
         s.page = Page::Project("project".into());
@@ -215,12 +215,12 @@ fn composer_activity_separates_live_work_and_preserves_layout() {
         settle(&mut rt);
         let indicator = |rt: &Runtime<super::State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("composer-activity") && !e.exiting).unwrap();
-        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress. Inspect work in flight"));
-        assert_eq!(indicator(&rt).fill.a, 1.);
+        assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers running. Inspect work in flight"));
+        assert_eq!(indicator(&rt).fill.a, 0., "workers read as a quiet link, not a card");
         let card = find(&rt, "composer-activity").unwrap();
         assert!(card[1] + card[3] <= compose[1]);
-        assert_eq!(card[0], compose[0]);
-        assert!(card[2] < compose[2] - 32. && card[3] == 28., "{size:?}: {card:?}");
+        assert!(card[0] + card[2] <= compose[0] + compose[2], "{size:?}: {card:?}");
+        assert!(card[2] < compose[2] - 32. && card[3] == 24., "{size:?}: {card:?}");
         let workers_only = find(&rt, "project-workers-indicator").unwrap();
 
         press(&mut rt, "composer-activity");
@@ -236,13 +236,13 @@ fn composer_activity_separates_live_work_and_preserves_layout() {
                 state: "running".into(), ..Default::default()
             })));
             settle(&mut rt);
-            assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers in progress. Inspect work in flight"));
+            assert_eq!(indicator(&rt).label.as_deref(), Some("2 workers running. Inspect work in flight"));
             let bot = rt.elements().into_iter()
                 .find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity"));
             assert_eq!(bot.as_ref().and_then(|e| e.label.as_deref()), running.then_some("Tot is working"));
             if let Some(bot) = bot {
-                assert_eq!(bot.fill.a, 1.);
-                assert!(bot.rect[0] >= card[0] + card[2]);
+                assert_eq!(bot.fill.a, 0., "the bot's status is a plain line");
+                assert!(bot.rect[0] + bot.rect[2] <= card[0], "the bot's status sits left of the workers link");
             }
             assert_eq!(find(&rt, "project-workers-indicator").unwrap(), workers_only);
             assert_eq!(find(&rt, "composer").unwrap(), compose);
@@ -262,10 +262,10 @@ fn composer_activity_separates_live_work_and_preserves_layout() {
             s.page = Page::Project("project".into());
         });
         settle(&mut rt);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress. Open project team"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker running. Open project team"));
         rt.update(|s, _| s.catalog.project_bots[0].working = true);
         rt.frame(0.);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress. Open project team"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker running. Open project team"));
         assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Calendar is working")));
         press(&mut rt, "composer-activity");
         settle(&mut rt);
@@ -286,7 +286,7 @@ fn composer_activity_separates_live_work_and_preserves_layout() {
             s.page = Page::Persona { id: "scout".into(), thread: None };
         });
         settle(&mut rt);
-        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker in progress"));
+        assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker running"));
         assert_eq!(indicator(&rt).role, "status");
         rt.update(|s, _| s.catalog.activity_workers = Some(Vec::new()));
         settle(&mut rt);
