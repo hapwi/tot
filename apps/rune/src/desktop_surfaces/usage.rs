@@ -272,7 +272,7 @@ pub fn usage_view<S: 'static>(
         c,
     )
     .role("button")
-    .label(if refreshing { "Refreshing provider limits" } else { "Refresh provider limits" })
+    .label("Refresh provider limits")
     .help(if refreshing { "Refreshing…" } else { "Refresh provider limits" })
     .focusable(true)
     .disabled(refresh_disabled)

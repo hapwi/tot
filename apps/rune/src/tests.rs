@@ -6468,6 +6468,14 @@ fn refresh_gallery() {
     settle(&mut s);
     s.surfaces.open_usage_providers_for_test();
     snap("usage-providers", s);
+    for (name, done) in [("update-running", false), ("update-done", true)] {
+        let mut s = state(&endpoint, false);
+        live(&mut s);
+        if let Ok(page) = s.host.history_with_receipt(None, false, None, None, None) { s.recent_loaded(page); }
+        s.surfaces.show_sample_update_run_for_test(done);
+        settle(&mut s);
+        snap(name, s);
+    }
     let mut s = state(&endpoint, false);
     live(&mut s);
     if let Ok(page) = s.host.history_with_receipt(None, false, None, None, None) { s.recent_loaded(page); }
