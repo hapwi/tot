@@ -150,6 +150,7 @@ import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } fro
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
+import { GroupRooms } from "./chat/group-rooms.ts";
 import { isRetiredTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
@@ -515,6 +516,23 @@ const threadUpdateRpc = new T3ChatClient(store);
 const threadUpdates = new ThreadUpdates(threadUpdateRpc);
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
+// Group chats: the user, Tot, personas and project bots in one room.
+const groupRooms = new GroupRooms({
+  store,
+  totName: () => botName(store),
+  members: () => [...actAs.list(), ...actAs.projectBots()].map(({ id, name, description, projectBot }) =>
+    ({ id, name, description, projectBot: Boolean(projectBot) })),
+  send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, undefined, [], { projectConversation: true }),
+  replyTo: (threadId, messageId) => personaThreads.replyTo(threadId, messageId),
+  async submitToTot(text, id) {
+    const session = chatProvider.session();
+    if (!session || !chatProvider.active() || session.activeRunId || session.state === "running") return false;
+    await chatProvider.submit(text, id);
+    return true;
+  },
+  changed: () => actAs.changed(),
+});
+nativeProvider.groupRooms = chatProvider.groupRooms = groupRooms;
 routines.personaRunner = personaThreads.routineRunner();
 routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
 chatProvider.onActAsInvoke = (id, text, messageId, attachments) =>
@@ -1647,6 +1665,29 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
+      if (url.pathname === "/api/groups") {
+        const { action, id } = input;
+        const writes = ["create", "update", "delete", "post", "stop"].includes(String(action));
+        if (writes && access.device && !access.device.scopes.includes("chat:write"))
+          return json(res, 403, { error: "Group chats require access to chat." });
+        try {
+          if (action === "list") return json(res, 200, { groups: groupRooms.list() });
+          if (action === "read" && typeof id === "string") return json(res, 200, groupRooms.read(id));
+          if (action === "create") return json(res, 200, groupRooms.create(input.name, input.memberIds));
+          if (action === "update" && typeof id === "string")
+            return json(res, 200, groupRooms.update(id, { name: input.name, memberIds: input.memberIds }));
+          if (action === "delete" && typeof id === "string") return json(res, 200, groupRooms.delete(id));
+          if (action === "stop" && typeof id === "string") return json(res, 200, groupRooms.stop(id));
+          if (action === "post" && typeof id === "string") {
+            const message = groupRooms.post(id, input.text, input.messageId);
+            sendChatUpdate("threads");
+            return json(res, 200, { message });
+          }
+        } catch (error) {
+          return json(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+        return json(res, 400, { error: "Choose a group chat action." });
+      }
       if (url.pathname === "/api/persona-chat/read") {
         const { environmentId, threadId, messageId } = input;
         if (typeof environmentId !== "string" || typeof threadId !== "string" ||
@@ -3610,6 +3651,7 @@ const server = createServer(async (req, res) => {
             .filter((routine) => routine.actAs === persona.id)
             .map((routine) => routine.id),
         })),
+        groups: groupRooms.list(),
       });
     }
     if (url.pathname === "/api/act-as/picture") {

@@ -6529,6 +6529,34 @@ fn refresh_gallery() {
         s.catalog.activity_workers_current = Some(true);
         snap("composer-status", s);
     }
+    for name in ["groups-roster", "group-room"] {
+        let mut s = state(&endpoint, false);
+        live(&mut s);
+        s.catalog_loaded = true;
+        s.show_personas = true;
+        let mut members = vec![serde_json::json!({"id": "tot", "name": "Tot"})];
+        members.extend(s.catalog.personas.iter().take(2).map(|p| serde_json::json!({"id": p.id, "name": p.name})));
+        members.extend(s.catalog.project_bots.iter().take(1).map(|p| serde_json::json!({"id": p.id, "name": p.name})));
+        let names = members.iter().map(|m| m["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let ids = members.iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let at = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap();
+        s.catalog.groups = serde_json::from_value(serde_json::json!([
+            {"id": "g-launch", "name": "Launch crew", "members": members, "working": [ids.last().unwrap()],
+             "latest": {"text": "Draft is ready", "at": at, "author": names[1]}, "updatedAt": at},
+            {"id": "g-weekend", "name": "Weekend plans", "members": members[..2], "working": [],
+             "latest": {"text": "Booked for Saturday 9am.", "at": at, "author": names[1]}, "updatedAt": at},
+        ])).unwrap();
+        if name == "group-room" {
+            let bot = |i: usize, text: &str| serde_json::json!({"id": format!("m{i}"), "author": {"kind": "bot", "id": ids[i], "name": names[i]}, "text": text, "createdAt": at});
+            crate::workspace_view::group_chat::show_for_test(&mut s, "g-launch", serde_json::json!([
+                {"id": "u1", "author": {"kind": "user"}, "text": format!("We're launching Friday. @{} can you draft the announcement? Everyone else, shout if something's missing.", names[1]), "createdAt": at},
+                bot(1, &format!("On it. Draft: \"Friday we ship. Faster picks, live scores, zero refresh.\" @{} is the live-scores part actually done?", names[names.len() - 1])),
+                bot(0, "Two things missing from the checklist: the changelog entry and a rollback note. I can add both once the draft is final."),
+            ]));
+        }
+        settle(&mut s);
+        snap(name, s);
+    }
     for (name, done) in [("update-running", false), ("update-done", true)] {
         let mut s = state(&endpoint, false);
         live(&mut s);

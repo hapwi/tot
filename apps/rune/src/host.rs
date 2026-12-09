@@ -419,6 +419,40 @@ pub struct Catalog {
     pub generating_image: bool,
     #[serde(default)]
     pub personas: Vec<Persona>,
+    /// Group chats: the user, Tot, personas and project bots in one room.
+    #[serde(default)]
+    pub groups: Vec<GroupRoom>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupMember {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupLatest {
+    pub text: String,
+    pub at: String,
+    pub author: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRoom {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub members: Vec<GroupMember>,
+    /// Members replying now.
+    #[serde(default)]
+    pub working: Vec<String>,
+    #[serde(default)]
+    pub latest: Option<GroupLatest>,
+    #[serde(default)]
+    pub updated_at: String,
 }
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

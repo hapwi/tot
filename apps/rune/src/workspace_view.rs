@@ -1,6 +1,7 @@
 pub(crate) mod add_project;
 pub(crate) mod project_palette;
 pub(crate) mod project_context;
+pub(crate) mod group_chat;
 mod settled_workers;
 mod attention;
 pub(crate) mod changes_menu;
@@ -1336,6 +1337,9 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
 }
 
 fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
+    if let Some(room) = group_chat::view(s, c, docked) {
+        return panel_frame(room.grow(1.).shrink().min_w(0.), c);
+    }
     let side = if narrow { 12. } else { 24. };
     let mut header = col().w_full().px(side).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
@@ -1364,6 +1368,7 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
     let earlier = personas.iter().flat_map(|p| p.threads.iter()
         .filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref()).map(move |t| (*p, t)))
         .collect::<Vec<_>>();
+    let groups = group_chat::roster(s, c, now);
     let body = if personas.is_empty() {
         col().w_full().max_w(640.).items_center().gap(12.)
             .child(empty_state(c, &icons::PERSONAS, "No personas yet"))
@@ -1396,7 +1401,7 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
         .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)
             .items_center().px(side).pt(12.).pb(24.)
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(body)), c)
+            .child(col().w_full().max_w(640.).gap(18.).items_center().child(groups).child(body))), c)
 }
 
 fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {

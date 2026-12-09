@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Group chats. On the Personas page, "New group" puts Tot, personas and project bots in one room. A message with no @mention goes to everyone; @mention someone to ask just them. Members can @mention each other to hand off, and a chain of bot replies pauses after five so it can't run on. Each member answers in its own conversation and the room collects the replies, showing who is replying now. Tot can also make and post to groups when you ask, and answers there when you @mention it.
 - Above the composer, Tot now shows what it is doing in a live line, such as "Looking into it…", "Starting a worker…" or "Searching the web…", with elapsed time. Running workers show as a quiet "N workers running" link on the same line, replacing the inset cards. The link opens the work view.
 - The project page's folder icon is now a labeled "Knowledge" button. It opens Project knowledge: instructions and documents that the project's bot and every worker read on each task, on top of the repo's AGENTS.md or CLAUDE.md. The panel explains this, and empty sections offer "Add instructions" and "Add document" in place of a blank line.
 - The project "Jobs" button is now "Work" and matches the other header buttons. The Work pane says when nothing is running.
