@@ -6464,6 +6464,19 @@ fn refresh_gallery() {
     snap("usage", s);
     let mut s = state(&endpoint, false);
     live(&mut s);
+    s.surfaces.open(desktop_surfaces::DesktopSurface::Usage);
+    settle(&mut s);
+    s.surfaces.open_usage_providers_for_test();
+    snap("usage-providers", s);
+    let mut s = state(&endpoint, false);
+    live(&mut s);
     if let Ok(page) = s.host.history_with_receipt(None, false, None, None, None) { s.recent_loaded(page); }
+    if std::env::var("TOT_GALLERY_PINS").is_ok() {
+        s.surfaces.open(desktop_surfaces::DesktopSurface::Usage);
+        settle(&mut s);
+        let ids = s.surfaces.usage.as_ref().map(|u| u.accounts.iter().take(3).map(|a| a.id.clone()).collect()).unwrap_or_default();
+        s.surfaces.pin_usage_for_test(ids);
+        s.surfaces.close();
+    }
     snap("main", s);
 }

@@ -36,6 +36,7 @@ pub(crate) use models::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
 pub(crate) use models::HostUpdateDecision;
 #[cfg(test)]
 pub(crate) use models::SettingsTab;
+pub(crate) use ui::usage_ring;
 
 use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};
 use crate::worker_history::ForegroundRead;
@@ -118,6 +119,8 @@ pub struct DesktopSurfacesState {
     usage_selector_open: bool,
     usage_hidden: std::collections::BTreeSet<String>,
     usage_order: Vec<String>,
+    usage_pinned: Vec<String>,
+    usage_pins_read_at: f64,
     usage_drag: Option<usage::UsageProviderDrag>,
     pub(crate) usage: Option<UsageLimitsSnapshot>,
     usage_read_failed: bool,
@@ -368,6 +371,8 @@ impl DesktopSurfacesState {
             usage_selector_open: false,
             usage_hidden: usage::load_hidden(),
             usage_order: usage::load_order(),
+            usage_pinned: usage::load_pinned(),
+            usage_pins_read_at: f64::NEG_INFINITY,
             usage_drag: None,
             usage_read_failed: false,
             usage_refresh: None,
@@ -1334,6 +1339,17 @@ impl DesktopSurfacesState {
             {
                 self.request_usage_load();
                 self.trigger_usage_refresh(false);
+                self.usage_pins_read_at = now;
+            } else if !self.usage_pinned.is_empty()
+                && self.client.scopes().can_manage_limits
+                && !self.usage_load.is_pending()
+                && now - self.usage_pins_read_at >= 60.
+            {
+                // Pinned rings in the top bar read the host's cached limits each minute and
+                // ask for a provider refresh at most every five minutes.
+                self.request_usage_load();
+                self.trigger_usage_refresh(false);
+                self.usage_pins_read_at = now;
             }
             self.next_sync = now + if self.active == Some(DesktopSurface::Settings) { 5.0 } else { 20.0 };
         }

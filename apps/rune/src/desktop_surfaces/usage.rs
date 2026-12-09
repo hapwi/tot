@@ -5,8 +5,8 @@
 use super::DesktopSurfacesState;
 use super::models::{UsageAccount, UsageNotice};
 use super::ui::{
-    BADGE, BODY, LABEL, META, PAGE_TITLE, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
-    inset_control, secondary_button, txt, well_box,
+    BODY, LABEL, LABEL_STRONG, META, META_ON, PAGE_TITLE, SECTION_TITLE, badge_pill, banner, card_box,
+    confirm_bar, inset_control, secondary_button, txt,
 };
 use crate::appearance::ThemeColors;
 use rune::{Cursor, El, Icon, Key, Phase, ScrollSpec, col, el, icon, row};
@@ -30,6 +30,50 @@ pub(super) struct UsageProviderDrag {
 
 fn hidden_file() -> Result<std::path::PathBuf, String> {
     crate::appearance::default_device_storage_path().map(|p| p.with_file_name("usage-hidden-providers.json")).ok_or_else(|| "Device settings folder unavailable.".to_owned())
+}
+
+fn pinned_file() -> Result<std::path::PathBuf, String> {
+    crate::appearance::default_device_storage_path().map(|p| p.with_file_name("usage-pinned-accounts.json")).ok_or_else(|| "Device settings folder unavailable.".to_owned())
+}
+
+/// The most accounts the top bar shows as usage rings.
+pub(crate) const MAX_PINNED: usize = 4;
+
+pub(super) fn load_pinned() -> Vec<String> {
+    pinned_file().ok().and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn save_pinned(pinned: &[String]) -> Result<(), String> {
+    let path = pinned_file()?;
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, serde_json::to_vec(pinned).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// The reset countdown for a window, or `None` without a usable reset time.
+fn reset_in(resets_at: Option<&str>, now: i64) -> Option<i64> {
+    resets_at.filter(|at| at.is_ascii())
+        .and_then(crate::work_area_project::models::parse_timestamp)
+        .map(|epoch| epoch - now)
+}
+
+fn reset_label(left: i64) -> String {
+    match left {
+        ..60 => "Resets in under a minute".into(),
+        60..3600 => format!("Resets in {}m", left / 60),
+        3600..86400 => format!("Resets in {}h {}m", left / 3600, left % 3600 / 60),
+        _ => format!("Resets in {}d {}h", left / 86400, left % 86400 / 3600),
+    }
+}
+
+/// An account's tightest live window: the percent left and the window's label.
+pub(crate) fn tightest_window(account: &UsageAccount, now: i64) -> Option<(f32, &str)> {
+    account.windows.iter()
+        .filter(|w| reset_in(w.resets_at.as_deref(), now).is_none_or(|left| left > 0))
+        .map(|w| ((100. - w.used_percent.clamp(0., 100.)) as f32, w.label.as_str()))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 fn order_file() -> Result<std::path::PathBuf, String> {
@@ -76,6 +120,52 @@ fn provider_rank(driver: &str, order: &[String]) -> usize {
 }
 
 impl DesktopSurfacesState {
+    /// Pinned accounts that the latest usage reading still knows, in pin order.
+    pub(crate) fn pinned_usage_accounts(&self) -> Vec<&UsageAccount> {
+        let Some(snapshot) = &self.usage else { return Vec::new() };
+        self.usage_pinned.iter()
+            .filter_map(|id| snapshot.accounts.iter().find(|a| &a.id == id))
+            .take(MAX_PINNED)
+            .collect()
+    }
+
+    /// What the top bar draws for each pinned account: its name, provider driver, the percent
+    /// left in its tightest live window and that window's label.
+    pub(crate) fn pinned_usage_rings(&self) -> Vec<(String, String, f32, String)> {
+        let now = crate::work_area_project::models::now_secs();
+        self.pinned_usage_accounts().into_iter()
+            .filter_map(|account| tightest_window(account, now).map(|(left, window)|
+                (account.label.clone(), account.provider.clone(), left, window.to_owned())))
+            .collect()
+    }
+
+    /// Pins accounts without touching the device's saved pins, for gallery captures.
+    #[cfg(test)]
+    pub(crate) fn pin_usage_for_test(&mut self, ids: Vec<String>) {
+        self.usage_pinned = ids;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_usage_providers_for_test(&mut self) {
+        self.usage_selector_open = true;
+    }
+
+    fn toggle_usage_pin(&mut self, account_id: &str) {
+        let mut pinned = self.usage_pinned.clone();
+        if let Some(at) = pinned.iter().position(|id| id == account_id) {
+            pinned.remove(at);
+        } else if self.pinned_usage_accounts().len() >= MAX_PINNED {
+            self.usage_error = Some(format!("The top bar holds {MAX_PINNED} usage rings. Unpin one first."));
+            return;
+        } else {
+            pinned.push(account_id.to_owned());
+        }
+        match save_pinned(&pinned) {
+            Ok(()) => { self.usage_pinned = pinned; self.usage_error = None; }
+            Err(e) => self.usage_error = Some(format!("Couldn’t save pinned usage. {e}")),
+        }
+    }
+
     fn toggle_usage_provider(&mut self, driver: &str) {
         let mut hidden = self.usage_hidden.clone();
         if !hidden.remove(driver) { hidden.insert(driver.to_owned()); }
@@ -176,26 +266,42 @@ pub fn usage_view<S: 'static>(
     let refreshing = s.usage_load.is_pending() || s.usage_action.is_pending();
     let refresh_disabled = !can_manage || (s.usage_action.is_pending() && !s.can_queue_usage_refresh());
     let refresh = inset_control(
-        el().key("usage-refresh").size(34., 34.).center().radius(7.).continuous_corners(),
+        el().key("usage-refresh").size(32., 32.).center().radius(8.).continuous_corners(),
         false,
         refresh_disabled,
         c,
     )
     .role("button")
-    .label("Refresh provider limits")
-    .help("Refresh provider limits")
+    .label(if refreshing { "Refreshing provider limits" } else { "Refresh provider limits" })
+    .help(if refreshing { "Refreshing…" } else { "Refresh provider limits" })
     .focusable(true)
     .disabled(refresh_disabled)
     .cursor(if refresh_disabled { Cursor::Default } else { Cursor::Pointer })
-    .child(icon(&crate::hugeicons::REFRESH, 15.).color(if refresh_disabled { c.muted } else { c.text }))
+    .child(icon(&crate::hugeicons::REFRESH, 15.).color(if refresh_disabled || refreshing { c.muted } else { c.text }))
     .on_press(move |root: &mut S| write(root).trigger_usage_refresh(true));
-    let controls = row().padding(3.).gap(3.).items_center()
-        .child(secondary_button("usage-providers".into(), "Providers", s.usage_selector_open,
-            !can_manage || s.usage.is_none(), c, move |root: &mut S| {
-                let state = write(root);
-                state.usage_selector_open = !state.usage_selector_open;
-            }))
-        .child(refresh);
+    let providers_disabled = !can_manage || s.usage.is_none();
+    let open = s.usage_selector_open;
+    let ink = if providers_disabled { c.muted } else { c.text };
+    let providers = inset_control(
+        row().key("usage-providers").h(32.).pl(10.).pr(8.).gap(7.).items_center().radius(8.).continuous_corners(),
+        open,
+        providers_disabled,
+        c,
+    )
+    .role("button")
+    .label("Providers")
+    .expanded(open)
+    .focusable(true)
+    .disabled(providers_disabled)
+    .cursor(if providers_disabled { Cursor::Default } else { Cursor::Pointer })
+    .child(icon(&crate::hugeicons::CPU, 14.).color(if providers_disabled { c.muted } else { c.secondary }))
+    .child(txt("Providers", if open { META_ON } else { META }, ink))
+    .child(icon(if open { &crate::hugeicons::CHEVRON_UP } else { &crate::hugeicons::CHEVRON_DOWN }, 13.).color(c.secondary))
+    .on_press(move |root: &mut S| {
+        let state = write(root);
+        state.usage_selector_open = !state.usage_selector_open;
+    });
+    let controls = row().gap(6.).items_center().child(providers).child(refresh);
 
     let header = row()
         .key("usage-header")
@@ -208,7 +314,7 @@ pub fn usage_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(txt("Usage", PAGE_TITLE, c.text))
         .child(el().grow(1.))
-        .child(well_box(controls, c, 10.));
+        .child(controls);
 
     let mut content = col()
         .w_full()
@@ -247,7 +353,10 @@ pub fn usage_view<S: 'static>(
                 let rank_list: Vec<String> = ordered.iter().map(|(d, _)| d.clone()).collect();
                 if s.usage_selector_open {
                     let dragging_driver = s.usage_drag.as_ref().map(|d| d.driver.as_str());
-                    let mut picker = col().w_full().padding(10.).gap(6.);
+                    let mut picker = col().w_full().padding(10.).gap(6.)
+                        .child(row().w_full().px(6.).pt(2.).pb(4.).gap(8.).items_center()
+                            .child(txt("Shown providers", LABEL_STRONG, c.text).grow(1.))
+                            .child(txt("Drag to reorder", META, c.muted)));
                     for (driver, name) in ordered {
                         let visible = !s.usage_hidden.contains(&driver);
                         let dragging = dragging_driver == Some(driver.as_str());
@@ -305,7 +414,7 @@ pub fn usage_view<S: 'static>(
                                     write(root).toggle_usage_provider(&driver);
                                 })));
                     }
-                    content = content.child(well_box(picker, c, 10.));
+                    content = content.child(card_box(picker, c, 10.));
                 }
                 if !snapshot.accounts.is_empty() && snapshot.accounts.iter().all(|a| s.usage_hidden.contains(&a.provider)) {
                     content = content.child(txt("Choose a provider to see its usage.", BODY, c.secondary));
@@ -366,7 +475,7 @@ pub fn usage_view<S: 'static>(
                         col()
                             .w_full()
                             .gap(6.)
-                            .child(txt("NOTICES", SECTION_TITLE, c.muted))
+                            .child(txt("Notices", SECTION_TITLE, c.text))
                             .child(card_box(notice_col, c, 10.)),
                     );
                 }
@@ -402,12 +511,12 @@ fn usage_account_card<S: 'static>(
     c: &ThemeColors,
     busy: bool,
 ) -> El {
-    let mut header = row().w_full().gap(9.).items_center();
+    let mut header = row().w_full().gap(11.).items_center();
     if let Some(mark) = super::ui::provider_brand_mark(&account.provider, 18., c) {
-        header = header.child(mark);
+        header = header.child(super::ui::field_box(row().size(36., 36.).center().child(mark), c, 9.));
     }
-    let mut identity = col().min_w(0.).grow(1.).gap(2.)
-        .child(txt(&account.label, PAGE_TITLE, c.text).w_full().wrap());
+    let mut identity = col().min_w(0.).grow(1.).gap(1.)
+        .child(txt(&account.label, LABEL_STRONG, c.text).w_full().wrap());
     if let Some(plan) = account.plan.as_deref().filter(|p| !p.trim().is_empty()) {
         identity = identity.child(txt(plan, META, c.secondary).w_full().wrap());
     }
@@ -416,59 +525,51 @@ fn usage_account_card<S: 'static>(
     if last_known {
         header = header.child(badge_pill("Last known", c.paused_bg, c.paused));
     }
+    let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
+    let pin_id = account.id.clone();
+    let pin_label = if pinned { format!("Unpin {} from the top bar", account.label) } else { format!("Pin {} to the top bar", account.label) };
+    let pin = inset_control(el().key(format!("usage-pin-{}", account.id)).size(32., 32.).center().radius(8.).continuous_corners(),
+        pinned, false, c)
+        .role("button").label(&pin_label).help(&pin_label).checked(pinned).focusable(true).cursor(Cursor::Pointer)
+        .child(icon(&crate::hugeicons::PIN, 15.).color(if pinned { c.action } else { c.secondary }))
+        .on_press(move |root: &mut S| write(root).toggle_usage_pin(&pin_id));
+    header = header.child(pin);
 
     let mut card = col()
         .key(format!("usage-account-{}", account.id))
         .w_full()
-        .padding(14.)
-        .gap(10.)
+        .padding(16.)
+        .gap(14.)
         .child(header);
 
     if account.windows.is_empty() {
         card = card.child(txt("Awaiting fresh usage window reading.", META, c.muted));
     } else {
         let now = crate::work_area_project::models::now_secs();
+        let mut tiles = row().w_full().flex_wrap().gap(10.);
         for window in &account.windows {
-            let reset = window.resets_at.as_deref().filter(|at| at.is_ascii())
-                .and_then(crate::work_area_project::models::parse_timestamp)
-                .map(|epoch| epoch - now);
+            let reset = reset_in(window.resets_at.as_deref(), now);
+            let tile = row().grow(1.).min_w(196.).gap(12.).padding(12.).items_center();
             if reset.is_some_and(|left| left <= 0) {
-                card = card.child(col().w_full().gap(5.)
-                    .child(txt(&window.label, LABEL, c.text).wrap())
-                    .child(txt("Waiting for a post-reset reading", META, c.muted)));
+                tiles = tiles.child(super::ui::field_box(tile
+                    .child(col().grow(1.).min_w(0.).gap(2.)
+                        .child(txt(&window.label, LABEL, c.text).wrap())
+                        .child(txt("Waiting for a post-reset reading", META, c.muted).wrap())), c, 10.));
                 continue;
             }
-            let pct = window.used_percent.clamp(0.0, 100.0);
-            let bar_color = if pct >= 90.0 {
-                c.error
-            } else if pct >= 75.0 {
-                c.paused
-            } else {
-                c.working
-            };
-            let remaining = 100. - pct;
-            let label_row = row().w_full().gap(8.).items_center()
-                .child(txt(&window.label, LABEL, c.text).grow(1.).min_w(0.).wrap())
-                .child(txt(&format!("{remaining:.0}% left"), LABEL, bar_color));
-            let mut track = row().w_full().h(10.).padding(2.).clip_rounded(5.);
-            if remaining > 0. {
-                track = track.child(el().h_full().radius(3.).fill(bar_color).grow(remaining as f32));
-            }
-            if pct > 0. {
-                track = track.child(el().h_full().grow(pct as f32));
-            }
-            let mut meter = col().w_full().gap(5.).child(label_row).child(well_box(track, c, 5.));
+            let remaining = (100. - window.used_percent.clamp(0.0, 100.0)) as f32;
+            let tone = super::ui::usage_tone(remaining, c);
+            let mut copy = col().grow(1.).min_w(0.).gap(2.)
+                .child(txt(&window.label, LABEL, c.text).w_full().wrap())
+                .child(txt(&format!("{remaining:.0}% left"), META_ON, tone));
             if let (Some(at), Some(left)) = (window.resets_at.as_deref(), reset) {
-                let reset = match left {
-                    ..60 => "Resets in under a minute".into(),
-                    60..3600 => format!("Resets in {}m", left / 60),
-                    3600..86400 => format!("Resets in {}h {}m", left / 3600, left % 3600 / 60),
-                    _ => format!("Resets in {}d {}h", left / 86400, left % 86400 / 3600),
-                };
-                meter = meter.child(txt(&reset, BADGE, c.secondary).help(at));
+                copy = copy.child(txt(&reset_label(left), META, c.secondary).help(at));
             }
-            card = card.child(meter);
+            tiles = tiles.child(super::ui::field_box(tile
+                .child(super::ui::usage_ring(remaining, 48., 4.5, rune::TextStyle::new(13., 650.).lh(16.), c))
+                .child(copy), c, 10.));
         }
+        card = card.child(tiles);
     }
 
     if let (Some(credits), Some(credit_id)) = (account.credits, account.credit_id.as_ref())
@@ -532,7 +633,7 @@ fn usage_account_card<S: 'static>(
         }
     }
 
-    well_box(card, c, 12.)
+    card_box(card, c, 12.)
 }
 
 #[cfg(test)]
