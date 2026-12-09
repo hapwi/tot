@@ -2284,7 +2284,8 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /A settled, dismissed, or fully completed and merged assignment is read-only history/);
   assert.match(instructions, /Keep verification, PR updates, conflict resolution and an authorized PR merge with the owning worker/);
   assert.match(instructions, /For an ordinary project checkout, list existing project terminals with tot_terminal/);
-  assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
+  assert.match(instructions, /close out its worktree with tot_worktree_cleanup auto/);
+  assert.match(instructions, /Opening or updating a PR needs no approval/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "delegate_task"));

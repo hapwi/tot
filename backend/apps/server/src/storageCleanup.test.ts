@@ -1217,7 +1217,7 @@ it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra
   })),
 );
 
-it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "pinned", "held", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"] as const)(
+it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "pinned", "held", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "ignored-build-output", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"] as const)(
   "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -1255,6 +1255,13 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       for (const directory of [".next", ".tmp", "node_modules"]) {
         yield* f.fs.makeDirectory(`${f.worktree}/${directory}`, { recursive: true });
         yield* f.fs.writeFileString(`${f.worktree}/${directory}/cache`, "generated");
+      }
+    }
+    if (scenario === "ignored-build-output") {
+      yield* f.fs.writeFileString(`${f.repo}/.git/info/exclude`, "node_modules/\ndist/\n.vite-hooks/\n");
+      for (const directory of ["node_modules/pkg", "packages/app/dist", ".vite-hooks/_"]) {
+        yield* f.fs.makeDirectory(`${f.worktree}/${directory}`, { recursive: true });
+        yield* f.fs.writeFileString(`${f.worktree}/${directory}/generated`, "generated");
       }
     }
     if (scenario === "discard-untracked") yield* f.fs.writeFileString(`${f.worktree}/local-notes.txt`, "authorized discard");
@@ -1300,7 +1307,7 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
       deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) as [ThreadId, ...ThreadId[]] : [root.id],
       ...(scenario.startsWith("discard-") ? { discardLocalChanges: true } : {}) });
-    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "clean", "completed-unsettled", "idle-session", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
+    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "clean", "completed-unsettled", "idle-session", "unrelated", "squash", "squash-main-advanced", "ignored-build-output"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
     expect(report.entries[0]?.outcome, report.entries[0]?.reason).toBe(removed ? "removed" : scenario === "late-ref" ? "failed" : "kept");
@@ -1491,7 +1498,7 @@ it.effect.each(["owned", "unknown", "pending", "dirty", "ignored", "unmerged", "
   })),
 );
 
-it.effect.each(["delivered", "unmerged-current", "unmerged-assigned", "late-switch"] as const)(
+it.effect.each(["delivered", "deleted-assigned", "unmerged-current", "unmerged-assigned", "late-switch"] as const)(
   "handles a managed checkout whose worker switched branches (%s)", (scenario) => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -1504,12 +1511,15 @@ it.effect.each(["delivered", "unmerged-current", "unmerged-assigned", "late-swit
       target.expectedHead = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
     }
     if (scenario === "late-switch") f.switchBeforeRemoval("feature");
+    // The worker deleted its assigned branch after switching; nothing is left on it to deliver.
+    if (scenario === "deleted-assigned") yield* f.command(f.repo, ["branch", "-D", "feature"]);
+    const removed = scenario === "delivered" || scenario === "deleted-assigned";
     const result = yield* f.service.runWorktree(target);
-    expect(result.entries[0]?.outcome, result.entries[0]?.reason).toBe(scenario === "delivered" ? "removed" : "kept");
-    expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "delivered");
+    expect(result.entries[0]?.outcome, result.entries[0]?.reason).toBe(removed ? "removed" : "kept");
+    expect(yield* f.fs.exists(f.worktree)).toBe(!removed);
     expect((yield* f.command(f.repo, ["branch", "--show-current"])).stdout.trim()).toBe("main");
     const branches = (yield* f.command(f.repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])).stdout.split("\n");
-    expect(branches).toEqual(expect.arrayContaining(["feature", "follow-up", "main"]));
+    expect(branches).toEqual(expect.arrayContaining(scenario === "deleted-assigned" ? ["follow-up", "main"] : ["feature", "follow-up", "main"]));
     if (scenario === "delivered") {
       expect(f.thread(target.threadIds[0])).toMatchObject({ worktreePath: null, branch: null });
       const retry = yield* f.service.runWorktree(target);

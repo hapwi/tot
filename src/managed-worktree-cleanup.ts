@@ -194,9 +194,10 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
         .all(workId)
         .some((row) => {
           const report = JSON.parse(String(row.value)) as { key?: string; phase: string };
-          // Report copies retain their initial phase. The wake owns current delivery state.
+          // Report copies retain their initial phase. The wake owns current delivery state, and a
+          // settled wake is deleted a week later, so a missing wake was delivered long ago.
           const phase = report.key
-            ? (store.get<{ phase: string }>(report.key)?.phase ?? report.phase)
+            ? store.get<{ phase: string }>(report.key)?.phase
             : report.phase;
           return ["pending", "dispatching", "retry-blocked", "uncertain"].includes(phase);
         });

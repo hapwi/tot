@@ -72,6 +72,14 @@ const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
+/** Ignored folders that only hold installed dependencies, generated hooks or build output. */
+const REGENERABLE_IGNORED = new Set([
+  "node_modules", ".vite-hooks", ".vite", ".turbo", ".next", ".nuxt", ".svelte-kit",
+  ".parcel-cache", ".cache", "dist", "out", "build", "coverage", "__pycache__", ".pytest_cache",
+]);
+export const regenerableIgnoredPath = (path: string) =>
+  path.replace(/\/$/, "").split("/").some((part) => REGENERABLE_IGNORED.has(part)) ||
+  /\.tsbuildinfo$/.test(path);
 const isGitCommandError = Schema.is(GitCommandError);
 
 function cleanupFailureReason(error: { readonly message: string }) {
@@ -505,8 +513,12 @@ const make = Effect.gen(function* () {
       maxOutputBytes: 64 * 1024,
     });
     if (status.stdoutTruncated) return "local files exceed the inspection limit";
-    const first = status.stdout.split("\0")[0];
-    return first ? (first.startsWith("!! ") ? "has ignored local files" : "has uncommitted changes") : null;
+    const entries = status.stdout.split("\0").filter(Boolean);
+    if (!entries.length) return null;
+    if (!entries.every((entry) => entry.startsWith("!! "))) return "has uncommitted changes";
+    // Installed dependencies and build output are recreated by the project's own commands, so they
+    // never hold the only copy of anything. Any other ignored file (an .env, notes) keeps the checkout.
+    return entries.every((entry) => regenerableIgnoredPath(entry.slice(3))) ? null : "has ignored local files";
   });
 
   const blocksRemoval = (reason: string | null, discard: boolean | undefined): reason is string =>
@@ -540,7 +552,7 @@ const make = Effect.gen(function* () {
       timeoutMs: 15_000,
     });
     const defaultBranch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(advertised.stdout)?.[1];
-    if (!defaultBranch || defaultBranch !== expectedDefault || branch === defaultBranch || /^(?:(?:main|master)$|release(?:[/-]|$))/i.test(branch))
+    if (!defaultBranch || defaultBranch !== expectedDefault || branch === defaultBranch || /^(?:(?:main|master)$|release(?:[/-]v?\d|$))/i.test(branch))
       return "default or release branch is protected";
     const repo = githubOrigin(fetch.stdout.trim());
     if (repo && repo === githubOrigin(push.stdout.trim())) {
@@ -953,10 +965,14 @@ const make = Effect.gen(function* () {
         if (!(yield* hasMergedDelivery(head.commitSha, Boolean(target.discardLocalChanges))))
           return keep("no verified merged delivery contains this checkout tip");
         if (retainedBranch) {
-          const assigned = yield* git.resolveCommit({
-            cwd: project.workspaceRoot, revision: `refs/heads/${target.branch}`,
+          // A worker that switched branches may have deleted the one it was assigned; a branch
+          // that no longer exists holds nothing to deliver.
+          const assigned = yield* git.execute({
+            operation: "StorageCleanup.assignedBranch", cwd: project.workspaceRoot,
+            args: ["rev-parse", "--verify", "--quiet", `refs/heads/${target.branch}`], allowNonZeroExit: true,
           });
-          if (!(yield* hasMergedDelivery(assigned.commitSha, false)))
+          if (assigned.exitCode > 1) return keep("assigned branch inventory is unavailable");
+          if (assigned.exitCode === 0 && !(yield* hasMergedDelivery(assigned.stdout.trim(), false)))
             return keep("no verified merged delivery contains the assigned branch tip");
         }
         if (target) {

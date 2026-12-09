@@ -358,9 +358,10 @@ test("accepted worker pins leave follow-up messages unchanged", () => {
   assert.match(initial, /hap-mode\/SKILL.md/);
   assert.match(initial, /Tot is the user’s project lead/);
   assert.match(initial, /Perform only authorized delivery/);
-  assert.match(initial, /commit only the checked changes you own on the assigned branch, locally/);
-  assert.match(initial, /Explicit no-commit instructions/);
-  assert.match(initial, /never authorizes pushing/);
+  assert.match(initial, /Commit only the checked changes you own on the assigned branch/);
+  assert.match(initial, /Opening or updating a PR needs no approval/);
+  assert.match(initial, /Merging into the default branch needs the user's explicit approval/);
+  assert.match(initial, /keep it local or don't push wins over these defaults/);
   const follow = workerWorkflowContext("Continue with this correction.", pin, pin, true);
   assert.equal(follow, "Continue with this correction.");
   assert.equal(
@@ -389,10 +390,10 @@ test("native project-bot children in a project get the handoff even without a di
   const worker = { harness: "Codex", threadId: "thread:delegated-task:example" };
   assert.match(
     buildRuntimeInstructions({ ...worker, workspace: "/fixture/project" }),
-    /commit only the checked changes you own/,
+    /Commit only the checked changes you own/,
   );
   assert.doesNotMatch(
     buildRuntimeInstructions({ ...worker, workspace: "/fixture/tot/workspace" }),
-    /commit only the checked changes you own/,
+    /Commit only the checked changes you own/,
   );
 });

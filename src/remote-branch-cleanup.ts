@@ -46,7 +46,7 @@ export async function cleanupRemoteBranch(
     !main ||
     !defaultHead ||
     main === branch ||
-    /^(?:(?:main|master)$|release(?:[/-]|$))/i.test(branch)
+    /^(?:(?:main|master)$|release(?:[/-]v?\d|$))/i.test(branch)
   )
     throw new Error("Preserve the live default and release branches.");
   const remoteHead = advertised

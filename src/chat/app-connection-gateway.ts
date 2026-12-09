@@ -1,5 +1,5 @@
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
-import { authorizesOpeningPullRequest, createPullRequestTool, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
+import { allowsOpeningPullRequest, createPullRequestTool, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { GitHubPullRequests } from "../github-pull-requests.ts";
 import { projectIdentity } from "./specialist-routing.ts";
 import { safeMemoryText } from "../personal-memory.ts";
@@ -359,7 +359,7 @@ export async function appConnectionGateway(
           const verify = async () => {
             current();
             const [{ projection: latest, source: provider }] = await Promise.all([currentSession(), native.rpc("ping", {})]);
-            if (!owner || !request || !authorizesOpeningPullRequest(request) || owner.projectId !== scope.projectId ||
+            if (!owner || !request || !allowsOpeningPullRequest(request) || owner.projectId !== scope.projectId ||
                 owner.stopped || continuationGate(chat.store, owner.originId) ||
                 (owner.taskId && continuationGate(chat.store, owner.taskId)) ||
                 latest.thread.projectId !== scope.projectId || latest.thread.runtimeMode !== "full-access" ||
@@ -367,7 +367,7 @@ export async function appConnectionGateway(
                 !latest.runs.some((row) => row.id === run.id && row.providerThreadId === provider.id &&
                   ["preparing", "starting", "running", "waiting"].includes(row.status)) ||
                 (chat.store.get("chat-access-ceiling") ?? "full-access") !== "full-access")
-              throw new Error("Opening a PR directly needs an active full-access worker and an explicit request to open it. Other work can continue.");
+              throw new Error("Opening a PR needs an active full-access worker, and this request holds or forbids a PR or push. Keep the work local and report it. Other work can continue.");
             current();
           };
           const { title, body: description, headSha, base, draft } = args;
