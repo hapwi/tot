@@ -2,7 +2,7 @@ use super::{DesktopClient, DesktopSurface, DesktopSurfacesState, SettingsTab, ho
 use super::models::{HostUpdateView, UpdatesSnapshot};
 use super::self_update::{self, ClientUpdateOffer, ClientUpdatePhase, ErrorContext, LastUpdateOutcome};
 use super::ui::{
-    BADGE, LABEL, META, META_ON, banner, card_box, external_url_button,
+    BADGE, META, META_ON, banner, card_box, external_url_button,
     primary_button, secondary_button, txt, well_box,
 };
 use crate::appearance::ThemeColors;
@@ -753,6 +753,35 @@ impl DesktopSurfacesState {
             || self.fleet.run.is_some()
             || self.fleet.sidebar_open
             || self.sidebar_update_capsule().is_some()
+    }
+
+    /// Opens the sidebar update popover on a sample run, for gallery captures.
+    #[cfg(test)]
+    pub(crate) fn show_sample_update_run_for_test(&mut self, done: bool) {
+        let status = if done {
+            StepStatus::Done
+        } else {
+            StepStatus::Running { detail: "Downloading update".into(), progress: Some(42), request_id: None, ambiguous_start: false }
+        };
+        self.fleet.run = Some(FleetRun {
+            id: "gallery".into(),
+            origin: String::new(),
+            instance_id: String::new(),
+            started_at_ms: 0,
+            connected_host: None,
+            peers: Vec::new(),
+            desktop: Some(DesktopStep {
+                version: "2.9.1".into(),
+                from_version: Some("2.9.0".into()),
+                coordinates_local_host: true,
+                local_host_instance: None,
+                status,
+                started_at_ms: 0,
+                install_dispatched: false,
+            }),
+            skipped: Vec::new(),
+        });
+        self.fleet.sidebar_open = true;
     }
 
     pub(crate) fn sidebar_update_open(&self) -> bool {
@@ -2736,7 +2765,7 @@ fn sidebar_offer_card<S: 'static>(
     }
     details = details.children(super::settings_system::host_update_decision(s, write, c));
 
-    let mut rows = col().w_full().gap(10.).padding(10.);
+    let mut rows = col().w_full().gap(12.).padding(12.);
     let mut row_count = 0;
     let has_peers = plan.hosts.iter().any(|target| target.peer.is_some());
 
@@ -2774,7 +2803,7 @@ fn sidebar_offer_card<S: 'static>(
     }
 
     if row_count > 0 {
-        details = details.child(well_box(rows, c, 8.).fill(c.card));
+        details = details.child(card_box(rows, c, 10.));
     }
     if let Some(staged) = ready_desktop {
         details = details.child(
@@ -2923,7 +2952,7 @@ fn sidebar_run_card<S: 'static>(
     let card = update_popover(title, size, close_btn, c);
     let mut details = update_details();
 
-    let mut rows = col().w_full().gap(12.).padding(10.);
+    let mut rows = col().w_full().gap(12.).padding(12.);
 
     let local_combined = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
 
@@ -2997,7 +3026,7 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
-    details = details.child(well_box(rows, c, 8.));
+    details = details.child(card_box(rows, c, 10.));
     if run.connected_host.as_ref().is_some_and(|host| host.status.is_failed())
         || run.desktop.as_ref().is_some_and(|desktop|
             desktop.coordinates_local_host && desktop.status.is_failed())
@@ -3076,6 +3105,8 @@ fn sidebar_run_card<S: 'static>(
         .w_full()
         .gap(6.)
         .items_center()
+        .pt(10.)
+        .border_sides([1., 0., 0., 0.], c.edge_soft)
         .child(secondary_button(
             "sidebar-update-open-settings".into(),
             "Update settings",
@@ -3114,7 +3145,7 @@ fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> 
     col().key("sidebar-update-popover").role("dialog").label(title)
         .w(size.0).max_h(size.1).padding(14.).gap(12.)
         .child(row().w_full().gap(8.).items_center()
-            .child(txt(title, super::ui::PAGE_TITLE, c.text).grow(1.).min_w(0.).max_lines(2))
+            .child(txt(title, super::ui::SECTION_TITLE, c.text).grow(1.).min_w(0.).max_lines(2))
             .child(close))
 }
 
@@ -3129,10 +3160,12 @@ fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColor
         Some(prev) if !prev.is_empty() && prev != to => format!("v{prev} → v{to}"),
         _ => format!("v{to}"),
     };
-    col().w_full().gap(2.)
-        .child(txt(name, LABEL, c.text).w_full().wrap())
-        .child(txt(&version, META, c.secondary).w_full().wrap())
-        .children((!note.is_empty()).then(|| txt(note, BADGE, c.muted).w_full().wrap()))
+    row().w_full().gap(10.).items_start()
+        .child(step_glyph(c))
+        .child(col().grow(1.).min_w(0.).gap(2.)
+            .child(txt(name, super::ui::LABEL_STRONG, c.text).w_full().wrap())
+            .child(txt(&version, META, c.secondary).w_full().wrap())
+            .children((!note.is_empty()).then(|| txt(note, META, c.muted).w_full().wrap())))
 }
 
 pub(super) const PROGRESS_HEIGHT: f32 = 6.;
@@ -3157,30 +3190,47 @@ pub(super) fn run_step_row(
     waiting_hint: Option<&str>,
     c: &ThemeColors,
 ) -> El {
-    let (status_label, fg, progress) = match status {
+    let (status_label, tone, progress) = match status {
         StepStatus::Waiting => (waiting_hint.unwrap_or("Waiting"), c.muted, None),
-        StepStatus::Starting => ("Starting…", c.secondary, None),
-        StepStatus::Running { detail, progress, .. } => (detail.as_str(), c.secondary, *progress),
+        StepStatus::Starting => ("Starting…", c.action, None),
+        StepStatus::Running { detail, progress, .. } => (detail.as_str(), c.action, *progress),
         StepStatus::Done => ("Updated", c.working, None),
         StepStatus::Failed(_) => ("Failed", c.error, None),
     };
-    let version = format!("v{version}");
     let detail = match progress {
         Some(pct) if !status_label.contains('%') => format!("{status_label} · {pct}%"),
         _ => status_label.to_owned(),
     };
-    let mut item = col().w_full().gap(3.)
-        .child(txt(name, LABEL, c.text).w_full().wrap())
-        .child(txt(&version, BADGE, c.muted).w_full().wrap())
-        .child(txt(&detail, META, fg).w_full().wrap().role("status"));
-    item = item.child(match progress {
-        Some(percent) => update_progress("update-step-progress", percent, c),
-        None => el().h(PROGRESS_HEIGHT),
-    });
-    if let Some(err) = status.error_message() {
-        item = item.child(txt(err, META, c.error).w_full().wrap().role("alert"));
+    let active = matches!(status, StepStatus::Starting | StepStatus::Running { .. });
+    let mut info = col().grow(1.).min_w(0.).gap(3.)
+        .child(row().w_full().gap(6.).items_center()
+            .child(txt(name, super::ui::LABEL_STRONG, c.text).shrink().min_w(0.).truncate())
+            .child(txt(&format!("v{version}"), META, c.muted)))
+        .child(row().w_full().gap(7.).items_center()
+            .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
+            .child(txt(&detail, META, if matches!(status, StepStatus::Failed(_)) { c.error } else { c.secondary })
+                .grow(1.).min_w(0.).wrap().role("status")));
+    // Steps that are moving keep room for their bar, so it never pushes the rows when it appears.
+    if active {
+        info = info.child(match progress {
+            Some(percent) => update_progress("update-step-progress", percent, c),
+            None => el().h(PROGRESS_HEIGHT),
+        });
     }
-    item
+    if let Some(err) = status.error_message() {
+        info = info.child(txt(err, META, c.error).w_full().wrap().role("alert"));
+    }
+    row().w_full().gap(10.).items_start()
+        .child(step_glyph(c))
+        .child(info)
+}
+
+fn step_glyph(c: &ThemeColors) -> El {
+    super::ui::field_box(
+        row().size(30., 30.).center().child(rune::icon(&crate::hugeicons::LAPTOP, 15.).color(c.secondary)),
+        c,
+        8.,
+    )
 }
 
 impl DesktopClient {

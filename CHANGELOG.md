@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The update popover matches the new Updates page: each device is a row with an icon, name and version, a colored status dot, and a progress bar only while it's downloading. The empty gaps and dark boxes are gone, and "What's new" sits in a lighter card.
+
 - The desktop Usage page shows each limit as a ring with the percent left in the middle. Rings are colored by what's left: green, yellow at half, orange at a quarter and red in the last tenth. Account cards and the Providers list match the rest of the app, and the Providers and refresh buttons are cleaner.
 - Pin up to four accounts from the Usage page to show their rings in the top bar. Each pinned ring shows the account's tightest limit with its provider's logo, refreshes every minute, and opens Usage when clicked.
 

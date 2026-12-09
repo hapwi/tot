@@ -1630,11 +1630,10 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
     Some(col().w_full().min_h(0.).shrink().gap(6.).children(stable_version_unavailable.then(||
         txt("Current Stable version unavailable", META, c.secondary).w_full().wrap()
     ))
-        .child(well_box(col().w_full().min_h(0.).shrink().child(button)
+        .child(card_box(col().w_full().min_h(0.).shrink().child(button)
             .children(panel)
-            .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
-            .clip_rounded(8.)
-            .fill(c.card.mix(c.well, 0.45))))
+            .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 10.)
+            .clip_rounded(10.)))
 }
 
 pub(super) fn host_notes_disclosure<S: 'static>(
