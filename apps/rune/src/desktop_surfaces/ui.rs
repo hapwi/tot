@@ -2,7 +2,7 @@
 
 use crate::appearance::ThemeColors;
 use super::models::valid_external_url;
-use rune::{Color, Cursor, El, Shadow, TextEdit, TextStyle, col, el, row, text, text_input};
+use rune::{Color, Cursor, El, LineCap, Shadow, Shape, TextEdit, TextStyle, canvas, col, el, row, text, text_input};
 
 pub const PAGE_TITLE: TextStyle = TextStyle::new(15., 600.).lh(20.);
 pub const SECTION_TITLE: TextStyle = TextStyle::new(14., 600.).lh(20.);
@@ -589,4 +589,45 @@ mod tests {
             }
         }
     }
+}
+
+/// The color for a quota with `remaining` percent left: green while there is plenty,
+/// then yellow at half, orange at a quarter and red in the last tenth.
+pub fn usage_tone(remaining: f32, c: &ThemeColors) -> Color {
+    if remaining <= 10. {
+        c.error
+    } else if remaining <= 25. {
+        rune::oklch(if c.dark { 0.74 } else { 0.66 }, 0.17, 52.)
+    } else if remaining <= 50. {
+        rune::oklch(if c.dark { 0.84 } else { 0.72 }, 0.16, 88.)
+    } else {
+        c.working
+    }
+}
+
+/// A usage ring: a faint full track with an arc for the share left, starting at twelve
+/// o'clock and running clockwise, and the percent left written in the middle.
+pub fn usage_ring(remaining: f32, size: f32, stroke: f32, number: TextStyle, c: &ThemeColors) -> El {
+    let remaining = remaining.clamp(0., 100.);
+    let tone = usage_tone(remaining, c);
+    let r = (size - stroke) / 2.;
+    let center = size / 2.;
+    let point = |turn: f32| {
+        let angle = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        [center + r * angle.cos(), center + r * angle.sin()]
+    };
+    let track: Vec<[f32; 2]> = (0..72).map(|i| point(i as f32 / 72.)).collect();
+    let share = remaining / 100.;
+    let mut shape = Shape::new().view_box(size, size)
+        .stroke_with(track, true, stroke, LineCap::Butt, c.text.alpha(if c.dark { 0.12 } else { 0.10 }));
+    if share > 0.004 {
+        let steps = ((share * 96.).ceil() as usize).max(2);
+        let arc: Vec<[f32; 2]> = (0..=steps).map(|i| point(share * i as f32 / steps as f32)).collect();
+        shape = shape.stroke(arc, stroke, tone);
+    }
+    let label = format!("{:.0}", remaining.round());
+    el().size(size, size).center()
+        .role("meter").label(format!("{label}% left"))
+        .child(canvas(shape).size(size, size).absolute(0., 0.).a11y_hidden())
+        .child(txt(&label, number, c.text).a11y_hidden())
 }
