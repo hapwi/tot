@@ -187,7 +187,7 @@ function HapstackContents({
           <div
             role="tablist"
             aria-label="Bundle contents"
-            className="grid w-full grid-cols-3 gap-0.5 rounded-lg bg-muted/60 p-0.5 sm:flex sm:w-auto"
+            className="grid w-full grid-cols-3 gap-0.5 rounded-lg bg-(--tot-well-surface) p-0.5 shadow-(--tot-well) sm:flex sm:w-auto"
           >
             {kinds.map(({ kind: value, label, icon: Icon }) => (
               <button
@@ -198,7 +198,8 @@ function HapstackContents({
                 onClick={() => setKind(value)}
                 className={cn(
                   "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&_svg]:size-3.5",
-                  kind === value && "bg-background text-foreground shadow-xs",
+                  kind === value &&
+                    "bg-(--tot-floating-surface) text-foreground shadow-(--tot-raise)",
                 )}
               >
                 <Icon className="max-sm:hidden" />

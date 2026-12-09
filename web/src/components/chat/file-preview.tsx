@@ -83,7 +83,7 @@ export function FileCard({ attachment, source, className }: { attachment: FileAt
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={cn("group flex w-72 max-w-full items-center gap-3 rounded-xl border border-border bg-card p-2.5 pr-3.5 text-left shadow-xs transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
+        className={cn("group flex w-72 max-w-full items-center gap-3 tot-card p-2.5 pr-3.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
         disabled={source === ""}
         aria-label={`Open ${attachment.name}`}
       >

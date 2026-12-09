@@ -213,7 +213,7 @@ function Header({ pr }: { pr: PullRequestDetail }) {
 
 function Card({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn("rounded-xl border border-border bg-card shadow-xs", className)}>
+    <div className={cn("tot-card", className)}>
       {children}
     </div>
   );

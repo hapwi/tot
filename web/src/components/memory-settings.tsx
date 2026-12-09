@@ -224,7 +224,7 @@ export function MemorySettings({ active }: { active: boolean }) {
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex gap-1 rounded-lg bg-muted p-1">
+        <div className="flex gap-0.5 rounded-lg bg-(--tot-well-surface) shadow-(--tot-well) p-0.5">
           {(Object.keys(tabs) as View[]).map((tab) => (
             <Button
               key={tab}
