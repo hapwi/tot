@@ -453,6 +453,9 @@ pub struct GroupRoom {
     pub latest: Option<GroupLatest>,
     #[serde(default)]
     pub updated_at: String,
+    /// The project bot whose project this chat is about.
+    #[serde(default)]
+    pub project: Option<GroupMember>,
 }
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

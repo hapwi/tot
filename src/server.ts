@@ -1673,9 +1673,9 @@ const server = createServer(async (req, res) => {
         try {
           if (action === "list") return json(res, 200, { groups: groupRooms.list() });
           if (action === "read" && typeof id === "string") return json(res, 200, groupRooms.read(id));
-          if (action === "create") return json(res, 200, groupRooms.create(input.name, input.memberIds));
+          if (action === "create") return json(res, 200, groupRooms.create(input.name, input.memberIds, input.projectBotId));
           if (action === "update" && typeof id === "string")
-            return json(res, 200, groupRooms.update(id, { name: input.name, memberIds: input.memberIds }));
+            return json(res, 200, groupRooms.update(id, { name: input.name, memberIds: input.memberIds, projectBotId: input.projectBotId }));
           if (action === "delete" && typeof id === "string") return json(res, 200, groupRooms.delete(id));
           if (action === "stop" && typeof id === "string") return json(res, 200, groupRooms.stop(id));
           if (action === "post" && typeof id === "string") {

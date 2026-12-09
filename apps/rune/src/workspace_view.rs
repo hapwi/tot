@@ -1791,6 +1791,27 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
         .child(contents.transition(rune::Transition::none()))
 }
 
+/// Opens Chats about this project: its latest chat, or a new one with its bot in it.
+fn project_chats_button(s: &State, project: &Channel, c: &Colors) -> El {
+    let count = group_chat::project_chat_count(s, &project.id);
+    let compact = s.narrow.get();
+    let name = if count == 0 { format!("Start a chat about {}", project.name) } else { format!("Chats about {}", project.name) };
+    let mut contents = row().h(28.).px(8.).gap(6.).items_center()
+        .child(glyph(&crate::hugeicons::MESSAGE_SQUARE_TEXT, 15., c.secondary).a11y_hidden());
+    if !compact { contents = contents.child(label("Chat", NAV, c.text).a11y_hidden()); }
+    if count > 0 { contents = contents.child(label(&count.to_string(), META, c.muted).a11y_hidden()); }
+    let bot = project.id.clone();
+    row().key("project-chats").h(28.).items_center().radius(8.).continuous_corners().hover_fill(c.hover)
+        .cursor(Cursor::Pointer).no_window_drag()
+        .help("Group chat about this project with Tot, personas and its bot")
+        .role("button").label(name).focusable(true).press_on_return()
+        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            group_chat::open_for_project(s, &bot);
+            tx.focus_when_shown(if s.group_chat.room.is_some() { "group-input" } else { "group-create-name" }, true);
+        })
+        .child(contents)
+}
+
 fn open_team(s: &mut State, tx: &mut rune::Tx) {
     s.project_context.close();
     s.show_team = true;
@@ -2751,6 +2772,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         heading = heading.child(button);
     }
+    if matches!(s.page, Page::Project(_)) && !s.embedded && let Some(project) = project {
+        heading = heading.child(project_chats_button(s, project, &c));
+    }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());
         let face = recessed(row().size(30., 28.).justify_center()
@@ -3671,6 +3695,32 @@ fn elapsed_since(started: &str) -> Option<String> {
     })
 }
 
+/// Light, made-up-sounding verbs shown while Tot is thinking with nothing more specific to say.
+const WHIMSY: &[&str] = &[
+    "Percolating…", "Noodling…", "Mulling it over…", "Pondering…", "Tinkering…", "Simmering…",
+    "Brewing…", "Ruminating…", "Puzzling…", "Cogitating…", "Untangling…", "Connecting dots…",
+    "Sketching…", "Whittling…", "Marinating…", "Ideating…", "Concocting…", "Rummaging…",
+    "Wrangling…", "Calibrating…", "Synthesizing…", "Daydreaming productively…", "Spelunking…",
+    "Finessing…", "Orchestrating…", "Hatching a plan…", "Herding thoughts…", "Shuffling notes…",
+];
+/// How long each word stays before the next.
+const WHIMSY_SECONDS: i64 = 6;
+
+#[cfg(test)]
+pub(crate) fn whimsy_for_test(since: Option<&str>) -> String { whimsy(since) }
+
+/// A playful stand-in for a generic "thinking" step. It starts at a word picked from when the
+/// step began, so each turn opens differently, and moves on every few seconds.
+fn whimsy(since: Option<&str>) -> String {
+    let now = crate::work_area_project::models::now_secs();
+    // Without a start time the words still advance on the clock, just from a fixed point.
+    let started = since.and_then(crate::work_area_project::models::parse_timestamp).unwrap_or(0);
+    let seed = (started.unsigned_abs() / 7) as usize;
+    let tick = ((now - started).max(0) / WHIMSY_SECONDS) as usize;
+    // A stride coprime with the list length visits every word before repeating.
+    WHIMSY[(seed + tick * 7) % WHIMSY.len()].to_owned()
+}
+
 /// The live status line above the composer: what this chat is doing now, and the workers
 /// running for it. Plain text on the page, not boxed cards.
 fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> Option<El> {
@@ -3687,7 +3737,14 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
         let working = matches!(reply, "Working" | "Starting");
         let session = (s.page == Page::Main).then(|| s.activity.coordinator_session()).flatten();
         let phrase = match reply {
-            "Working" => session.and_then(|session| session.step.clone()).unwrap_or_else(|| "Working on it…".into()),
+            "Working" => {
+                let step = session.and_then(|session| session.step.clone());
+                let since = session.and_then(|session| session.step_started_at.as_deref());
+                match step.as_deref() {
+                    None | Some("Working on it…" | "Thinking…") => whimsy(since),
+                    Some(step) => step.to_owned(),
+                }
+            }
             "Starting" => "Starting…".into(),
             other => other.to_owned(),
         };

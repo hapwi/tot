@@ -6531,7 +6531,7 @@ fn refresh_gallery() {
         s.catalog.activity_workers_current = Some(true);
         snap("composer-status", s);
     }
-    for name in ["group-room", "group-details", "group-room-narrow"] {
+    for name in ["group-room", "group-details", "group-room-narrow", "group-project-new"] {
         let mut s = state(&endpoint, false);
         live(&mut s);
         s.catalog_loaded = true;
@@ -6557,6 +6557,9 @@ fn refresh_gallery() {
                 bot(0, "Also: the release notes link in the footer still points at last month."),
             ]));
             if name == "group-details" { s.group_chat.toggle_details_for_test(); }
+            if name == "group-project-new" && let Some(bot) = s.catalog.project_bots.get(1).map(|b| b.id.clone()) {
+                crate::workspace_view::group_chat::open_for_project(&mut s, &bot);
+            }
         }
         settle(&mut s);
         if name == "group-room-narrow" { snap_sized(name, s, (390., 760.)); } else { snap(name, s); }
