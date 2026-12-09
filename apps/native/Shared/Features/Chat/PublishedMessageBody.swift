@@ -99,8 +99,7 @@ struct PublishedMessageBody: View, Equatable {
         ForEach(content.indices, id: \.self) { index in
             switch content[index] {
             case .text(let text):
-                MarkdownView(text: text, lead: lead, streaming: message.streaming == true && index == content.indices.last)
-                    .equatable()
+                PacedReply(text: text, lead: lead, streaming: message.streaming == true && index == content.indices.last)
             case .media(let photo): MessageAttachments(photos: [photo], published: true, compact: attachmentAlreadyPreviews(photo))
             case .linkedImage(let photo): MessageAttachments(photos: [photo], published: true, linkedImage: true, compact: attachmentAlreadyPreviews(photo))
             case .card(let card): ResultCardView(card: card)
