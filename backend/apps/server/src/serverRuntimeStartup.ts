@@ -44,6 +44,7 @@ import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import { refreshDefaultTrackingRef } from "./vcs/DefaultBranchRef.ts";
+import { makeDefaultBranchSyncSchedule } from "./vcs/DefaultBranchSyncSchedule.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -512,12 +513,27 @@ const make = (options?: StartupOptions) =>
       const background = yield* BackgroundPolicy.BackgroundPolicy;
       const pulls = yield* PullRequestService.PullRequestService;
       const inFlight = new Map<string, ReturnType<typeof refreshDefaultTrackingRef>>();
+      // Periodic passes read each root on its own cadence; a merge reads its project right away.
+      const syncSchedule = makeDefaultBranchSyncSchedule();
       const refreshDefaultBranches = (projectId?: ProjectId) =>
         Effect.gen(function* () {
           const registered = yield* projects.listShells(
             projectId ? { projectIds: [projectId] } : undefined,
           );
-          const roots = new Set(registered.map((project) => project.workspaceRoot));
+          const settings = yield* serverSettings.getSettings.pipe(
+            Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
+          );
+          const nowMs = Date.now();
+          const autoPullRoots = new Set(
+            registered
+              .filter(
+                (project) => resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
+              )
+              .map((project) => project.workspaceRoot),
+          );
+          const roots = [...new Set(registered.map((project) => project.workspaceRoot))].filter(
+            (cwd) => projectId !== undefined || syncSchedule.due(cwd, nowMs, autoPullRoots.has(cwd)),
+          );
           yield* Effect.forEach(
             roots,
             (cwd) =>
@@ -533,7 +549,12 @@ const make = (options?: StartupOptions) =>
                 inFlight.set(cwd, pending);
                 return pending;
               }).pipe(
-                Effect.catch(() => Effect.logDebug("Could not refresh default tracking ref", { cwd })),
+                Effect.tap((outcome) => Effect.sync(() => syncSchedule.record(cwd, Date.now(), outcome))),
+                Effect.catch(() =>
+                  Effect.sync(() => syncSchedule.record(cwd, Date.now(), "failed")).pipe(
+                    Effect.andThen(Effect.logDebug("Could not refresh default tracking ref", { cwd })),
+                  ),
+                ),
               ),
             { concurrency: 4, discard: true },
           );

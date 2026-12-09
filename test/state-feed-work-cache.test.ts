@@ -106,3 +106,25 @@ test("Main Tot history carries the exact user run without reordering overlapping
     ["unbound-user", null],
   ]);
 });
+
+test("the latest reply is read once per store change", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-feed-reply-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const projector = new StateProjector({ store } as never);
+  const reply = (id: string, created_at: string) =>
+    store.put("messages", { id, role: "assistant", project_id: "__workspace__", created_at, text: id });
+  assert.equal(projector.latestAssistantReplyId(), null);
+  reply("first", "2026-12-08T10:00:00.000Z");
+  assert.equal(projector.latestAssistantReplyId(), "first");
+  const reads = store.readRevision;
+  assert.equal(projector.latestAssistantReplyId(), "first");
+  assert.equal(store.readRevision, reads);
+  reply("second", "2026-12-08T10:01:00.000Z");
+  assert.equal(projector.latestAssistantReplyId(), "second");
+  store.set("message-source:second", { streaming: true });
+  assert.equal(projector.latestAssistantReplyId(), "first");
+});

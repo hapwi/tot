@@ -16,6 +16,8 @@ pub(crate) const MAIN_STATUS: u8 = 16;
 struct Pending {
     flags: AtomicU8,
     content_live: AtomicBool,
+    /// The event stream is open. Each (re)connect starts with a full `ready` signal.
+    connected: AtomicBool,
     history: Mutex<(Option<HistoryPage>, bool)>,
 }
 
@@ -141,6 +143,7 @@ impl ChatUpdates {
                     Some(response)
                 });
                 if let Some(mut response) = live_response {
+                    if let Some(pending) = owner.upgrade() { pending.connected.store(true, Ordering::Release); }
                     let mut buf: Vec<u8> = Vec::new();
                     let mut history_event = None;
                     let mut compact = ScopedHistory::default();
@@ -214,6 +217,7 @@ impl ChatUpdates {
                         }
                     }
                 }
+                if let Some(pending) = owner.upgrade() { pending.connected.store(false, Ordering::Release); }
                 if let Some(pending) = owner.upgrade() && scope.is_some() {
                     pending.history.lock().unwrap().0 = None;
                     pending.content_live.store(false, Ordering::Release);
@@ -232,6 +236,13 @@ impl ChatUpdates {
     }
     pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.0.history.lock().unwrap()) }
     pub(crate) fn content_live(&self) -> bool { self.0.content_live.load(Ordering::Acquire) }
+    pub(crate) fn connected(&self) -> bool { self.0.connected.load(Ordering::Acquire) }
+    #[cfg(test)]
+    pub(crate) fn detached_for_test(connected: bool) -> Self {
+        let pending = Pending::default();
+        pending.connected.store(connected, Ordering::Release);
+        Self(Arc::new(pending))
+    }
     pub(crate) fn pending(&self, flags: u8) -> bool {
         self.0.flags.load(Ordering::Acquire) & flags != 0
     }
