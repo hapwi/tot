@@ -420,7 +420,7 @@ function PairedDevicesSection({
                 value={access}
                 aria-labelledby="tot-device-access-label"
                 onValueChange={(value) => value && setAccess(value)}
-                className="h-8 w-full gap-0.5 rounded-lg bg-muted p-0.5 ring-1 ring-border ring-inset"
+                className="h-8 w-full gap-0.5 rounded-lg bg-(--tot-well-surface) shadow-(--tot-well) p-0.5"
               >
                 {[
                   ["control", "Chat and control"],
@@ -429,7 +429,7 @@ function PairedDevicesSection({
                   <ToggleGroupItem
                     key={value}
                     value={value}
-                    className="h-full flex-1 rounded-md! border-0 text-ui-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-accent"
+                    className="h-full flex-1 rounded-md! border-0 text-ui-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-(--tot-floating-surface) data-[state=on]:text-foreground data-[state=on]:shadow-(--tot-raise)"
                   >
                     {text}
                   </ToggleGroupItem>

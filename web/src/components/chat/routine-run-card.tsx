@@ -42,7 +42,7 @@ export function RoutineRunCard({ run }: { run: RoutineTimelineRun }) {
       <div
         role="group"
         aria-label={`Routine ${run.title}: ${status}`}
-        className="inline-flex max-w-full min-w-0 items-center gap-2.5 rounded-xl border bg-card px-2.5 py-2 sm:-ml-7"
+        className="inline-flex max-w-full min-w-0 items-center gap-2.5 tot-card px-2.5 py-2 sm:-ml-7"
       >
         {persona || run.owner.kind === "persona" ? (
           <PersonaIcon

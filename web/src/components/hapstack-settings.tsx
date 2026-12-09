@@ -73,7 +73,7 @@ export function HapstackSettings({
   const usage = hapstack?.usage;
   return (
     <>
-      <section className="overflow-hidden rounded-xl border bg-card">
+      <section className="tot-settings-card overflow-hidden rounded-xl bg-card">
         <div className="flex items-start gap-3 p-4">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-foreground [&_svg]:size-[18px]">
             <PackageCheckIcon />
@@ -182,12 +182,12 @@ function HapstackContents({
   const items = contents[kind].filter(matches);
   return (
     <SettingsSection title="In this bundle" bare>
-      <div className="overflow-hidden rounded-xl border bg-card">
+      <div className="tot-settings-card overflow-hidden rounded-xl bg-card">
         <div className="flex flex-wrap items-center gap-2 border-b border-border/60 p-2">
           <div
             role="tablist"
             aria-label="Bundle contents"
-            className="grid w-full grid-cols-3 gap-0.5 rounded-lg bg-muted/60 p-0.5 sm:flex sm:w-auto"
+            className="grid w-full grid-cols-3 gap-0.5 rounded-lg bg-(--tot-well-surface) p-0.5 shadow-(--tot-well) sm:flex sm:w-auto"
           >
             {kinds.map(({ kind: value, label, icon: Icon }) => (
               <button
@@ -198,7 +198,8 @@ function HapstackContents({
                 onClick={() => setKind(value)}
                 className={cn(
                   "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&_svg]:size-3.5",
-                  kind === value && "bg-background text-foreground shadow-xs",
+                  kind === value &&
+                    "bg-(--tot-floating-surface) text-foreground shadow-(--tot-raise)",
                 )}
               >
                 <Icon className="max-sm:hidden" />

@@ -104,7 +104,7 @@ export function ProjectBriefView({
 
         {data.direction.length > 0 && (
           <Section title="Direction and decisions">
-            <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
+            <ul className="flex flex-col divide-y divide-border tot-card">
               {data.direction.map((item) => (
                 <li key={item.key} className="flex items-start gap-3 px-3.5 py-2.5 text-sm">
                   <span
@@ -128,7 +128,7 @@ export function ProjectBriefView({
           <Section title="In progress">
             <ul className="flex flex-col gap-2">
               {data.goals.map((goal) => (
-                <li key={goal.title} className="rounded-xl border border-border bg-card px-3.5 py-2.5">
+                <li key={goal.title} className="tot-card px-3.5 py-2.5">
                   <div className="flex items-center gap-2">
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{goal.title}</span>
                     <span
@@ -233,7 +233,7 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 
 function Stat({ label, value, turns }: { label: string; value: number; turns: number }) {
   return (
-    <div className="rounded-xl border border-border bg-card px-3.5 py-2.5">
+    <div className="tot-card px-3.5 py-2.5">
       <p className="text-[11px] text-muted-foreground">{label}</p>
       <p className="text-lg font-semibold tabular-nums">
         {value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : value >= 1e3 ? `${Math.round(value / 1e3)}k` : value}

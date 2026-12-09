@@ -145,7 +145,7 @@ function RoutineGroups({
       </SettingsEmpty>
     );
   return (
-    <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border bg-card">
+    <ul className="tot-settings-card divide-y divide-border/60 overflow-hidden rounded-xl bg-card">
       {data.routines.map((task) => (
         <RoutineRow
           key={task.id}

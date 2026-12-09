@@ -75,7 +75,7 @@ export function PersonaSetupReply({
   const waiting = setup.phase === "input" || setup.phase === "review";
   return (
     <section
-      className="min-w-0 rounded-xl border border-border bg-card p-4"
+      className="min-w-0 tot-card p-4"
       aria-label={saved ? "Persona saved" : "Persona setup"}
       data-slot="persona-setup-reply"
       data-setup-flow={setup.flowId}

@@ -110,6 +110,8 @@ type SettingsPage = {
   icon: typeof SunIcon;
   /** Extra words people search for that the label does not contain. */
   keywords: string;
+  /** One line under the page title saying what the page controls. */
+  summary: string;
 };
 
 /** Grouped by what each page is about, so the list reads as three short sets instead of eleven rows. */
@@ -119,6 +121,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
     pages: [
       {
         tab: "instructions",
+        summary: "How Tot talks to you and what it keeps in mind.",
         label: "General",
         keywords:
           "name nickname conversation detailed replies progress updates notifications instructions custom",
@@ -126,12 +129,14 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       },
       {
         tab: "memory",
+        summary: "What Tot has learned about you and your work.",
         label: "Memory",
         keywords: "memory learn learned remember preferences decisions facts forget direction",
         icon: BrainIcon,
       },
       {
         tab: "tot",
+        summary: "Theme, colors and motion across the app.",
         label: "Appearance",
         keywords:
           "motion animation theme themes dark light system mode palette colors colours tot bot t3 code chat grove ocean ember iris custom style css customize",
@@ -144,6 +149,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
     pages: [
       {
         tab: "workers",
+        summary: "Repositories Tot works in, and the storage they use.",
         label: "Projects",
         keywords:
           "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
@@ -151,18 +157,21 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       },
       {
         tab: "actas",
+        summary: "Personas and the commands they answer to.",
         label: "Personas",
         keywords: "personas bots commands",
         icon: MaskTheaterIcon,
       },
       {
         tab: "routines",
+        summary: "Work Tot runs on a schedule.",
         label: "Routines",
         keywords: "schedule scheduled automation recurring once one time",
         icon: CalendarClockIcon,
       },
       {
         tab: "hapstack",
+        summary: "Engineering workflows bundled with Tot.",
         label: "Hapstack",
         keywords: "workflows engineering bundle",
         icon: BlocksIcon,
@@ -174,18 +183,21 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
     pages: [
       {
         tab: "providers",
+        summary: "Models Tot leads with and the accounts behind them.",
         label: "Providers",
         keywords: "models lead model codex claude gemini update sign in",
         icon: CpuIcon,
       },
       {
         tab: "apps",
+        summary: "Plugins, tools and connected services.",
         label: "Apps & connections",
         keywords: "plugins tools skills mcp integrations",
         icon: LayoutGridIcon,
       },
       {
         tab: "browser",
+        summary: "Sites Tot can use with your saved sign-ins.",
         label: "Browser",
         keywords: "sign-ins sign in cookies sessions",
         icon: GlobeIcon,
@@ -197,6 +209,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
     pages: [
       {
         tab: "connection",
+        summary: "This host, paired devices and where work runs.",
         label: "Host & devices",
         keywords:
           "devices pairing pair qr code tailscale host phone where work runs worker computers environments local remote linked tot hosts",
@@ -204,6 +217,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       },
       {
         tab: "updates",
+        summary: "Versions installed here and what is available.",
         label: "Updates",
         keywords: "version release install upgrade",
         icon: DownloadIcon,
@@ -216,7 +230,7 @@ const settingsPages = settingsGroups.flatMap((group) => group.pages);
 
 // The selected page is raised out of its well (index.css .tot-settings-tab), like a project channel.
 const navTriggerClass =
-  "tot-settings-tab h-8 flex-none justify-start gap-2.5 rounded-md border-0 px-2.5 text-ui font-normal text-foreground/75 shadow-none hover:bg-foreground/5 hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-foreground dark:data-[state=active]:border-transparent [&_svg]:size-4 [&_svg]:text-muted-foreground data-[state=active]:[&_svg]:text-foreground";
+  "tot-settings-tab h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-ui font-normal text-foreground/75 shadow-none hover:bg-foreground/5 hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-foreground dark:data-[state=active]:border-transparent [&_svg]:size-4 [&_svg]:text-muted-foreground data-[state=active]:[&_svg]:text-foreground";
 
 const INSTRUCTIONS_MAX = 6000;
 
@@ -314,11 +328,17 @@ export function SettingsDialog({
           wide && "sm:my-2 sm:mr-2 sm:rounded-xl sm:border sm:border-border",
         )}
       >
-        <header className={wide ? "sticky top-0 z-10 bg-background px-8 pt-6 pb-3" : "sr-only"}>
-          <div className="flex max-w-[44rem] flex-col gap-1 pr-10">
+        <header
+          className={
+            wide
+              ? "tot-settings-page-header sticky top-0 z-10 bg-background/92 px-8 pt-5 pb-3.5 backdrop-blur-md"
+              : "sr-only"
+          }
+        >
+          <div className="flex max-w-[44rem] flex-col gap-0.5 pr-10">
             <h2
               id={`settings-page-${value}`}
-              className="flex items-center gap-2.5 text-lg font-semibold tracking-tight"
+              className="flex items-center gap-2 text-base font-semibold tracking-tight"
             >
               {info.label}
               {value === "apps" && (
@@ -330,9 +350,10 @@ export function SettingsDialog({
                 </Badge>
               )}
             </h2>
+            <p className="text-ui-xs text-muted-foreground">{info.summary}</p>
           </div>
         </header>
-        <div className="flex w-full max-w-[44rem] min-w-0 flex-col gap-6 px-4 pt-4 pb-10 sm:px-8 sm:pt-2">
+        <div className="flex w-full max-w-[44rem] min-w-0 flex-col gap-7 px-4 pt-4 pb-10 sm:px-8 sm:pt-5">
           <SettingsPageBody active={open && tab === value}>{children}</SettingsPageBody>
         </div>
       </TabsContent>
@@ -380,7 +401,14 @@ export function SettingsDialog({
         "hapstack",
         <HapstackSettings hapstack={state.hapstack} save={save} onError={onError} />,
       )}
-      {page("updates", <UpdatesPage active={open && tab === "updates"} includeClient={!embedded} onError={onError} />)}
+      {page(
+        "updates",
+        <UpdatesPage
+          active={open && tab === "updates"}
+          includeClient={!embedded}
+          onError={onError}
+        />,
+      )}
     </>
   );
   if (embedded) return pages;
@@ -421,13 +449,13 @@ export function SettingsDialog({
                     }}
                     placeholder="Search settings"
                     aria-label="Search settings"
-                    className="h-8 border-input bg-background pl-8 text-ui dark:bg-secondary"
+                    className="h-8 pl-8 text-ui"
                   />
                 </div>
               </div>
             )}
             {wide ? (
-              <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2.5 pb-3">
+              <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-2.5 pb-3">
                 {visiblePages.length === 0 && (
                   <p className="px-2.5 text-ui-xs text-muted-foreground">No settings match.</p>
                 )}
@@ -435,7 +463,7 @@ export function SettingsDialog({
                   .filter((group) => group.pages.some((page) => visiblePageSet.has(page)))
                   .map((group) => (
                     <div key={group.label} className="flex flex-col gap-1">
-                      <p className="px-2.5 pt-1 pb-1 text-ui-2xs font-medium text-muted-foreground/80">
+                      <p className="px-2.5 pt-1 pb-1 text-[10.5px] font-semibold tracking-[0.14em] text-muted-foreground/75 uppercase">
                         {group.label}
                       </p>
                       <TabsList
@@ -690,13 +718,23 @@ function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
 }
 
 /** A hosting app updates as one product. Controllers can update their host and local app together. */
-function UpdatesPage({ active, includeClient, onError }: { active: boolean; includeClient: boolean; onError: (message: string) => void }) {
+function UpdatesPage({
+  active,
+  includeClient,
+  onError,
+}: {
+  active: boolean;
+  includeClient: boolean;
+  onError: (message: string) => void;
+}) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
   const manage = machines?.host.canManageDevices ?? false;
   const [hostOffer, setHostOffer] = useState<{ version: string; instanceId: string } | null>(null);
   return (
     <>
-      {includeClient && manage && <UpdateEverythingSection hostOffer={hostOffer} onError={onError} />}
+      {includeClient && manage && (
+        <UpdateEverythingSection hostOffer={hostOffer} onError={onError} />
+      )}
       {includeClient && !hostedHere() && <AppUpdateSection active={active} />}
       <HostUpdateSettings
         active={active}
@@ -1146,9 +1184,11 @@ function ProjectBotModelSetting({ state, save }: { state: Meta; save: SavePrefer
           control={
             <Select
               value={reasoning.options.some((choice) => choice.id === effort) ? effort : ""}
-              onValueChange={(id) => void save({
-                projectBotModel: { ...selected, options: { [reasoning.id]: id } },
-              })}
+              onValueChange={(id) =>
+                void save({
+                  projectBotModel: { ...selected, options: { [reasoning.id]: id } },
+                })
+              }
             >
               <SelectTrigger id="project-bot-reasoning" className="w-56">
                 <SelectValue placeholder="Provider default" />

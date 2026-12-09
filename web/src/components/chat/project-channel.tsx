@@ -229,7 +229,7 @@ export function ProjectChannel({ bot, environment }: { bot: PersonaSummary; envi
         </p>
       )}
       <form
-        className="m-3 mt-auto flex items-end gap-2 rounded-xl border border-border bg-card p-2"
+        className="m-3 mt-auto flex items-end gap-2 tot-card p-2"
         onSubmit={(e) => {
           e.preventDefault();
           void send();

@@ -651,7 +651,7 @@ function ConnectionFilters({
         <div
           role="tablist"
           aria-label="Apps view"
-          className="flex shrink-0 rounded-lg bg-muted p-0.5"
+          className="flex shrink-0 rounded-lg bg-(--tot-well-surface) shadow-(--tot-well) p-0.5"
         >
           {(
             [
@@ -665,7 +665,7 @@ function ConnectionFilters({
               role="tab"
               aria-selected={tab === value}
               onClick={() => setTab(value)}
-              className="flex h-8 items-center gap-2 rounded-md px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs"
+              className="flex h-8 items-center gap-2 rounded-md px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-(--tot-floating-surface) aria-selected:text-foreground aria-selected:shadow-(--tot-raise)"
             >
               {label}
               {count !== null && (

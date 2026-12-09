@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Settings has a cleaner, more compact layout. Each page has a one-line summary, section labels are easier to scan, and setting groups sit on raised cards.
+- Buttons, fields, switches and tabs have a consistent tactile style across the app. Buttons are raised and press in when clicked, and fields and switch tracks are inset.
+- Menus, popovers, dialogs, the composer and conversation cards share a lit top edge. Header icon buttons lift on hover and stay pressed in while their panel is open. Segmented pickers across Settings and the model picker use the same inset rail with a raised choice.
+
 ## 2.8.0 - 2026-12-08
 
 - Projects have a dedicated chat, shared instructions and text documents, and jobs that group the workers serving one request. Start a blank project or use an existing folder. Main Tot coordinates across projects.

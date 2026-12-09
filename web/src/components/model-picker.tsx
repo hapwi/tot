@@ -654,7 +654,7 @@ function LegacyModelPickerContent({
       >
         <nav
           aria-label="Providers"
-          className="flex w-10 shrink-0 sm:w-12 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto border-r bg-muted/40 py-2"
+          className="flex w-10 shrink-0 sm:w-12 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto border-r bg-(--tot-well-surface) py-2 shadow-(--tot-well)"
         >
           <Tooltip>
             <TooltipTrigger asChild>
@@ -665,7 +665,7 @@ function LegacyModelPickerContent({
                 className={cn(
                   "flex size-8 shrink-0 items-center justify-center rounded-lg outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring",
                   shownProviderId === "__favorites__" &&
-                    "bg-background shadow-xs ring-1 ring-border hover:bg-background",
+                    "bg-(--tot-floating-surface) shadow-(--tot-raise) hover:bg-(--tot-floating-surface)",
                 )}
                 onClick={() => {
                   setRailProvider("__favorites__");
@@ -695,7 +695,7 @@ function LegacyModelPickerContent({
                     }}
                     className={cn(
                       "relative flex size-8 items-center justify-center rounded-lg outline-none hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50",
-                      isShown && "bg-background shadow-xs ring-1 ring-border hover:bg-background",
+                      isShown && "bg-(--tot-floating-surface) shadow-(--tot-raise) hover:bg-(--tot-floating-surface)",
                     )}
                   >
                     <ProviderIcon driverKind={provider.driverKind} />
