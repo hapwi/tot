@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The desktop Updates page is easier to read. This desktop and the host each get the same card: an icon, name and version, a colored status ("Up to date", "Update available", "Needs attention") and the action on the right ("Update to v2.9.1", "Download only"). Update channel and "Resume threads after updates" now sit together under Preferences, and release notes take less space.
+
 - Desktop Settings refresh: on/off settings are now sliding switches instead of "● On" pills, text fields sit softer inside their cards, and Save stays quiet until you change a name.
 - Host & devices shows an icon and pairing age for each device, lists the newest pairing first, and tags older duplicate pairings so stale ones are easy to revoke. A host whose Tailscale is set up outside Tot shows "Managed by host" instead of a switch that only produced an error.
 - "What's new" after an update no longer gets stuck on "Loading notes…". It stops waiting after a few seconds with a Try again button, and still shows the installed version's notes when a newer release is already out.

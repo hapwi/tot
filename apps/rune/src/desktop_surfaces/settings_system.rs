@@ -551,6 +551,15 @@ pub fn settings_host_devices_body<S: 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The icon well that leads each device card on the Updates page.
+fn update_glyph(glyph: &'static rune::Icon, c: &ThemeColors) -> El {
+    super::ui::field_box(
+        row().size(36., 36.).items_center().justify_center().child(rune::icon(glyph, 18.).color(c.secondary)),
+        c,
+        9.,
+    )
+}
+
 /// A device's icon, guessed from the name it paired with.
 fn device_glyph(name: &str, c: &ThemeColors) -> El {
     let lower = name.to_lowercase();
@@ -1176,23 +1185,14 @@ fn desktop_update_channel_row<S: 'static>(
             move |root: &mut S| write(root).change_desktop_update_channel(channel),
         ));
     }
-    col().key("desktop-update-channel-row").w_full().gap(6.).pt(10.)
-        .border_sides([1., 0., 0., 0.], c.edge_soft)
-        .child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-            .child(txt("Update channel", LABEL, c.text))
-            .child(picker))
-        .child(
-        txt(
-            match s.desktop_update_channel {
-                UpdateChannel::Stable if super::snapshot_updates::running_snapshot() =>
-                    "Tot is still running Latest. Download Stable and confirm installation to switch.",
-                _ if !configured => "Latest is not configured in this build. Stable tracks published versions.",
-                UpdateChannel::Stable => "Published versions.",
-                UpdateChannel::Latest => "Signed snapshots of main. Tot installs only when you confirm.",
-            },
-            META, c.secondary,
-        ).w_full().wrap()
-    )
+    let note = match s.desktop_update_channel {
+        UpdateChannel::Stable if super::snapshot_updates::running_snapshot() =>
+            "Still running Latest. Download Stable and confirm to switch.",
+        _ if !configured => "Published releases. Latest isn’t available in this build.",
+        UpdateChannel::Stable => "Published releases.",
+        UpdateChannel::Latest => "Signed snapshots of main. Installs only when you confirm.",
+    };
+    super::ui::preference_row("Update channel", note, picker, false, c).key("desktop-update-channel-row")
 }
 
 pub(super) fn host_update_decision<S: 'static>(
@@ -1313,10 +1313,12 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
     col().key("client-updates-status").w_full().gap(6.).min_w(0.)
         .instant_changes()
         .child(row().w_full().gap(8.).items_start()
-            .child(col().grow(1.).min_w(0.).gap(3.)
-                .child(txt(title, PAGE_TITLE, if is_error { c.error } else { c.text }).w_full().wrap()
+            .child(col().grow(1.).min_w(0.).gap(2.)
+                .child(row().w_full().gap(7.).items_center()
+                    .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
+                    .child(txt(title, super::ui::LABEL_STRONG, if is_error { c.error } else { c.text }).grow(1.).min_w(0.).wrap()
                     .role(if is_error { "alert" } else { "status" })
-                    .label(if is_error { format!("{title}. {detail}") } else { title.to_owned() }))
+                    .label(if is_error { format!("{title}. {detail}") } else { title.to_owned() })))
                 .child(txt(&detail, META, c.secondary).w_full().wrap_anywhere()))
             .children(progress.map(|pct| {
                 txt(&format!("{}%", pct.min(100)), META, c.text).w(42.).align(rune::Align::End)
@@ -1405,10 +1407,12 @@ fn client_self_update_section<S: 'static>(
         .w_full()
         .padding(14.)
         .gap(12.)
-        .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
-        .child(row().w_full().flex_wrap().gap(10.).items_center().instant_changes()
-            .child(desktop_update_status(s, c).grow(1.).min_w(160.))
-            .children(action));
+        .child(row().w_full().gap(12.).items_start().instant_changes()
+            .child(update_glyph(&crate::hugeicons::LAPTOP, c))
+            .child(col().grow(1.).min_w(160.).gap(6.)
+                .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
+                .child(desktop_update_status(s, c).w_full()))
+            .children(action.map(|action| action.self_center())));
 
     let confirm_offer = match phase {
         ClientUpdatePhase::Ready { offer, .. } => Some(offer),
@@ -1460,8 +1464,7 @@ fn client_self_update_section<S: 'static>(
 
     let offer = s.desktop_offer_for_notes();
     card = card.children(confirmation)
-        .children(offer.and_then(|offer| desktop_notes_inset(s, offer, write, c)))
-        .child(desktop_update_channel_row(s, write, c));
+        .children(offer.and_then(|offer| desktop_notes_inset(s, offer, write, c)));
     card_box(card, c, 10.)
 }
 
@@ -1586,7 +1589,7 @@ fn settings_notes_inset<S: 'static>(
     let heading = txt("What’s new", SECTION_TITLE, c.text).w_full().wrap().role("heading").level(2);
     Some(well_box(col().key(key).w_full()
         .child(row().w_full().px(10.).py(8.).border_sides([0., 0., 1., 0.], c.edge_soft).child(heading))
-        .child(update_notes_panel::<S>(format!("{key}-scroll"), Some(history), false, |_: &mut S| {}, 280., c, write))
+        .child(update_notes_panel::<S>(format!("{key}-scroll"), Some(history), false, |_: &mut S| {}, 200., c, write))
         .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
         .fill(c.card.mix(c.well, 0.45)))
 }
@@ -1799,6 +1802,7 @@ pub fn settings_updates_body<S: 'static>(
     let next = release_check.and_then(|r| r.as_ref().ok()).filter(|r| r.available).and_then(|r| r.version.as_deref());
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
         let heading = status.map_or_else(|| name.to_owned(), |v| format!("{name} · v{}", v.backend_version));
+        let heading = heading.as_str();
         let app_ver = s.client_update_env.app_version.as_str();
         let preparation = status.and_then(|view| view.preparation());
         let message = if let Some(err) = error {
@@ -1861,21 +1865,33 @@ pub fn settings_updates_body<S: 'static>(
                 }
             } else { "Up to date".into() }
         } else { "Checking…".into() };
-        let top = row().w_full().gap(10.).items_center()
-            .child(col().grow(1.).min_w(0.).gap(3.)
-                .child(txt(&heading, LABEL, c.text).w_full().wrap())
-                .child(txt(&message, META, c.secondary).w_full().wrap().role("status")));
-        let mut actions = row().w_full().gap(6.);
+        let needs_update = target.is_some() || preparation.is_some()
+            || status.is_some_and(|view| view.updating() || next.is_some_and(|v| v != view.backend_version));
+        let failed = error.is_some() || status.and_then(|view| view.request.as_ref()).is_some_and(|r| r.phase == "error");
+        let (state, tone) = if failed { ("Needs attention", c.error) }
+            else if status.is_none() { ("Checking", c.muted) }
+            else if needs_update { ("Update available", c.action) }
+            else { ("Up to date", c.working) };
+        let info = col().grow(1.).min_w(160.).gap(6.)
+            .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
+            .child(col().w_full().gap(2.)
+                .child(row().w_full().gap(7.).items_center()
+                    .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
+                    .child(txt(state, super::ui::LABEL_STRONG, if failed { c.error } else { c.text })))
+                .children((message != state && !(needs_update && message.starts_with("Version ") && message.ends_with(" is available.")))
+                    .then(|| txt(&message, META, c.secondary).w_full().wrap().role("status"))));
+        let mut actions = row().gap(6.).items_center().self_center();
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
             if preparation.is_none_or(|r| r.phase == "prepared" && r.version == t.version) {
-                actions = actions.child(primary_button(key, if preparation.is_some() { "Install…" } else { "Update…" }, checking || s.update_controls_locked(), c,
+                let label = if preparation.is_some() { format!("Install v{}", t.version) } else { format!("Update to v{}", t.version) };
+                actions = actions.child(primary_button(key, &label, checking || s.update_controls_locked(), c,
                     move |root: &mut S| { let s = write(root); if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(one.clone()); } }));
             }
             if preparation.is_none() && s.can_prepare_target(t) {
                 let t = t.clone();
                 let retry = status.and_then(|view| view.request.as_ref()).is_some_and(|r| r.phase == "error");
-                actions = actions.child(secondary_button(format!("{key}-prepare"), if retry { "Retry preparation" } else { "Prepare" },
+                actions = actions.child(secondary_button(format!("{key}-prepare"), if retry { "Retry download" } else { "Download only" },
                     false, working || checking, c, move |root: &mut S| write(root).prepare_fleet(Some(t.clone()))));
             }
         }
@@ -1895,8 +1911,12 @@ pub fn settings_updates_body<S: 'static>(
             .or_else(|| status.and_then(|view| view.request.as_ref().filter(|_| view.updating())))
             .and_then(|request| request.progress)
             .map(|percent| super::fleet::update_progress("update-host-progress", percent.clamp(0., 100.).round() as u8, c));
-        let mut card = col().w_full().padding(14.).gap(8.).child(top).children(progress)
-            .children((can_discard || (target.is_some() && !confirming)).then_some(actions));
+        let show_actions = can_discard || (target.is_some() && !confirming);
+        let top = row().w_full().gap(12.).items_start()
+            .child(update_glyph(&crate::hugeicons::LAPTOP, c))
+            .child(info)
+            .children(show_actions.then_some(actions));
+        let mut card = col().w_full().padding(14.).gap(12.).child(top).children(progress);
         if let Some(view) = status
             && let Some(version) = view.request.as_ref().filter(|_| view.updating()).map(|r| r.version.as_str())
                 .or(next.filter(|version| *version != view.backend_version))
@@ -1933,44 +1953,39 @@ pub fn settings_updates_body<S: 'static>(
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));
         body = body.child(render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(), peer.version.as_deref(), peer.error.as_deref(), target, !peer.control));
     }
+    let mut prefs = col().w_full().padding(14.).gap(13.);
+    if !delegated_local {
+        prefs = prefs.child(desktop_update_channel_row(s, write, c));
+    }
     if let Some(policy) = &s.update_policy {
         let enabled = policy.enabled;
         let inst_id = policy.instance_id.clone();
-        let desc = policy.reason.as_deref();
-        body = body.child(
-            col()
-                .w_full()
-                .gap(8.)
-                .child(txt("Update recovery", SECTION_TITLE, c.text))
-                .child(card_box(
-                    row()
-                        .w_full()
-                        .padding(12.)
-                        .gap(10.)
-                        .items_center()
-                        .child(
-                            col()
-                                .grow(1.)
-                                .shrink()
-                                .min_w(0.)
-                                .gap(2.)
-                                .child(txt("Resume threads after updates", LABEL, c.text))
-                                .children(desc.map(|copy| txt(copy, META, c.secondary).w_full().wrap())),
-                        )
-                        .child(toggle_pill(
-                            "updates-recovery-toggle",
-                            "Resume threads after updates",
-                            enabled,
-                            !can_manage || mutating || !policy.available,
-                            c,
-                            move |root: &mut S| {
-                                write(root).toggle_host_update_policy(inst_id.clone(), !enabled);
-                            },
-                        )),
-                    c,
-                    10.,
-                )),
-        );
+        let note = policy.reason.as_deref()
+            .unwrap_or("After an update restarts Tot, threads that were working pick up where they stopped.");
+        if !delegated_local {
+            prefs = prefs.child(el().w_full().h(1.).fill(c.edge_soft));
+        }
+        prefs = prefs.child(super::ui::preference_row(
+            "Resume threads after updates",
+            note,
+            toggle_pill(
+                "updates-recovery-toggle",
+                "Resume threads after updates",
+                enabled,
+                !can_manage || mutating || !policy.available,
+                c,
+                move |root: &mut S| {
+                    write(root).toggle_host_update_policy(inst_id.clone(), !enabled);
+                },
+            ),
+            false,
+            c,
+        ));
+    }
+    if !delegated_local || s.update_policy.is_some() {
+        body = body.child(col().w_full().gap(8.)
+            .child(txt("Preferences", SECTION_TITLE, c.text).role("heading").level(2))
+            .child(card_box(prefs, c, 10.)));
     }
     if s.updates_data.is_none() && busy {
         body = body.child(txt("Reading host update status…", BODY, c.secondary));
