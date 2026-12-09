@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot answers quick project status questions itself, but when an answer needs commands or file reads across a project's checkouts, it asks that project instead. Tot says it asked and stays free for your next message, and the answer arrives as a notification.
+
 - The update popover matches the new Updates page: each device is a row with an icon, name and version, a colored status dot, and a progress bar only while it's downloading. The empty gaps and dark boxes are gone, and "What's new" sits in a lighter card.
 
 - The desktop Usage page shows each limit as a ring with the percent left in the middle. Rings are colored by what's left: green, yellow at half, orange at a quarter and red in the last tenth. Account cards and the Providers list match the rest of the app, and the Providers and refresh buttons are cleaner.
