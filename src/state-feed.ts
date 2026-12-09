@@ -331,8 +331,17 @@ export class StateProjector {
       ],
     };
   }
+  // Every sidebar read asks for this; it only changes when the store does.
+  private latestReply: { revision: number; id: string | null } | null = null;
   latestAssistantReplyId() {
-    return this.store.db.prepare(`SELECT m.id FROM messages m
+    if (this.latestReply?.revision === this.store.readRevision) return this.latestReply.id;
+    const revision = this.store.readRevision;
+    const id = this.readLatestAssistantReplyId();
+    this.latestReply = { revision, id };
+    return id;
+  }
+  private readLatestAssistantReplyId() {
+    return this.store.statement(`SELECT m.id FROM messages m
       LEFT JOIN settings source ON source.key = 'message-source:' || m.id
       WHERE m.role = 'assistant' AND COALESCE(json_extract(source.value, '$.streaming'), 0) = 0
       AND ${visibleTranscriptRow}

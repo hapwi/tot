@@ -65,6 +65,24 @@ use transcript::Message;
 use host_quit::view;
 
 const MAIN_CHAT_REFRESH_SECONDS: f64 = 0.10;
+/// With the host's update feed open and nothing working, changes arrive as push signals, so the
+/// full catalog, history and decision reads only back that feed up (as T3 clients resync on
+/// reconnect instead of polling). Active work keeps the 5s read for activity the feed omits.
+const QUIET_FEED_READ_SECONDS: f64 = 30.;
+
+fn quiet_with_live_feed(s: &State) -> bool {
+    s.chat_updates.as_ref().is_some_and(|updates| updates.connected())
+        && s.catalog_error.is_none()
+        && !activity::main_bot_is_working(s)
+        && s.send_started.is_empty()
+        && !s.catalog.generating_image
+        && s.catalog.activity_workers.as_ref().is_none_or(Vec::is_empty)
+        && s.catalog.unfinished_work.as_ref().is_none_or(Vec::is_empty)
+        && s.catalog.project_bots.iter().all(|channel| {
+            !channel.working && !channel.starting && !channel.queued && channel.active_run_id.is_none()
+                && channel.workers.is_empty() && channel.image_generations.is_empty()
+        })
+}
 const MAX_INLINE_MESSAGE_UNITS: usize = 20_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -2579,7 +2597,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         s.decisions.refresh_if_idle();
         s.activity.refresh_coordinator_if_idle(&s.host);
-        s.next_read = now + 5.0;
+        s.next_read = now + if quiet_with_live_feed(s) { QUIET_FEED_READ_SECONDS } else { 5.0 };
     }
     let recent = s.send_started.get(&s.page);
     let waiting_for_reply = recent.is_some_and(|send| {

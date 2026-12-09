@@ -43,6 +43,23 @@ fn item(v: Value, project: bool) -> Option<(String, String)> {
 }
 
 #[test]
+fn quiet_hosts_back_the_update_feed_with_a_slow_read() {
+    let mut s = state("http://127.0.0.1:9", false);
+    s.chat_updates = Some(host::chat_updates::ChatUpdates::detached_for_test(true));
+    // The fixture project has a running worker, which keeps the 5s read.
+    assert!(!quiet_with_live_feed(&s));
+    s.catalog.project_bots[0].workers.clear();
+    assert!(quiet_with_live_feed(&s));
+    s.catalog.project_bots[0].working = true;
+    assert!(!quiet_with_live_feed(&s));
+    s.catalog.project_bots[0].working = false;
+    s.chat_updates = Some(host::chat_updates::ChatUpdates::detached_for_test(false));
+    assert!(!quiet_with_live_feed(&s));
+    s.chat_updates = None;
+    assert!(!quiet_with_live_feed(&s));
+}
+
+#[test]
 fn submitted_question_answer_renders_as_separate_fields() {
     let question = "Which scope should the change cover?";
     let answer = "Only the affected screen.\nKeep the preview intact.";
