@@ -99,6 +99,7 @@ import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
 import { editProjectContext, projectContext } from "./project-context.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
+import { ReviewQueue, type Detail as ReviewDetail } from "./review-queue.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases, newerVersion, latestGitHubProjectRelease } from "./desktop-releases.ts";
@@ -533,6 +534,21 @@ const groupRooms = new GroupRooms({
   changed: () => actAs.changed(),
 });
 nativeProvider.groupRooms = chatProvider.groupRooms = groupRooms;
+const reviewQueue = new ReviewQueue({
+  store,
+  async list() {
+    const page = await readRegisteredProjectPullRequests(chatProvider.rpc, { state: "all", limit: 50 });
+    return { entries: page.pullRequests, errors: page.errors };
+  },
+  detail: (ref) => chatProvider.rpc.request("pullRequests.detail", { host: "github.com", ...ref }) as unknown as Promise<ReviewDetail>,
+  action: (ref, action, options) => chatProvider.rpc.request("pullRequests.runAction",
+    { host: "github.com", ...ref, action: action as "merge", ...(options?.mergeMethod ? { mergeMethod: options.mergeMethod as "squash" } : {}) }, { mutation: true }),
+  comment: (ref, body) => chatProvider.rpc.request("pullRequests.comment", { host: "github.com", ...ref, body }, { mutation: true }),
+  projectBot: (projectId) => actAs.projectBots().find((bot) => bot.projectId === projectId),
+  send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, undefined, [], { projectConversation: true }),
+  proofDirectories: [join(dataDir, "proof"), join(dataDir, "provider", "workspace", "proof")],
+  changed: () => sendChatUpdate("activity"),
+});
 routines.personaRunner = personaThreads.routineRunner();
 routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
 chatProvider.onActAsInvoke = (id, text, messageId, attachments) =>
@@ -1687,6 +1703,33 @@ const server = createServer(async (req, res) => {
           return json(res, 400, { error: error instanceof Error ? error.message : String(error) });
         }
         return json(res, 400, { error: "Choose a group chat action." });
+      }
+      if (url.pathname === "/api/review") {
+        const { action } = input;
+        const decides = action === "approve" || action === "reject" || action === "reopen";
+        if (decides && access.device && !access.device.scopes.includes("approvals:answer"))
+          return json(res, 403, { error: "Reviewing pull requests requires approval access." });
+        if (action === "proof" && access.device && !access.device.scopes.includes("chat:write"))
+          return json(res, 403, { error: "Asking for proof requires access to chat." });
+        const ref = input.ref as { projectId?: unknown; host?: unknown; repository?: unknown; number?: unknown } | undefined;
+        const exact = ref && typeof ref.projectId === "string" && typeof ref.repository === "string" &&
+          typeof ref.number === "number" && Number.isSafeInteger(ref.number) && ref.number > 0
+          ? { projectId: ref.projectId, repository: ref.repository, number: ref.number,
+            ...(typeof ref.host === "string" ? { host: ref.host } : {}) }
+          : null;
+        try {
+          if (action === "list") return json(res, 200, await reviewQueue.list());
+          if (!exact) return json(res, 400, { error: "Choose a pull request." });
+          if (action === "read") return json(res, 200, await reviewQueue.read(exact));
+          if (action === "approve") return json(res, 200, await reviewQueue.approve(exact, input.headSha, input.override === true));
+          if (action === "reject")
+            return json(res, 200, await reviewQueue.reject(exact, input.headSha, input.feedback, { comment: input.comment !== false }));
+          if (action === "proof") return json(res, 200, await reviewQueue.requestProof(exact, input.note));
+          if (action === "reopen") return json(res, 200, reviewQueue.reopen(exact));
+        } catch (error) {
+          return json(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+        return json(res, 400, { error: "Choose a review action." });
       }
       if (url.pathname === "/api/persona-chat/read") {
         const { environmentId, threadId, messageId } = input;
@@ -3527,6 +3570,17 @@ const server = createServer(async (req, res) => {
         "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; connect-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; form-action 'none'; base-uri 'none'",
       );
       return res.end(html);
+    }
+    if (url.pathname === "/api/review/proof") {
+      try {
+        const file = reviewQueue.proofFile(url.searchParams.get("id") ?? "");
+        res.setHeader("content-type", file.mimeType);
+        res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+        res.setHeader("content-disposition", `inline; filename="${file.name.replace(/["\\\r\n]/g, "_")}"`);
+        return res.end(file.bytes);
+      } catch (error) {
+        return json(res, 404, { error: error instanceof Error ? error.message : String(error) });
+      }
     }
     if (url.pathname === "/api/photo") {
       const photo = photoBytes(store, url.searchParams.get("id"));

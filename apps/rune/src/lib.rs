@@ -287,6 +287,9 @@ struct State {
     show_personas: bool,
     /// Chats (group rooms) own the main pane.
     show_groups: bool,
+    /// The review queue owns the main pane.
+    show_review: bool,
+    review: workspace_view::review::Panel,
     desktop_navigation: bool,
     palette: workspace_view::project_palette::Palette,
     visits: HashMap<String, u64>,
@@ -1295,6 +1298,7 @@ impl State {
         self.show_flight_inspector = false;
         self.show_personas = false;
         self.show_groups = false;
+        self.show_review = false;
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
@@ -1768,6 +1772,9 @@ impl State {
         if self.show_groups {
             return self.catalog.groups.iter().any(|g| !g.working.is_empty());
         }
+        if self.show_review {
+            return false;
+        }
         if self.flight_activity_shown() {
             return activity::main_bot_is_working(self) || persona_working
                 || (self.catalog_error.is_none() && self.catalog.activity_workers.as_ref()
@@ -1863,6 +1870,11 @@ impl State {
         self.surfaces.close();
         self.show_personas = true;
     }
+    fn open_review(&mut self) {
+        self.leave_for_surface();
+        self.surfaces.close();
+        self.show_review = true;
+    }
     pub(crate) fn open_groups(&mut self) {
         self.leave_for_surface();
         self.surfaces.close();
@@ -1875,6 +1887,7 @@ impl State {
         self.show_flight_inspector = false;
         self.show_personas = false;
         self.show_groups = false;
+        self.show_review = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
@@ -1969,6 +1982,9 @@ impl State {
         } else if self.show_groups && self.group_chat.back(self.narrow.get()) {
         } else if self.show_groups {
             self.show_groups = false;
+        } else if self.show_review && self.review.back(self.narrow.get()) {
+        } else if self.show_review {
+            self.show_review = false;
         } else if self.show_personas {
             self.show_personas = false;
         } else if let Page::Worker { project, .. } = &self.page {
@@ -2011,7 +2027,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
-        && s.surfaces.active().is_none() && !s.show_flight_inspector && !s.show_personas && !s.show_groups
+        && s.surfaces.active().is_none() && !s.show_flight_inspector && !s.show_personas && !s.show_groups && !s.show_review
         && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
@@ -2104,6 +2120,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= in_flight::poll(s, now);
     changed |= s.project_context.poll();
     changed |= workspace_view::group_chat::poll(s);
+    changed |= workspace_view::review::poll(s);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
     if pins_changed {
@@ -2969,6 +2986,8 @@ impl State {
             show_flight_inspector: false,
             show_personas: false,
             show_groups: false,
+            show_review: false,
+            review: Default::default(),
             desktop_navigation: false,
             palette: Default::default(),
             visits: HashMap::new(),

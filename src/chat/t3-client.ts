@@ -54,6 +54,23 @@ type NativeMethods = ChatMethods & {
     output: PullRequestDetail;
     event: never;
   };
+  "pullRequests.runAction": {
+    input: {
+      projectId: string;
+      host: string;
+      repository: string;
+      number: number;
+      action: "merge" | "ready" | "enable-auto-merge" | "disable-auto-merge";
+      mergeMethod?: "merge" | "squash" | "rebase";
+    };
+    output: unknown;
+    event: never;
+  };
+  "pullRequests.comment": {
+    input: { projectId: string; host: string; repository: string; number: number; body: string };
+    output: unknown;
+    event: never;
+  };
   "pullRequests.activity": {
     input: { projectId: string; host: string; repository: string; number: number };
     output: PullRequestActivity;
