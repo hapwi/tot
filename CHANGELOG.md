@@ -2,15 +2,13 @@
 
 ## Unreleased
 
+Candidate: 2.10.0
+
 - Tot answers quick project status questions itself, but when an answer needs commands or file reads across a project's checkouts, it asks that project instead. Tot says it asked and stays free for your next message, and the answer arrives as a notification.
-
 - The update popover matches the new Updates page: each device is a row with an icon, name and version, a colored status dot, and a progress bar only while it's downloading. The empty gaps and dark boxes are gone, and "What's new" sits in a lighter card.
-
 - The desktop Usage page shows each limit as a ring with the percent left in the middle. Rings are colored by what's left: green, yellow at half, orange at a quarter and red in the last tenth. Account cards and the Providers list match the rest of the app, and the Providers and refresh buttons are cleaner.
 - Pin up to four accounts from the Usage page to show their rings in the top bar. Each pinned ring shows the account's tightest limit with its provider's logo, refreshes every minute, and opens Usage when clicked.
-
 - The desktop Updates page is easier to read. This desktop and the host each get the same card: an icon, name and version, a colored status ("Up to date", "Update available", "Needs attention") and the action on the right ("Update to v2.9.1", "Download only"). Update channel and "Resume threads after updates" now sit together under Preferences, and release notes take less space.
-
 - Desktop Settings refresh: on/off settings are now sliding switches instead of "● On" pills, text fields sit softer inside their cards, and Save stays quiet until you change a name.
 - Host & devices shows an icon and pairing age for each device, lists the newest pairing first, and tags older duplicate pairings so stale ones are easy to revoke. A host whose Tailscale is set up outside Tot shows "Managed by host" instead of a switch that only produced an error.
 - "What's new" after an update no longer gets stuck on "Loading notes…". It stops waiting after a few seconds with a Try again button, and still shows the installed version's notes when a newer release is already out.
