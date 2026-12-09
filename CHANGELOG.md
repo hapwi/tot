@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Review queue. A new Review page in the sidebar lists every open pull request on your projects, grouped by project, with a count of how many wait for you. Tabs separate To review, Sent back, Merging and Done. Opening one shows the agents' proof (screenshots, and recordings you can save and play), what the work was for, its checks and description. You can:
+  - **Approve and merge.** It merges at once, or merges on its own when its checks pass. It refuses if the branch changed since you looked or it has conflicts. Failing checks need a second click to approve anyway.
+  - **Request changes.** Your feedback goes to the project's bot to fix on the same branch, and is also commented on the pull request. The pull request comes back marked "Updated" as soon as the branch moves.
+  - **Ask for proof.** The project's bot is asked to run it and attach screenshots or a recording.
+
+  Tot now attaches proof with the pull request link so it shows up there.
 - Group chats can be about a project. Pick the project when starting a chat, or press "Chat" on a project page to open its latest chat or start one. The project's bot joins, and every member is told it owns the project's code, tasks and pull requests, so they ask it rather than guess. Tot can start project chats too.
 - A chat's header shows its members as overlapping avatars with a people count, instead of "4 members". The chat composer matches the main one and drops the "@ to mention" hint.
 - While Tot is thinking with nothing more specific to report, the line above the composer cycles through playful words like "Percolating…", "Noodling…" and "Hatching a plan…". Real steps such as "Searching the web…" still show as they are.

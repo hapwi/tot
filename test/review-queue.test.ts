@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { ReviewQueue, reviewStatus, type Detail, type Ref } from "../src/review-queue.ts";
+import { Store } from "../src/store.ts";
+
+const REF: Ref = { projectId: "p1", host: "github.com", repository: "me/app", number: 7 };
+
+function detail(overrides: Partial<Detail> = {}): Detail {
+  return {
+    projectId: "p1", projectTitle: "App", repository: "me/app", number: 7, title: "Add dark mode", body: "Body",
+    url: "https://github.com/me/app/pull/7", author: { login: "bot" }, state: "open", isDraft: false,
+    mergeability: "mergeable", additions: 10, deletions: 2, changedFiles: 3, headBranch: "t3/dark", headSha: "aaa",
+    baseBranch: "main", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-09T00:00:00Z", mergedAt: null, closedAt: null,
+    checks: [{ name: "ci", status: "success" }], mergeCapabilities: { merge: true, squash: true, rebase: false },
+    ...overrides,
+  };
+}
+
+function queue(t: test.TestContext, current: { detail: Detail }) {
+  const directory = mkdtempSync(join(tmpdir(), "tot-review-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close?.();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const actions: string[] = [];
+  const sent: { id: string; text: string }[] = [];
+  const comments: string[] = [];
+  const proofDir = join(directory, "proof");
+  mkdirSync(proofDir);
+  const review = new ReviewQueue({
+    store,
+    async list() {
+      const d = current.detail;
+      return { entries: [{ host: "github.com", repository: d.repository, projectId: d.projectId, projectTitle: d.projectTitle,
+        number: d.number, title: d.title, url: d.url, state: d.state, isDraft: d.isDraft, updatedAt: d.updatedAt }], errors: [] };
+    },
+    async detail() { return current.detail; },
+    async action(_ref, action, options) {
+      actions.push(options?.mergeMethod ? `${action}:${options.mergeMethod}` : action);
+      if (action === "merge") current.detail = { ...current.detail, state: "merged" };
+      return {};
+    },
+    async comment(_ref, body) { comments.push(body); return {}; },
+    projectBot: (projectId) => (projectId === "p1" ? { id: "bot-p1", name: "App" } : undefined),
+    async send(id, text) { sent.push({ id, text }); return { delivered: true }; },
+    proofDirectories: [proofDir],
+    changed() {},
+  });
+  return { review, store, actions, sent, comments, proofDir };
+}
+
+test("status follows the decision only while the head it was made on is current", () => {
+  assert.equal(reviewStatus({ state: "open", headSha: "a" }), "needs-review");
+  assert.equal(reviewStatus({ state: "open", headSha: "a" }, { state: "rejected", headSha: "a", at: "" }), "changes-requested");
+  assert.equal(reviewStatus({ state: "open", headSha: "b" }, { state: "rejected", headSha: "a", at: "" }), "updated");
+  assert.equal(reviewStatus({ state: "open", headSha: "a" }, { state: "approved", headSha: "a", at: "" }), "merging");
+  assert.equal(reviewStatus({ state: "open", headSha: "b" }, { state: "approved", headSha: "a", at: "" }), "needs-review");
+  assert.equal(reviewStatus({ state: "merged", headSha: "a" }), "merged");
+});
+
+test("approve merges a green pull request, arms auto-merge while checks run, and refuses a moved head", async (t) => {
+  const current = { detail: detail() };
+  const { review, actions } = queue(t, current);
+  await assert.rejects(review.approve(REF, "stale"), /changed since you opened it/);
+  assert.deepEqual(await review.approve(REF, "aaa"), { status: "merged" });
+  assert.deepEqual(actions, ["merge:squash"]);
+
+  current.detail = detail({ number: 8, isDraft: true, checks: [{ name: "ci", status: "pending" }] });
+  const pending = { ...REF, number: 8 };
+  assert.deepEqual(await review.approve(pending, "aaa"), { status: "merging" });
+  assert.deepEqual(actions.slice(1), ["ready", "enable-auto-merge:squash"]);
+  assert.equal((await review.list()).items[0]!.status, "merging");
+});
+
+test("failing checks and conflicts stop an approval unless overridden", async (t) => {
+  const current = { detail: detail({ checks: [{ name: "ci", status: "failure" }] }) };
+  const { review } = queue(t, current);
+  await assert.rejects(review.approve(REF, "aaa"), /Checks are failing/);
+  assert.deepEqual(await review.approve(REF, "aaa", true), { status: "merged" });
+  current.detail = detail({ mergeability: "conflicting" });
+  await assert.rejects(review.approve(REF, "aaa", true), /conflicts with main/);
+});
+
+test("reject sends the feedback to the project's bot and returns to review when the branch moves", async (t) => {
+  const current = { detail: detail({ autoMergeEnabled: true }) };
+  const { review, sent, actions, comments } = queue(t, current);
+  await assert.rejects(review.reject(REF, "aaa", "  "), /Say what needs to change/);
+  assert.deepEqual(await review.reject(REF, "aaa", "The toggle doesn't persist."), { status: "changes-requested", sentTo: "App" });
+  assert.equal(sent[0]!.id, "bot-p1");
+  assert.match(sent[0]!.text, /same branch/);
+  assert.match(sent[0]!.text, /The toggle doesn't persist\./);
+  assert.deepEqual(actions, ["disable-auto-merge"]);
+  assert.match(comments[0]!, /Changes requested/);
+  assert.equal((await review.list()).items[0]!.status, "changes-requested");
+  current.detail = detail({ headSha: "bbb", updatedAt: "2026-12-10T00:00:00Z" });
+  const list = await review.list();
+  assert.equal(list.items[0]!.status, "updated");
+  assert.equal(list.waiting, 1);
+});
+
+test("proof for the pull request is listed and only recorded files are served", async (t) => {
+  const { review, store, proofDir } = queue(t, { detail: detail() });
+  const sha = "a".repeat(64);
+  writeFileSync(join(proofDir, `${sha}.png`), "png-bytes");
+  store.set("proof-attachment:tot-proof:x", {
+    taskId: "w1", result: { environmentId: "e", threadId: "t", runId: "r", itemId: null },
+    pullRequest: "github.com/me/app#7", phase: "posted", recordedAt: "2026-12-09T01:00:00Z",
+    files: [{ name: "home.png", mimeType: "image/png", sizeBytes: 9, type: "image", sha256: sha, sourcePath: "/x/home.png" }],
+  });
+  const read = await review.read(REF);
+  assert.deepEqual(read.proof.map((file) => file.id), [`${sha}.png`]);
+  assert.equal(review.proofFile(`${sha}.png`).bytes.toString(), "png-bytes");
+  assert.throws(() => review.proofFile(`${"b".repeat(64)}.png`), /Unknown proof file/);
+  assert.throws(() => review.proofFile("../../etc/passwd"), /Unknown proof file/);
+});

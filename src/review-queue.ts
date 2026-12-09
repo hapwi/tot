@@ -1,0 +1,398 @@
+import { existsSync, readFileSync } from "node:fs";
+import { extname, join } from "node:path";
+import { taskPullRequestLinks } from "./task-pull-requests.ts";
+import { taskSubject } from "./worker-facts.ts";
+import type { ProofRecord } from "./proof-attachments.ts";
+import type { Store } from "./store.ts";
+
+/**
+ * The review queue: every open pull request on Tot's projects, waiting for the user's decision.
+ * Approve merges it (or arms auto-merge while checks run); reject sends the feedback to the
+ * project's bot, which picks the work up on the same branch, and the pull request comes back to
+ * review once its head moves. Decisions are tied to the exact head commit they were made on, so
+ * a push after a decision is always reviewed again.
+ */
+
+export type Check = { name: string; status: string; description?: string | null; url?: string | null; required?: boolean };
+export type Detail = {
+  projectId: string;
+  projectTitle: string;
+  repository: string;
+  number: number;
+  title: string;
+  body: string;
+  url: string;
+  author: { login?: string; name?: string | null } | null;
+  state: "open" | "closed" | "merged";
+  isDraft: boolean;
+  mergeability: "mergeable" | "conflicting" | "unknown";
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  headBranch: string;
+  headSha?: string;
+  baseBranch: string;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  closedAt: string | null;
+  checks: Check[];
+  mergeCapabilities: { merge: boolean; squash: boolean; rebase: boolean };
+  viewerPermissions?: { actions: string[] };
+  behindBy?: number;
+  autoMergeEnabled?: boolean;
+};
+type ListEntry = {
+  host: string;
+  repository: string;
+  projectId: string;
+  projectTitle: string;
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  isDraft: boolean;
+  updatedAt: string;
+};
+export type Ref = { projectId: string; host?: string; repository: string; number: number };
+
+export type ReviewQueueHost = {
+  store: Store;
+  /** Open (and recent) pull requests on Tot's registered projects. */
+  list: () => Promise<{ entries: ListEntry[]; errors: { projectTitle: string; message: string }[] }>;
+  detail: (ref: Ref) => Promise<Detail>;
+  action: (ref: Ref, action: string, options?: { mergeMethod?: string }) => Promise<unknown>;
+  comment: (ref: Ref, body: string) => Promise<unknown>;
+  /** The project bot for a project, by project ID. */
+  projectBot: (projectId: string) => { id: string; name: string } | undefined;
+  /** Send a message to a project bot's conversation. */
+  send: (botId: string, text: string, sourceId: string) => Promise<{ delivered: boolean; note?: string }>;
+  /** Directories that hold proof files, named by their SHA-256. */
+  proofDirectories: string[];
+  changed: () => void;
+};
+
+export type Decision = {
+  state: "approved" | "rejected";
+  headSha: string;
+  at: string;
+  feedback?: string;
+  /** Approve armed auto-merge rather than merging at once. */
+  armed?: boolean;
+};
+export type Status = "needs-review" | "changes-requested" | "updated" | "merging" | "merged" | "closed";
+export type ProofFileView = { id: string; name: string; mimeType: string; sizeBytes: number; type: "image" | "file"; recordedAt: string };
+
+const DECISIONS = "review-decisions";
+const DETAIL_MS = 60_000;
+const MAX_ITEMS = 60;
+const DONE_DAYS = 7;
+const CONCURRENCY = 6;
+
+const failing = (check: Check) => ["failure", "cancelled", "action-required"].includes(check.status);
+const pending = (check: Check) => check.status === "pending";
+export const prKey = (ref: { host?: string; repository: string; number: number }) =>
+  `${(ref.host ?? "github.com").toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
+
+function parseUrl(url: string) {
+  try {
+    const parsed = new URL(url);
+    const match = parsed.pathname.match(/^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/);
+    return match ? { host: parsed.host.toLowerCase(), repository: match[1]!, number: Number(match[2]) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The review state of one pull request from its forge state and the user's last decision. */
+export function reviewStatus(detail: Pick<Detail, "state" | "headSha" | "autoMergeEnabled">, decision?: Decision): Status {
+  if (detail.state === "merged") return "merged";
+  if (detail.state === "closed") return "closed";
+  if (decision?.state === "approved" && decision.headSha === detail.headSha) return "merging";
+  if (decision?.state === "rejected")
+    return decision.headSha === detail.headSha ? "changes-requested" : "updated";
+  return "needs-review";
+}
+
+/** What stands between this pull request and a merge, in the words the review screen shows. */
+export function blockers(detail: Detail) {
+  const out: { kind: string; text: string; blocking: boolean }[] = [];
+  const failed = detail.checks.filter(failing);
+  const waiting = detail.checks.filter(pending);
+  if (detail.mergeability === "conflicting") out.push({ kind: "conflicts", text: `Conflicts with ${detail.baseBranch}`, blocking: true });
+  if (failed.length) out.push({ kind: "checks-failed", text: `${failed.length} check${failed.length === 1 ? "" : "s"} failing`, blocking: true });
+  if (waiting.length) out.push({ kind: "checks-pending", text: `${waiting.length} check${waiting.length === 1 ? "" : "s"} running`, blocking: false });
+  if (detail.isDraft) out.push({ kind: "draft", text: "Draft", blocking: false });
+  if (detail.behindBy) out.push({ kind: "behind", text: `${detail.behindBy} behind ${detail.baseBranch}`, blocking: false });
+  return out;
+}
+
+export class ReviewQueue {
+  private readonly host: ReviewQueueHost;
+  private readonly details = new Map<string, { at: number; updatedAt: string; detail: Detail }>();
+  private readonly refs = new Map<string, Ref>();
+
+  constructor(host: ReviewQueueHost) {
+    this.host = host;
+  }
+
+  private get store() {
+    return this.host.store;
+  }
+  decisions() {
+    return this.store.get<Record<string, Decision>>(DECISIONS, {}) ?? {};
+  }
+  private decide(key: string, decision: Decision | null) {
+    const all = { ...this.decisions() };
+    if (decision) all[key] = decision;
+    else delete all[key];
+    this.store.set(DECISIONS, all);
+    this.host.changed();
+  }
+
+  /** Tasks linked to a pull request: the newest link first. */
+  private tasks(key: string) {
+    return taskPullRequestLinks(this.store)
+      .filter((link) => {
+        const parsed = parseUrl(link.url);
+        return parsed ? prKey(parsed) === key : false;
+      })
+      .sort((a, b) => b.linkedAt.localeCompare(a.linkedAt));
+  }
+
+  /** Proof recorded for a pull request, or for the task it belongs to, newest first. */
+  proof(key: string, taskIds: string[]): ProofFileView[] {
+    const rows = this.store.statement("SELECT value FROM settings WHERE key LIKE 'proof-attachment:%'")
+      .all() as { value: string }[];
+    const files: ProofFileView[] = [];
+    const seen = new Set<string>();
+    const records = rows.flatMap((row) => {
+      try {
+        return [JSON.parse(row.value) as ProofRecord];
+      } catch {
+        return [];
+      }
+    }).filter((record) => (record.pullRequest ? record.pullRequest.toLowerCase() === key : taskIds.includes(record.taskId)))
+      .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+    for (const record of records)
+      for (const file of record.files) {
+        const id = `${file.sha256}${extname(file.name).toLowerCase()}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        files.push({ id, name: file.name, mimeType: file.mimeType, sizeBytes: file.sizeBytes, type: file.type, recordedAt: record.recordedAt });
+      }
+    return files;
+  }
+
+  /** A stored proof file's bytes, only when a proof record names it. */
+  proofFile(id: string) {
+    if (!/^[0-9a-f]{64}\.[a-z0-9]{2,5}$/.test(id)) throw new Error("Unknown proof file.");
+    const sha = id.slice(0, 64);
+    const known = (this.store.statement("SELECT value FROM settings WHERE key LIKE 'proof-attachment:%' AND value LIKE ?")
+      .all(`%${sha}%`) as { value: string }[])
+      .flatMap((row) => (JSON.parse(row.value) as ProofRecord).files)
+      .find((file) => file.sha256 === sha);
+    if (!known) throw new Error("Unknown proof file.");
+    for (const directory of this.host.proofDirectories) {
+      const path = join(directory, id);
+      if (existsSync(path)) return { bytes: readFileSync(path), mimeType: known.mimeType, name: known.name };
+    }
+    throw new Error("That proof file is no longer stored on this computer.");
+  }
+
+  private async cachedDetail(ref: Ref, updatedAt?: string, fresh = false) {
+    const key = prKey(ref);
+    const cached = this.details.get(key);
+    if (!fresh && cached && Date.now() - cached.at < DETAIL_MS && (!updatedAt || cached.updatedAt === updatedAt))
+      return cached.detail;
+    const detail = await this.host.detail(ref);
+    this.details.set(key, { at: Date.now(), updatedAt: detail.updatedAt, detail });
+    return detail;
+  }
+
+  private item(ref: Ref, detail: Detail) {
+    const key = prKey(ref);
+    const decision = this.decisions()[key];
+    const links = this.tasks(key);
+    const task = links[0];
+    const subject = task ? taskSubject(this.store, task.taskId, detail.projectId) : null;
+    const status = reviewStatus(detail, decision);
+    return {
+      key,
+      ref: { projectId: ref.projectId, host: ref.host ?? "github.com", repository: ref.repository, number: ref.number },
+      project: { id: detail.projectId, title: detail.projectTitle },
+      title: detail.title,
+      url: detail.url,
+      author: detail.author?.login ?? detail.author?.name ?? null,
+      state: detail.state,
+      isDraft: detail.isDraft,
+      headSha: detail.headSha ?? null,
+      headBranch: detail.headBranch,
+      baseBranch: detail.baseBranch,
+      additions: detail.additions,
+      deletions: detail.deletions,
+      changedFiles: detail.changedFiles,
+      updatedAt: detail.updatedAt,
+      mergedAt: detail.mergedAt,
+      checks: {
+        passed: detail.checks.filter((check) => check.status === "success").length,
+        failed: detail.checks.filter(failing).length,
+        pending: detail.checks.filter(pending).length,
+        total: detail.checks.length,
+      },
+      mergeability: detail.mergeability,
+      autoMerge: detail.autoMergeEnabled ?? false,
+      blockers: blockers(detail),
+      status,
+      decision: decision ?? null,
+      task: task ? { id: task.taskId, title: subject?.title || null } : null,
+      byTot: Boolean(task),
+      proofCount: this.proof(key, links.map((link) => link.taskId)).length,
+    };
+  }
+
+  /** The queue: open pull requests on Tot's projects, plus ones decided in the last week. */
+  async list() {
+    const { entries, errors } = await this.host.list();
+    const recentCutoff = Date.now() - DONE_DAYS * 86_400_000;
+    const decisions = this.decisions();
+    const wanted = entries.filter((entry) => entry.state === "open" ||
+      (decisions[prKey(entry)] && Date.parse(entry.updatedAt) > recentCutoff))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, MAX_ITEMS);
+    const items: ReturnType<ReviewQueue["item"]>[] = [];
+    const failures: { title: string; message: string }[] = [];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, wanted.length) }, async () => {
+      while (next < wanted.length) {
+        const entry = wanted[next++]!;
+        const ref: Ref = { projectId: entry.projectId, host: entry.host, repository: entry.repository, number: entry.number };
+        this.refs.set(prKey(ref), ref);
+        try {
+          // eslint-disable-next-line no-await-in-loop -- a small worker pool reads details a few at a time
+          items.push(this.item(ref, await this.cachedDetail(ref, entry.updatedAt)));
+        } catch (error) {
+          failures.push({ title: `${entry.projectTitle} #${entry.number}`, message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }));
+    items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const waiting = items.filter((item) => item.status === "needs-review" || item.status === "updated").length;
+    return {
+      items,
+      waiting,
+      errors: [...errors.map((error) => ({ title: error.projectTitle, message: error.message })), ...failures],
+    };
+  }
+
+  /** One pull request with its body, every check and its proof. */
+  async read(ref: Ref) {
+    const detail = await this.cachedDetail(ref, undefined, true);
+    const key = prKey(ref);
+    const links = this.tasks(key);
+    return {
+      ...this.item(ref, detail),
+      body: detail.body.slice(0, 20_000),
+      allChecks: detail.checks.map(({ name, status, description, url, required }) =>
+        ({ name, status, description: description ?? null, url: url ?? null, required: required ?? false })),
+      proof: this.proof(key, links.map((link) => link.taskId)),
+      canMerge: (detail.viewerPermissions?.actions ?? ["merge"]).includes("merge"),
+    };
+  }
+
+  private async exact(ref: Ref, expectedHeadSha: unknown) {
+    const detail = await this.cachedDetail(ref, undefined, true);
+    if (typeof expectedHeadSha !== "string" || !expectedHeadSha || detail.headSha !== expectedHeadSha)
+      throw new Error("This pull request changed since you opened it. Look over the new changes, then decide again.");
+    return detail;
+  }
+
+  /**
+   * Approve: merge now when nothing is pending, or arm auto-merge while checks run or the branch
+   * catches up. Conflicts and failing checks stop it unless `override` says the user saw them.
+   */
+  async approve(ref: Ref, expectedHeadSha: unknown, override = false) {
+    const detail = await this.exact(ref, expectedHeadSha);
+    const key = prKey(ref);
+    if (detail.state === "merged") return { status: "merged" as const };
+    if (detail.state === "closed") throw new Error("This pull request is closed. Reopen it on the forge to review it again.");
+    if (detail.mergeability === "conflicting")
+      throw new Error(`It conflicts with ${detail.baseBranch}. Request changes so the agent resolves them.`);
+    if (detail.checks.some(failing) && !override)
+      throw new Error("Checks are failing. Request changes, or approve anyway if the failures don't matter.");
+    const method = detail.mergeCapabilities.squash ? "squash" : detail.mergeCapabilities.merge ? "merge" : "rebase";
+    if (detail.isDraft) await this.host.action(ref, "ready");
+    const waiting = detail.checks.some(pending) || Boolean(detail.behindBy) || detail.isDraft;
+    let armed = false;
+    if (waiting) {
+      if (!detail.autoMergeEnabled) {
+        try {
+          await this.host.action(ref, "enable-auto-merge", { mergeMethod: method });
+        } catch (error) {
+          throw new Error(`Checks are still running and auto-merge isn't available here (${error instanceof Error ? error.message : String(error)}). Approve again when they finish.`);
+        }
+      }
+      armed = true;
+    } else {
+      await this.host.action(ref, "merge", { mergeMethod: method });
+    }
+    this.details.delete(key);
+    this.decide(key, { state: "approved", headSha: detail.headSha!, at: new Date().toISOString(), armed });
+    return { status: armed ? "merging" as const : "merged" as const };
+  }
+
+  /**
+   * Reject with feedback: the project's bot gets it as a request to keep working on the same
+   * branch, the feedback is left on the pull request, and an armed auto-merge is disarmed.
+   */
+  async reject(ref: Ref, expectedHeadSha: unknown, feedback: unknown, options: { comment?: boolean } = {}) {
+    const text = typeof feedback === "string" ? feedback.trim() : "";
+    if (!text) throw new Error("Say what needs to change so the agent can pick it up.");
+    if (text.length > 8_000) throw new Error("Keep the feedback under 8,000 characters.");
+    const detail = await this.exact(ref, expectedHeadSha);
+    if (detail.state !== "open") throw new Error("Only an open pull request can go back for changes.");
+    const key = prKey(ref);
+    if (detail.autoMergeEnabled) await this.host.action(ref, "disable-auto-merge").catch(() => undefined);
+    const bot = this.host.projectBot(detail.projectId);
+    if (!bot) throw new Error("This project has no bot to pick up the changes.");
+    const task = this.tasks(key)[0];
+    const message = [
+      `Review feedback on pull request #${detail.number} "${detail.title}" (${detail.url}), branch ${detail.headBranch}:`,
+      "",
+      text,
+      "",
+      "Make these changes on the same branch so this pull request updates; do not open a new one. " +
+        "When it's ready, attach fresh proof (screenshots, and a short recording if it's visual) with the pull request URL, and say what changed. " +
+        "It returns to the review queue as soon as the branch moves.",
+      ...(task ? ["", `This belongs to task ${task.taskId}.`] : []),
+    ].join("\n");
+    const sent = await this.host.send(bot.id, message, `review:${key}:${detail.headSha}`);
+    if (!sent.delivered) throw new Error(sent.note ?? `${bot.name} couldn't take the feedback right now.`);
+    if (options.comment !== false)
+      await this.host.comment(ref, `**Changes requested in Tot review**\n\n${text}`).catch(() => undefined);
+    this.details.delete(key);
+    this.decide(key, { state: "rejected", headSha: detail.headSha!, at: new Date().toISOString(), feedback: text });
+    return { status: "changes-requested" as const, sentTo: bot.name };
+  }
+
+  /** Ask the project's bot for proof of the pull request working, without changing its state. */
+  async requestProof(ref: Ref, note: unknown) {
+    const detail = await this.cachedDetail(ref, undefined, true);
+    const bot = this.host.projectBot(detail.projectId);
+    if (!bot) throw new Error("This project has no bot to collect proof.");
+    const extra = typeof note === "string" && note.trim() ? `\n\nSpecifically: ${note.trim().slice(0, 2000)}` : "";
+    const sent = await this.host.send(bot.id, [
+      `Before I review pull request #${detail.number} "${detail.title}" (${detail.url}), show me it working.`,
+      "Run it from branch " + detail.headBranch + " and attach proof with the pull request URL: screenshots of each changed screen or output, " +
+        "and a short screen recording if the change is interactive. Note what each shows." + extra,
+    ].join("\n"), `review-proof:${prKey(ref)}:${detail.headSha}`);
+    if (!sent.delivered) throw new Error(sent.note ?? `${bot.name} couldn't take the request right now.`);
+    return { sentTo: bot.name };
+  }
+
+  /** Forget a decision so the pull request is reviewed fresh. */
+  reopen(ref: Ref) {
+    this.decide(prKey(ref), null);
+    return { status: "needs-review" as const };
+  }
+}

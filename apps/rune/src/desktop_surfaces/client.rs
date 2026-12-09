@@ -429,6 +429,28 @@ impl DesktopClient {
         self.post_json("/api/groups", &body)
     }
 
+    /// One review queue action: list, read, approve, reject, proof or reopen.
+    pub(crate) fn review<T: serde::de::DeserializeOwned>(&self, body: Value) -> Result<T, String> {
+        if !self.scopes.can_read { return Err("The review queue requires read access.".into()); }
+        self.post_json("/api/review", &body)
+    }
+
+    /// A stored proof file's bytes.
+    pub(crate) fn review_proof(&self, id: &str) -> Result<Vec<u8>, String> {
+        let mut url = self.origin.join("/api/review/proof").unwrap();
+        url.query_pairs_mut().append_pair("id", id);
+        let mut request = self.client.get(url).header("origin", &self.request_origin).timeout(Duration::from_secs(120));
+        if !self.token.is_empty() { request = request.bearer_auth(&self.token); }
+        if !self.instance.is_empty() { request = request.header("x-tot-instance", &self.instance); }
+        let response = request.send().map_err(|_| "Could not reach the Tot host.")?;
+        if !response.status().is_success() {
+            let message = response.json::<Value>().ok()
+                .and_then(|v| v.get("error")?.as_str().map(str::to_owned));
+            return Err(message.unwrap_or_else(|| "The proof file could not be loaded.".into()));
+        }
+        response.bytes().map(|bytes| bytes.to_vec()).map_err(|_| "The proof file could not be loaded.".into())
+    }
+
     pub fn project_profile(&self, id: &str, change: Option<Value>) -> Result<ProjectProfile, String> {
         if !self.scopes.can_manage_limits { return Err("Project settings require full control.".into()); }
         let mut data = json!({"projectId": id});

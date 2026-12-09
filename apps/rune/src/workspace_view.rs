@@ -2,6 +2,7 @@ pub(crate) mod add_project;
 pub(crate) mod project_palette;
 pub(crate) mod project_context;
 pub(crate) mod group_chat;
+pub(crate) mod review;
 mod settled_workers;
 mod attention;
 pub(crate) mod changes_menu;
@@ -754,7 +755,7 @@ fn rail_mark(icon: El) -> El {
 /// its row may read as selected. The Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
 fn conversation_shown_under_work_area(s: &State) -> bool {
-    !s.show_personas && !s.show_groups && !s.surfaces.is_open()
+    !s.show_personas && !s.show_groups && !s.show_review && !s.surfaces.is_open()
 }
 
 pub(crate) fn conversation_shown(s: &State) -> bool {
@@ -885,7 +886,20 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if s.catalog.groups.iter().any(|g| !g.working.is_empty()) {
         chats = chats.child(activity::working_glyph(&s.activity, 10., 11., "Working"));
     }
-    nav = nav.child(primary.child(if s.show_groups { rail_selected(chats, c) } else { chats }));
+    let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
+    let foreground = if s.show_review { c.text } else { c.secondary };
+    let waiting = s.review.waiting();
+    let mut reviews = utility("open-review", if waiting > 0 { "Review" } else { "Review" }, c)
+        .min_h(row_h)
+        .label(if waiting > 0 { format!("Review, {waiting} waiting") } else { "Review".to_owned() })
+        .on_press(State::open_review)
+        .child(rail_mark(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., foreground)))
+        .child(label("Review", if s.show_review { NAV } else { NAV_ITEM }, foreground).grow(1.));
+    if waiting > 0 {
+        reviews = reviews.child(row().key("sidebar-review-count").h(18.).min_w(18.).px(5.).center().radius(9.)
+            .fill(c.accent).a11y_hidden().child(label(&waiting.to_string(), BADGE, c.card)));
+    }
+    nav = nav.child(primary.child(if s.show_review { rail_selected(reviews, c) } else { reviews }));
 
     let total_projects = s.catalog.project_bots.len();
     let mut projects_header = row()
@@ -2449,7 +2463,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, None, dock);
     }
     let work_beside = s.work_area && (bench_split || mini);
-    if s.surfaces.is_open() || s.show_personas || s.show_groups {
+    if s.surfaces.is_open() || s.show_personas || s.show_groups || s.show_review {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let pane_docked = docked && !full_work_area;
         let mut panel_dock = dock;
@@ -2465,6 +2479,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let pane = if pane_docked && settings && settings_dock.is_none() { pane.pt(SIDEBAR_DOCK_HEIGHT) } else { pane };
             panel_frame(pane.key("desktop-surface"), &c)
         } else if s.show_groups { group_chat::page(s, &c, left_width, pane_docked) }
+        else if s.show_review { review::page(s, &c, left_width, pane_docked) }
         else { persona_directory(s, &c, narrow, pane_docked) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
