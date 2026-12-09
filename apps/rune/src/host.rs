@@ -659,6 +659,12 @@ pub struct CoordinatorSession {
     pub active_work_id: Option<String>,
     #[serde(default)]
     pub active_run_id: Option<String>,
+    /// What the running turn is doing now, such as "Looking into it…".
+    #[serde(default)]
+    pub step: Option<String>,
+    /// When the running turn's request started.
+    #[serde(default)]
+    pub step_started_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

@@ -2170,7 +2170,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     assert!(find(&rt, &format!("entry/{id1}")).is_some());
     if persona_thread.is_none() {
         assert_composer_bot_status(&rt, Some("Tot is working"));
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker in progress")));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker running")));
     } else {
         assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
     }
@@ -2308,7 +2308,12 @@ fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
     let card = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-bot-activity"));
     assert_eq!(card.and_then(|card| card.label.as_deref()), expected);
     if let Some(expected) = expected {
-        assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected)));
+        let shown = if expected.ends_with(" is working") {
+            elements.iter().any(|e| !e.exiting && e.key.as_deref() == Some("working-indicator"))
+        } else {
+            elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+        };
+        assert!(shown, "{expected} is not shown");
     }
 }
 
