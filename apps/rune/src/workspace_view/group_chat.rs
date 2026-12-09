@@ -42,7 +42,7 @@ struct Creator {
     members: BTreeSet<String>,
     /// The project bot whose project the chat is about.
     project: Option<String>,
-    all_projects: bool,
+    picking: bool,
 }
 
 enum Done {
@@ -70,6 +70,11 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
+    #[cfg(test)]
+    pub(crate) fn toggle_picker_for_test(&mut self) {
+        if let Some(creator) = &mut self.creator { creator.picking = !creator.picking; }
+    }
+
     #[cfg(test)]
     pub(crate) fn toggle_details_for_test(&mut self) { self.details = !self.details; }
 
@@ -414,71 +419,73 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
                 }
             }));
     }
-    // The most recently active projects, plus the chosen one; the rest behind "More".
-    const RECENT: usize = 6;
-    let mut ranked = s.catalog.project_bots.iter().collect::<Vec<_>>();
-    ranked.sort_by(|a, b| b.last_activity_at_ms.cmp(&a.last_activity_at_ms));
-    let total = ranked.len();
-    let projects = ranked.into_iter().enumerate()
-        .filter(|(i, p)| creator.all_projects || *i < RECENT || creator.project.as_ref() == Some(&p.id))
-        .map(|(_, p)| (p.id.clone(), p.name.clone())).collect::<Vec<_>>();
-    let mut about = row().w_full().gap(6.).flex_wrap()
-        .child(about_chip("group-about/none", "Anything", creator.project.is_none(), c, |s: &mut State| {
-            if let Some(creator) = &mut s.group_chat.creator { creator.project = None; }
-        }));
-    for (id, name) in projects {
-        let on = creator.project.as_ref() == Some(&id);
-        about = about.child(about_chip(&format!("group-about/{id}"), &name, on, c, move |s: &mut State| {
-            if let Some(creator) = &mut s.group_chat.creator {
-                creator.project = Some(id.clone());
-                creator.members.insert(id.clone());
-            }
-        }));
-    }
-    if total > RECENT {
-        let all = creator.all_projects;
-        about = about.child(row().key("group-about-more").h(30.).px(10.).items_center().radius(15.)
-            .hover_fill(c.hover).cursor(Cursor::Pointer).role("button").focusable(true).press_on_return()
-            .label(if all { "Fewer projects".to_owned() } else { format!("All {total} projects") })
-            .child(label(&if all { "Fewer".to_owned() } else { format!("All {total}…") }, NAV_ITEM, c.muted))
-            .on_press(|s: &mut State| {
-                if let Some(creator) = &mut s.group_chat.creator { creator.all_projects = !creator.all_projects; }
-            }));
-    }
+    let picker = project_picker(s, creator, c);
     let ready = (!creator.members.is_empty() || creator.project.is_some()) && !busy;
-    let mut create_button = primary_button("group-create", "Create chat", ready, c);
+    let mut create_button = primary_button("group-create", "Create", ready, c);
     if ready { create_button = create_button.on_press(create); }
-    let body = col().w_full().max_w(560.).gap(14.)
+    let body = col().w_full().max_w(560.).gap(12.)
         .child(well(row(), c, 9.).w_full().px(12.).h(40.).items_center().child(
             text_input(&creator.name, NAV_ITEM).w_full().key("group-create-name").label("Chat name")
-                .color(c.text).placeholder("Name it, or leave blank to use everyone's names", c.muted).max_len(60)
+                .color(c.text).placeholder("Chat name", c.muted).max_len(60)
                 .on_edit(|s: &mut State| &mut s.group_chat.creator.get_or_insert_default().name)
                 .on_submit(|s: &mut State, _| create(s))))
-        .child(col().w_full().gap(8.)
-            .child(label("What's it about", SECTION, c.muted))
-            .child(about)
-            .children(creator.project.is_some().then(|| label(
-                "The project's bot joins and everyone is told it owns the project's code, tasks and pull requests.",
-                META, c.muted).wrap())))
-        .child(label("Who's in it", SECTION, c.muted))
+        .child(picker)
+        .child(label("Members", SECTION, c.muted).pt(4.))
         .child(choices)
-        .children(s.group_chat.error.as_ref().map(|e| label(e, META, c.error).wrap().role("alert")))
-        .child(row().w_full().justify_end().child(create_button));
+        .children(s.group_chat.error.as_ref().map(|e| label(e, META, c.error).wrap().role("alert")));
     let mut header = header(narrow && docked, c);
     if narrow { header = header.child(back_button(c)); }
     col().key("group-creator").w_full().h_full().min_h(0.)
-        .child(header.child(label("New chat", LABEL, c.text).grow(1.)))
+        .child(header.child(label("New chat", LABEL, c.text).grow(1.)).child(create_button))
         .child(col().w_full().grow(1.).min_h(0.).px(16.).pt(14.).pb(24.).items_center()
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
-fn about_chip(key: &str, name: &str, on: bool, c: &Colors, pick: impl Fn(&mut State) + 'static) -> El {
-    let chip = row().key(key).h(30.).px(11.).gap(6.).items_center().radius(15.).continuous_corners()
-        .border(1., if on { c.accent } else { c.edge }).hover_fill(c.hover).cursor(Cursor::Pointer)
-        .role("radio").checked(on).label(name).focusable(true).press_on_return()
-        .child(label(name, NAV_ITEM, if on { c.text } else { c.secondary }).max_lines(1))
-        .on_press(pick);
-    if on { chip.fill(c.active) } else { chip }
+/// The project a chat is about: one field that opens into the project list.
+fn project_picker(s: &State, creator: &Creator, c: &Colors) -> El {
+    let chosen = creator.project.as_ref().and_then(|id| s.catalog.project_bots.iter().find(|p| &p.id == id));
+    let open = creator.picking;
+    let field = well(row(), c, 9.).key("group-about-pick").w_full().h(40.).px(10.).gap(10.).items_center()
+        .cursor(Cursor::Pointer).hover_fill(c.hover).role("button").focusable(true).press_on_return().expanded(open)
+        .label(format!("Project: {}", chosen.map_or("none", |p| p.name.as_str())))
+        .child(label("Project", NAV_ITEM, c.muted).w(64.).a11y_hidden())
+        .child(match chosen {
+            Some(p) => member_mark(s, &p.id, &p.name, 22., c),
+            None => el().size(22., 22.).center().child(glyph(&crate::hugeicons::FOLDER, 15., c.muted)),
+        }.a11y_hidden())
+        .child(label(chosen.map_or("No project", |p| p.name.as_str()), NAV_ITEM, if chosen.is_some() { c.text } else { c.muted })
+            .grow(1.).min_w(0.).max_lines(1).a11y_hidden())
+        .child(glyph(if open { &crate::hugeicons::CHEVRON_UP } else { &crate::hugeicons::CHEVRON_DOWN }, 14., c.muted).a11y_hidden())
+        .on_press(|s: &mut State| if let Some(creator) = &mut s.group_chat.creator { creator.picking = !creator.picking; });
+    if !open { return field; }
+    let mut ranked = s.catalog.project_bots.iter().collect::<Vec<_>>();
+    ranked.sort_by(|a, b| b.last_activity_at_ms.cmp(&a.last_activity_at_ms));
+    let option = |key: String, name: &str, mark: El, on: bool| row().key(key).w_full().h(36.).px(8.).gap(10.).items_center()
+        .radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return()
+        .role("option").checked(on).label(name.to_owned())
+        .child(mark.a11y_hidden())
+        .child(label(name, NAV_ITEM, if on { c.text } else { c.secondary }).grow(1.).min_w(0.).max_lines(1).a11y_hidden())
+        .children(on.then(|| glyph(&icons::CHECK, 13., c.accent).a11y_hidden()));
+    let mut list = col().w_full().gap(1.)
+        .child(option("group-about/none".into(), "No project",
+            el().size(22., 22.).center().child(glyph(&crate::hugeicons::FOLDER, 15., c.muted)), chosen.is_none())
+            .on_press(|s: &mut State| if let Some(creator) = &mut s.group_chat.creator {
+                creator.project = None;
+                creator.picking = false;
+            }));
+    for p in ranked {
+        let id = p.id.clone();
+        list = list.child(option(format!("group-about/{}", p.id), &p.name, member_mark(s, &p.id, &p.name, 22., c),
+            chosen.is_some_and(|c| c.id == p.id))
+            .on_press(move |s: &mut State| if let Some(creator) = &mut s.group_chat.creator {
+                creator.project = Some(id.clone());
+                creator.members.insert(id.clone());
+                creator.picking = false;
+            }));
+    }
+    col().w_full().gap(6.).child(field)
+        .child(list_well(col(), c, 10.).w_full().max_h(264.).padding(4.).role("listbox")
+            .scroll(ScrollSpec { stick_bottom: false }).child(list))
 }
 
 fn member_toggle(
@@ -646,8 +653,8 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
                         if !name.is_empty() { update(s, json!({"name": name})); }
                     })))
             .child(row().w_full().justify_end().gap(4.)
-                .child(quiet_button("group-rename-cancel", "Cancel", c.secondary, c).on_press(|s: &mut State| s.group_chat.rename = None))
-                .child(quiet_button("group-rename-save", "Save", c.accent, c).on_press(|s: &mut State| {
+                .child(icon_button("group-rename-cancel", "Cancel", &crate::hugeicons::CANCEL, c).on_press(|s: &mut State| s.group_chat.rename = None))
+                .child(icon_button("group-rename-save", "Save", &crate::hugeicons::CHECK, c).on_press(|s: &mut State| {
                     let name = s.group_chat.rename.as_ref().map(|e| e.text.trim().to_owned()).unwrap_or_default();
                     if !name.is_empty() { update(s, json!({"name": name})); }
                 }))),
@@ -657,7 +664,7 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
                 .child(col().grow(1.).min_w(0.).gap(2.)
                     .child(label("Name", META, c.muted))
                     .child(label(&room.name, LABEL, c.text).max_lines(2).wrap()))
-                .child(quiet_button("group-rename-open", "Rename", c.secondary, c).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .child(icon_button("group-rename-open", "Rename", &crate::hugeicons::PEN_LINE, c).on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     s.group_chat.rename = Some(TextEdit::new(&name));
                     tx.focus_when_shown("group-rename", true);
                 }))
@@ -675,7 +682,7 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
     let mut members = col().w_full().gap(2.)
         .child(row().w_full().min_h(30.).items_center()
             .child(label(&format!("Members · {}", room.members.len()), SECTION, c.muted).grow(1.))
-            .children(panel.adding.is_none().then(|| quiet_button("group-add-open", "Add people", c.secondary, c)
+            .children(panel.adding.is_none().then(|| icon_button("group-add-open", "Add people", &crate::hugeicons::USER_ADD, c)
                 .on_press(|s: &mut State| s.group_chat.adding = Some(BTreeSet::new())))));
     for member in &room.members {
         let replying = room.working.contains(&member.id);
@@ -688,7 +695,7 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
         if member.id != TOT && others > 1 {
             let remove = member.id.clone();
             let keep = room.members.iter().filter(|m| m.id != remove).map(|m| m.id.clone()).collect::<Vec<_>>();
-            line = line.child(quiet_button(&format!("group-remove/{}", member.id), "Remove", c.secondary, c)
+            line = line.child(icon_button(&format!("group-remove/{}", member.id), &format!("Remove {}", member.name), &crate::hugeicons::MINUS_CIRCLE, c)
                 .disabled(busy).on_press(move |s: &mut State| update(s, json!({"memberIds": keep}))));
         }
         members = members.child(line);
@@ -714,27 +721,24 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
         let mut add = primary_button("group-add", "Add", ready, c);
         if ready { add = add.on_press(move |s: &mut State| update(s, json!({"memberIds": all.clone()}))); }
         body = body.child(col().w_full().gap(8.).child(list).child(row().w_full().justify_end().gap(4.)
-            .child(quiet_button("group-add-cancel", "Cancel", c.secondary, c).on_press(|s: &mut State| s.group_chat.adding = None))
+            .child(icon_button("group-add-cancel", "Cancel", &crate::hugeicons::CANCEL, c).on_press(|s: &mut State| s.group_chat.adding = None))
             .child(add)));
     }
-    // Delete.
     let id = room.id.clone();
-    body = body.child(el().w_full().h(1.).fill(c.edge_soft)).child(row().w_full().gap(6.)
-        .children(panel.confirm_delete.then(|| quiet_button("group-delete-cancel", "Keep it", c.secondary, c)
-            .on_press(|s: &mut State| s.group_chat.confirm_delete = false)))
-        .child(quiet_button("group-delete", if panel.confirm_delete { "Delete chat and its history" } else { "Delete chat" }, c.error, c)
-            .disabled(busy).on_press(move |s: &mut State| {
-                if s.group_chat.confirm_delete {
-                    run(s, json!({"action": "delete", "id": id}), |_| Ok(Done::Deleted));
-                } else {
-                    s.group_chat.confirm_delete = true;
-                }
-            })));
+    let confirm = panel.confirm_delete.then(|| row().w_full().h(44.).px(14.).gap(6.).items_center().fill(c.error.alpha(0.08)).role("alert")
+            .child(label("Delete this chat?", NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
+            .child(quiet_button("group-delete-cancel", "Keep", c.secondary, c)
+                .on_press(|s: &mut State| s.group_chat.confirm_delete = false))
+            .child(quiet_button("group-delete-confirm", "Delete", c.error, c).disabled(busy)
+                .on_press(move |s: &mut State| { run(s, json!({"action": "delete", "id": id.clone()}), |_| Ok(Done::Deleted)); })));
     col().key("group-details-panel").w_full().h_full().min_h(0.)
         .child(header(docked, c)
             .child(label("Details", LABEL, c.text).grow(1.))
+            .child(icon_button("group-delete", "Delete chat", &crate::hugeicons::DELETE, c)
+                .on_press(|s: &mut State| s.group_chat.confirm_delete = true))
             .child(icon_button("group-details-close", "Close details", &crate::hugeicons::CANCEL, c)
                 .on_press(|s: &mut State| s.group_chat.details = false)))
+        .children(confirm)
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
@@ -874,7 +878,7 @@ mod tests {
         let creator = rt.state.group_chat.creator.as_ref().expect("no chat about it yet, so the creator opens");
         assert_eq!(creator.project.as_deref(), Some(bot.id.as_str()));
         assert!(creator.members.contains(&bot.id), "the project's bot is already in");
-        assert!(find(&rt, &format!("group-about/{}", bot.id)).is_some());
+        assert!(find(&rt, "group-about-pick").is_some());
 
         rt.state.catalog.groups[0].project = Some(crate::host::GroupMember { id: bot.id.clone(), name: bot.name.clone() });
         rt.state.open(crate::Page::Project(bot.id.clone()));
