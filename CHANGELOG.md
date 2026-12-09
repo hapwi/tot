@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read-only project checks no longer stall. Tot's background read-only workers used to stop at command approval prompts that nobody could see, so a question like "is the uncommitted work needed in prod?" never finished. They now run in a read-only sandbox without prompts: reads go through, and any write is refused and reported.
+
 ## 2.10.0 - 2026-12-08
 
 - Tot answers quick project status questions itself, but when an answer needs commands or file reads across a project's checkouts, it asks that project instead. Tot says it asked and stays free for your next message, and the answer arrives as a notification.
