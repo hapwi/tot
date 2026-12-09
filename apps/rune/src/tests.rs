@@ -6426,9 +6426,10 @@ fn refresh_gallery() {
     let dir = std::env::var("TOT_GALLERY_DIR").unwrap();
     let theme = std::env::var("TOT_GALLERY_THEME").unwrap_or_else(|_| "dark".into());
     let only = std::env::var("TOT_GALLERY_ONLY").ok();
+    let settle_ms = std::env::var("TOT_GALLERY_SETTLE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2500);
     let settle = |s: &mut State| {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(2500) {
+        while start.elapsed() < Duration::from_millis(settle_ms) {
             s.surfaces.poll(start.elapsed().as_secs_f64());
             thread::sleep(Duration::from_millis(50));
         }
