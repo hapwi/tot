@@ -10,6 +10,12 @@ if [[ "${1:-}" == "--dictation-wake-lock" ]]; then
   "$out/dictation-wake-lock-checks"
   exit
 fi
+if [[ "${1:-}" == "--stream-pacer" ]]; then
+  swiftc -swift-version 6 -parse-as-library -o "$out/stream-pacer-checks" \
+    Shared/Domain/StreamPacer.swift Tests/StreamPacerChecks.swift
+  "$out/stream-pacer-checks"
+  exit
+fi
 checks=(Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift)
 if [[ "${1:-}" == "--chat-readiness" ]]; then
   checks=(Tests/ChatReadinessChecks.swift)

@@ -9,6 +9,8 @@ struct MarkdownView: View, Equatable {
     var resultDetails = false
     var lead = false
     var streaming = false
+    /// Stretches of streamed prose still fading in.
+    var fades: [StreamFade] = []
     @State private var streamingLayout = ReplyLayoutCache.Entry()
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 24
     @ScaledMetric(relativeTo: .subheadline) private var leadLineHeight: CGFloat = 21
@@ -17,7 +19,7 @@ struct MarkdownView: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.text == rhs.text && lhs.resultDetails == rhs.resultDetails &&
-            lhs.lead == rhs.lead && lhs.streaming == rhs.streaming
+            lhs.lead == rhs.lead && lhs.streaming == rhs.streaming && lhs.fades == rhs.fades
     }
 
     var body: some View {
@@ -32,7 +34,7 @@ struct MarkdownView: View, Equatable {
         } else if let paragraphs {
             VStack(alignment: .leading, spacing: resultDetails ? 8 : 12) {
                 ForEach(paragraphs.indices, id: \.self) { index in
-                    Text(verbatim: String(paragraphs[index]))
+                    faded(paragraphs[index])
                         .modifier(TranscriptBodyStyle(lead: lead))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -44,6 +46,27 @@ struct MarkdownView: View, Equatable {
                 richText
             }
         }
+    }
+
+    /// A streamed paragraph whose newest words are still fading in.
+    private func faded(_ paragraph: Substring) -> Text {
+        let start = text.utf16.distance(from: text.startIndex, to: paragraph.startIndex)
+        let end = start + paragraph.utf16.count
+        let inside = fades.filter { $0.start < end }
+        guard !inside.isEmpty else { return Text(verbatim: String(paragraph)) }
+        let color = lead ? theme.mutedForeground : theme.foreground
+        let units = Array(paragraph.utf16)
+        var stops: [(Int, Double)] = [(start, 1)]
+        for fade in inside { stops.append((max(fade.start, start), fade.opacity)) }
+        var result = Text(verbatim: "")
+        for (index, stop) in stops.enumerated() {
+            let from = stop.0 - start
+            let to = (index + 1 < stops.count ? stops[index + 1].0 : end) - start
+            guard to > from else { continue }
+            let piece = String(decoding: units[from..<to], as: UTF16.self)
+            result = Text("\(result)\(Text(verbatim: piece).foregroundStyle(color.opacity(stop.1)))")
+        }
+        return result
     }
 
     private var richText: some View {
