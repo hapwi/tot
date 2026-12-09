@@ -63,7 +63,7 @@ struct MarkdownView: View, Equatable {
             let from = stop.0 - start
             let to = (index + 1 < stops.count ? stops[index + 1].0 : end) - start
             guard to > from else { continue }
-            let piece = String(utf16CodeUnits: units[from..<to], count: to - from)
+            let piece = String(decoding: units[from..<to], as: UTF16.self)
             result = Text("\(result)\(Text(verbatim: piece).foregroundStyle(color.opacity(stop.1)))")
         }
         return result
