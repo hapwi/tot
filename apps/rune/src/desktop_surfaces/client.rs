@@ -1109,6 +1109,12 @@ impl DesktopClient {
         self.execute(self.desktop_update_request(current_version, refresh)?)
     }
 
+    /// The update check behind a What’s new panel: short enough that a restarting host
+    /// turns into a retry instead of an endless spinner.
+    pub(super) fn fetch_update_notes_check(&self, current_version: &str) -> Result<DesktopReleaseCheck, String> {
+        self.execute(self.desktop_update_request(current_version, false)?.timeout(Duration::from_secs(8)))
+    }
+
     pub(super) fn fetch_live_stable_label(&self, version: &str, refresh: bool) -> Option<String> {
         self.execute::<DesktopReleaseCheck>(
             self.desktop_update_request(version, refresh).ok()?.timeout(Duration::from_secs(5)),

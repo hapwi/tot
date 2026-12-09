@@ -348,8 +348,11 @@ pub fn settings_general_body<S: 'static>(
                 "settings-owner-name", &s.owner_name_edit, "Your name", "Your name", c,
                 move |root: &mut S| &mut write(root).owner_name_edit,
             ),
-            primary_button(
-                "settings-save-owner-name", "Save", !can_write || !valid_owner_name(&s.owner_name_edit.text), c,
+            secondary_button(
+                "settings-save-owner-name".into(), "Save", false,
+                !can_write || !valid_owner_name(&s.owner_name_edit.text)
+                    || s.owner_name_edit.text.trim() == s.owner_name_saved.as_deref().unwrap_or("").trim(),
+                c,
                 move |root: &mut S| write(root).save_owner_name_edit(),
             ),
         ),
@@ -364,8 +367,11 @@ pub fn settings_general_body<S: 'static>(
                 "settings-nickname", &s.nickname_edit, "Assistant name", "Tot", c,
                 move |root: &mut S| &mut write(root).nickname_edit,
             ),
-            primary_button(
-                "settings-save-nickname", "Save", !can_write || !valid_bot_name(&s.nickname_edit.text), c,
+            secondary_button(
+                "settings-save-nickname".into(), "Save", false,
+                !can_write || !valid_bot_name(&s.nickname_edit.text)
+                    || s.nickname_edit.text.trim() == s.host_prefs.nickname.trim(),
+                c,
                 move |root: &mut S| write(root).save_nickname_edit(),
             ),
         ),

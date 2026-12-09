@@ -6416,3 +6416,53 @@ fn worker_history_fixture_snapshots() {
         drop(release);
     }
 }
+
+/// Renders each desktop surface against a running host for visual review:
+/// `TOT_GALLERY_URL=http://127.0.0.1:4317 TOT_GALLERY_DIR=/tmp/g cargo test --lib refresh_gallery -- --ignored`
+#[test]
+#[ignore]
+fn refresh_gallery() {
+    let endpoint = std::env::var("TOT_GALLERY_URL").unwrap();
+    let dir = std::env::var("TOT_GALLERY_DIR").unwrap();
+    let theme = std::env::var("TOT_GALLERY_THEME").unwrap_or_else(|_| "dark".into());
+    let only = std::env::var("TOT_GALLERY_ONLY").ok();
+    let settle = |s: &mut State| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(2500) {
+            s.surfaces.poll(start.elapsed().as_secs_f64());
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let snap = |name: &str, s: State| {
+        if only.as_deref().is_some_and(|o| !name.contains(o)) { return; }
+        let spec = rune::AppSpec {
+            fonts: crate::APP_FONTS,
+            families: crate::APP_FAMILIES,
+            ..rune::AppSpec::new("Gallery", (1100., 734.), || unreachable!(), view)
+        };
+        let path = format!("{dir}/{name}.png");
+        rune::App::new(spec).init(move || s)
+            .args(["--snap", &path, "--size", "1100x734", "--theme", &theme, "--settle"].map(String::from))
+            .try_run().unwrap();
+    };
+    let live = |s: &mut State| {
+        if let Ok(catalog) = s.host.catalog(false, None) { s.catalog = catalog; }
+    };
+    for tab in desktop_surfaces::SettingsTab::ALL {
+        let mut s = state(&endpoint, false);
+        live(&mut s);
+        s.surfaces.select_settings_tab(*tab);
+        s.surfaces.open(desktop_surfaces::DesktopSurface::Settings);
+        settle(&mut s);
+        snap(&format!("settings-{tab:?}").to_lowercase(), s);
+    }
+    let mut s = state(&endpoint, false);
+    live(&mut s);
+    s.surfaces.open(desktop_surfaces::DesktopSurface::Usage);
+    settle(&mut s);
+    snap("usage", s);
+    let mut s = state(&endpoint, false);
+    live(&mut s);
+    if let Ok(page) = s.host.history_with_receipt(None, false, None, None, None) { s.recent_loaded(page); }
+    snap("main", s);
+}
