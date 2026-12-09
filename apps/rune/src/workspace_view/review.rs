@@ -457,11 +457,9 @@ fn save_proof(s: &mut State, proof: &Proof, tx: &mut Tx) {
 
 fn status_tone(status: &str, c: &Colors) -> Color {
     match status {
-        "needs-review" => c.accent,
-        "updated" => c.accent,
+        "needs-review" | "updated" => c.accent,
         "changes-requested" => c.paused,
-        "merging" => c.working,
-        "merged" => c.working,
+        "merging" | "merged" => c.working,
         _ => c.muted,
     }
 }
@@ -478,38 +476,62 @@ fn status_text(status: &str) -> &'static str {
     }
 }
 
-fn pill(text: &str, fg: Color, bg: Color) -> El {
-    row().h(20.).px(7.).items_center().radius(6.).continuous_corners().fill(bg)
+fn chip(text: &str, fg: Color, bg: Color) -> El {
+    row().h(22.).px(8.).items_center().radius(6.).continuous_corners().fill(bg)
         .child(label(text, BADGE, fg).max_lines(1))
 }
 
-fn checks_pill(counts: &Counts, c: &Colors) -> Option<El> {
+fn checks_chip(counts: &Counts, c: &Colors) -> Option<El> {
     if counts.total == 0 { return None; }
     Some(if counts.failed > 0 {
-        pill(&format!("✕ {} failing", counts.failed), c.error, c.error.alpha(0.12))
+        chip(&format!("{} failing", counts.failed), c.error, c.error.alpha(0.12))
     } else if counts.pending > 0 {
-        pill(&format!("{} running", counts.pending), c.secondary, c.well)
+        chip(&format!("{} running", counts.pending), c.secondary, c.well)
     } else {
-        pill(&format!("✓ {} passed", counts.passed), c.working, c.working_bg)
+        chip("Checks passed", c.working, c.working_bg)
     })
 }
 
-fn icon_button(key: &str, name: &str, icon: &'static rune::Icon, c: &Colors) -> El {
-    el().key(key).size(30., 30.).center().radius(7.).continuous_corners().hover_fill(c.hover)
-        .role("button").label(name).help(name).focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .no_window_drag().child(glyph(icon, 15., c.secondary).a11y_hidden())
+/// A small mark for a row: the checks' state at a glance.
+fn checks_mark(counts: &Counts, s: &State, c: &Colors) -> Option<El> {
+    if counts.total == 0 { return None; }
+    Some(if counts.failed > 0 {
+        glyph(&crate::hugeicons::CANCEL, 13., c.error).label("Checks failing").role("img")
+    } else if counts.pending > 0 {
+        activity::working_glyph(&s.activity, 11., 12., "Checks running")
+    } else {
+        glyph(&icons::CHECK, 13., c.working).label("Checks passed").role("img")
+    })
 }
 
-fn button_el(key: &str, name: &str, tone: Option<Color>, enabled: bool, c: &Colors) -> El {
-    let (fill, fg) = match tone {
-        Some(tone) if enabled => (tone, c.card),
-        Some(_) => (c.well, c.muted),
-        None => (c.well, if enabled { c.text } else { c.muted }),
+#[derive(Clone, Copy)]
+enum Look {
+    Primary,
+    Danger,
+    Secondary,
+}
+
+fn button_el(key: &str, name: &str, icon: Option<&'static rune::Icon>, look: Look, enabled: bool, c: &Colors) -> El {
+    let (fill, fg, edge) = match (look, enabled) {
+        (_, false) => (c.well, c.muted, None),
+        (Look::Primary, true) => (c.action, c.on_action, None),
+        (Look::Danger, true) => (c.error, c.on_action, None),
+        (Look::Secondary, true) => (c.card, c.text, Some(c.edge)),
     };
-    let button = row().key(key).h(34.).px(14.).items_center().justify_center().radius(9.).continuous_corners()
-        .fill(fill).role("button").label(name).focusable(true).press_on_return().disabled(!enabled)
-        .child(label(name, LABEL, fg).max_lines(1));
-    if enabled { button.cursor(Cursor::Pointer).hover_fill(if tone.is_some() { fill.alpha(0.9) } else { c.well_hover }) } else { button }
+    let mut button = row().key(key).h(30.).px(12.).gap(6.).items_center().justify_center().radius(8.).continuous_corners()
+        .fill(fill).role("button").label(name).focusable(true).press_on_return().disabled(!enabled).no_window_drag();
+    if let Some(edge) = edge { button = button.border(1., edge); }
+    if let Some(icon) = icon { button = button.child(glyph(icon, 14., fg).a11y_hidden()); }
+    button = button.child(label(name, LABEL, fg).max_lines(1).a11y_hidden());
+    if enabled {
+        button.cursor(Cursor::Pointer).hover_fill(match look { Look::Secondary => c.hover, _ => fill.alpha(0.88) })
+    } else { button }
+}
+
+fn icon_button(key: &str, name: &str, icon: &'static rune::Icon, c: &Colors) -> El {
+    el().key(key).size(30., 30.).center().radius(8.).continuous_corners().hover_fill(c.hover)
+        .role("button").label(name).help(name).focusable(true).press_on_return().cursor(Cursor::Pointer)
+        .no_window_drag().child(glyph(icon, 15., c.secondary).a11y_hidden())
 }
 
 fn header(docked: bool, c: &Colors) -> El {
@@ -526,55 +548,52 @@ fn counts(queue: &Queue, filter: Filter) -> usize {
     queue.items.iter().filter(|i| filter.matches(&i.status)).count()
 }
 
-fn list_view(s: &State, c: &Colors, docked: bool) -> El {
+fn segments(s: &State, c: &Colors) -> El {
     let panel = &s.review;
-    let now = crate::work_area_project::models::now_secs();
-    let loading = panel.list_job.is_pending();
-    let mut top = header(docked, c)
-        .child(label("Review", LABEL, c.text).grow(1.));
-    if loading {
-        top = top.child(activity::working_glyph(&s.activity, 12., 13., "Refreshing").a11y_hidden());
-    }
-    top = top.child(icon_button("review-refresh", "Refresh", &crate::hugeicons::REFRESH, c)
-        .on_press(|s: &mut State| refresh(s)));
-    let mut tabs = row().w_full().px(10.).py(8.).gap(4.).flex_wrap();
+    let mut bar = row().w_full().h(32.).padding(3.).gap(2.).radius(9.).continuous_corners().fill(c.well).role("tablist");
     for filter in Filter::ALL {
         let n = panel.queue.as_ref().map_or(0, |q| counts(q, filter));
         let on = panel.filter == filter;
-        let tab = row().key(filter.key()).h(28.).px(10.).gap(6.).items_center().radius(14.).continuous_corners()
-            .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("tab").checked(on)
+        let mut tab = row().key(filter.key()).grow(1.).h_full().gap(5.).justify_center().items_center().radius(7.)
+            .continuous_corners().cursor(Cursor::Pointer).focusable(true).press_on_return().role("tab").checked(on)
             .label(format!("{} {n}", filter.name()))
-            .child(label(filter.name(), NAV_ITEM, if on { c.text } else { c.secondary }))
-            .children((n > 0).then(|| label(&n.to_string(), BADGE, if on { c.text } else { c.muted })))
-            .on_press(move |s: &mut State| s.review.filter = filter);
-        tabs = tabs.child(if on { tab.fill(c.active) } else { tab });
+            .child(label(filter.name(), BADGE, if on { c.text } else { c.secondary }).max_lines(1).a11y_hidden());
+        if n > 0 && filter != Filter::Done {
+            tab = tab.child(label(&n.to_string(), BADGE, if on { c.text } else { c.muted }).a11y_hidden());
+        }
+        tab = tab.on_press(move |s: &mut State| s.review.filter = filter);
+        bar = bar.child(if on { tab.fill(c.card).shadow(1., 3., c.shadow) } else { tab.hover_fill(c.hover) });
     }
-    let mut body = col().w_full().px(8.).pb(16.).gap(14.);
+    bar
+}
+
+fn list_view(s: &State, c: &Colors, docked: bool) -> El {
+    let panel = &s.review;
+    let now = crate::work_area_project::models::now_secs();
+    let mut top = header(docked, c).child(label("Review", LABEL, c.text));
+    if panel.waiting() > 0 {
+        top = top.child(chip(&panel.waiting().to_string(), c.on_action, c.action));
+    }
+    top = top.child(el().grow(1.));
+    if panel.list_job.is_pending() {
+        top = top.child(activity::working_glyph(&s.activity, 12., 13., "Refreshing"));
+    }
+    top = top.child(icon_button("review-refresh", "Refresh", &crate::hugeicons::REFRESH, c).on_press(|s: &mut State| refresh(s)));
+    let mut body = col().w_full().px(8.).pb(16.).gap(12.);
     match &panel.queue {
         None if panel.list_error.is_some() => {
-            body = body.child(col().w_full().px(8.).pt(12.).gap(8.)
-                .child(label("Couldn't load pull requests.", LABEL, c.text))
-                .child(label(panel.list_error.as_deref().unwrap_or(""), META, c.muted).wrap()));
+            body = body.child(label(panel.list_error.as_deref().unwrap_or(""), META, c.error).px(8.).pt(12.).wrap().role("alert"));
         }
         None => {
-            body = body.child(row().w_full().px(8.).pt(12.).gap(8.).items_center()
-                .child(activity::working_glyph(&s.activity, 12., 13., "Loading").a11y_hidden())
-                .child(label("Loading pull requests…", META, c.muted)));
+            body = body.child(row().px(8.).pt(12.).child(activity::working_glyph(&s.activity, 12., 13., "Loading")));
         }
         Some(queue) => {
             let items = queue.items.iter().filter(|i| panel.filter.matches(&i.status)).collect::<Vec<_>>();
             if items.is_empty() {
-                let (title, line) = match panel.filter {
-                    Filter::ToReview => ("You're all caught up", "New pull requests from your agents land here for your decision."),
-                    Filter::SentBack => ("Nothing sent back", "Pull requests you request changes on wait here until the agent updates them."),
-                    Filter::Merging => ("Nothing merging", "Approved pull requests wait here while their checks finish."),
-                    Filter::Done => ("Nothing finished this week", "Merged and closed pull requests stay here for a week."),
-                };
-                body = body.child(col().w_full().px(8.).pt(18.).gap(6.)
-                    .child(label(title, LABEL, c.text))
-                    .child(label(line, META, c.muted).wrap()));
+                body = body.child(col().w_full().pt(40.).gap(8.).items_center()
+                    .child(glyph(&icons::CHECK, 18., c.muted).a11y_hidden())
+                    .child(label(if panel.filter == Filter::ToReview { "All caught up" } else { "Nothing here" }, NAV_ITEM, c.muted)));
             }
-            // Grouped by project, projects ordered by their most recent pull request.
             let mut projects: Vec<(&str, Vec<&Item>)> = Vec::new();
             for item in items {
                 let title = item.project.title.as_deref().unwrap_or("Project");
@@ -584,25 +603,22 @@ fn list_view(s: &State, c: &Colors, docked: bool) -> El {
                 }
             }
             for (title, list) in projects {
-                let mut group = col().w_full().gap(2.)
-                    .child(row().w_full().px(8.).h(24.).gap(6.).items_center()
-                        .child(glyph(&crate::hugeicons::FOLDER, 12., c.muted).a11y_hidden())
-                        .child(label(title, SECTION, c.muted).grow(1.).min_w(0.).max_lines(1))
+                let mut group = col().w_full().gap(1.)
+                    .child(row().w_full().px(10.).h(22.).gap(6.).items_center()
+                        .child(label(title, BADGE, c.muted).grow(1.).min_w(0.).max_lines(1))
                         .child(label(&list.len().to_string(), BADGE, c.muted)));
                 for item in list { group = group.child(list_row(s, item, now, c)); }
                 body = body.child(group);
             }
             if !queue.errors.is_empty() {
-                let text = queue.errors.iter().take(3).map(|e| format!("{}: {}", e.title, e.message)).collect::<Vec<_>>().join("\n");
-                body = body.child(col().w_full().px(8.).gap(4.)
-                    .child(label("Some projects couldn't be checked", SECTION, c.muted))
-                    .child(label(&text, META, c.muted).wrap()));
+                body = body.child(label(&format!("{} couldn't be checked", queue.errors.len()), BADGE, c.muted).px(10.)
+                    .help(queue.errors.iter().take(4).map(|e| format!("{}: {}", e.title, e.message)).collect::<Vec<_>>().join("\n")));
             }
         }
     }
     col().key("review-list").w_full().h_full().min_h(0.)
         .child(top)
-        .child(tabs)
+        .child(row().w_full().px(10.).py(10.).child(segments(s, c)))
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
@@ -610,31 +626,27 @@ fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     let selected = s.review.selected.as_ref() == Some(&item.key);
     let tone = status_tone(&item.status, c);
     let mut meta = row().w_full().gap(6.).items_center().min_w(0.)
-        .child(label(&format!("#{}", item.pr.number), META, c.muted))
-        .child(label(&format!("+{} −{}", item.additions, item.deletions), META, c.muted))
-        .child(label(&when(&item.updated_at, now), META, c.muted).shrink().min_w(0.).max_lines(1));
-    let mut chips = row().gap(5.).items_center().flex_wrap();
-    if item.status == "updated" { chips = chips.child(pill("Updated", c.accent, c.accent.alpha(0.12))); }
-    if item.status == "changes-requested" { chips = chips.child(pill("Waiting on agent", c.paused, c.paused_bg)); }
-    if let Some(checks) = checks_pill(&item.checks, c) { chips = chips.child(checks); }
-    if item.mergeability == "conflicting" { chips = chips.child(pill("Conflicts", c.error, c.error.alpha(0.12))); }
-    if item.is_draft { chips = chips.child(pill("Draft", c.secondary, c.well)); }
+        .child(label(&format!("#{}", item.pr.number), META, c.muted));
+    if item.status == "updated" { meta = meta.child(label("Updated", META, c.accent)); }
+    if item.status == "changes-requested" { meta = meta.child(label("Waiting on agent", META, c.paused)); }
+    if item.mergeability == "conflicting" { meta = meta.child(label("Conflicts", META, c.error)); }
+    if item.is_draft { meta = meta.child(label("Draft", META, c.muted)); }
+    if !item.by_tot { meta = meta.child(label(item.author.as_deref().unwrap_or("external"), META, c.muted).max_lines(1).shrink().min_w(0.)); }
+    let mut marks = row().gap(8.).items_center();
     if item.proof_count > 0 {
-        chips = chips.child(pill(&format!("{} proof", item.proof_count), c.secondary, c.well));
+        marks = marks.child(glyph(&crate::hugeicons::IMAGE, 13., c.secondary).label(format!("{} proof", item.proof_count)).role("img"));
     }
-    meta = meta.child(el().grow(1.));
-    let subtitle = item.task.as_ref().and_then(|t| t.title.clone())
-        .or_else(|| (!item.by_tot).then(|| format!("by {}", item.author.clone().unwrap_or_else(|| "someone else".into()))));
+    if let Some(mark) = checks_mark(&item.checks, s, c) { marks = marks.child(mark); }
     let pick = item.clone();
-    let row_el = row().key(format!("review/{}", item.key)).w_full().px(8.).py(9.).gap(10.).items_start().radius(9.)
+    let row_el = row().key(format!("review/{}", item.key)).w_full().min_h(54.).px(10.).py(8.).gap(10.).items_center().radius(9.)
         .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
         .label(format!("{}, {}", item.title, status_text(&item.status)))
-        .child(el().size(8., 8.).mt(6.).radius(4.).fill(tone).a11y_hidden())
-        .child(col().grow(1.).shrink().min_w(0.).gap(3.)
-            .child(label(&item.title, NAV, c.text).w_full().max_lines(2).wrap())
-            .children(subtitle.map(|line| label(&line, META, c.secondary).max_lines(1)))
-            .child(meta)
-            .child(chips))
+        .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
+        .child(col().grow(1.).shrink().min_w(0.).gap(2.)
+            .child(row().w_full().gap(8.).items_center()
+                .child(label(&item.title, NAV, c.text).grow(1.).shrink().min_w(0.).max_lines(1))
+                .child(label(&when(&item.updated_at, now), META, c.muted)))
+            .child(row().w_full().gap(8.).items_center().child(meta.grow(1.).shrink()).child(marks)))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             select(s, &pick);
             tx.focus_when_shown("review-detail-title", tx.by_keys());
@@ -647,36 +659,32 @@ fn section(title: &str, c: &Colors) -> El {
 }
 
 fn proof_view(s: &State, detail: &Detail, c: &Colors) -> El {
-    let mut tiles = row().w_full().gap(10.).flex_wrap();
+    let mut tiles = row().w_full().gap(8.).flex_wrap();
     for proof in &detail.proof {
         let id = proof.id.clone();
-        let name = proof.name.clone();
         let tile = if proof.is_image() {
+            let frame = el().size(168., 108.).radius(8.).continuous_corners().clip_rounded(8.).fill(c.well).border(1., c.edge_soft);
             let picture = match s.review.images.get(&proof.id) {
-                Some(Ok(image)) => el().size(200., 128.).radius(9.).continuous_corners().clip_rounded(9.).fill(c.well)
-                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-                Some(Err(error)) => el().size(200., 128.).radius(9.).fill(c.well).center().padding(10.)
-                    .child(label(error, META, c.muted).wrap()),
-                None => el().size(200., 128.).radius(9.).fill(c.well).center()
-                    .child(activity::working_glyph(&s.activity, 12., 13., "Loading").a11y_hidden()),
+                Some(Ok(image)) => frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+                Some(Err(_)) => frame.center().child(glyph(&crate::hugeicons::IMAGE, 18., c.muted)),
+                None => frame.center().child(activity::working_glyph(&s.activity, 11., 12., "Loading")),
             };
-            col().key(format!("review-proof/{}", proof.id)).w(200.).gap(4.).cursor(Cursor::Pointer).focusable(true)
-                .press_on_return().role("button").label(format!("View {}", proof.name))
+            el().key(format!("review-proof/{}", proof.id)).cursor(Cursor::Pointer).focusable(true)
+                .press_on_return().role("button").label(format!("View {}", proof.name)).help(proof.name.clone())
                 .child(picture)
-                .child(label(&proof.name, META, c.secondary).max_lines(1))
                 .on_press(move |s: &mut State| s.review.viewer = Some(id.clone()))
         } else {
-            let kind = if proof.is_video() { "Recording" } else { "File" };
-            let size = format!("{} · {} KB", kind, (proof.size_bytes / 1024).max(1));
             let file = proof.clone();
-            col().key(format!("review-proof/{}", proof.id)).w(200.).h(150.).gap(6.).padding(12.).radius(9.).fill(c.well)
+            col().key(format!("review-proof/{}", proof.id)).w(168.).h(108.).padding(12.)
+                .radius(8.).continuous_corners().fill(c.well).border(1., c.edge_soft).hover_fill(c.well_hover)
                 .cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
-                .label(format!("Save {name}")).help("Save to open it in your player")
-                .hover_fill(c.well_hover)
-                .child(el().grow(1.).w_full().center().child(glyph(
-                    if proof.is_video() { &crate::hugeicons::CAMERA } else { &crate::hugeicons::FILE }, 26., c.secondary)))
-                .child(label(&proof.name, META, c.text).max_lines(1))
-                .child(label(&size, BADGE, c.muted))
+                .label(format!("Save {}", proof.name)).help(format!("Save {}", proof.name))
+                .child(row().w_full().items_center()
+                    .child(glyph(if proof.is_video() { &crate::hugeicons::CAMERA } else { &crate::hugeicons::FILE }, 16., c.secondary).a11y_hidden())
+                    .child(el().grow(1.))
+                    .child(glyph(&crate::hugeicons::DOWNLOAD, 14., c.muted).a11y_hidden()))
+                .child(el().grow(1.))
+                .child(label(&proof.name, META, c.text).w_full().max_lines(1))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| save_proof(s, &file, tx))
         };
         tiles = tiles.child(tile);
@@ -684,197 +692,189 @@ fn proof_view(s: &State, detail: &Detail, c: &Colors) -> El {
     tiles
 }
 
+/// Request changes, ask for proof and approve: compact, in the header.
+fn actions(s: &State, detail: &Detail, c: &Colors) -> Option<El> {
+    let panel = &s.review;
+    let item = &detail.item;
+    if item.state != "open" || panel.compose.is_some() { return None; }
+    let busy = panel.action_job.is_pending();
+    let conflicting = item.mergeability == "conflicting";
+    let pending = item.checks.pending > 0 || item.is_draft || item.blockers.iter().any(|b| b.kind == "behind");
+    let merging = item.status == "merging";
+    let can_approve = !busy && !conflicting && detail.can_merge && !merging && item.head_sha.is_some();
+    let (approve_name, look) = if panel.confirm_override { ("Merge anyway", Look::Danger) }
+        else if merging { ("Approved", Look::Primary) }
+        else if pending { ("Approve", Look::Primary) }
+        else { ("Merge", Look::Primary) };
+    let mut approve_button = button_el("review-approve", approve_name, Some(&icons::CHECK), look, can_approve, c);
+    if can_approve { approve_button = approve_button.on_press(approve); }
+    if pending && !merging { approve_button = approve_button.help("Merges when checks pass"); }
+    if conflicting { approve_button = approve_button.help("Has conflicts"); }
+    let can_reject = !busy && item.status != "changes-requested";
+    let mut reject_button = button_el("review-reject", "Request changes", None, Look::Secondary, can_reject, c);
+    if can_reject {
+        reject_button = reject_button.on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.review.compose = Some(Compose { mode: Mode::Reject, text: TextEdit::default(), comment: true });
+            s.review.confirm_override = false;
+            tx.focus_when_shown("review-compose", true);
+        });
+    }
+    let mut proof_button = icon_button("review-ask-proof", "Ask for proof", &crate::hugeicons::CAMERA, c);
+    if !busy {
+        proof_button = proof_button.on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.review.compose = Some(Compose { mode: Mode::Proof, text: TextEdit::default(), comment: false });
+            tx.focus_when_shown("review-compose", true);
+        });
+    }
+    Some(row().gap(6.).items_center()
+        .children(busy.then(|| activity::working_glyph(&s.activity, 12., 13., "Working")))
+        .child(proof_button)
+        .child(reject_button)
+        .child(approve_button))
+}
+
+fn compose_view(s: &State, compose: &Compose, c: &Colors) -> El {
+    let busy = s.review.action_job.is_pending();
+    let (placeholder, send) = match compose.mode {
+        Mode::Reject => ("What needs to change?", "Send back"),
+        Mode::Proof => ("What should it show? (optional)", "Ask for proof"),
+    };
+    let ready = !busy && (compose.mode == Mode::Proof || !compose.text.text.trim().is_empty());
+    let mut send_button = button_el("review-compose-send", send, None, Look::Primary, ready, c);
+    if ready { send_button = send_button.on_press(send_compose); }
+    let mut footer = row().w_full().gap(6.).items_center();
+    if compose.mode == Mode::Reject {
+        let on = compose.comment;
+        footer = footer.child(row().key("review-compose-comment").h(28.).px(6.).gap(7.).items_center().radius(7.)
+            .hover_fill(c.hover).cursor(Cursor::Pointer).role("checkbox").checked(on).focusable(true).press_on_return()
+            .label("Comment on the pull request")
+            .child(el().size(15., 15.).radius(4.).center().border(1.5, if on { c.action } else { c.edge })
+                .fill(if on { c.action } else { c.card }).children(on.then(|| glyph(&icons::CHECK, 10., c.on_action))))
+            .child(label("Comment on PR", META, c.secondary))
+            .on_press(|s: &mut State| if let Some(compose) = &mut s.review.compose { compose.comment = !compose.comment }));
+    }
+    footer = footer.child(el().grow(1.))
+        .child(button_el("review-compose-cancel", "Cancel", None, Look::Secondary, !busy, c)
+            .on_press(|s: &mut State| s.review.compose = None))
+        .child(send_button);
+    col().key("review-compose-card").w_full().gap(8.).padding(10.).radius(12.).continuous_corners()
+        .fill(c.composer).border_gradient(1., c.edge_top, c.edge)
+        .child(rune::auto_grow(text_input(&compose.text, BODY).w_full().wrap_anywhere().key("review-compose")
+            .label(placeholder).color(c.text).placeholder(placeholder, c.muted).max_len(8000).px(4.)
+            .on_edit(|s: &mut State| &mut s.review.compose.as_mut().expect("composing").text)
+            .on_submit(|s: &mut State, _| send_compose(s)), 2, 8))
+        .child(footer)
+}
+
 fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: bool) -> El {
     let panel = &s.review;
     let item = &detail.item;
     let now = crate::work_area_project::models::now_secs();
-    let busy = panel.action_job.is_pending();
-    let open = item.state == "open";
     let url = item.url.clone();
     let mut top = header(narrow && docked, c);
     if narrow {
-        top = top.child(icon_button("review-back", "Back to the list", &icons::CHEVRON_LEFT, c)
+        top = top.child(icon_button("review-back", "Back", &icons::CHEVRON_LEFT, c)
             .on_press(|s: &mut State| s.review.deselect()));
     }
     top = top
-        .child(col().grow(1.).min_w(0.).gap(1.)
-            .child(label(&item.title, LABEL, c.text).key("review-detail-title").max_lines(1).focusable(true))
-            .child(label(&format!("{} · #{} · {} → {}", item.project.title.as_deref().unwrap_or(""), item.pr.number,
-                item.head_branch, item.base_branch), META, c.muted).max_lines(1)))
-        .child(row().key("review-open-github").h(30.).px(10.).items_center().radius(8.).hover_fill(c.hover)
-            .cursor(Cursor::Pointer).focusable(true).press_on_return().role("link").label("Open on GitHub")
-            .child(label("Open on GitHub", NAV_ITEM, c.secondary))
+        .child(row().grow(1.).shrink().min_w(0.).gap(6.).items_center()
+            .child(label(item.project.title.as_deref().unwrap_or(""), LABEL, c.text).max_lines(1).shrink().min_w(0.))
+            .child(label(&format!("#{}", item.pr.number), LABEL, c.muted))
+            .child(label(&item.head_branch, CODE_META, c.muted).max_lines(1).shrink().min_w(0.)))
+        .child(icon_button("review-open-github", "Open on GitHub", &crate::hugeicons::EXTERNAL_LINK, c)
             .on_press_tx(move |_: &mut State, tx: &mut Tx| { let _ = tx.open_url(&url); }));
+    let actions = actions(s, detail, c);
+    let actions_in_header = !narrow;
+    let mut header_actions = None;
+    let mut footer_actions = None;
+    if actions_in_header { header_actions = actions; } else { footer_actions = actions; }
+    top = top.children(header_actions);
 
-    let mut body = col().w_full().max_w(820.).gap(20.).px(20.).pt(16.).pb(24.);
-    // Where it stands.
+    let mut body = col().w_full().max_w(860.).gap(18.).px(20.).pt(14.).pb(24.);
+    if let Some((ok, text)) = &panel.notice {
+        body = body.child(row().w_full().gap(8.).items_center()
+            .child(glyph(if *ok { &icons::CHECK } else { &crate::hugeicons::CANCEL }, 13., if *ok { c.working } else { c.error }).a11y_hidden())
+            .child(label(text, META, if *ok { c.secondary } else { c.error }).wrap().grow(1.).min_w(0.))
+            .role(if *ok { "status" } else { "alert" }));
+    }
+    if let Some(compose) = &panel.compose { body = body.child(compose_view(s, compose, c)); }
+    if panel.confirm_override {
+        body = body.child(label("Checks are failing.", META, c.error).role("alert"));
+    }
+
+    body = body.child(label(&item.title, TextStyle::new(18., 600.).lh(24.), c.text).key("review-detail-title")
+        .w_full().wrap().focusable(true).selectable(true));
     let tone = status_tone(&item.status, c);
-    let banner = match item.status.as_str() {
-        "changes-requested" => Some(format!("Sent back {}. Waiting for the agent to push changes.",
-            item.decision.as_ref().map(|d| when(&d.at, now)).unwrap_or_default())),
-        "updated" => Some("Updated since you sent it back. Check the new changes.".into()),
-        "merging" => Some("Approved. It merges on its own when the checks pass.".into()),
-        "merged" => Some("Merged.".into()),
-        "closed" => Some("Closed without merging.".into()),
-        _ => None,
-    };
-    let mut status_row = row().w_full().gap(8.).items_center().flex_wrap()
-        .child(pill(status_text(&item.status), tone, tone.alpha(0.14)));
-    if let Some(checks) = checks_pill(&item.checks, c) { status_row = status_row.child(checks); }
-    for blocker in item.blockers.iter().filter(|b| b.kind != "checks-failed" && b.kind != "checks-pending") {
-        status_row = status_row.child(pill(&blocker.text, if blocker.blocking { c.error } else { c.secondary },
+    let mut chips = row().w_full().gap(6.).items_center().flex_wrap()
+        .child(chip(status_text(&item.status), tone, tone.alpha(0.14)));
+    if let Some(checks) = checks_chip(&item.checks, c) { chips = chips.child(checks); }
+    for blocker in item.blockers.iter().filter(|b| !b.kind.starts_with("checks")) {
+        chips = chips.child(chip(&blocker.text, if blocker.blocking { c.error } else { c.secondary },
             if blocker.blocking { c.error.alpha(0.12) } else { c.well }));
     }
-    status_row = status_row.child(label(&format!("+{} −{} in {} files", item.additions, item.deletions, item.changed_files), META, c.muted));
-    let mut standing = col().w_full().gap(8.).child(status_row);
-    if let Some(text) = banner { standing = standing.child(label(&text, META, c.secondary).wrap()); }
+    chips = chips.child(chip(&format!("+{} −{}", item.additions, item.deletions), c.secondary, c.well))
+        .child(chip(&format!("{} files", item.changed_files), c.secondary, c.well));
+    if let Some(decision) = item.decision.as_ref().filter(|_| item.status != "needs-review") {
+        chips = chips.child(label(&when(&decision.at, now), META, c.muted));
+    }
+    body = body.child(chips);
+    if let Some(task) = item.task.as_ref().and_then(|t| t.title.as_deref()) {
+        body = body.child(label(task, BODY, c.prose).wrap());
+    }
     if let Some(feedback) = item.decision.as_ref().and_then(|d| d.feedback.as_deref())
         .filter(|_| matches!(item.status.as_str(), "changes-requested" | "updated")) {
-        standing = standing.child(row().w_full().gap(10.)
-            .child(el().w(3.).h_full().radius(2.).fill(c.edge))
-            .child(col().grow(1.).min_w(0.).gap(2.)
-                .child(label("Your feedback", BADGE, c.muted))
-                .child(label(feedback, META, c.prose).wrap().selectable(true))));
+        body = body.child(row().w_full().gap(10.)
+            .child(el().w(3.).h_full().radius(2.).fill(c.paused))
+            .child(label(feedback, META, c.prose).grow(1.).min_w(0.).wrap().selectable(true)));
     }
-    body = body.child(standing);
-
-    // What it was for.
-    if let Some(task) = item.task.as_ref().and_then(|t| t.title.as_deref()) {
-        body = body.child(col().w_full().gap(6.).child(section("What it's for", c)).child(label(task, BODY, c.prose).wrap()));
-    } else if !item.by_tot {
-        body = body.child(label(&format!("Opened by {} outside Tot.", item.author.as_deref().unwrap_or("someone")), META, c.muted));
+    if !detail.proof.is_empty() {
+        body = body.child(col().w_full().gap(8.).child(section("Proof", c)).child(proof_view(s, detail, c)));
     }
-
-    // Proof.
-    let mut proof = col().w_full().gap(8.)
-        .child(row().w_full().items_center().child(section(&format!("Proof{}", if detail.proof.is_empty() { String::new() } else { format!(" · {}", detail.proof.len()) }), c).grow(1.)));
-    if detail.proof.is_empty() {
-        proof = proof.child(well(col(), c, 10.).w_full().padding(14.).gap(6.)
-            .child(label("No screenshots or recordings yet.", LABEL, c.text))
-            .child(label("Ask the project's bot to run it and attach proof of it working before you decide.", META, c.muted).wrap()));
-    } else {
-        proof = proof.child(proof_view(s, detail, c));
-    }
-    body = body.child(proof);
-
-    // Description.
     if !detail.body.trim().is_empty() {
         let lines = detail.body.lines().count();
         let shown = if panel.body_open || lines <= BODY_LINES { detail.body.trim().to_owned() }
             else { detail.body.lines().take(BODY_LINES).collect::<Vec<_>>().join("\n") };
-        let mut description = col().w_full().gap(6.).child(section("Description", c))
-            .child(prose(&shown, c));
+        let mut description = col().w_full().gap(6.).child(section("Description", c)).child(prose(&shown, c));
         if lines > BODY_LINES {
             let open = panel.body_open;
-            description = description.child(row().key("review-body-more").h(26.).items_center().cursor(Cursor::Pointer)
+            description = description.child(row().key("review-body-more").h(24.).items_center().cursor(Cursor::Pointer)
                 .role("button").focusable(true).press_on_return().label(if open { "Show less" } else { "Show more" })
-                .child(label(if open { "Show less" } else { "Show more" }, NAV_ITEM, c.accent))
+                .child(label(if open { "Show less" } else { "Show more" }, META, c.accent))
                 .on_press(|s: &mut State| s.review.body_open = !s.review.body_open));
         }
         body = body.child(description);
     }
-
-    // Checks, failures first.
     if !detail.all_checks.is_empty() {
         let mut checks = detail.all_checks.clone();
         let rank = |status: &str| match status { "failure" | "cancelled" | "action-required" => 0, "pending" => 1, _ => 2 };
         checks.sort_by_key(|check| rank(&check.status));
-        let mut list = list_well(col(), c, 10.).w_full().padding(4.).gap(1.);
+        let mut list = col().w_full().gap(0.);
         for check in checks.iter().take(30) {
-            let (mark, tone) = match rank(&check.status) { 0 => ("✕", c.error), 1 => ("•", c.waiting), _ => ("✓", c.working) };
-            let mut line = row().w_full().min_h(32.).px(10.).gap(10.).items_center()
-                .child(label(mark, LABEL, tone).w(12.))
+            let mark = match rank(&check.status) {
+                0 => glyph(&crate::hugeicons::CANCEL, 12., c.error),
+                1 => activity::working_glyph(&s.activity, 10., 11., "Running"),
+                _ => glyph(&icons::CHECK, 12., c.working),
+            };
+            let mut line = row().w_full().h(30.).px(8.).gap(10.).items_center().radius(7.)
+                .child(el().w(14.).center().child(mark).a11y_hidden())
                 .child(label(&check.name, NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
                 .children(check.description.as_deref().filter(|d| !d.is_empty())
-                    .map(|d| label(d, META, c.muted).max_lines(1).shrink().min_w(0.).max_w(260.)));
+                    .map(|d| label(d, META, c.muted).max_lines(1).shrink().min_w(0.).max_w(280.)));
             if let Some(url) = check.url.clone().filter(|u| u.starts_with("https://")) {
-                line = line.radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer).role("link")
-                    .label(format!("{} details", check.name))
+                line = line.hover_fill(c.hover).cursor(Cursor::Pointer).role("link").label(format!("{} details", check.name))
                     .on_press_tx(move |_: &mut State, tx: &mut Tx| { let _ = tx.open_url(&url); });
             }
             list = list.child(line);
         }
         body = body.child(col().w_full().gap(6.).child(section("Checks", c)).child(list));
     }
-
-    // Decision bar.
-    let mut bar = col().w_full().max_w(820.).gap(10.).px(20.).py(12.);
-    if let Some((ok, text)) = &panel.notice {
-        bar = bar.child(label(text, META, if *ok { c.working } else { c.error }).wrap().role(if *ok { "status" } else { "alert" }));
-    }
-    if let Some(compose) = &panel.compose {
-        let (title, hint, send) = match compose.mode {
-            Mode::Reject => ("What needs to change?", "Be specific. The project's bot picks this up on the same branch.", "Send back"),
-            Mode::Proof => ("What should the proof show?", "Optional. Screenshots and a short recording are asked for either way.", "Ask for proof"),
-        };
-        let ready = !busy && (compose.mode == Mode::Proof || !compose.text.text.trim().is_empty());
-        let mut send_button = button_el("review-compose-send", send, Some(c.accent), ready, c);
-        if ready { send_button = send_button.on_press(send_compose); }
-        let mut form = col().w_full().gap(8.)
-            .child(label(title, LABEL, c.text))
-            .child(well(col(), c, 10.).w_full().padding(10.).child(rune::auto_grow(
-                text_input(&compose.text, BODY).w_full().wrap_anywhere().key("review-compose").label(title)
-                    .color(c.text).placeholder(hint, c.muted).max_len(8000)
-                    .on_edit(|s: &mut State| &mut s.review.compose.as_mut().expect("composing").text)
-                    .on_submit(|s: &mut State, _| send_compose(s)), 2, 8)));
-        let mut actions = row().w_full().gap(8.).items_center();
-        if compose.mode == Mode::Reject {
-            let on = compose.comment;
-            actions = actions.child(row().key("review-compose-comment").gap(8.).items_center().cursor(Cursor::Pointer)
-                .role("checkbox").checked(on).focusable(true).press_on_return().label("Also comment on the pull request")
-                .child(el().size(16., 16.).radius(4.).center().border(1.5, if on { c.accent } else { c.edge })
-                    .fill(if on { c.accent } else { c.card }).children(on.then(|| glyph(&icons::CHECK, 10., c.card))))
-                .child(label("Also comment on the pull request", META, c.secondary))
-                .on_press(|s: &mut State| if let Some(compose) = &mut s.review.compose { compose.comment = !compose.comment }));
-        }
-        actions = actions.child(el().grow(1.))
-            .child(button_el("review-compose-cancel", "Cancel", None, !busy, c).on_press(|s: &mut State| s.review.compose = None))
-            .child(send_button);
-        form = form.child(actions);
-        bar = bar.child(form);
-    } else if open {
-        let conflicting = item.mergeability == "conflicting";
-        let failing = item.checks.failed > 0;
-        let pending = item.checks.pending > 0 || item.is_draft || item.blockers.iter().any(|b| b.kind == "behind");
-        let decided = item.status == "merging";
-        let can_approve = !busy && !conflicting && detail.can_merge && !decided && item.head_sha.is_some();
-        let approve_name = if panel.confirm_override { "Approve anyway and merge" }
-            else if decided { "Approved" }
-            else if pending { "Approve · merge when ready" }
-            else { "Approve and merge" };
-        let mut approve_button = button_el("review-approve", approve_name, Some(if panel.confirm_override { c.error } else { c.working }), can_approve, c);
-        if can_approve { approve_button = approve_button.on_press(approve); }
-        if conflicting { approve_button = approve_button.help("It conflicts with the base branch. Send it back so the agent resolves them."); }
-        let can_reject = !busy && item.status != "changes-requested";
-        let mut reject_button = button_el("review-reject", "Request changes", None, can_reject, c);
-        if can_reject {
-            reject_button = reject_button.on_press_tx(|s: &mut State, tx: &mut Tx| {
-                s.review.compose = Some(Compose { mode: Mode::Reject, text: TextEdit::default(), comment: true });
-                s.review.confirm_override = false;
-                tx.focus_when_shown("review-compose", true);
-            });
-        }
-        let mut proof_button = button_el("review-ask-proof", "Ask for proof", None, !busy, c);
-        if !busy {
-            proof_button = proof_button.on_press_tx(|s: &mut State, tx: &mut Tx| {
-                s.review.compose = Some(Compose { mode: Mode::Proof, text: TextEdit::default(), comment: false });
-                tx.focus_when_shown("review-compose", true);
-            });
-        }
-        if panel.confirm_override && failing {
-            bar = bar.child(label("Checks are failing. Merge anyway only if you know the failures don't matter.", META, c.error).wrap());
-        }
-        bar = bar.child(row().w_full().gap(8.).items_center().flex_wrap()
-            .child(reject_button)
-            .child(proof_button)
-            .child(el().grow(1.))
-            .children(busy.then(|| activity::working_glyph(&s.activity, 12., 13., "Working").a11y_hidden()))
-            .child(approve_button));
-    }
-    col().key("review-detail").w_full().h_full().min_h(0.)
+    let mut page = col().key("review-detail").w_full().h_full().min_h(0.)
         .child(top)
-        .child(col().w_full().grow(1.).shrink().min_h(0.).items_center().scroll(ScrollSpec { stick_bottom: false }).child(body))
-        .child(col().w_full().items_center().border_sides([1., 0., 0., 0.], c.edge_soft).child(bar))
+        .child(col().w_full().grow(1.).shrink().min_h(0.).items_center().scroll(ScrollSpec { stick_bottom: false }).child(body));
+    if let Some(actions) = footer_actions {
+        page = page.child(row().w_full().px(14.).py(10.).justify_end().border_sides([1., 0., 0., 0.], c.edge_soft).child(actions));
+    }
+    page
 }
 
 /// A pull request body with its headings and bullets drawn plainly, not as raw markdown.
@@ -907,7 +907,7 @@ fn viewer_view(s: &State, id: &str, c: &Colors) -> El {
         Some(Ok(image)) => el().w_full().grow(1.).min_h(0.).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
             .role("img").label(name.clone()),
         Some(Err(error)) => el().w_full().grow(1.).center().child(label(error, META, c.muted)),
-        None => el().w_full().grow(1.).center().child(label("Loading…", META, c.muted)),
+        None => el().w_full().grow(1.).center().child(activity::working_glyph(&s.activity, 12., 13., "Loading")),
     };
     col().key("review-viewer").w_full().h_full().min_h(0.)
         .child(row().w_full().min_h(52.).px(14.).gap(8.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
@@ -926,21 +926,19 @@ pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
     } else if let Some(detail) = &panel.detail {
         Some(detail_view(s, detail, c, narrow, docked && narrow))
     } else if panel.selected.is_some() {
-        Some(col().w_full().h_full().center().gap(8.)
-            .children(panel.detail_error.as_ref().map(|e| label(e, META, c.error).wrap().max_w(420.)))
-            .children(panel.detail_error.is_none().then(|| row().gap(8.).items_center()
-                .child(activity::working_glyph(&s.activity, 12., 13., "Loading").a11y_hidden())
-                .child(label("Loading pull request…", META, c.muted)))))
+        Some(col().w_full().h_full().center()
+            .child(match &panel.detail_error {
+                Some(error) => label(error, META, c.error).wrap().max_w(420.).role("alert"),
+                None => activity::working_glyph(&s.activity, 12., 13., "Loading"),
+            }))
     } else { None };
     let body = if narrow {
         main.unwrap_or_else(|| list_view(s, c, docked))
     } else {
         row().w_full().h_full().min_h(0.)
-            .child(col().w(360.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c, docked)))
+            .child(col().w(340.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c, docked)))
             .child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(||
-                col().w_full().h_full().center().gap(6.)
-                    .child(empty_state(c, &crate::hugeicons::GIT_PULL_REQUEST, "Pick a pull request to review"))
-                    .child(label("See its proof, checks and what it was for, then approve or send it back.", META, c.muted)))))
+                col().w_full().h_full().center().child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 22., c.muted).a11y_hidden()))))
     };
     panel_frame(col().key("review-page").grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(body), c)
 }
