@@ -1,4 +1,4 @@
-import { spokenMainRequest, spokenProjectRequest } from "./project-request.ts";
+import { postsIntoMainChat, readsMainChat, spokenMainRequest, spokenProjectRequest } from "./project-request.ts";
 import {
   clockVoiceAnswer,
   externalLookupQuestion,
@@ -39,6 +39,8 @@ export type VoiceToolCapabilities = {
   personas?: boolean;
   delegatePersona?: boolean;
   usageLimits?: boolean;
+  readMainChat?: boolean;
+  postToMain?: boolean;
 };
 
 export type RealtimeToolProperty =
@@ -172,6 +174,10 @@ export function routeVoiceTurn(
     if (/^(?:what(?:'s| is| was) (?:the )?(?:latest tot (?:release|version|update)|latest (?:release|version|update) (?:of|for) tot)|what(?:'s| is) new in (?:the )?latest tot (?:release|update))$/iu.test(question))
       return { kind: "release_notes", version: "latest" };
   }
+
+  // Main chat is this call's own chat area: voice reads it and posts into it directly.
+  if (capabilities.readMainChat && readsMainChat(text)) return { kind: "voice_agent" };
+  if (capabilities.postToMain && postsIntoMainChat(text)) return { kind: "voice_agent" };
 
   const mainIntent = spokenMainRequest(text);
   if (mainIntent === "display") return { kind: "share_to_main" };
@@ -651,6 +657,37 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
           },
         },
         required: ["persona", "request"],
+        additionalProperties: false,
+      },
+    });
+  }
+  if (capabilities.readMainChat) {
+    tools.push({
+      type: "function",
+      name: "read_main_chat",
+      description:
+        "Read the latest messages in Main chat, your own chat area shown under this call: what the caller typed, pasted or attached there, and what Main chat answered or finished. Read-only.",
+      parameters: {
+        type: "object",
+        properties: {
+          limit: { type: "integer", description: "How many recent messages to read, 1 to 12. Default 6." },
+        },
+        additionalProperties: false,
+      },
+    });
+  }
+  if (capabilities.postToMain) {
+    tools.push({
+      type: "function",
+      name: "post_to_main_chat",
+      description:
+        "Post text into Main chat as a note from you, without starting a Main chat turn. Use it for anything better read than heard (lists, links, code, steps, drafts) or when the caller asks you to put something in the chat.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "The exact Markdown text to post." },
+        },
+        required: ["text"],
         additionalProperties: false,
       },
     });
