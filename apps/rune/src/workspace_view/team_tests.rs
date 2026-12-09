@@ -882,7 +882,7 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     settle(&mut rt);
     let team_control = |rt: &Runtime<super::State>| rt.elements().into_iter()
         .find(|e| e.key.as_deref() == Some("open-team") && !e.exiting).unwrap();
-    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project team, 2 running"));
+    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project work, 2 running"));
     press(&mut rt, "open-team");
     settle(&mut rt);
     let elements = rt.elements();
@@ -917,7 +917,7 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
     assert!(find(&rt, "team/build").is_some(), "cached worker remains reachable");
     press(&mut rt, "close-team");
     settle(&mut rt);
-    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project team"));
+    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project work"));
 
     rt.update(|s, _| {
         s.catalog.activity_workers_current = Some(true);
@@ -931,7 +931,7 @@ fn team_inset_counts_only_confirmed_running_roster_workers() {
         s.catalog.activity_workers_current = None;
     });
     settle(&mut rt);
-    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project team, 2 running"));
+    assert_eq!(team_control(&rt).label.as_deref(), Some("Show project work, 2 running"));
     press(&mut rt, "open-team");
     settle(&mut rt);
     assert!(find(&rt, "team/build").is_some());
@@ -1177,7 +1177,7 @@ fn team_inset_fades_in_place_and_restores_keyboard_focus() {
         rt.on_key = Some(on_key);
         rt.set_system_reduced_motion(reduced);
         settle(&mut rt);
-        let button = find(&rt, "team-inset-button").unwrap();
+        let button = find(&rt, "open-team").unwrap();
         let tab = KeyEvent { key: Key::Tab, mods: Default::default() };
         for _ in 0..24 {
             rt.key(tab.clone());
@@ -1208,7 +1208,7 @@ fn team_inset_fades_in_place_and_restores_keyboard_focus() {
         assert_eq!(chat.opacity < 1., !reduced);
         settle(&mut rt);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("open-team") && e.focus_visible));
-        assert_eq!(find(&rt, "team-inset-button"), Some(button));
+        assert_eq!(find(&rt, "open-team"), Some(button));
     }
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::desktop_surfaces::ui::neutral_focus;
-use crate::hugeicons::{CANCEL, FILE, FOLDER, PEN_LINE, PLUS};
+use crate::hugeicons::{BOOK_OPEN, CANCEL, FILE, PEN_LINE, PLUS};
 use rune::{FileDialogOptions, Latest, TextEdit, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -112,13 +112,22 @@ fn text_action(
     if disabled { button } else { neutral_focus(button, c).hover_fill(c.hover).cursor(Cursor::Pointer) }
 }
 
+/// Opens the project's knowledge: the instructions and documents its bot and workers read.
 pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     if !s.surfaces.client.scopes().can_manage_limits { return None; }
     let id = project.project_id.clone()?;
     let selected = s.project_context.project.as_ref() == Some(&id);
-    let name = if selected { "Hide project context" } else { "Show project context" };
-    let size = if s.embedded || s.narrow.get() { 44. } else { 28. };
-    let button = icon_action("project-context-open", name, &FOLDER, size, c);
+    let name = if selected { "Hide project knowledge" } else { "Project knowledge" };
+    let compact = s.embedded || s.narrow.get();
+    let mut button = row().key("project-context-open").h(if compact { 44. } else { 28. })
+        .px(if compact { 12. } else { 8. }).gap(6.).items_center().radius(8.).continuous_corners()
+        .hover_fill(c.hover).role("button").label(name)
+        .help("Project knowledge · instructions and documents this project's bot and workers read")
+        .focusable(true).press_on_return().cursor(Cursor::Pointer).no_window_drag()
+        .child(glyph(&BOOK_OPEN, 15., c.secondary).a11y_hidden());
+    if !compact {
+        button = button.child(label("Knowledge", NAV, c.text).a11y_hidden());
+    }
     let button = if selected { selected_fill(button, c) } else { button };
     Some(button.on_press_tx(move |s: &mut State, tx: &mut Tx| {
         s.project_context.close();
@@ -130,6 +139,22 @@ pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
         }
         tx.instant();
     }))
+}
+
+/// An empty section: what it is for and the one action that fills it.
+fn empty_section(text: &str, action: El, c: &Colors) -> El {
+    well(col(), c, 10.).w_full().padding(12.).gap(10.)
+        .child(label(text, NAV_ITEM, c.secondary).w_full().wrap())
+        .child(row().child(action))
+}
+
+fn fill_action(key: &str, name: &str, icon: &'static rune::Icon, hit: f32, busy: bool, c: &Colors) -> El {
+    let button = row().key(key).h(hit.min(32.)).px(10.).gap(6.).items_center().radius(7.).continuous_corners()
+        .fill(c.card).border(1., c.edge_soft).role("button").label(name).focusable(true).press_on_return()
+        .disabled(busy)
+        .child(glyph(icon, 13., c.secondary).a11y_hidden())
+        .child(label(name, SECTION, c.text));
+    if busy { button } else { neutral_focus(button, c).hover_fill(c.hover).cursor(Cursor::Pointer) }
 }
 
 fn open_file(s: &mut State, tx: &mut Tx, project: String, revision: u64) {
@@ -187,15 +212,17 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
     let header = panel_header(c)
         .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 14. }).pr(10.)
         .gap(7.)
-        .child(glyph(&FOLDER, 16., c.secondary))
-        .child(label("Project context", TITLE, c.text).grow(1.).min_w(0.).max_lines(1))
-        .child(icon_action("project-context-close", "Close project context", &CANCEL, hit, c)
+        .child(glyph(&BOOK_OPEN, 16., c.secondary))
+        .child(label("Project knowledge", TITLE, c.text).grow(1.).min_w(0.).max_lines(1))
+        .child(icon_action("project-context-close", "Close project knowledge", &CANCEL, hit, c)
             .on_press_tx(|s: &mut State, tx: &mut Tx| {
                 s.project_context.close();
                 tx.instant();
                 tx.focus_when_shown("project-context-open", tx.by_keys());
             }));
-    let mut content = col().w_full().max_w(460.).gap(12.);
+    let mut content = col().w_full().max_w(460.).gap(14.)
+        .child(label("This project's bot and every worker it starts read these on each task, on top of the repo's own AGENTS.md or CLAUDE.md.",
+            META, c.muted).w_full().wrap());
     if let Some(error) = &panel.error {
         content = content.child(label(error, META, c.error).wrap_anywhere().role("alert"))
             .child(text_action("project-context-reload", "Reload", c.text, hit, busy, c,
@@ -215,13 +242,13 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
             let heading = |text: &str| label(text, LABEL, c.text).grow(1.);
             let mut instructions = col().w_full().gap(5.)
                 .child(row().w_full().min_h(hit).items_center().child(heading("Instructions"))
-                    .children((!panel.editing).then_some(edit)));
+                    .children((!panel.editing && !data.instructions.is_empty()).then_some(edit)));
             if panel.editing {
                 instructions = instructions
                     .child(well(col(), c, 8.).w_full().padding(9.).child(rune::auto_grow(
                         text_input(&panel.instructions, NAV_ITEM).w_full().wrap_anywhere()
                             .key("project-context-instructions").label("Project instructions").color(c.text)
-                            .placeholder("How should Tot work on this project?", c.muted)
+                            .placeholder("For example: Use pnpm. Keep PRs small. Never deploy without asking me.", c.muted)
                             .max_len(8192).disabled(busy)
                             .on_edit(|s: &mut State| &mut s.project_context.instructions)
                             .on_submit(|s: &mut State, _| { s.project_context.instructions.insert("\n"); }),
@@ -240,25 +267,38 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
                                 request(s, Some(json!({"revision":revision,"kind":"instructions","text":text})), true);
                             })));
             } else {
-                let (text, color) = if data.instructions.is_empty() {
-                    ("Tell Tot how to work on this project.", c.muted)
+                instructions = if data.instructions.is_empty() {
+                    instructions.child(empty_section(
+                        "No instructions yet. Add the rules you'd otherwise repeat: tools, conventions, what needs your OK.",
+                        fill_action("project-context-add-instructions", "Add instructions", &PEN_LINE, hit, busy, c)
+                            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                                s.project_context.editing = true;
+                                tx.focus_when_shown("project-context-instructions", true);
+                            }),
+                        c))
                 } else {
-                    (data.instructions.as_str(), c.prose)
+                    instructions.child(well(col(), c, 10.).w_full().padding(12.)
+                        .child(label(&data.instructions, NAV_ITEM, c.prose).w_full().wrap_anywhere().selectable(true)))
                 };
-                instructions = instructions.child(label(text, NAV_ITEM, color)
-                    .w_full().wrap_anywhere().selectable(!data.instructions.is_empty()));
             }
             let mut documents = col().w_full().gap(4.)
                 .child(row().w_full().min_h(hit).items_center().gap(7.)
                     .child(label("Documents", LABEL, c.text))
                     .child(label(&data.documents.len().to_string(), META, c.muted))
                     .child(el().grow(1.))
-                    .child(icon_action("project-context-upload", "Add a text document", &PLUS, hit, c)
-                        .disabled(busy)
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| open_file(s, tx, project.clone(), revision))));
+                    .children((!data.documents.is_empty()).then(|| {
+                        let project = project.clone();
+                        icon_action("project-context-upload", "Add a text document", &PLUS, hit, c)
+                            .disabled(busy)
+                            .on_press_tx(move |s: &mut State, tx: &mut Tx| open_file(s, tx, project.clone(), revision))
+                    })));
             if data.documents.is_empty() {
-                documents = documents.child(label("Add notes, briefs, or reference files.", NAV_ITEM, c.muted)
-                    .w_full().wrap());
+                let project = panel.project.clone().unwrap_or_default();
+                documents = documents.child(empty_section(
+                    "No documents yet. Add specs, briefs or notes as text files for every task to draw on.",
+                    fill_action("project-context-add-document", "Add document", &PLUS, hit, busy, c)
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| open_file(s, tx, project.clone(), revision)),
+                    c));
             } else {
                 let mut list = well(col(), c, 8.).w_full().padding(3.);
                 for doc in &data.documents {
