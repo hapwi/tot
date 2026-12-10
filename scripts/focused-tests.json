@@ -168,5 +168,6 @@
   "test/usage.test.ts",
   "test/usage-visual.test.ts",
   "test/usage-limits.test.ts",
-  "test/project-bot-pr-request.test.ts"
+  "test/project-bot-pr-request.test.ts",
+  "test/office-preview.test.ts"
 ]

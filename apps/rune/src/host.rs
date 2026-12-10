@@ -976,7 +976,8 @@ impl Host {
         #[derive(Deserialize)]
         struct Ticket { token: String }
         let url = self.attachment_url(item)?;
-        let ticket: Ticket = self.execute(self.client.get(url)
+        // The host may first convert an Office document, which can take a while on a cold start.
+        let ticket: Ticket = self.execute(self.client.get(url).timeout(Duration::from_secs(75))
             .header("x-tot-request", "1").header("x-tot-document-preview", "1"))?;
         if ticket.token.len() != 43 || !ticket.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err("Tot returned an invalid preview address.".into());

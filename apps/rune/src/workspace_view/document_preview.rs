@@ -5,7 +5,8 @@ use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, icon, row, text};
 const TEXT_LIMIT: usize = 16 * 1024;
 
 pub(super) enum Document {
-    Pdf { opening: bool },
+    /// A PDF, or an Office document the host converts to PDF for reading (`office`).
+    Pdf { opening: bool, office: bool },
     Text(TextState),
     Other,
 }
@@ -20,7 +21,9 @@ pub(super) struct TextPreview {
 pub(super) fn classify(name: &str, mime: &str) -> Document {
     let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
     if mime == "application/pdf" || (matches!(mime, "" | "application/octet-stream") && extension.as_deref() == Some("pdf")) {
-        Document::Pdf { opening: false }
+        Document::Pdf { opening: false, office: false }
+    } else if is_office(extension.as_deref(), mime) {
+        Document::Pdf { opening: false, office: true }
     } else if mime.starts_with("text/") || matches!(mime, "application/json" | "application/xml" | "image/svg+xml")
         || (matches!(mime, "" | "application/octet-stream") && matches!(extension.as_deref(), Some(
             "txt" | "md" | "markdown" | "csv" | "tsv" | "json" | "jsonl" | "log" | "html" | "htm" | "xml" | "svg"
@@ -31,6 +34,14 @@ pub(super) fn classify(name: &str, mime: &str) -> Document {
     } else {
         Document::Other
     }
+}
+
+fn is_office(extension: Option<&str>, mime: &str) -> bool {
+    mime.starts_with("application/vnd.openxmlformats-officedocument.")
+        || mime.starts_with("application/vnd.oasis.opendocument.")
+        || matches!(mime, "application/msword" | "application/vnd.ms-excel" | "application/vnd.ms-powerpoint" | "application/rtf")
+        || (matches!(mime, "" | "application/octet-stream")
+            && matches!(extension, Some("docx" | "doc" | "xlsx" | "xls" | "pptx" | "ppt" | "odt" | "ods" | "odp" | "rtf")))
 }
 
 fn text_preview(bytes: &[u8]) -> Result<TextPreview, String> {
@@ -75,13 +86,13 @@ pub(super) fn load_text(s: &mut State) {
 
 fn open(s: &mut State, external: bool) {
     let Some(viewer) = &s.media.viewer else { return; };
-    if !matches!(viewer.document, Some(Document::Pdf { opening: false })) { return; }
+    let Some(Document::Pdf { opening: false, office }) = viewer.document else { return; };
     let Some(file) = attachment(s, viewer) else { return; };
     let id = viewer.id.clone();
     let host = s.host.clone();
     let viewer = s.media.viewer.as_mut().unwrap();
     viewer.error = None;
-    viewer.document = Some(Document::Pdf { opening: true });
+    viewer.document = Some(Document::Pdf { opening: true, office });
     if let Some(wake) = &s.wake { s.media.pdf_window.set_waker(wake.clone()); }
     s.media.pdf_window.request(file, move |file| (id, external, host.pdf_preview_url(&file)));
 }
@@ -108,7 +119,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some((id, external, result)) = s.media.pdf_window.take()
         && s.media.viewer.as_ref().is_some_and(|v| v.id == id)
     {
-        s.media.viewer.as_mut().unwrap().document = Some(Document::Pdf { opening: false });
+        let viewer = s.media.viewer.as_mut().unwrap();
+        let office = matches!(viewer.document, Some(Document::Pdf { office: true, .. }));
+        viewer.document = Some(Document::Pdf { opening: false, office });
         let error = match result {
             Ok(url) if external || s.embedded => tx.open_url_then(&url, |s: &mut State, result, _| {
                 if let Err(error) = result && let Some(viewer) = &mut s.media.viewer
@@ -118,7 +131,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }).err().map(|error| error.to_string()),
             Ok(url) => match s.route_chat_link(&url) {
                 ChatLink::InApp => { close_viewer(s); None }
-                _ => Some("Couldn’t open the PDF viewer.".into()),
+                _ => Some("Couldn’t open the document viewer.".into()),
             },
             Err(error) => Some(error),
         };
@@ -131,7 +144,12 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn label(document: &Document) -> &'static str {
-    match document { Document::Pdf { .. } => "PDF", Document::Text(_) => "Text", Document::Other => "File" }
+    match document {
+        Document::Pdf { office: false, .. } => "PDF",
+        Document::Pdf { office: true, .. } => "Document",
+        Document::Text(_) => "Text",
+        Document::Other => "File",
+    }
 }
 
 pub(super) fn body(s: &State, v: &Viewer, document: &Document, bounds: (f32, f32), c: &Colors) -> El {
@@ -157,13 +175,15 @@ pub(super) fn body(s: &State, v: &Viewer, document: &Document, bounds: (f32, f32
             body = body.child(text(if file.is_none() { "Preview is available when the upload finishes." } else { "Loading preview…" })
                 .color(c.secondary).role("status").wrap());
         }
-        Document::Pdf { opening } => {
+        Document::Pdf { opening, office } => {
             let detail = if file.is_none() {
                 "Preview is available when the upload finishes."
             } else if *opening {
-                "Opening PDF…"
+                if *office { "Preparing a preview…" } else { "Opening PDF…" }
             } else if s.embedded {
-                "Read this PDF in your browser."
+                if *office { "Read this document in your browser." } else { "Read this PDF in your browser." }
+            } else if *office {
+                "Read and scroll this document in Tot’s browser."
             } else {
                 "Read, scroll and zoom this PDF in Tot’s browser."
             };
@@ -178,9 +198,9 @@ pub(super) fn body(s: &State, v: &Viewer, document: &Document, bounds: (f32, f32
     }
     if let Some(file) = file {
         let mut actions = row().w_full().gap(6.).flex_wrap();
-        if matches!(document, Document::Pdf { opening: false }) {
+        if let Document::Pdf { opening: false, office } = document {
             if !s.embedded {
-                actions = actions.child(button("preview-pdf", "Open PDF preview", c)
+                actions = actions.child(button("preview-pdf", if *office { "Open preview" } else { "Open PDF preview" }, c)
                     .on_press(|s: &mut State| open(s, false)));
             }
             actions = actions.child(button("browser-pdf", "Open in browser", c)
@@ -314,7 +334,7 @@ mod tests {
                 assert!(button[0] >= panel[0] && button[0] + button[2] <= panel[0] + panel[2], "{size:?}: {key}");
             }
             press(&mut rt, "browser-pdf");
-            wait(&mut rt, |s| matches!(s.media.viewer.as_ref().and_then(|v| v.document.as_ref()), Some(Document::Pdf { opening: false })));
+            wait(&mut rt, |s| matches!(s.media.viewer.as_ref().and_then(|v| v.document.as_ref()), Some(Document::Pdf { opening: false, .. })));
             let requests = rt.take_url_requests();
             assert_eq!(requests, [format!("{endpoint}/?pdf-preview#{}", &TOKEN[..43])]);
             press(&mut rt, "preview-pdf");
@@ -334,7 +354,10 @@ mod tests {
         assert!(text_preview(&[0, b'a']).is_err());
         assert!(matches!(classify("notes.pdf", "text/plain"), Document::Text(TextState::Waiting)));
         assert!(matches!(classify("notes.pdf", "application/octet-stream"), Document::Pdf { .. }));
-        assert!(matches!(classify("notes.docx", "application/octet-stream"), Document::Other));
+        assert!(matches!(classify("notes.docx", "application/octet-stream"), Document::Pdf { office: true, .. }));
+        assert!(matches!(classify("deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            Document::Pdf { office: true, .. }));
+        assert!(matches!(classify("archive.zip", "application/zip"), Document::Other));
     }
 
     #[test]

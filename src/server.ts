@@ -176,6 +176,7 @@ import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
 import { DocumentPreviews, sendAttachmentDownload } from "./document-preview.ts";
+import { isOfficeDocument, officeToPdf } from "./office-preview.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds, nativePhotoPreview } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
@@ -3547,9 +3548,18 @@ const server = createServer(async (req, res) => {
       const workers = rows.flatMap((row) => store.get(`workers:${row.id}`, []));
       return json(res, 200, taskReviewEvidence(store, ids, workers));
     }
-    const issuePdfPreview = (file: { name: string; bytes: Buffer }, mime: string) => {
+    const issuePdfPreview = async (file: { name: string; bytes: Buffer }, mime: string) => {
       if (!requestOrigin || req.headers.origin !== requestOrigin || req.headers["x-tot-request"] !== "1")
         return json(res, 403, { error: "Open the PDF from Tot." });
+      // Office documents are read as a PDF the host makes on request.
+      if (isOfficeDocument(file.name, mime)) {
+        try {
+          file = await officeToPdf(file);
+          mime = "application/pdf";
+        } catch (error) {
+          return json(res, 422, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
       const token = documentPreviews.issue({
         name: file.name, bytes: file.bytes, origin: requestOrigin, deviceId: access.device?.deviceId ?? null,
       }, mime);
