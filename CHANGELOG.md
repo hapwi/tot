@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Chat text no longer shows through the working line and workers pill above the composer when you scroll. It fades out behind them.
+- Chat text no longer shows through the working line and workers pill above the composer when you scroll. They sit on a solid backdrop that fades into the chat above.
+- Worker activity groups say what the worker did, such as "Edited 2 files · 3 reads, 1 command", "Explored 4 files, 2 searches" or "Ran 3 commands". While a worker is thinking, the group shows "Thinking" with the topic it's on.
 
 - A message you send while Tot or a persona is replying waits under the reply as Queued, then sends when the reply finishes. Choose Steer to send it into the current reply now, or Edit to take it back to the composer.
 

@@ -80,22 +80,15 @@ pub(super) fn group(
             format!("{} · {}", step.title, step.status)
         }
     } else {
-        let mut counts = [0; 5];
-        for step in steps {
-            counts[match step.kind {
-                WorkerActivityKind::Command => 0, WorkerActivityKind::Web => 1,
-                WorkerActivityKind::Thought => 2, WorkerActivityKind::Tool => 3, _ => 4,
-            }] += 1;
-        }
-        let mut summary = counts.into_iter().zip([
-            ("command", "commands"), ("web search", "web searches"), ("thought", "thoughts"),
-            ("tool call", "tool calls"), ("event", "events"),
-        ]).filter(|(count, _)| *count != 0).map(|(count, (one, many))|
-            format!("{count} {}", if count == 1 { one } else { many }))
-            .collect::<Vec<_>>().join(", ");
+        let mut summary = activity_label(steps);
         if let Some(step) = active {
-            let active_label = step.context.preview.as_deref().unwrap_or(step.title.as_str());
-            summary.push_str(&format!(" · {active_label} {}", step.status.to_lowercase()));
+            if step.kind == WorkerActivityKind::Thought {
+                let heading = step.context.preview.as_deref().and_then(reasoning_heading);
+                summary.push_str(&heading.map_or_else(|| " · Thinking".to_owned(), |heading| format!(" · Thinking · {heading}")));
+            } else {
+                let active_label = step.context.preview.as_deref().unwrap_or(step.title.as_str());
+                summary.push_str(&format!(" · {active_label} {}", step.status.to_lowercase()));
+            }
         }
         for (count, status) in [(failed, "failed"), (stopped, "stopped"), (cancelled, "cancelled"), (declined, "declined")] {
             if count != 0 { summary.push_str(&format!(" · {count} {status}")); }
@@ -127,6 +120,79 @@ pub(super) fn group(
         group = group.child(col().pl(10.).gap(2.).children(steps.iter().map(|step| step_row(s, step, width, c))));
     }
     group
+}
+
+/// What a group of steps did, named by its main kind of work first: "Edited 2 files ·
+/// 3 reads, 1 command", "Explored 4 files, 2 searches", "Ran 3 commands". Thoughts aren't
+/// counted; the live line says when the worker is thinking.
+pub(super) fn activity_label(steps: &[&WorkerActivity]) -> String {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Work { Edit, Command, Read, Search, Web, Tool, Event }
+    let work = |step: &WorkerActivity| match step.kind {
+        WorkerActivityKind::Command => Some(Work::Command),
+        WorkerActivityKind::Web => Some(Work::Web),
+        WorkerActivityKind::Tool => Some(Work::Tool),
+        WorkerActivityKind::File => {
+            let title = step.title.to_ascii_lowercase();
+            Some(if ["edit", "change", "write", "patch", "creat", "delet"].iter().any(|word| title.contains(word)) { Work::Edit }
+                else if title.contains("search") { Work::Search } else { Work::Read })
+        }
+        WorkerActivityKind::Error | WorkerActivityKind::Event => Some(Work::Event),
+        WorkerActivityKind::Thought => None,
+    };
+    let order = [Work::Edit, Work::Command, Work::Read, Work::Search, Work::Web, Work::Tool, Work::Event];
+    let counts: Vec<(Work, usize)> = order.iter()
+        .map(|kind| (*kind, steps.iter().filter(|step| work(step) == Some(*kind)).count()))
+        .filter(|(_, count)| *count > 0).collect();
+    let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+    let clause = |kind: Work, count: usize| match kind {
+        Work::Edit => plural(count, "edit", "edits"),
+        Work::Command => plural(count, "command", "commands"),
+        Work::Read => plural(count, "read", "reads"),
+        Work::Search => plural(count, "search", "searches"),
+        Work::Web => plural(count, "web step", "web steps"),
+        Work::Tool => plural(count, "tool call", "tool calls"),
+        Work::Event => plural(count, "event", "events"),
+    };
+    let Some(&(main, count)) = counts.first() else {
+        let thoughts = steps.len();
+        return if thoughts == 1 { "Thought".into() } else { format!("Thought {thoughts} times") };
+    };
+    let mut rest: Vec<(Work, usize)> = counts[1..].to_vec();
+    let head = match main {
+        Work::Edit => format!("Edited {}", plural(count, "file", "files")),
+        Work::Command => format!("Ran {}", plural(count, "command", "commands")),
+        Work::Read | Work::Search => {
+            // Reads and searches read as one exploration.
+            let reads = if main == Work::Read { count } else { 0 };
+            let searches = counts.iter().find(|(kind, _)| *kind == Work::Search).map_or(0, |(_, n)| *n);
+            rest.retain(|(kind, _)| *kind != Work::Search);
+            let mut parts = Vec::new();
+            if reads > 0 { parts.push(plural(reads, "file", "files")); }
+            if searches > 0 { parts.push(plural(searches, "search", "searches")); }
+            format!("Explored {}", parts.join(", "))
+        }
+        Work::Web => format!("Browsed the web {}", if count == 1 { "once".into() } else { format!("{count} times") }),
+        Work::Tool => format!("Used {}", plural(count, "tool", "tools")),
+        Work::Event => plural(count, "event", "events"),
+    };
+    if rest.is_empty() { return head; }
+    format!("{head} · {}", rest.into_iter().map(|(kind, count)| clause(kind, count)).collect::<Vec<_>>().join(", "))
+}
+
+/// The latest heading in a reasoning summary: a Markdown heading or a line that is all bold.
+pub(super) fn reasoning_heading(text: &str) -> Option<String> {
+    text.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let heading = if let Some(rest) = line.strip_prefix('#') {
+            rest.trim_start_matches('#').trim()
+        } else if line.len() > 4 && line.starts_with("**") && line.ends_with("**") {
+            line[2..line.len() - 2].trim()
+        } else {
+            return None;
+        };
+        (!heading.is_empty()).then(|| heading.chars().take(80).collect())
+    })
 }
 
 fn disclosure(s: &State, key: &str, open: bool, name: &str, c: &Colors) -> El {
@@ -285,6 +351,33 @@ mod tests {
     use serde_json::json;
 
     const GROUP: &str = "worker-details/entry/command-1";
+
+    fn step(title: &str, kind: WorkerActivityKind) -> WorkerActivity {
+        WorkerActivity { id: title.into(), title: title.into(), kind, status: "Completed", active: false,
+            exit_code: None, context: Default::default() }
+    }
+
+    #[test]
+    fn groups_are_named_by_what_the_worker_did() {
+        use WorkerActivityKind::*;
+        let label = |steps: &[WorkerActivity]| activity_label(&steps.iter().collect::<Vec<_>>());
+        assert_eq!(label(&[step("File edit", File), step("File edit", File), step("File read", File),
+            step("Command", Command)]), "Edited 2 files · 1 command, 1 read");
+        assert_eq!(label(&[step("File read", File), step("File search", File), step("File read", File)]),
+            "Explored 2 files, 1 search");
+        assert_eq!(label(&[step("Command", Command), step("Thinking", Thought), step("Command", Command)]),
+            "Ran 2 commands");
+        assert_eq!(label(&[step("Thinking", Thought), step("Thinking", Thought)]), "Thought 2 times");
+        assert_eq!(label(&[step("Web search", Web), step("Use browser", Tool)]), "Browsed the web once · 1 tool call");
+    }
+
+    #[test]
+    fn thinking_shows_the_latest_reasoning_heading() {
+        assert_eq!(reasoning_heading("**Reading the config**\nsome text\n## Checking tests\nmore").as_deref(),
+            Some("Checking tests"));
+        assert_eq!(reasoning_heading("**Planning the fix**\nDetails follow.").as_deref(), Some("Planning the fix"));
+        assert_eq!(reasoning_heading("plain reasoning only"), None);
+    }
 
     fn fixture(embedded: bool) -> State {
         let mut s = state("http://127.0.0.1:1", embedded);
@@ -466,7 +559,7 @@ mod tests {
             assert!(find(&rt, "stop-turn").is_none());
 
             let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
-            assert!(group.label.unwrap().ends_with("16 commands, 1 event · 1 failed"));
+            { let l = group.label.unwrap(); assert!(l.ends_with("Ran 16 commands · 1 search · 1 failed"), "{l}"); }
             assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("worker-header-status")
                 && e.label.as_deref() == Some("Finished")));
             focus(&mut rt, "worker-header-delete");
@@ -576,7 +669,7 @@ mod tests {
             let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
             settle(&mut rt);
             let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
-            assert!(group.label.unwrap().ends_with("4 commands, 2 events · 1 failed · 1 stopped"));
+            { let l = group.label.unwrap(); assert!(l.ends_with("Edited 1 file · 4 commands, 1 event · 1 failed · 1 stopped"), "{l}"); }
             for text in ["No matches", if embedded { "Failed" } else { "Failed · Exit code 2" }, "Stopped", "Recovered", "worker_progress.rs"] {
                 assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)), "{text}");
             }
