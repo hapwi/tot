@@ -684,7 +684,7 @@ mod tests {
         let channel = &mut s.catalog.project_bots[0];
         channel.active_run_id = Some("successor".into());
         s.send_started.insert(s.page.clone(), crate::RecentSend {
-            id: "old".into(), at: std::time::Instant::now(), run_seen: false, last_receipt: None, receipt_phase: None,
+            id: "old".into(), at: std::time::Instant::now(), run_seen: false, work_seen: false, last_receipt: None, receipt_phase: None,
             optimistic_until: None,
         });
         let current = Target::composer(&s).unwrap();

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- After you send a message, the working line above the composer appears at once and stays until Tot's reply starts, even when the host takes a while to start, such as just after an update. Before, it disappeared after 15 seconds and could come back only after the reply had already arrived.
+- New-message indicators work like a messaging app. A reply you're already watching at the bottom of the conversation no longer flashes an unread dot in the sidebar. When replies arrive while you're scrolled up, the pill reads "New messages" and takes you to the first new one.
+
 ## 2.11.0 - 2026-12-09
 
 - Main chat on the desktop now gets Tot's reply text the moment it's written, the way project threads and the iPhone already did, instead of re-reading the whole conversation after every change. Replies start flowing sooner and run more evenly, and the host and app do much less work while Tot is writing.

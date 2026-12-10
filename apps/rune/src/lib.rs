@@ -73,6 +73,9 @@ const LIVE_MAIN_CHAT_REFRESH_SECONDS: f64 = 1.0;
 /// full catalog, history and decision reads only back that feed up (as T3 clients resync on
 /// reconnect instead of polling). Active work keeps the 5s read for activity the feed omits.
 const QUIET_FEED_READ_SECONDS: f64 = 30.;
+/// How long Main keeps showing that Tot is on it while the host hasn't started the reply yet,
+/// for example while it finishes starting up after an update.
+const MAIN_REPLY_WAIT: Duration = Duration::from_secs(120);
 
 fn quiet_with_live_feed(s: &State) -> bool {
     s.chat_updates.as_ref().is_some_and(|updates| updates.connected())
@@ -162,6 +165,8 @@ struct RecentSend {
     id: String,
     at: std::time::Instant,
     run_seen: bool,
+    /// The coordinator named this message as its current work at some point.
+    work_seen: bool,
     last_receipt: Option<std::time::Instant>,
     receipt_phase: Option<host::SendPhase>,
     optimistic_until: Option<Instant>,
@@ -1043,6 +1048,28 @@ impl State {
         });
     }
 
+    /// This conversation is on screen at its newest message in the focused window, so a reply
+    /// landing now is read as it arrives; the sidebar must not flash it as unread first.
+    fn reading_latest(&self, key: &str) -> bool {
+        self.sidebar_reply().is_some_and(|(current, _)| current == key)
+            && self.window_focused && self.window_actions.visible
+            && self.phone_host.as_ref().is_none_or(|host| (host.visible)())
+            && !self.away_from_latest && self.transcript_shown() && self.history_loaded
+            && self.transcript_opening.is_none() && self.history_error.is_none()
+            && self.transcript_scroll.get().is_some_and(|scroll| scroll.at_end())
+    }
+
+    /// The live "New messages" divider sits below the row you're reading.
+    fn unread_divider_below(&self) -> bool {
+        let Some(UnreadVisit::Placed { before, live: true }) = &self.unread_visit else { return false };
+        let rows: Vec<&Message> = self.older_messages.iter().chain(&self.messages).collect();
+        let Some(divider) = rows.iter().position(|message| message.matches_reply(before)) else { return false };
+        let anchor = self.transcript_row.borrow();
+        let Some((key, _)) = anchor.as_ref() else { return true };
+        rows.iter().enumerate().position(|(index, message)| workspace_view::entry_key(message, index) == *key)
+            .is_none_or(|top| divider > top)
+    }
+
     fn mark_visible_reply_read(&mut self) -> bool {
         if self.phone_host.as_ref().is_some_and(|host| !(host.visible)()) || !self.window_focused || !self.window_actions.visible
             || self.away_from_latest || !self.transcript_shown() || !self.history_loaded
@@ -1656,7 +1683,7 @@ impl State {
             .then(|| at + Duration::from_secs(15));
         self.next_history_read = 0.;
         self.send_started.insert(self.page.clone(), RecentSend {
-            id, at, run_seen: false, last_receipt: None, receipt_phase: None, optimistic_until,
+            id, at, run_seen: false, work_seen: false, last_receipt: None, receipt_phase: None, optimistic_until,
         });
     }
     /// User messages in the loaded history with this text.
@@ -1698,6 +1725,26 @@ impl State {
         if self.outbox.sending_message(&self.page, &send.id) { return true; }
         if send.run_seen && send.last_receipt.is_none() { return false; }
         send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15)
+            || self.main_reply_pending(send)
+    }
+    /// Main accepted this message and its reply hasn't started: no reply follows the newest
+    /// message you sent, and the run for it hasn't come and gone. A slow start (a host still
+    /// warming up after an update) keeps the status line up instead of dropping it at 15 s.
+    fn main_reply_pending(&self, send: &RecentSend) -> bool {
+        if self.page != Page::Main || send.at.elapsed() >= MAIN_REPLY_WAIT
+            || send.receipt_phase == Some(host::SendPhase::Unconfirmed)
+            || activity::coordinator_needs_attention(&self.decisions)
+            || send.run_seen && !activity::coordinator_is_working(self.activity.coordinator_session(), &self.decisions)
+            || send.work_seen && self.activity.coordinator_session()
+                .is_some_and(|session| session.active_work_id.as_ref() != Some(&send.id)) {
+            return false;
+        }
+        if let Some(entry) = self.outbox.entries(&Page::Main).iter().find(|entry| entry.id == send.id) {
+            return !entry.is_failed() && !entry.is_queued();
+        }
+        let Some(own) = self.messages.iter().rposition(|message| message.is_own_message()) else { return false };
+        !self.messages[own + 1..].iter().any(|message| message.role == "assistant"
+            && (message.completed_reply_id().is_some() || message.streaming && !message.text.trim().is_empty()))
     }
     fn main_send_phase(&self) -> Option<host::SendPhase> {
         use host::SendPhase;
@@ -1731,15 +1778,18 @@ impl State {
             Some(SendPhase::Received)
         } else if self.outbox.sending_message(&Page::Main, &send.id) {
             Some(SendPhase::Sending)
+        } else if self.main_reply_pending(send) {
+            // History already holds the message, so the host has it.
+            Some(SendPhase::Received)
         } else {
             None
         }
     }
     fn main_send_optimistically_working(&self) -> bool {
         let Some(send) = self.send_started.get(&Page::Main) else { return false };
-        send.optimistic_until.is_some_and(|until| Instant::now() < until)
+        (send.optimistic_until.is_some_and(|until| Instant::now() < until) || self.main_reply_pending(send))
             && self.activity.coordinator_session().is_none_or(|session| {
-                session.state == "idle" || (session.state == "sending"
+                session.state == "idle" || (matches!(session.state.as_str(), "sending" | "running")
                     && session.active_work_id.as_ref() == Some(&send.id))
             })
     }
@@ -2113,7 +2163,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let mut unread_inputs_changed = false;
     let sends = s.send_started.len();
-    s.send_started.retain(|page, send| send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15) || s.outbox.sending_message(page, &send.id));
+    let main_pending = s.send_started.get(&Page::Main).is_some_and(|send| s.main_reply_pending(send));
+    s.send_started.retain(|page, send| send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15)
+        || s.outbox.sending_message(page, &send.id) || main_pending && *page == Page::Main);
     changed |= s.send_started.len() != sends;
     if let Some(send) = s.send_started.get_mut(&Page::Main)
         && send.optimistic_until.is_some_and(|until| Instant::now() >= until) {
@@ -2515,6 +2567,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         && s.activity.coordinator_session().is_some_and(|session| session.active_run_id.is_some() &&
             session.active_work_id.as_ref() == Some(&send.id)) {
         send.run_seen = true;
+    }
+    if let Some(send) = s.send_started.get_mut(&Page::Main)
+        && s.activity.coordinator_session().is_some_and(|session| session.active_work_id.as_ref() == Some(&send.id)) {
+        send.work_seen = true;
     }
     if let Some(page) = s.activity.startup_read_due(now, startup_working) {
         match page {
