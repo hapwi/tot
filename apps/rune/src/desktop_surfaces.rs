@@ -1059,7 +1059,16 @@ impl DesktopSurfacesState {
             match result {
                 Ok(Some(offer)) if download.is_some() => {
                     let (previous, exact) = download.unwrap();
-                    if (exact || previous.snapshot.is_some() || previous.returning_to_stable) && !offer.same_target(&previous) {
+                    // A newer regular release replaces a stale plan; only snapshots and returns
+                    // to stable need the user to review a changed target.
+                    let plain = offer.snapshot.is_none() && !offer.returning_to_stable
+                        && previous.snapshot.is_none() && !previous.returning_to_stable;
+                    if exact && plain && !offer.same_target(&previous)
+                        && let Some(desktop) = self.fleet.run.as_mut().and_then(|run| run.desktop.as_mut())
+                    {
+                        desktop.version = offer.version.clone();
+                    }
+                    if !plain && (exact || previous.snapshot.is_some() || previous.returning_to_stable) && !offer.same_target(&previous) {
                         self.client_update_phase = self_update::ClientUpdatePhase::Error {
                             context: self_update::ErrorContext::Download,
                             message: format!(
