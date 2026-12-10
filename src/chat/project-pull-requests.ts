@@ -47,6 +47,7 @@ export async function readRegisteredProjectPullRequests(
   rpc: Pick<T3ChatClient, "projectSnapshot" | "runtime" | "request">,
   input: Record<string, unknown>,
   assertCurrent = () => {},
+  options: { maxBytes?: number } = {},
 ) {
   const runtime = rpc.runtime();
   const projects = await rpc.projectSnapshot();
@@ -67,7 +68,7 @@ export async function readRegisteredProjectPullRequests(
     return projectIds.length
       ? rpc.request("pullRequests.list", { ...request, projectIds })
       : Promise.resolve({ entries: [], errors: [], providers: [], truncated: false, nextCursors: {} });
-  });
+  }, options);
 }
 
 export const projectPullRequestsTool: McpTool = {
@@ -110,6 +111,8 @@ function readWindow(value: unknown): MergeWindow | undefined {
 export async function readProjectPullRequests(
   input: Record<string, unknown>,
   read: (input: ProjectPullRequestListInput) => Promise<ProjectPullRequestListPage>,
+  /** The model's tools keep pages small; the Review page reads the whole list. */
+  { maxBytes = 23_000 }: { maxBytes?: number } = {},
 ) {
   const mergedBetween = readWindow(input.mergedBetween);
   const state = input.state ?? (mergedBetween ? "merged" : "open");
@@ -190,7 +193,7 @@ export async function readProjectPullRequests(
         mergedAt,
       });
     }
-    if (Buffer.byteLength(JSON.stringify([...next.values()])) > 23_000) {
+    if (Buffer.byteLength(JSON.stringify([...next.values()])) > maxBytes) {
       if (pageIndex === 0)
         throw new Error("This PR page is too large. Retry with a smaller limit or project scope.");
       break;

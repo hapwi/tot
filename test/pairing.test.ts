@@ -312,9 +312,10 @@ test("retired Groups routes are unavailable and saved group data survives host s
   assert.equal((await call(host, "/api/groups?id=fixture-group-room", { origin: host.endpoint })).status, 404);
   const retiredPost = await call(host, "/api/groups", { ...post, origin: host.endpoint });
   assert.equal(retiredPost.status, 400);
-  assert.equal((await retiredPost.json()).error, "Unknown action.");
-  assert.equal((await call(host, "/api/groups?id=fixture-group-room", { record })).status, 403);
-  assert.equal((await call(host, "/api/groups", { ...post, record })).status, 403);
+  assert.equal((await retiredPost.json()).error, "Choose a group chat action.");
+  assert.equal((await call(host, "/api/groups?id=fixture-group-room", { record })).status, 404);
+  // Paired devices reach today's group chats, which know nothing of the retired rooms.
+  assert.equal((await call(host, "/api/groups", { ...post, record })).status, 400);
   for (const path of ["/api/agent", "/api/workbench/thread"])
     assert.equal((await call(host, `${path}?threadId=tot-group:delivery`, { origin: host.endpoint })).status, 404);
   assert.equal((await call(host, "/api/messages?limit=1", { record })).status, 200);
