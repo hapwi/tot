@@ -767,6 +767,13 @@ fn conversation_shown_under_work_area(s: &State) -> bool {
     !s.show_personas && !s.show_groups && !s.show_review && !s.surfaces.is_open()
 }
 
+fn transcript_rows_key(page: &Page) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    format!("{page:?}").hash(&mut hasher);
+    format!("transcript-rows:{:x}", hasher.finish())
+}
+
 pub(crate) fn conversation_shown(s: &State) -> bool {
     conversation_shown_under_work_area(s) && (!s.work_area || s.work_area_state.bench.split())
 }
@@ -2917,7 +2924,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Rows sit in a growth stack inside the scroll view: a streaming reply's row eases taller
     // and its newest lines reveal through a feathered edge. The stick-to-bottom view follows the
     // stack's presented height, so it never scrolls ahead into room the text has not filled.
-    let mut rows = col().key("transcript-rows").w_full().gap(18.).items_center()
+    // Each conversation gets its own stack (the anchor still finds it as "transcript-rows"), so
+    // opening one lands its rows at full height at once instead of growing them in.
+    let mut rows = col().key(transcript_rows_key(&s.page)).w_full().gap(18.).items_center()
         .growth(rune::GrowthSpec::default());
     if in_worker || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
@@ -3275,10 +3284,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Scroll extent ends at the last child, so padding alone can't clear the floating card.
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
-    // Each conversation gets its own stack, so opening one lands its rows at full height at
-    // once instead of growing them in as if they had just arrived.
-    let transcript = scroll.child(col().key(format!("conversation/{:?}", s.page)).w_full()
-        .transition(rune::Transition::none()).child(transcript));
+    let transcript = scroll.child(transcript);
 
     let mut stage = col()
         .key("transcript-stage")
