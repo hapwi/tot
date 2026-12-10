@@ -35,6 +35,8 @@ const layerSetup = Layer.effectDiscard(
     yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
     // PASSIVE checkpoints never shrink the -wal file, so it otherwise keeps its
     // largest size until the last connection closes.
+    // Keep statement journals and sort spills off the disk.
+    yield* sql`PRAGMA temp_store = MEMORY;`;
     yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
     yield* runMigrations();
     yield* sql`PRAGMA optimize = 0x10012;`;
@@ -51,9 +53,10 @@ export const layerFromPath = Effect.fn("makeSqlitePersistenceLive")(function* (d
     NodeSqliteClient.layer({
       filename: dbPath,
       readerWorker: true,
-      // Checkpoints sync the database, with F_FULLFSYNC on macOS. Run them off
-      // the event loop so a slow flush cannot stall clients.
-      checkpointWorker: true,
+      // Writes, and the checkpoints that sync them, run in a worker thread, so a
+      // slow disk delays writes instead of freezing every client. Adapted from
+      // T3 Code PR #35728 (MIT).
+      writerWorker: true,
       spanAttributes: {
         "db.name": path.basename(dbPath),
         "service.name": "t3code-server",
