@@ -57,7 +57,7 @@ impl RuntimeCore {
             f(*at, &|list, prefix| {
                 if let Some((_, v)) = self.commit.virtuals.iter().find(|(path, v)| {
                     !v.horizontal && v.scroll_path == viewport.path
-                        && self.tree.index_of_path(path).is_some_and(|i| self.tree.nodes[i].key.as_deref() == Some(list))
+                        && self.tree.index_of_path(path).is_some_and(|i| self.tree.nodes[i].key.as_deref().is_some_and(|key| names_list(key, list)))
                 }) {
                     let offset = at.offset[1] - v.top;
                     let (key, y) = v.first_visible(offset, |key| key.starts_with(prefix))?;
@@ -65,12 +65,17 @@ impl RuntimeCore {
                     return (y < at.viewport[1]).then_some((key, y));
                 }
                 let top = viewport.target[1] + at.offset[1];
+                // A mounted list that isn't virtual (a growth stack inside the viewport) holds
+                // the rows; otherwise they are the viewport's direct children.
+                let rows = self.tree.nodes.iter().enumerate().skip(*i + 1)
+                    .take_while(|(_, n)| n.parent.is_some_and(|parent| parent >= *i))
+                    .find(|(_, n)| n.key.as_deref().is_some_and(|key| names_list(key, list))).map_or(*i, |(j, _)| j);
                 self.tree.nodes.iter().enumerate().skip(*i + 1)
                     .take_while(|(_, n)| n.parent.is_some_and(|parent| parent >= *i))
                     .find_map(|(j, n)| {
                         let key = n.key.as_ref().filter(|key| key.starts_with(prefix))?;
                         let y = n.target[1] - top;
-                        (n.parent == Some(*i) && n.local.h > 0. && n.target[3] > top
+                        (n.parent == Some(rows) && n.local.h > 0. && n.target[3] > top
                             && y < at.viewport[1] && !self.subtree_exiting(j)).then(|| (key.clone(), y))
                     })
             });
@@ -138,3 +143,9 @@ pub(in crate::runtime) fn step(watch: &mut Watch, event: Event<'_>) -> Effects<E
 #[cfg(test)]
 #[path = "watch_tests.rs"]
 mod tests;
+
+/// Whether `key` names the anchor list `list`: exactly, or as `list:` plus a suffix, so one
+/// list can take a fresh identity per conversation and still be found by its name.
+fn names_list(key: &str, list: &str) -> bool {
+    key.strip_prefix(list).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+}

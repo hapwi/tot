@@ -1002,7 +1002,9 @@ impl State {
                 && opening.position.is_none() && self.unread_visit.is_none()
                 && self.messages.len() >= 32,
         );
-        if cached_project && !opening.previewed { tx.instant(); }
+        // An opened conversation lands at once, as switching threads in T3 Code does: no row
+        // grows in and the view doesn't glide to its place.
+        if !opening.previewed { tx.instant(); }
         let reader_moved = opening.previewed && self.away_from_latest
             && self.transcript_scroll.get().is_some_and(|scroll| {
                 opening.position.as_ref().is_none_or(|saved| {
