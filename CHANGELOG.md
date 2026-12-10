@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.14.0 - 2026-12-10
+
 - Desktop updates download and verify in the background, so a new release is ready to install with one Restart. Snapshot builds, returning to stable and updates that include this computer's host still ask first.
 
 - Worker results show as a compact card with the outcome and first lines, and the full report opens from Show report. Tot follows a result with a short reply instead of restating it, and no longer posts progress narration.
