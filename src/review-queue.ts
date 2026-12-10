@@ -316,6 +316,8 @@ export class ReviewQueue {
     const key = prKey(ref);
     if (detail.state === "merged") return { status: "merged" as const };
     if (detail.state === "closed") throw new Error("This pull request is closed. Reopen it on the forge to review it again.");
+    if (reviewStatus(detail, this.decisions()[key]) === "changes-requested")
+      throw new Error("You sent this back for changes. Approve it after the branch updates.");
     if (detail.mergeability === "conflicting")
       throw new Error(`It conflicts with ${detail.baseBranch}. Request changes so the agent resolves them.`);
     if (detail.checks.some(failing) && !override)
