@@ -762,9 +762,14 @@ export class PersonaThreads {
     return saved ? saved.selection : (this.main.store.get("preferences")?.projectBotModel ?? null);
   }
 
+  /** A persona's own model choice; `null` uses its skill's model or Tot's. */
+  personaModelChoice(id: string): ProjectBotModel | null {
+    return this.main.store.get(`project-bot-model:${id}`)?.selection ?? null;
+  }
+
+  /** Saves the model a project bot or persona runs its next turns on; `null` follows the default. */
   setProjectModel(id: unknown, model: unknown) {
     const bot = this.actAs.recipient(id);
-    if (!bot.projectBot) throw new Error("Choose a registered project bot.");
     const selection = this.validateProjectModel(model);
     this.main.store.set(`project-bot-model:${bot.id}`, { selection });
     this.actAs.changed();
@@ -774,9 +779,9 @@ export class PersonaThreads {
   validateProjectModel(model: unknown): ProjectBotModel | null {
     if (model === null) return null;
     if (!isRecord(model) || typeof model.providerId !== "string" || typeof model.modelId !== "string")
-      throw new Error("Choose an available project bot model or Follow Tot.");
+      throw new Error("Choose an available model or Follow Tot.");
     const available = this.availableProjectModel(model.providerId, model.modelId);
-    if (!available) throw new Error("Choose an available project bot model or Follow Tot.");
+    if (!available) throw new Error("Choose an available model or Follow Tot.");
     const selection: ProjectBotModel = { providerId: model.providerId, modelId: model.modelId };
     if (model.options === undefined) return selection;
     if (!isRecord(model.options)) throw new Error("Choose a reasoning level advertised by this model.");
@@ -798,19 +803,17 @@ export class PersonaThreads {
 
   /** A persona's configured provider and model, or Tot's current selection when none is set. */
   private personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
-    if (persona.projectBot) {
-      const saved = this.projectModel(persona.id);
-      if (saved) {
-        if (!this.availableProjectModel(saved.providerId, saved.modelId))
-          throw new Error(
-            "The saved project bot model is unavailable. Choose another model or Follow Tot in the project chat.",
-          );
-        return {
-          instanceId: saved.providerId,
-          model: saved.modelId,
-          options: Object.entries(saved.options ?? {}).map(([id, value]) => ({ id, value })),
-        };
-      }
+    const saved = persona.projectBot ? this.projectModel(persona.id) : this.personaModelChoice(persona.id);
+    if (saved) {
+      if (!this.availableProjectModel(saved.providerId, saved.modelId))
+        throw new Error(persona.projectBot
+          ? "The saved project bot model is unavailable. Choose another model or Follow Tot in the project chat."
+          : "The saved persona model is unavailable. Choose another model under the persona's composer.");
+      return {
+        instanceId: saved.providerId,
+        model: saved.modelId,
+        options: Object.entries(saved.options ?? {}).map(([id, value]) => ({ id, value })),
+      };
     }
     return persona.provider
       ? {

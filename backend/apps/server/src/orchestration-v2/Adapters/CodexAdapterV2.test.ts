@@ -705,7 +705,7 @@ describe("CodexAdapterV2 process spawning", () => {
         tot: {
           url: session.endpoint,
           tool_timeout_sec: 3900,
-          ...(id.startsWith("tot-chat:") ? { required: true } : {}),
+          ...(/^tot-(chat|persona|project-bot):/.test(id) ? { required: true } : {}),
           default_tools_approval_mode: "approve",
           omit_tools_from: ["code_mode", "deferred"],
           http_headers: { Authorization: session.authorizationHeader },

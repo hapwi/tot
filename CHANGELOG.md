@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Personas and project bots always start with their Tot tools, such as the browser and routines. A persona could start a reply before its tools connected and then say it couldn't use them.
+- Personas check their routine history when you ask whether or when a routine ran, instead of saying they can't see it.
+- Personas have a model picker under the composer, like project bots. Default uses the persona's own model, or Tot's.
+
 - Streaming replies stay closer to the newest text. The reveal flows at the speed text arrives instead of trailing a full update behind.
 
 - Word, Excel and PowerPoint files in chat open in Tot. Choose Open preview to read them as a PDF, or Save to keep the original. The host needs LibreOffice for this. Tot also makes these files in their real format when you ask for one.

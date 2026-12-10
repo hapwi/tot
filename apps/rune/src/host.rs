@@ -547,6 +547,9 @@ pub struct Persona {
     pub attention: Option<String>,
     #[serde(default, skip_serializing)]
     pub working: bool,
+    /// The persona's own model choice; `None` uses its default.
+    #[serde(default, skip_serializing)]
+    pub model: Option<ProjectModel>,
     #[serde(default, skip_serializing)]
     pub image_generations: Vec<ImageGeneration>,
     #[serde(default, skip_serializing)]
