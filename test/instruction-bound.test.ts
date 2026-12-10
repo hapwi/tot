@@ -74,7 +74,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /A provider replacement retains the unfinished task through feedbackIds/);
   assert.doesNotMatch(text, /Ordered work v9/);
   assert.match(guidance, /Routine completed delivery is done/);
-  assert.match(guidance, /Route authorized project shipping to its exact Tot project owner/);
+  assert.match(guidance, /hand an authorized project ship or release to that project's bot with tot_act_as/);
   assert.match(policy.guides.workers, /For new work in a registered project, use tot_act_as/);
   assert.match(policy.guides.workers, /Keep an explicitly authorized merge with the owning worker/);
   assert.match(policy.guides.workers, /Ask only when merge authority is missing/);
@@ -145,7 +145,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /For mixed requests, answer what is known and perform every authorized part. Project bots' and personas' replies show in this conversation under their own names; never repeat or summarize them/,
     /keep current, in-progress and verified apart/,
     /Use no-change for routine progress, not for answers to user questions/,
-    /answer the user's questions it settles, then say what is done/,
+    /answer any question it settles, then say what is done/,
     /Continue authorized next steps; offer new scope or approval-gated work/,
     /New messages steer/,
     /Continue authorized next steps/,

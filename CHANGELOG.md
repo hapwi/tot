@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Worker results show as a compact card with the outcome and first lines, and the full report opens from Show report. Tot follows a result with a short reply instead of restating it, and no longer posts progress narration.
+- Asking Tot to ship or release a project hands the job to that project's bot.
+
 - A message you send while Tot or a persona is replying now steers that reply right away. It is queued only when the reply can't take it yet.
 
 - Group chats: only the members you @mention reply, and @everyone asks the whole chat. Bots no longer reply twice or bounce messages back and forth.
