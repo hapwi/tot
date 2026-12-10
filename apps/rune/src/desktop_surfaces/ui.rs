@@ -2,7 +2,7 @@
 
 use crate::appearance::ThemeColors;
 use super::models::valid_external_url;
-use rune::{Color, Cursor, El, LineCap, Shadow, Shape, TextEdit, TextStyle, canvas, col, el, row, text, text_input};
+use rune::{Color, Cursor, El, LineCap, Shape, TextEdit, TextStyle, canvas, col, el, row, text, text_input};
 
 pub const PAGE_TITLE: TextStyle = TextStyle::new(15., 600.).lh(20.);
 pub const SECTION_TITLE: TextStyle = TextStyle::new(14., 600.).lh(20.);
@@ -13,50 +13,55 @@ pub const META: TextStyle = TextStyle::new(12., 400.).lh(16.);
 pub const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
 /// A chosen segment or button's label: the same size as [`META`], heavier.
 pub const META_ON: TextStyle = TextStyle::new(12., 600.).lh(16.);
+/// A button's label.
+pub const BUTTON: TextStyle = TextStyle::new(12.5, 500.).lh(16.);
+/// Every Settings button is this tall, so rows of actions line up.
+pub const BUTTON_H: f32 = 30.;
 
 pub fn txt(value: &str, font: TextStyle, color: Color) -> El {
     text(value.to_owned()).font(font).color(color)
 }
 
-/// Recessed well container with theme-aware top/bottom contrast.
+/// A quiet sunken area for fields, choice lists and notes inside a card: one step below the
+/// card, with a hairline edge and no inner shadow.
 pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(c.well)
+    node.fill(field_fill(c))
         .radius(radius)
         .continuous_corners()
-        .border_gradient(1., c.well_top, c.well_rim)
-        .box_shadow(Shadow {
-            x: 0.,
-            y: 1.5,
-            blur: 3.,
-            spread: 0.,
-            color: c.well_shade,
-            inset: true,
-        })
-        .box_shadow(Shadow {
-            x: 0.,
-            y: 0.,
-            blur: 2.,
-            spread: 0.,
-            color: c.well_side,
-            inset: true,
-        })
+        .border(1., c.edge_soft)
 }
 
 /// A text field's inset: the well's bevel, lifted toward the card so fields inside a card read
 /// as gently recessed rather than as black holes.
 pub fn field_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    let fill = if c.dark { c.well.mix(c.card, 0.8) } else { c.well.mix(c.card, 0.45) };
-    well_box(node, c, radius).fill(fill).hover_fill(fill.mix(c.hover, 0.5))
+    let fill = field_fill(c);
+    node.fill(fill).radius(radius).continuous_corners().border(1., hairline(c))
+        .hover_fill(fill.mix(c.hover, 0.5))
+}
+
+/// An outline button's fill: a touch lighter than the card so it reads as a control.
+pub fn button_fill(c: &ThemeColors) -> Color {
+    if c.dark { c.card.mix(Color::WHITE, 0.035) } else { Color::WHITE }
+}
+
+/// The hairline around buttons, fields and cards.
+pub fn hairline(c: &ThemeColors) -> Color {
+    c.text.alpha(if c.dark { 0.11 } else { 0.13 })
+}
+
+/// A field's fill: a step below the card it sits on, never a black hole.
+pub fn field_fill(c: &ThemeColors) -> Color {
+    if c.dark { c.card.mix(c.well, 0.35) } else { c.card.mix(c.well, 0.25) }
 }
 
 /// Raised card inside the inset panel with lit top edge, quiet bottom edge, and subtle 3D depth.
 pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    let shadow_alpha = if c.dark { 0.21 } else { 0.07 };
+    let shadow_alpha = if c.dark { 0.16 } else { 0.05 };
     node.fill(c.card)
         .radius(radius)
         .continuous_corners()
-        .border_gradient(1., c.edge_top, c.edge)
-        .shadow(1., 4., c.shadow.alpha(shadow_alpha))
+        .border(1., hairline(c))
+        .shadow(1., 2., c.shadow.alpha(shadow_alpha))
 }
 
 /// A settings row keeps actions at the trailing edge. Text fields move under their labels
@@ -81,6 +86,7 @@ pub fn badge_pill(label_text: &str, bg: Color, tone: Color) -> El {
         .shrink()
         .min_w(0.)
         .items_center()
+        .justify_center()
         .radius(6.)
         .continuous_corners()
         .fill(bg)
@@ -113,18 +119,16 @@ pub fn primary_button<S: 'static>(
 ) -> El {
     let bg = if disabled { c.pill } else { c.action };
     let fg = if disabled { c.muted } else { c.on_action };
-    let top_edge = if disabled { c.edge_soft } else { c.action_top };
-    let bottom_edge = if disabled { c.edge } else { c.action };
     let mut btn = row()
         .key(key.into())
-        .min_h(34.)
+        .h(BUTTON_H)
         .px(12.)
         .items_center()
         .justify_center()
-        .radius(8.)
+        .radius(7.)
         .continuous_corners()
         .fill(bg)
-        .border_gradient(1., top_edge, bottom_edge)
+        .border(1., if disabled { c.edge_soft } else { c.action })
         .role("button")
         .label(label_text)
         .focusable(true)
@@ -134,13 +138,12 @@ pub fn primary_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, LABEL, fg).shrink().min_w(0.).truncate())
-        .on_press(on_press);
+        .child(txt(label_text, BUTTON, fg).shrink().min_w(0.).truncate())
+        .on_press(move |root: &mut S| if !disabled { on_press(root) });
     if !disabled {
         btn = neutral_focus(btn, c)
             .hover_fill(c.action_top)
-            .press_fill(c.action.mix(Color::BLACK, 0.12))
-            .shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
+            .press_fill(c.action.mix(Color::BLACK, 0.12));
     }
     btn
 }
@@ -156,14 +159,14 @@ pub fn danger_button<S: 'static>(
     let fg = if disabled { c.muted } else { c.on_action };
     neutral_focus(row(), c)
         .key(key.into())
-        .min_h(34.)
-        .px(11.)
+        .h(BUTTON_H)
+        .px(12.)
         .items_center()
         .justify_center()
         .radius(7.)
         .continuous_corners()
         .fill(bg)
-        .border(1., if disabled { c.edge } else { c.error })
+        .border(1., if disabled { c.edge_soft } else { c.error })
         .role("button")
         .label(label_text)
         .focusable(true)
@@ -173,8 +176,8 @@ pub fn danger_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, META, fg))
-        .on_press(on_press)
+        .child(txt(label_text, BUTTON, fg))
+        .on_press(move |root: &mut S| if !disabled { on_press(root) })
 }
 
 /// The neutral raised surface the sidebar's selected rows and Settings gear use: a lit card
@@ -264,16 +267,18 @@ pub fn neutral_focus(node: El, c: &ThemeColors) -> El {
 pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeColors) -> El {
     let node = neutral_focus(node, c);
     if disabled {
-        return node
-            .fill(c.well.alpha(0.72))
-            .border(1., c.edge_soft);
+        return node.border(1., c.edge_soft);
     }
+    let fill = button_fill(c);
+    let hover = if c.dark { fill.mix(Color::WHITE, 0.06) } else { c.hover };
     if selected {
-        return lifted(node, c).hover_fill(c.hover).press_fill(c.well_hover);
+        let tint = c.action.alpha(if c.dark { 0.16 } else { 0.10 });
+        return node.fill(tint).border(1., c.action.alpha(0.55)).hover_fill(tint).press_fill(c.well_hover);
     }
-    node.fill(c.card)
-        .border_gradient(1., c.edge_top, c.edge)
-        .hover_fill(c.hover)
+    node.fill(fill)
+        .border(1., hairline(c))
+        .shadow(1., 1., c.shadow.alpha(if c.dark { 0.25 } else { 0.06 }))
+        .hover_fill(hover)
         .press_fill(c.well_hover)
 }
 
@@ -281,10 +286,10 @@ pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeC
 /// sidebar draw their choices: one recessed well with the chosen segment raised in it.
 pub fn segment_track(key: impl Into<String>, c: &ThemeColors) -> El {
     row().key(key.into()).role("radiogroup").self_start().gap(2.).padding(3.).items_center()
-        .fill(c.well)
+        .fill(field_fill(c))
         .radius(10.)
         .continuous_corners()
-        .border_gradient(1., c.well_top, c.well_rim)
+        .border(1., hairline(c))
 }
 
 /// One choice in a [`segment_track`]: flat until chosen, then a raised card in the track.
@@ -322,7 +327,7 @@ pub fn secondary_button<S: 'static>(
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
     let fg = if disabled { c.muted } else { c.text };
-    inset_control(row().key(key).min_h(34.).px(11.).items_center().justify_center()
+    inset_control(row().key(key).h(BUTTON_H).px(12.).items_center().justify_center()
         .radius(7.).continuous_corners(), selected, disabled, c)
         .role("button")
         .label(label_text)
@@ -333,7 +338,45 @@ pub fn secondary_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, if selected { META_ON } else { META }, fg).shrink().min_w(0.).truncate())
+        .child(txt(label_text, BUTTON, fg).shrink().min_w(0.).truncate())
+        .on_press(move |root: &mut S| if !disabled { on_press(root) })
+}
+
+/// A square icon-only button for row actions such as delete or pin: quiet until hovered.
+/// `danger` tints the hover for destructive actions; `on` keeps it filled, as for a pin.
+pub fn icon_button<S: 'static>(
+    key: impl Into<String>,
+    icon: &'static rune::Icon,
+    label_text: &str,
+    on: bool,
+    danger: bool,
+    disabled: bool,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let ink = if disabled { c.muted } else if on { c.action } else { c.secondary };
+    let mut node = neutral_focus(row(), c)
+        .key(key.into())
+        .size(BUTTON_H, BUTTON_H)
+        .center()
+        .radius(7.)
+        .continuous_corners()
+        .role("button")
+        .label(label_text)
+        .help(label_text)
+        .checked(on)
+        .focusable(true)
+        .disabled(disabled)
+        .child(rune::icon(icon, 15.).color(ink));
+    if on {
+        node = node.fill(c.action.alpha(if c.dark { 0.16 } else { 0.10 }));
+    }
+    if disabled {
+        return node;
+    }
+    node.cursor(Cursor::Pointer)
+        .hover_fill(if danger { c.error.alpha(0.14) } else { c.hover })
+        .press_fill(c.well_hover)
         .on_press(on_press)
 }
 
@@ -349,7 +392,7 @@ pub fn external_url_button<S: 'static>(
     let validated = valid_external_url(url);
     let disabled = validated.is_none();
     let fg = if disabled { c.muted } else { c.text };
-    inset_control(row().key(key).min_h(34.).px(11.).items_center().justify_center()
+    inset_control(row().key(key).h(BUTTON_H).px(12.).items_center().justify_center()
         .radius(7.).continuous_corners(), false, disabled, c)
         .role("link")
         .label(label_text)
@@ -360,7 +403,7 @@ pub fn external_url_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, META, fg))
+        .child(txt(label_text, BUTTON, fg))
         .on_press_tx(move |root: &mut S, tx| {
             let Some(target) = validated.as_deref() else {
                 on_opened(root, Err("Blocked invalid external URL.".into()));
@@ -383,36 +426,22 @@ pub fn toggle_pill<S: 'static>(
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    let (track_bg, top_border, bottom_border) = match (checked, disabled) {
-        (true, false) => (c.action, c.action_top, c.action),
-        // Keep an On switch visibly filled even when locked so it never reads as Off.
-        (true, true) => (
-            c.action.alpha(if c.dark { 0.45 } else { 0.55 }),
-            c.action_top.alpha(0.55),
-            c.action.alpha(0.5),
-        ),
-        (false, false) => (c.well, c.well_top, c.well_rim),
-        (false, true) => (c.well.alpha(0.68), c.edge_soft, c.edge_soft),
-    };
-    let knob_fill = match (checked, disabled) {
-        (_, true) => c.card.mix(c.muted, 0.18),
-        (true, false) => Color::WHITE,
-        (false, false) => if c.dark { c.secondary.mix(Color::WHITE, 0.35) } else { Color::WHITE },
-    };
+    // A locked switch looks exactly like an unlocked one in the same position, so a provider
+    // that can't be turned off still reads plainly as On; its help text says why.
+    let off_track = if c.dark { c.card.mix(Color::WHITE, 0.10) } else { c.card.mix(Color::BLACK, 0.12) };
+    let track_bg = if checked { c.action } else { off_track };
     let knob = el()
-        .size(18., 18.)
-        .radius(9.)
-        .fill(knob_fill)
-        .border(1., c.shadow.alpha(if c.dark { 0.35 } else { 0.10 }))
-        .shadow(1., 2., c.shadow.alpha(if c.dark { 0.5 } else { 0.22 }));
+        .size(16., 16.)
+        .radius(8.)
+        .fill(Color::WHITE)
+        .shadow(1., 2., c.shadow.alpha(if c.dark { 0.35 } else { 0.18 }));
     let mut track = neutral_focus(row(), c)
         .key(key.into())
-        .size(40., 24.)
-        .padding(3.)
+        .size(34., 20.)
+        .padding(2.)
         .items_center()
-        .radius(12.)
+        .radius(10.)
         .fill(track_bg)
-        .border_gradient(1., top_border, bottom_border)
         .role("switch")
         .checked(checked)
         .label(label_text)
@@ -420,23 +449,13 @@ pub fn toggle_pill<S: 'static>(
         .focusable(true)
         .disabled(disabled)
         .cursor(if disabled { Cursor::Default } else { Cursor::Pointer })
-        .on_press(on_press);
+        .on_press(move |root: &mut S| if !disabled { on_press(root) });
     track = if checked { track.justify_end() } else { track.justify_start() };
     track = track.child(knob);
-    if checked && !disabled {
-        track = track.hover_fill(c.action_top).press_fill(c.action.mix(Color::BLACK, 0.12));
-    } else if !checked {
-        track = track.box_shadow(Shadow {
-            x: 0.,
-            y: 1.,
-            blur: 2.,
-            spread: 0.,
-            color: c.well_shade,
-            inset: true,
-        });
-        if !disabled {
-            track = track.hover_fill(c.well_hover);
-        }
+    if disabled && !checked {
+        track = track.opacity(0.55);
+    } else if !disabled {
+        track = track.hover_fill(if checked { c.action_top } else { off_track.mix(c.hover, 0.6) });
     }
     track
 }
@@ -609,6 +628,16 @@ pub fn usage_tone(remaining: f32, c: &ThemeColors) -> Color {
 /// o'clock and running clockwise, and the percent left written in the middle.
 pub fn usage_ring(remaining: f32, size: f32, stroke: f32, number: TextStyle, c: &ThemeColors) -> El {
     let remaining = remaining.clamp(0., 100.);
+    let label = format!("{:.0}", remaining.round());
+    el().size(size, size).center()
+        .role("meter").label(format!("{label}% left"))
+        .child(usage_arc(remaining, size, stroke, c).absolute(0., 0.).a11y_hidden())
+        .child(txt(&label, number, c.text).a11y_hidden())
+}
+
+/// Just the ring of [`usage_ring`], with no number, for tight spots like the top bar.
+pub fn usage_arc(remaining: f32, size: f32, stroke: f32, c: &ThemeColors) -> El {
+    let remaining = remaining.clamp(0., 100.);
     let tone = usage_tone(remaining, c);
     let r = (size - stroke) / 2.;
     let center = size / 2.;
@@ -619,15 +648,11 @@ pub fn usage_ring(remaining: f32, size: f32, stroke: f32, number: TextStyle, c: 
     let track: Vec<[f32; 2]> = (0..72).map(|i| point(i as f32 / 72.)).collect();
     let share = remaining / 100.;
     let mut shape = Shape::new().view_box(size, size)
-        .stroke_with(track, true, stroke, LineCap::Butt, c.text.alpha(if c.dark { 0.12 } else { 0.10 }));
+        .stroke_with(track, true, stroke, LineCap::Butt, c.text.alpha(if c.dark { 0.14 } else { 0.12 }));
     if share > 0.004 {
         let steps = ((share * 96.).ceil() as usize).max(2);
         let arc: Vec<[f32; 2]> = (0..=steps).map(|i| point(share * i as f32 / steps as f32)).collect();
-        shape = shape.stroke(arc, stroke, tone);
+        shape = shape.stroke_with(arc, false, stroke, LineCap::Round, tone);
     }
-    let label = format!("{:.0}", remaining.round());
-    el().size(size, size).center()
-        .role("meter").label(format!("{label}% left"))
-        .child(canvas(shape).size(size, size).absolute(0., 0.).a11y_hidden())
-        .child(txt(&label, number, c.text).a11y_hidden())
+    canvas(shape).size(size, size)
 }

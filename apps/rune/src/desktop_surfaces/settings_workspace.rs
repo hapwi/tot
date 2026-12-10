@@ -4,7 +4,7 @@ use super::DesktopSurfacesState;
 use super::models::HapstackKind;
 use super::ui::{
     BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, danger_button,
-    external_url_button, input_field, inset_control, neutral_focus, primary_button, secondary_button, segment,
+    external_url_button, icon_button, input_field, inset_control, primary_button, secondary_button, segment,
     segment_track, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
@@ -440,17 +440,17 @@ pub fn settings_personas_body<S: 'static>(
 
     if s.personas_data.is_some() {
         if !custom.is_empty() {
-            let mut list = col().w_full().gap(8.);
-            for persona in custom {
-                if editing.as_deref() == Some(persona.id.as_str()) {
-                    if let Some(form) = form.clone() {
-                        list = list.child(form);
-                    }
-                    continue;
-                }
-                list = list.child(persona_card(s, write, persona, c, narrow, busy, can_write));
+            let mut list = col().key("personas-list").w_full();
+            for (index, persona) in custom.into_iter().enumerate() {
+                let item = if editing.as_deref() == Some(persona.id.as_str()) {
+                    let Some(form) = form.clone() else { continue };
+                    el().w_full().padding(8.).child(form)
+                } else {
+                    persona_card(s, write, persona, c, narrow, busy, can_write)
+                };
+                list = list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], c.edge_soft) } else { item });
             }
-            body = body.child(list);
+            body = body.child(card_box(list, c, 12.));
         }
     } else if busy {
         body = body.child(txt("Loading personas…", BODY, c.secondary));
@@ -560,8 +560,9 @@ fn persona_card<S: 'static>(
             format!("persona-edit-{}", persona.id), "Edit", false, !can_write || busy, c,
             move |root: &mut S| write(root).load_persona_for_edit(p_edit.clone()),
         ))
-        .child(secondary_button(
-            format!("persona-delete-{}", persona.id), "Delete", confirming, !can_write || busy, c,
+        .child(icon_button(
+            format!("persona-delete-{}", persona.id), &crate::hugeicons::DELETE,
+            &format!("Delete {}", persona.name), confirming, true, !can_write || busy, c,
             move |root: &mut S| write(root).persona_confirm_delete_id = Some(pid_del.clone()),
         ));
     let head = if narrow {
@@ -569,9 +570,9 @@ fn persona_card<S: 'static>(
             .child(row().w_full().gap(12.).items_start().child(mark).child(details))
             .child(actions)
     } else {
-        row().w_full().gap(12.).items_start().child(mark).child(details).child(actions)
+        row().w_full().gap(12.).items_center().child(mark).child(details).child(actions)
     };
-    let mut card = col().key(format!("persona-row-{}", persona.id)).w_full().padding(14.).gap(10.).child(head);
+    let mut card = col().key(format!("persona-row-{}", persona.id)).w_full().px(16.).py(14.).gap(10.).child(head);
     if confirming {
         let pid_go = persona.id.clone();
         card = card.child(confirm_bar(
@@ -586,7 +587,7 @@ fn persona_card<S: 'static>(
             move |root: &mut S| write(root).confirm_delete_persona(pid_go.clone()),
         ));
     }
-    card_box(card, c, 12.)
+    card
 }
 
 // ---------------------------------------------------------------------------
@@ -689,55 +690,6 @@ fn run_outcome(status: &str) -> Option<(&'static str, bool)> {
     })
 }
 
-fn routine_action_button<S: 'static>(
-    key: String,
-    label: &str,
-    expanded: Option<bool>,
-    disabled: bool,
-    c: &ThemeColors,
-    on_press: impl Fn(&mut S) + 'static,
-) -> El {
-    let prominent = expanded.is_none();
-    let fg = if disabled {
-        c.muted
-    } else if prominent || expanded == Some(true) {
-        c.text
-    } else {
-        c.secondary
-    };
-    let mut button = neutral_focus(row(), c)
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .disabled(disabled)
-        .min_w(if prominent { 80. } else { 64. })
-        .min_h(40.)
-        .px(12.)
-        .items_center()
-        .justify_center()
-        .radius(8.)
-        .continuous_corners()
-        .child(txt(label, if prominent { LABEL } else { META }, fg));
-    if let Some(expanded) = expanded {
-        button = button.expanded(expanded);
-        if expanded {
-            button = button.fill(c.pill);
-        }
-    } else {
-        button = button.fill(if disabled { c.well } else { c.pill })
-            .border(1., if disabled { c.edge_soft } else { c.edge_top });
-    }
-    if disabled {
-        button
-    } else {
-        button.cursor(Cursor::Pointer)
-            .hover_fill(if prominent { c.raised } else { c.pill })
-            .press_fill(c.well_hover)
-            .on_press(on_press)
-    }
-}
-
 pub fn settings_routines_body<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -792,8 +744,8 @@ pub fn settings_routines_body<S: 'static>(
         ));
     }
 
-    let mut list = col().w_full().gap(8.);
-    for routine in &snapshot.routines {
+    let mut list = col().key("routines-list").w_full();
+    for (index, routine) in snapshot.routines.iter().enumerate() {
         let rid = routine.id.clone();
         let is_paused = routine.enabled == Some(false) || routine.status == "paused";
         let is_editing = s.routine_editing_id.as_deref() == Some(rid.as_str());
@@ -856,23 +808,24 @@ pub fn settings_routines_body<S: 'static>(
             );
         }
 
-        let actions = row().gap(8.).items_center()
-            .child(routine_action_button(
+        let actions = row().gap(6.).items_center()
+            .child(secondary_button(
                 format!("routine-toggle-{}", routine.id),
                 if is_paused { "Resume" } else { "Pause" },
-                None, !can_write || busy, c,
+                false, !can_write || busy, c,
                 move |root: &mut S| write(root).run_routine_action(
                     rid_toggle.clone(), if is_paused { "resume" } else { "pause" },
                 ),
-            ))
-            .child(routine_action_button(
+            ).min_w(72.))
+            .child(secondary_button(
                 format!("routine-edit-{}", routine.id),
-                "Edit", Some(is_editing), !can_edit || busy || is_editing, c,
+                "Edit", is_editing, !can_edit || busy || is_editing, c,
                 move |root: &mut S| write(root).begin_routine_edit(r_edit.clone()),
             ))
-            .child(routine_action_button(
+            .child(icon_button(
                 format!("routine-delete-{}", routine.id),
-                "Delete", Some(is_confirming_del), !can_write || busy, c,
+                &crate::hugeicons::DELETE, &format!("Delete {}", routine.title),
+                is_confirming_del, true, !can_write || busy, c,
                 move |root: &mut S| write(root).routine_confirm_delete_id = Some(rid_del.clone()),
             ));
         let head = if narrow {
@@ -883,7 +836,10 @@ pub fn settings_routines_body<S: 'static>(
                 .child(details.w(240.).min_w(240.)).child(actions)
         };
         let mut card = col().key(format!("routine-row-{}", routine.id))
-            .w_full().padding(16.).gap(12.).child(head);
+            .w_full().px(16.).py(14.).gap(12.).child(head);
+        if index > 0 {
+            card = card.border_sides([1., 0., 0., 0.], c.edge_soft);
+        }
 
         if is_editing {
             let rid_save = routine.id.clone();
@@ -951,9 +907,9 @@ pub fn settings_routines_body<S: 'static>(
             ));
         }
 
-        list = list.child(card_box(card, c, 12.));
+        list = list.child(card);
     }
-    body.child(list)
+    body.child(card_box(list, c, 12.))
 }
 
 // ---------------------------------------------------------------------------
@@ -1090,28 +1046,27 @@ pub fn settings_hapstack_body<S: 'static>(
             })
             .collect();
 
-        let mut list = col().w_full().gap(6.);
+        let mut list = col().key("hapstack-list").w_full();
         if filtered.is_empty() {
-            list = list.child(txt("No matching items in this bundle.", META, c.muted));
+            list = list.child(txt("No matching items in this bundle.", META, c.muted).px(16.).py(12.));
         } else {
-            for item in filtered.iter().take(40) {
+            for (index, item) in filtered.iter().take(40).enumerate() {
                 let heading = if item.title.is_empty() {
                     &item.name
                 } else {
                     &item.title
                 };
-                list = list.child(card_box(
-                    col()
-                        .w_full()
-                        .padding(10.)
-                        .gap(2.)
-                        .child(txt(heading, LABEL, c.text))
-                        .child(txt(&item.description, META, c.secondary).w_full().wrap()),
-                    c,
-                    8.,
-                ));
+                let entry = col()
+                    .w_full()
+                    .px(16.)
+                    .py(10.)
+                    .gap(2.)
+                    .child(txt(heading, LABEL, c.text))
+                    .child(txt(&item.description, META, c.secondary).w_full().wrap());
+                list = list.child(if index > 0 { entry.border_sides([1., 0., 0., 0.], c.edge_soft) } else { entry });
             }
         }
+        let list = card_box(list, c, 12.);
 
         body = body.child(
             col()

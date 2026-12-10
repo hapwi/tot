@@ -138,21 +138,20 @@ fn directory<S: 'static>(
             visible = true;
             let active = s.settings_tab == tab;
             let fg = if active { c.text } else { c.secondary };
-            let mut item = row().key(tab.key()).w_full().min_h(36.).px(9.).gap(9.).items_center()
+            let mut item = row().key(tab.key()).w_full().min_h(32.).px(9.).gap(9.).items_center()
                 .radius(7.).continuous_corners()
                 .role("tab").label(tab.label()).checked(active).focusable(true).cursor(Cursor::Pointer)
                 .hover_fill(if active { c.active } else { c.hover })
                 .press_fill(c.active).focus_ring(1.5, 1., c.secondary)
                 .child(icon(tab_icon(tab), 16.).color(fg))
-                .child(txt(tab.label(), if active { super::ui::LABEL_STRONG } else { LABEL }, fg).truncate().grow(1.).min_w(0.))
+                .child(txt(tab.label(), LABEL, fg).truncate().grow(1.).min_w(0.))
                 .on_press_tx(move |root: &mut S, tx| {
                     tx.instant();
                     write(root).select_settings_tab(tab);
                     tx.scroll_to_y("settings-scroll", 0.);
                 });
             if active {
-                item = item.fill(c.active).border(1., c.edge_top)
-                    .child(el().size(3., 14.).radius(1.5).fill(c.accent));
+                item = item.fill(c.active);
             }
             entries = entries.child(item);
         }
@@ -160,7 +159,7 @@ fn directory<S: 'static>(
             any_match = true;
             list = list.child(
                 col().w_full().gap(4.)
-                    .child(txt(group.label, super::ui::META_ON, c.secondary).px(9.))
+                    .child(txt(group.label, super::ui::META, c.muted).px(9.))
                     .child(entries),
             );
         }

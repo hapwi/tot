@@ -6809,3 +6809,27 @@ fn a_streamed_reply_flows_in_steadily_between_uneven_batches() {
     assert!(!rt.state.stream_reveal.active(), "a finished reply stops pacing");
     assert!(samples.last().unwrap() + 4 >= batches[2].len(), "the whole reply shows at the end: {samples:?}");
 }
+
+#[test]
+fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.surfaces.usage = Some(serde_json::from_value(json!({"accounts": [
+        {"id": "codex", "label": "Codex", "provider": "codex", "windows": [
+            {"id": "5h", "kind": "session", "label": "5 hour", "usedPercent": 49.0, "resetsAt": "2999-01-01T00:00:00Z"},
+            {"id": "week", "kind": "weekly", "label": "Weekly", "usedPercent": 20.0, "resetsAt": "2999-01-01T00:00:00Z"}]},
+        {"id": "claudeAgent", "label": "Claude", "provider": "claudeAgent", "windows": [
+            {"id": "5h", "kind": "session", "label": "5 hour", "usedPercent": 93.0, "resetsAt": "2999-01-01T00:00:00Z"}]}
+    ]})).unwrap());
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(find(&rt, "chrome-usage-pins").is_none(), "nothing pinned, nothing shown");
+    rt.state.surfaces.pin_usage_for_test(vec!["codex".into(), "claudeAgent".into()]);
+    rt.invalidate();
+    settle(&mut rt);
+    let labels: Vec<String> = rt.elements().iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("chrome-usage-pin-")))
+        .filter_map(|e| e.label.clone()).collect();
+    assert_eq!(labels, ["Codex · 5 hour: 51% left", "Claude · 5 hour: 7% left"]);
+    let [pins_x, _, pins_w, _] = find(&rt, "chrome-usage-pins").unwrap();
+    assert!(pins_x + pins_w <= 1180., "the pins stay inside the window");
+}

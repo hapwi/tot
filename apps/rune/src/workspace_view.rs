@@ -1322,29 +1322,32 @@ fn chrome_actions(s: &State, c: &Colors) -> El {
 
 }
 
-const PIN_RING: f32 = 28.;
-const PIN_GAP: f32 = 4.;
+const PIN_H: f32 = 28.;
+const PIN_W: f32 = 68.;
+const PIN_GAP: f32 = 2.;
 
-/// Usage rings for the accounts pinned on the Usage page, each showing the percent left in
-/// its tightest window. A press opens Usage.
+/// Usage for the accounts pinned in Settings › Providers or on the Usage page: each a compact
+/// pill with the provider's mark, a ring for its tightest window and the percent left.
+/// A press opens Usage.
 fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
     let rings = s.surfaces.pinned_usage_rings();
     if rings.is_empty() {
         return None;
     }
-    let width = rings.len() as f32 * (PIN_RING + 4.) + (rings.len() as f32 - 1.) * PIN_GAP;
+    let width = rings.len() as f32 * PIN_W + (rings.len() as f32 - 1.) * PIN_GAP;
     let mut group = row().key("chrome-usage-pins").gap(PIN_GAP).items_center();
     for (label_text, provider, left, window) in rings {
         let help = format!("{label_text} · {window}: {left:.0}% left");
-        group = group.child(el().key(format!("chrome-usage-pin-{provider}-{label_text}"))
-            .size(PIN_RING + 4., PIN_RING + 4.).center().radius(9.)
+        let tone = crate::desktop_surfaces::ui::usage_tone(left, c);
+        group = group.child(row().key(format!("chrome-usage-pin-{provider}-{label_text}"))
+            .size(PIN_W, PIN_H).gap(6.).center().radius(8.).continuous_corners()
             .role("button").label(&help).help(&help).focusable(true).no_window_drag()
             .hover_fill(c.hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
             .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
-            .child(crate::desktop_surfaces::usage_ring(left, PIN_RING, 3., TextStyle::new(10., 650.).lh(12.), c))
-            .children(crate::desktop_surfaces::ui::provider_brand_mark(&provider, 9., c).map(|mark|
-                el().size(14., 14.).center().radius(7.).fill(c.chrome).absolute(PIN_RING - 10., PIN_RING - 10.)
-                    .a11y_hidden().child(mark))));
+            .children(crate::desktop_surfaces::ui::provider_brand_mark(&provider, 13., c).map(|mark| mark.a11y_hidden()))
+            .child(crate::desktop_surfaces::usage_arc(left, 15., 2.5, c).a11y_hidden())
+            .child(text(format!("{left:.0}%")).font(TextStyle::new(12., 600.).lh(16.))
+                .color(if left <= 25. { tone } else { c.text }).max_lines(1).a11y_hidden()));
     }
     Some((group, width))
 }
@@ -2350,7 +2353,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if !narrow && let Some((pins, pins_w)) = pinned_usage(s, &c) {
                 let pins_x = actions_x - pins_w - GROUP_GAP;
                 if pins_x > chrome_start + SIDEBAR_TOGGLE_W + GROUP_GAP {
-                    window = window.child(pins.absolute(pins_x, chrome_y + (CHROME_BAND_H - PIN_RING - 4.) / 2.)
+                    window = window.child(pins.absolute(pins_x, chrome_y + (CHROME_BAND_H - PIN_H) / 2.)
                         .frame_motion(work_motion));
                 }
             }

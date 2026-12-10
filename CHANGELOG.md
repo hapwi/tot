@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settings has a cleaner, flatter look in the style of T3 Code and Orca. Buttons are compact outline buttons of one height. Switches are flat, and a provider that can't be turned off looks like any other switch that's on, with a tooltip saying why. Fields and tab bars sit on soft wells instead of black boxes. Personas, Routines, Apps & connections and Hapstack show their items as one list with dividers instead of a stack of separate cards. Delete is a trash icon. Pages the previous refresh missed now match the rest.
+- Each provider in Settings › Providers has a pin. A pinned provider's usage shows in the top bar as a compact pill with its logo, a ring and the percent left in its tightest limit, turning orange and then red as it runs low. Pins from the Usage page show the same way.
+
 - After you send a message, the working line above the composer appears at once and stays until Tot's reply starts, even when the host takes a while to start, such as just after an update. Before, it disappeared after 15 seconds and could come back only after the reply had already arrived.
 - New-message indicators work like a messaging app. A reply you're already watching at the bottom of the conversation no longer flashes an unread dot in the sidebar. When replies arrive while you're scrolled up, the pill reads "New messages" and takes you to the first new one.
 
