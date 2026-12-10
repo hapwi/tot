@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live Voice on desktop removes Tot's own voice from your microphone. You can talk over Tot to stop it, and Tot no longer hears itself through your speakers and cuts itself off. Your words also reach Tot sooner after you stop talking.
+
 - Antigravity shows its usage limits as soon as Tot checks it, like the other providers, instead of only after you've used it once. A successful limits check also confirms the Google sign-in, so the "not checked yet" note goes away.
 
 - Group chats no longer show up in Tot chat as messages you didn't type. When a room needs Tot, it arrives as a small notice named after the room, and Tot answers in the room.

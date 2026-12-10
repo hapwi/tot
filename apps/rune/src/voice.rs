@@ -1,11 +1,11 @@
 //! Live Voice with the main Tot chat. The host runs the call: this side only captures the
 //! microphone, plays Tot's audio and shows the host's state. Audio is 24 kHz mono PCM16 both ways.
 //!
-//! Desktop microphones have no echo cancellation here, so the microphone is held from the host
-//! while Tot's audio plays and [`BargeIn`] listens locally for the caller talking over it: a
-//! voice that stays clearly louder than Tot's own echo opens the microphone with the words
-//! already said and stops Realtime playback locally. Speakers loud enough to mask the
-//! caller's voice can keep Tot talking; End stops the call.
+//! Desktop microphones have no system echo cancellation, so [`crate::echo`] removes Tot's own
+//! voice from the microphone using what the speaker played. The microphone is still held from
+//! the host while Tot's audio plays, and [`BargeIn`] listens to the cleaned signal for the caller
+//! talking over it: a voice clearly louder than the echo that remains opens the microphone with
+//! the words already said and stops Realtime playback locally.
 //!
 //! Calls can snooze: the host closes its provider session and this side stops capturing
 //! the microphone until the caller selects Wake.
@@ -219,7 +219,7 @@ impl BargeIn {
     const MIN_VOICE: f32 = 0.02;
     const WINDOW_MS: usize = 30;
     const WINDOW: usize = RATE as usize * Self::WINDOW_MS / 1000;
-    const SUSTAIN_MS: f32 = 180.;
+    const SUSTAIN_MS: f32 = 120.;
     /// Speaker output this far back can still be arriving at the microphone.
     const ECHO_WINDOW_MS: f32 = 300.;
 
@@ -526,9 +526,17 @@ impl Audio {
         let levels = Arc::new(AudioLevels::default());
         let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
         let (frames_tx, frames) = channel();
+        let output = system.default_output_device().ok_or("No speaker or headphones are available.")?;
+        let output_config = output.default_output_config()
+            .map_err(|_| "Tot couldn’t open your speaker or headphones.".to_string())?;
+        // What the speaker actually played, for the echo canceller.
+        let reference = Arc::new(Mutex::new(VecDeque::new()));
 
         let input_stream = open_microphone(&system, |rate| {
             let mut capture = Capture {
+                echo: crate::echo::EchoCanceller::new(RATE, output_config.sample_rate()),
+                reference: reference.clone(),
+                cleaned: Vec::new(),
                 resampler: Resampler::new(rate, RATE),
                 pending: Vec::with_capacity(FRAME * 2),
                 frames: frames_tx,
@@ -551,11 +559,10 @@ impl Audio {
                 }
             }
         })?;
-        let output = system.default_output_device().ok_or("No speaker or headphones are available.")?;
-        let output_config = output.default_output_config()
-            .map_err(|_| "Tot couldn’t open your speaker or headphones.".to_string())?;
         let output_stream_config = call_stream_config(&output_config, system.id());
         let play = Playback {
+            reference_capacity: crate::echo::render_capacity(output_config.sample_rate()),
+            reference,
             channels: output_config.channels().max(1) as usize,
             queue: playback.clone(),
             levels: levels.clone(),
@@ -630,6 +637,10 @@ impl Audio {
 }
 
 struct Capture {
+    /// Removes Tot's voice heard back through the speakers; `None` runs without it.
+    echo: Option<crate::echo::EchoCanceller>,
+    reference: Arc<Mutex<VecDeque<f32>>>,
+    cleaned: Vec<f32>,
     resampler: Resampler,
     pending: Vec<i16>,
     frames: Sender<Vec<i16>>,
@@ -684,6 +695,14 @@ impl Capture {
         }
         let mut out = Vec::with_capacity(mono.len());
         self.resampler.process(mono, &mut out);
+        if !muted && let Some(echo) = &mut self.echo {
+            self.cleaned.clear();
+            echo.process(&self.reference, &out, &mut self.cleaned);
+            std::mem::swap(&mut out, &mut self.cleaned);
+        } else if let Ok(mut reference) = self.reference.lock() {
+            // Muted: nothing to clean, so the speaker reference isn't needed.
+            reference.clear();
+        }
         let pcm = out.iter().map(|v| if muted { 0 } else { (v.clamp(-1.0, 1.0) * 32767.0) as i16 });
         let held = !muted && last != 0 && since < ECHO_TAIL_MS
             && self.barge.load(Ordering::Relaxed) == BARGE_IDLE;
@@ -728,6 +747,9 @@ impl Capture {
 }
 
 struct Playback {
+    /// Mono copy of everything played, silence included, for the echo canceller.
+    reference: Arc<Mutex<VecDeque<f32>>>,
+    reference_capacity: usize,
     channels: usize,
     queue: Arc<Mutex<VecDeque<f32>>>,
     levels: Arc<AudioLevels>,
@@ -780,16 +802,23 @@ where T: SizedSample + FromSample<f32> + Send + 'static {
         let mut peak = 0.0_f32;
         let mut energy = 0.0_f32;
         let mut count = 0usize;
+        let mut reference = play.reference.lock().ok();
         for frame in data.chunks_mut(play.channels) {
             let value = queue.as_mut().and_then(|q| q.pop_front());
             played |= value.is_some();
             let value = value.unwrap_or(0.0);
+            if let Some(reference) = reference.as_mut() { reference.push_back(value); }
             peak = peak.max(value.abs());
             energy += value * value;
             count += 1;
             let sample = T::from_sample_(value);
             frame.iter_mut().for_each(|slot| *slot = sample);
         }
+        if let Some(reference) = reference.as_mut() {
+            let excess = reference.len().saturating_sub(play.reference_capacity);
+            reference.drain(..excess);
+        }
+        drop(reference);
         let far = if count == 0 { 0. } else { (energy / count as f32).sqrt() };
         play.levels.far.store(far.to_bits(), Ordering::Relaxed);
         if played {
@@ -1170,6 +1199,9 @@ mod tests {
         let levels = Arc::new(AudioLevels::default());
         let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
         let mut capture = Capture {
+            echo: None,
+            reference: Arc::new(Mutex::new(VecDeque::new())),
+            cleaned: Vec::new(),
             resampler: Resampler::new(RATE, RATE),
             pending: Vec::new(),
             frames: frames_tx,
@@ -1228,6 +1260,9 @@ mod tests {
         let last_played = Arc::new(AtomicU64::new(1));
         let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
         let mut capture = Capture {
+            echo: None,
+            reference: Arc::new(Mutex::new(VecDeque::new())),
+            cleaned: Vec::new(),
             resampler: Resampler::new(RATE, RATE),
             pending: vec![4000; FRAME / 2],
             frames: frames_tx,
@@ -1254,6 +1289,9 @@ mod tests {
     fn capture_reduces_rumble_without_gating_quiet_voice() {
         let (frames_tx, frames) = channel();
         let mut capture = Capture {
+            echo: None,
+            reference: Arc::new(Mutex::new(VecDeque::new())),
+            cleaned: Vec::new(),
             resampler: Resampler::new(48_000, RATE), pending: Vec::new(), frames: frames_tx,
             muted: Arc::new(AtomicBool::new(false)),
             levels: Arc::new(AudioLevels::default()), last_played: Arc::new(AtomicU64::new(0)),

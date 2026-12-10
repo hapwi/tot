@@ -493,8 +493,9 @@ function sessionUpdate(context: string, transcriptionModel: string) {
             model: transcriptionModel,
           },
           turn_detection: {
+            // Ends the turn soon after the caller stops, so the transcript arrives sooner.
             type: "semantic_vad",
-            eagerness: "auto",
+            eagerness: "high",
             create_response: false,
             interrupt_response: false,
           },
