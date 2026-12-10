@@ -67,7 +67,7 @@ export function hostBundleFiles(root: string) {
       "vendor/shadcn",
       "LICENSE",
       "package.json",
-      "package-lock.json",
+      "bun.lock",
       "public",
     ],
     { cwd: root, encoding: "utf8" },
@@ -95,7 +95,7 @@ export async function stageHostBundle(root: string, output: string) {
       "network/tailnet",
       "LICENSE",
       "package.json",
-      "package-lock.json",
+      "bun.lock",
       "public",
     ],
     { cwd: root, stdio: "pipe" },
@@ -126,7 +126,7 @@ export async function stageHostBundle(root: string, output: string) {
   );
   await chmod(join(output, "bin/node"), 0o755);
   buildTailnet(root, join(output, "bin/tot-tailnet"));
-  execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
+  execFileSync("bun", ["install", "--production", "--frozen-lockfile", "--ignore-scripts"], {
     cwd: output,
     stdio: "inherit",
   });

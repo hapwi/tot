@@ -341,7 +341,7 @@ test("changed installer environment does not overwrite an app unit with differen
 test("missing build, old Node, origin mismatch and unavailable user manager fail before provisioning", async (t) => {
   const f = await fixture(t);
   await rm(join(f.root, "dist/index.html"));
-  await assert.rejects(prepareDesktopService(f.options), /npm run build/);
+  await assert.rejects(prepareDesktopService(f.options), /vp run build/);
   await writeFile(join(f.root, "dist/index.html"), "ready");
   await assert.rejects(
     prepareDesktopService({ ...f.options, run: async () => ({ stdout: "v22.0.0" }) }),

@@ -33,7 +33,7 @@ export function devOptions(args: string[]): Options {
       return { mode: "connect", port, instanceId };
   }
   throw new Error(
-    "Usage: npm run desktop:dev -- [--check | --host-only [--mac SSH_ALIAS] | --connect PORT INSTANCE_ID]",
+    "Usage: vp run desktop:dev [--check | --host-only [--mac SSH_ALIAS] | --connect PORT INSTANCE_ID]",
   );
 }
 
@@ -329,7 +329,7 @@ async function runDev(options: Options) {
           ],
           ["ignore", "ignore", "inherit"],
         );
-        console.log(`Mac: npm run desktop:dev -- --connect ${port} ${instanceId}`);
+        console.log(`Mac: vp run desktop:dev --connect ${port} ${instanceId}`);
         const exit = await Promise.race([forward.completion, supervisor.completion]);
         if (exit !== 0) throw new Error("The dev host or its SSH connection stopped.");
       } else {

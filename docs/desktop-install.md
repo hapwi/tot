@@ -130,9 +130,9 @@ The installer selects `darwin-arm64` or `linux-x64` from the actual host and dow
 The current checkout-based Linux commands remain:
 
 ```sh
-npm run build
-npm run desktop:build
-npm run desktop:install
+vp run build
+vp run desktop:build
+vp run desktop:install
 ```
 
 The legacy source-built Linux shell uses its existing Tot loopback service and managed per-user systemd setup. That source installation requires the complete checkout and Node 24+; official AppImage releases include clean host program files and Node. The installer preserves that conversation service and the current desktop process. Its Tot Chat backend is a pinned T3 fork with isolated provider sessions and streaming; normal T3 remains the separate worker environment. Settings → Host & devices shows the Linux host, remote address and scoped paired clients. The earlier dedicated T3 foundation service is preserved rather than activated as an ordinary coordinator thread. Existing conversation data, settings, and profiles remain in their existing locations. See [managed runtime setup](managed-runtime.md) for exact provider setup, separate worker event pairing and acknowledged cutover.
@@ -146,9 +146,9 @@ Linux AppImage and Apple Silicon Mac clients check for published Tot releases th
 The customer release bundles the Rune desktop app, Node and the local host. To build a smaller client for testing against an existing host, use the following commands from the repository root.
 
 ```sh
-npm run desktop:rune:build
-npm run desktop:rune:verify
-npm run desktop:rune:install
+vp run desktop:rune:build
+vp run desktop:rune:verify
+vp run desktop:rune:install
 ```
 
 The standalone client writes its archive and checksums under `out/install-rune/<target>`. Its Mac bundle identifier is `com.hapwi.tot.rune`. Production Tot uses `com.hapwi.tot` so existing installations can update in place.
@@ -183,10 +183,10 @@ sign-in and [X's playback settings](https://help.x.com/en/using-x/x-videos) can 
 Build on the target operating system using the locked Rust and Node dependencies.
 
 ```sh
-npm run build
-npm run chat:build
-npm run desktop:build:mac
-npm run desktop:build
+vp run build
+vp run chat:build
+vp run desktop:build:mac
+vp run desktop:build
 ```
 
 Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matching `.manifest.json`, and `.sha256`. Copy `scripts/install.sh` alongside them when preparing a private delivery or an authorized future release. `TOT_DESKTOP_OUTPUT` selects a package output directory. `TOT_DESKTOP_ARTIFACTS` selects the archive directory. Neither override changes target identity.

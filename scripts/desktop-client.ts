@@ -21,7 +21,7 @@ export async function stageShellBuild(root: string, directory: string) {
     typeof build.files["index.html"] !== "string"
   )
     throw new Error(
-      "Rebuild the Tot interface from the current clean client sources with npm run build before packaging.",
+      "Rebuild the Tot interface from the current clean client sources with vp run build before packaging.",
     );
   const files: Record<string, string> = {};
   for (const [name, expected] of Object.entries(build.files)) {

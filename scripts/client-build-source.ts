@@ -15,7 +15,7 @@ const shellInputs = [
   "vite.config.ts",
   "LICENSE",
   "package.json",
-  "package-lock.json",
+  "bun.lock",
 ];
 export function shellBuildSource(root: string) {
   const git = (...args: string[]) =>

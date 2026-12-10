@@ -2,7 +2,7 @@
 
 For the current shared host browser, remote-device behavior and specialist delegation, see [shared browsing and specialists](shared-browser-and-specialists.md). The manual-browser sections below describe the retained legacy Electron tabs.
 
-Tot runs as one Node 24+ loopback HTTP service. Its frontend uses React, Vite, Tailwind and actual shadcn/ui source components, including message, bubble, composer and trace primitives. npm installs the local UI dependencies and Vite compiles them into dist/; Node serves that build alongside its API and built-in SQLite. T3 supplies the actual orchestration infrastructure: provider discovery, authenticated provider sessions, agent runtime, project/workspace binding, threads, permission prompts, delegated workers and durable execution state. Tot does not embed another model SDK or execution engine.
+Tot runs as one Node 24+ loopback HTTP service. Its frontend uses React, Vite, Tailwind and actual shadcn/ui source components, including message, bubble, composer and trace primitives. Bun installs the local UI dependencies and Vite+ compiles them into dist/; Node serves that build alongside its API and built-in SQLite. T3 supplies the actual orchestration infrastructure: provider discovery, authenticated provider sessions, agent runtime, project/workspace binding, threads, permission prompts, delegated workers and durable execution state. Tot does not embed another model SDK or execution engine.
 
 ## Ownership and continuity
 
