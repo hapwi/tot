@@ -407,6 +407,73 @@ it.effect.each(["sqlite", "memory"] as const)(
         (yield* store.getTurnStartContext(threadId, runId)).messages.map((m) => m.id),
         marker.id,
       );
+      const delivered = {
+        ...handoff,
+        id: ContextHandoffId.make("turn-start-delivered-handoff"),
+        history: {
+          messages: [
+            {
+              role: "user",
+              text: "Delivered fixture history",
+              threadId,
+              runId: oldRunId,
+              itemId: TurnItemId.make("delivered-item"),
+              providerThreadId,
+              status: "completed",
+              kind: "user_message",
+            },
+          ],
+          coverage: "Delivered fixture coverage",
+          omittedItems: 1,
+          omittedItemIds: [TurnItemId.make("omitted-item")],
+        },
+        delivery: {
+          nativeThreadId: "native-delivered",
+          status: "injected",
+          itemIds: [TurnItemId.make("delivered-item")],
+          omittedItemIds: [TurnItemId.make("omitted-item")],
+        },
+      } as const;
+      yield* store.apply({
+        id: EventId.make("turn-start-handoff-delivered"),
+        type: "context-handoff.updated",
+        threadId,
+        occurredAt: now,
+        payload: delivered,
+      });
+      const withDelivered = yield* store.getTurnStartContext(threadId, runId);
+      const startHandoff = withDelivered.contextHandoffs.find((h) => h.id === delivered.id);
+      assert.deepEqual(startHandoff?.delivery?.itemIds, delivered.delivery.itemIds);
+      if (storage === "sqlite") {
+        assert.isUndefined(startHandoff?.history, "a delivered handoff's history is not read at turn start");
+        assert.isUndefined(startHandoff?.delivery?.omittedItemIds);
+        assert.isTrue(withDelivered.slimContextHandoffIds?.has(delivered.id));
+      }
+      const [full] = yield* store.getContextHandoffs(threadId, [delivered.id]);
+      assert.deepEqual(full?.history, delivered.history);
+      assert.deepEqual(full?.delivery?.omittedItemIds, delivered.delivery.omittedItemIds);
+      for (let ordinal = 100; ordinal < 180; ordinal++)
+        yield* putRun({
+          ...run,
+          id: RunId.make(`settled-run-${ordinal}`),
+          ordinal,
+          status: "completed",
+          providerThreadId,
+        });
+      const bounded = yield* store.getTurnStartContext(threadId, runId);
+      const boundedIds = bounded.runs.map((source) => source.id);
+      assert.include(boundedIds, runId, "the starting run");
+      assert.include(boundedIds, RunId.make("older-interrupted-run"), "an unsettled older run");
+      assert.include(boundedIds, oldRunId, "a run a handoff targets");
+      assert.include(boundedIds, RunId.make("settled-run-170"), "a recent run");
+      if (storage === "sqlite") {
+        assert.notInclude(
+          boundedIds,
+          RunId.make("settled-run-100"),
+          "an old settled run is not read at turn start",
+        );
+        assert.isTrue(bounded.boundedRunHistory);
+      }
       const other = ThreadId.make("other");
       yield* putThread({ ...thread, id: other });
       assert.deepEqual((yield* store.getTurnStartContext(other, runId)).messages, []);
