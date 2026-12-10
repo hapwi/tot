@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A message you send while Tot or a persona is replying now steers that reply right away. It is queued only when the reply can't take it yet.
+
 - Group chats: only the members you @mention reply, and @everyone asks the whole chat. Bots no longer reply twice or bounce messages back and forth.
 - Mentions now show as chips in group chat messages and in the composer. Arrow keys move through the mention list, and Enter adds the mention while you keep typing.
 - On a Mac that has the system setting turned on, typing two quick spaces after a word now adds a period.
