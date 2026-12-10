@@ -1853,27 +1853,6 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
         .child(contents.transition(rune::Transition::none()))
 }
 
-/// Opens Chats about this project: its latest chat, or a new one with its bot in it.
-fn project_chats_button(s: &State, project: &Channel, c: &Colors) -> El {
-    let count = group_chat::project_chat_count(s, &project.id);
-    let compact = s.narrow.get() || s.embedded;
-    let name = if count == 0 { format!("Start a chat about {}", project.name) } else { format!("Chats about {}", project.name) };
-    let mut contents = row().h(28.).px(8.).gap(6.).items_center()
-        .child(glyph(&crate::hugeicons::MESSAGE_SQUARE_TEXT, 15., c.secondary).a11y_hidden());
-    if !compact { contents = contents.child(label("Chat", NAV, c.text).a11y_hidden()); }
-    if count > 0 { contents = contents.child(label(&count.to_string(), META, c.muted).a11y_hidden()); }
-    let bot = project.id.clone();
-    row().key("project-chats").h(if s.embedded { 44. } else { 28. }).items_center().radius(8.).continuous_corners().hover_fill(c.hover)
-        .cursor(Cursor::Pointer).no_window_drag()
-        .help("Group chat about this project with Tot, personas and its bot")
-        .role("button").label(name).focusable(true).press_on_return()
-        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
-            group_chat::open_for_project(s, &bot);
-            tx.focus_when_shown(if s.group_chat.room.is_some() { "group-input" } else { "group-create-name" }, true);
-        })
-        .child(contents)
-}
-
 fn open_team(s: &mut State, tx: &mut rune::Tx) {
     s.project_context.close();
     s.show_team = true;
@@ -1969,8 +1948,7 @@ fn project_team(
                 .shrink()
                 .min_w(0.)
                 .gap(1.)
-                .child(label(&p.name, LABEL, c.text).max_lines(1))
-                .child(label("Project chat", META, c.muted)),
+                .child(label(&p.name, LABEL, c.text).max_lines(1)),
         )
         .on_press(move |s: &mut State| s.open(project.clone()));
     if let Some(state) = activity::project_bot_status(s, p) {
@@ -2031,16 +2009,16 @@ fn project_team(
         if !workers.is_empty() { groups.push((None, section_name, workers)); }
     }
     if roster.workers.is_empty() {
-        list = list.child(col().key("team-empty").w_full().px(10.).pt(16.).gap(4.)
-            .child(label("Nothing running", LABEL, c.secondary))
-            .child(label("Workers the project bot starts for a task show up here while they run.", META, c.muted).w_full().wrap()));
+        list = list.child(row().key("team-empty").w_full().px(10.).pt(14.)
+            .child(label("Nothing running", META, c.muted)));
     }
     for (job, section_name, workers) in groups {
         if let Some(job) = job {
+            // The request these workers serve, as a quiet one-line heading.
             list = list.child(row().key(format!("project-job/{}", job.id)).w_full().gap(5.)
-                .px(8.).pt(14.).pb(5.).items_start()
-                .child(label(&job.title, SECTION, c.text).grow(1.).min_w(0.).wrap().max_lines(2))
-                .child(label(&workers.len().to_string(), META, c.muted)));
+                .px(8.).pt(14.).pb(5.).items_center().help(job.title.clone())
+                .child(label(&job.title, SECTION, c.secondary).grow(1.).min_w(0.).max_lines(1))
+                .children((workers.len() > 1).then(|| label(&workers.len().to_string(), META, c.muted))));
         } else if section_name == "Snoozed" {
             let expanded = s.expanded_snoozed.contains(&p.id);
             let id = p.id.clone();
@@ -2177,7 +2155,7 @@ fn project_team(
                 .key(format!("team/{}", worker.thread_id))
                 .w_full().min_h(row_h).px(10.).py(8.).gap(7.)
                 .radius(8.).continuous_corners()
-                .hover_fill(if selected { c.active } else if state == "Working" { c.card } else { c.well_hover })
+                .hover_fill(if selected { c.active } else { c.well_hover })
                 .role("button")
                 .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
@@ -2834,9 +2812,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         && let Some(button) = project.and_then(|project| project_context::button(s, project, &c))
     {
         heading = heading.child(button);
-    }
-    if matches!(s.page, Page::Project(_)) && let Some(project) = project {
-        heading = heading.child(project_chats_button(s, project, &c));
     }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());

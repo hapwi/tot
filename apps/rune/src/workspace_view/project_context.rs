@@ -256,15 +256,12 @@ fn memory_section(s: &State, project: &str, hit: f32, c: &Colors) -> El {
                 s.project_context.close();
                 s.surfaces.select_project_memory(project.clone());
                 s.open_surface(crate::desktop_surfaces::DesktopSurface::Settings);
-            })))
-        .child(label("Decisions, commitments and preferences Tot and this project's bot learned from you. Every task here starts with them.",
-            META, c.muted).w_full().wrap());
+            })));
     match &panel.memory {
         Some(Err(error)) => section = section.child(label(error, META, c.error).wrap_anywhere().role("alert")),
         None => section = section.child(label("Loading memory…", META, c.muted).role("status")),
         Some(Ok(entries)) if entries.is_empty() => section = section.child(well(col(), c, 10.).w_full().padding(12.)
-            .child(label("Nothing remembered yet. Tell the project bot a decision or a preference, like \"we use pnpm\", and it's kept here.",
-                NAV_ITEM, c.secondary).w_full().wrap())),
+            .child(label("Nothing remembered yet", NAV_ITEM, c.muted))),
         Some(Ok(entries)) => {
             let mut list = well(col(), c, 8.).w_full().padding(3.);
             for entry in entries.iter().take(12) {
@@ -305,9 +302,7 @@ pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
                 tx.instant();
                 tx.focus_when_shown("project-context-open", tx.by_keys());
             }));
-    let mut content = col().w_full().max_w(460.).gap(14.)
-        .child(label("This project's bot and every worker it starts read these on each task, on top of the repo's own AGENTS.md or CLAUDE.md.",
-            META, c.muted).w_full().wrap());
+    let mut content = col().w_full().max_w(460.).gap(14.);
     if let Some(error) = &panel.error {
         content = content.child(label(error, META, c.error).wrap_anywhere().role("alert"))
             .child(text_action("project-context-reload", "Reload", c.text, hit, busy, c,
