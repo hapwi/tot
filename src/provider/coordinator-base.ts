@@ -331,7 +331,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       workId: binding.workId,
       controlWorkId: work.id,
     });
-    if (command) return this.tool(sessionId, command.name, command.args);
+    if (command) return "result" in command ? command.result : this.tool(sessionId, command.name, command.args);
     if (
       name === "tot_task_update" ||
       name === "tot_work" ||

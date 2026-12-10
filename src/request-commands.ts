@@ -1,6 +1,8 @@
 import { ownerRequestId } from "./request-owner.ts";
 import { REQUEST_LIFECYCLE_ACTIONS, THREAD_HOLD_ACTIONS } from "./request-command-schema.ts";
 import { taskRevisions } from "./task-activity.ts";
+import { isCanonicalTask } from "./task-acceptance.ts";
+import { continuationGate } from "./autonomous-coordination.ts";
 import { controlMembers } from "./chat/control-scope.ts";
 import { isRecord } from "./shared/json.ts";
 import type { Store } from "./store.ts";
@@ -15,7 +17,7 @@ export const requestCommand = (args: unknown) =>
   isRecord(args) &&
   (REQUEST_LIFECYCLE_ACTIONS.includes(args.action as never) || args.action === "order");
 
-type Translation = { name: string; args: Record<string, unknown> };
+type Translation = { name: string; args: Record<string, unknown> } | { result: unknown };
 const omit = (args: Record<string, unknown>, keys: string[]) =>
   Object.fromEntries(Object.entries(args).filter(([key]) => !keys.includes(key)));
 
@@ -71,6 +73,12 @@ export function translateCommand(
   if (name === "tot_agent_control" && THREAD_HOLD_ACTIONS.includes(args.action as never)) {
     const requestId = typeof args.requestId === "string" ? args.requestId : current.workId;
     const taskId = ownerRequestId(store, requestId);
+    // Work a project bot or persona started in its own conversation has no Main task, and nothing
+    // can hold it there: say so instead of refusing, so nobody hunts for a hold that isn't there.
+    if (args.action === "release-hold" && !taskId.startsWith("ordered:") && !isCanonicalTask(store, taskId) &&
+        !continuationGate(store, taskId))
+      return { result: { released: false, held: false,
+        note: "Nothing holds this request. If its worker was refused, that refusal came from its own gate, not a hold." } };
     return {
       name: "tot_task_activity",
       args: {
