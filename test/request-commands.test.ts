@@ -77,3 +77,16 @@ test("request and thread commands route to their guarded operations by request o
     /exact worker thread run/,
   );
 });
+
+test("releasing a hold on work no Main task owns says nothing holds it instead of refusing", (t) => {
+  const s = store(t);
+  const current = { workId: "project-bot-message", controlWorkId: "main-turn" };
+  const released = translateCommand(s, "tot_agent_control",
+    { action: "release-hold", requestId: "project-bot-message", commandId: "release-1" }, current);
+  assert.ok(released && "result" in released);
+  assert.deepEqual((released.result as { held: boolean }).held, false);
+  // amend still goes to the guarded task control, which refuses unknown work itself.
+  const amend = translateCommand(s, "tot_agent_control",
+    { action: "amend", requestId: "project-bot-message", commandId: "amend-1" }, current);
+  assert.equal(amend && "name" in amend ? amend.name : null, "tot_task_activity");
+});
