@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Streaming replies stay closer to the newest text. The reveal flows at the speed text arrives instead of trailing a full update behind.
+
 - Word, Excel and PowerPoint files in chat open in Tot. Choose Open preview to read them as a PDF, or Save to keep the original. The host needs LibreOffice for this. Tot also makes these files in their real format when you ask for one.
 
 - Live Voice on desktop removes Tot's own voice from your microphone. You can talk over Tot to stop it, and Tot no longer hears itself through your speakers and cuts itself off. Your words also reach Tot sooner after you stop talking.

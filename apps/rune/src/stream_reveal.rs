@@ -4,8 +4,8 @@
 //! Text reaches the app in uneven batches: a pushed thread page every few hundred
 //! milliseconds, or a refetched history after a change ping. Each reply that is still
 //! streaming keeps a reveal cursor. Every frame, the cursor moves toward the text that has
-//! arrived at a speed fitted to how often batches come, so one batch has flowed in about when
-//! the next lands. The cursor never passes text that has arrived. It stops on word
+//! arrived at the speed text is arriving, keeping a small buffer of about two thirds of a batch
+//! interval so it stays just behind the newest text without stopping between batches. The cursor never passes text that has arrived. It stops on word
 //! boundaries and holds back a bare list, heading, quote or fence marker, or an unfinished
 //! table row, so a new block never mounts half-formed. When a reply finishes, whatever is
 //! still held back keeps flowing at the speed the reply streamed.
@@ -19,14 +19,18 @@ use std::time::Duration;
 
 /// One display frame at 60 Hz: how often a moving reveal asks for the next frame.
 const FRAME: f64 = 1.0 / 60.0;
-/// Shortest and longest time a reveal spends catching up to the text that has arrived.
-const LAG_MIN: f64 = 0.055;
-const LAG_MAX: f64 = 0.6;
+/// The reveal keeps this share of one batch interval in hand, within these bounds (seconds), so
+/// it stays just behind the newest text without catching up and pausing between batches.
+const BUFFER_SHARE: f64 = 0.65;
+const BUFFER_MIN: f64 = 0.025;
+const BUFFER_MAX: f64 = 0.14;
 /// The slowest a reveal moves while it is behind, in bytes per second.
-const RATE_FLOOR: f64 = 60.0;
+const RATE_FLOOR: f64 = 18.0;
+/// A message posted whole flows in over about this long at most, as if it streamed.
+const WHOLE_LAG_MAX: f64 = 0.6;
 /// How quickly the reveal speeds up and slows down toward its target speed (seconds).
-const SPEED_UP: f64 = 0.035;
-const SLOW_DOWN: f64 = 0.11;
+const SPEED_UP: f64 = 0.065;
+const SLOW_DOWN: f64 = 0.14;
 /// A finished reply's remaining text keeps flowing at the speed it streamed, but no slower than
 /// this many bytes per second, and over this long at least and at most.
 const DRAIN_RATE_FLOOR: f64 = 450.0;
@@ -52,6 +56,8 @@ struct Reveal {
     phase: Phase,
     cursor: f64,
     rate: f64,
+    /// Smoothed speed text arrives at, in bytes per second.
+    arrival_rate: f64,
     arrived: usize,
     last_arrival: f64,
     gap: f64,
@@ -69,6 +75,7 @@ impl Reveal {
             phase: Phase::Streaming,
             cursor: start as f64,
             rate: 120.0,
+            arrival_rate: 120.0,
             arrived: text.len(),
             last_arrival: now,
             gap: 0.25,
@@ -96,8 +103,10 @@ impl Reveal {
             return self.shown != before;
         }
         if len > self.arrived {
-            let gap = (now - self.last_arrival).clamp(0.012, 1.0);
-            self.gap = self.gap * 0.7 + gap * 0.3;
+            let gap = (now - self.last_arrival).clamp(0.016, 0.35);
+            let burst = ((len - self.arrived) as f64 / gap).clamp(24.0, 2400.0);
+            self.arrival_rate += (burst - self.arrival_rate) * (1.0 - (-gap / 0.28).exp());
+            self.gap = self.gap * 0.65 + gap * 0.35;
             self.last_arrival = now;
             self.arrived = len;
         }
@@ -122,8 +131,21 @@ impl Reveal {
             Phase::Streaming => {
                 let backlog = (len as f64 - self.cursor).max(0.0);
                 if backlog > 0.0 {
-                    let lag = (self.gap * 1.15).clamp(LAG_MIN, LAG_MAX);
-                    let wanted = (backlog / lag).max(RATE_FLOOR);
+                    // A late batch means the stream slowed: let the expected speed fall with it.
+                    if now - self.last_arrival > self.gap * 1.25 {
+                        self.arrival_rate = (self.arrival_rate * (-dt / 0.45).exp()).max(24.0);
+                    }
+                    // Flow at the arrival speed, faster while more than the buffer is waiting,
+                    // slower as the buffer empties.
+                    let settle = (self.gap * 1.45).clamp(0.075, 0.26);
+                    let buffer = self.arrival_rate * (self.gap * BUFFER_SHARE).clamp(BUFFER_MIN, BUFFER_MAX);
+                    let wanted = if self.whole {
+                        (backlog / (self.gap * 1.15).clamp(0.055, WHOLE_LAG_MAX)).max(60.0)
+                    } else if backlog >= buffer {
+                        self.arrival_rate + (backlog - buffer) / settle
+                    } else {
+                        (self.arrival_rate * backlog / buffer.max(8.0)).max(backlog / settle).max(RATE_FLOOR)
+                    };
                     let ease = if wanted > self.rate { SPEED_UP } else { SLOW_DOWN };
                     self.rate += (wanted - self.rate) * (1.0 - (-dt / ease).exp());
                     self.cursor = (self.cursor + self.rate * dt).min(len as f64);
@@ -209,7 +231,7 @@ impl StreamReveal {
             let mut reveal = Reveal::new(part.text, whole || !self.seen.contains(part.key), now);
             if whole {
                 reveal.whole = true;
-                reveal.gap = (part.text.len() as f64 / 900.0).clamp(0.2, LAG_MAX / 1.15);
+                reveal.gap = (part.text.len() as f64 / 900.0).clamp(0.2, WHOLE_LAG_MAX / 1.15);
             }
             reveal.step(part.text, part.live, now);
             changed = true;
@@ -309,6 +331,28 @@ mod tests {
             if now > 2.0 { break; }
         }
         assert_eq!(last, text.len());
+    }
+
+    #[test]
+    fn a_steady_stream_stays_close_behind_without_pausing() {
+        let mut reveal = StreamReveal::default();
+        reveal.poll(Some("chat"), [], true, 0.0);
+        let word = "flowing ";
+        let (mut text, mut now, mut worst, mut pauses, mut last) = (String::new(), 0.0, 0usize, 0, 0usize);
+        // 120 bytes every 150 ms, like a pushed thread page during a fast reply.
+        for frame in 0..300 {
+            if frame % 9 == 0 { for _ in 0..15 { text.push_str(word); } }
+            let shown = step(&mut reveal, &text, true, now).unwrap_or(text.len());
+            if frame > 60 {
+                worst = worst.max(text.len() - shown);
+                if shown == last && shown < text.len() { pauses += 1; }
+            }
+            last = shown;
+            now += FRAME;
+        }
+        // The batch that just landed plus a small buffer; the old fixed lag trailed by ~185 bytes.
+        assert!(worst <= 150, "the reveal trails by up to {worst} bytes");
+        assert!(pauses < 20, "the reveal stalled on {pauses} frames while text was waiting");
     }
 
     #[test]
