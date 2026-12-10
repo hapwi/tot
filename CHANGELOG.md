@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser work no longer stops with "the saved browser is not bound to this computer". When the saved browser is offline or was replaced, or a scheduled routine has no browser of its own, Tot uses the hosting computer's browser.
+
 - A device that fell behind now offers the newest release instead of an older one. Opening Updates re-checks, and an update already started moves to the newest release instead of failing.
 
 ## 2.14.0 - 2026-12-10
