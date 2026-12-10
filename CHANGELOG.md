@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.11.0
+
 - Main chat on the desktop now gets Tot's reply text the moment it's written, the way project threads and the iPhone already did, instead of re-reading the whole conversation after every change. Replies start flowing sooner and run more evenly, and the host and app do much less work while Tot is writing.
 - Replies stream in smoothly in every conversation: main chat, projects, personas, workers and group chats. Text flows at a steady pace instead of landing in chunks, each new word fades in, the reply's bottom edge glides open as it grows, and half-written formatting such as an open bold, a bare list marker or a half-arrived table row waits until it's complete. The conversation scrolls with the text as it arrives, never ahead of it into blank space, and opening another conversation or chat shows it at once. Tables fill in a row at a time, and the last stretch of a reply keeps flowing at the same pace instead of appearing all at once when Tot finishes. New messages in group chats flow in the same way and now show their Markdown formatting. With motion turned off, text appears at once as before. The iPhone app paces streamed replies the same way and fades each new stretch of plain prose in.
 - Chat details use icons: a pencil to rename, an add-person icon to add members, a minus to remove someone, and a trash icon in the header to delete, with a short confirm bar. A new chat picks its project from one Project field that opens into a list with each project's icon. The old row of project chips and its explanation are gone, and Create sits in the header.
