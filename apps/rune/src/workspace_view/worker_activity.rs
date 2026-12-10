@@ -1,6 +1,6 @@
 use super::{Colors, LABEL, META, State, glyph, icons, label};
 use crate::{hugeicons, transcript::{WorkerActivity, WorkerActivityKind, WorkerDetailState}};
-use rune::{Cursor, El, TextStyle, col, row};
+use rune::{Cursor, El, TextStyle, col, el, row};
 
 const COMMAND: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
 
@@ -62,6 +62,7 @@ pub(super) fn group(
     c: &Colors,
 ) -> El {
     let key = format!("{}{entry}", super::WORKER_ACTIVITY_DISCLOSURE_PREFIX);
+    let live_key = format!("{key}-live");
     let ids: Vec<_> = steps.iter().map(|step| step.id.clone()).collect();
     let open = s.expanded_messages.contains(&key) || s.worker_log.has_open_detail_in(&ids);
     let active = steps.iter().rev().find(|step| step.active);
@@ -113,7 +114,14 @@ pub(super) fn group(
             }
         })
         .child(glyph(decoration, 16., if failed > 0 { c.error } else { c.secondary }))
-        .child(label(&summary, LABEL, c.secondary).grow(1.).shrink().min_w(0.).wrap().max_lines(2))
+        // A group still running sweeps light across its one-line summary, like the main chat's
+        // working line; settled groups stay still and may wrap.
+        .child(if active.is_some() {
+            el().grow(1.).shrink().min_w(0.)
+                .child(super::shimmer_text(s, &live_key, &summary, LABEL, c, c.secondary))
+        } else {
+            label(&summary, LABEL, c.secondary).grow(1.).shrink().min_w(0.).wrap().max_lines(2)
+        })
         .child(chevron(open, c));
     let mut group = col().key(entry.to_owned()).w(width).mt(-6.).gap(2.).child(header);
     if open {
@@ -335,7 +343,7 @@ pub(super) fn receipt(s: &State, status: &'static str, width: f32, c: &Colors) -
     row().key("worker-response-status").w(width).min_h(if s.embedded { 44. } else { 30. })
         .px(8.).gap(8.).items_center().role("status").label(status)
         .child(glyph(&icons::STATUS_WORKING, 15., c.secondary))
-        .child(label(status, LABEL, c.secondary))
+        .child(super::shimmer_text(s, "worker-response-status-text", &format!("{status}…"), LABEL, c, c.secondary))
 }
 
 #[cfg(test)]
