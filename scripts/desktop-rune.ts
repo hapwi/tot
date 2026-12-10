@@ -474,7 +474,7 @@ export function runeArtifact(value: unknown, expectedTarget?: Target): RuneArtif
   const record = value as Partial<RuneArtifact> & { electron?: unknown };
   if (!record || typeof record !== "object" || "electron" in record || record.shell !== SHELL)
     throw new Error(
-      "This is not a standalone Tot window artifact. Electron desktop artifacts install with npm run desktop:electron:install.",
+      "This is not a standalone Tot window artifact. Electron desktop artifacts install with vp run desktop:electron:install.",
     );
   const targetKey = `${record.platform}-${record.arch}` as Target;
   if (!(targetKey in targets))
@@ -1009,11 +1009,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   else
     console.log(`Usage: node scripts/desktop-rune.ts <build [linux-x64|darwin-arm64] | verify [linux-x64|darwin-arm64] | install | run [-- tot-rune options] | test [-- cargo test options]>
 
-npm run desktop            Run the standalone Tot window from source (cargo run).
-npm run desktop:build      Build a standalone window artifact for this computer (linux-x64 or darwin-arm64).
-npm run desktop:build:mac  Build a standalone window artifact for Apple Silicon Mac (darwin-arm64).
-npm run desktop:verify     Verify the packaged standalone window archive, manifest, checksums and provenance.
-npm run desktop:install    Install that artifact for this user (tot-rune on Linux; ~/Applications/Tot Rune.app and tot-rune on Mac), without launching it.
+vp run desktop            Run the standalone Tot window from source (cargo run).
+vp run desktop:build      Build a standalone window artifact for this computer (linux-x64 or darwin-arm64).
+vp run desktop:build:mac  Build a standalone window artifact for Apple Silicon Mac (darwin-arm64).
+vp run desktop:verify     Verify the packaged standalone window archive, manifest, checksums and provenance.
+vp run desktop:install    Install that artifact for this user (tot-rune on Linux; ~/Applications/Tot Rune.app and tot-rune on Mac), without launching it.
 
 The window opens this computer's installed Tot host, or a host it paired with through
 tot-rune --pair. It does not install or update the host. The Electron app remains available

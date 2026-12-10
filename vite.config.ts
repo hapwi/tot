@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { gzip } from "node:zlib";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig, type Plugin, type ProxyOptions } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions, lazyPlugins } from "vite-plus";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const output = process.env.TOT_BUILD_DIR ? resolve(process.env.TOT_BUILD_DIR) : `${root}dist`;
@@ -214,6 +214,28 @@ function companionAssets(): Plugin {
 }
 
 export default defineConfig({
+  fmt: {},
+  lint: {
+    jsPlugins: [
+      "@shadcn/lint",
+      {
+        name: "vite-plus",
+        specifier: "vite-plus/oxlint-plugin",
+      },
+    ],
+    rules: {
+      "shadcn/no-unknown-classes": "error",
+      "shadcn/require-static-classes": "error",
+      "vite-plus/prefer-vite-plus-imports": "error",
+    },
+    ignorePatterns: ["out/**", "dist/**", "node_modules/**"],
+    settings: {
+      shadcn: {
+        ui: "@/components/ui",
+        theme: "web/src/index.css",
+      },
+    },
+  },
   define: {
     __TOT_HOSTED__: process.env.VITE_TOT_HOSTED === "1",
     __TOT_CLIENT_VERSION__: JSON.stringify(
@@ -222,7 +244,7 @@ export default defineConfig({
   },
   root: "web",
   publicDir: false,
-  plugins: [devCompression(), react(), tailwindcss(), companionAssets()],
+  plugins: lazyPlugins(() => [devCompression(), react(), tailwindcss(), companionAssets()]),
   resolve: { alias: { "@": `${root}web/src` } },
   build: { outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
   server: {

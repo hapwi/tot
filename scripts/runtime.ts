@@ -16,7 +16,7 @@ const routes: Record<string, string> = {
 };
 if (!command || !Object.hasOwn(routes, command))
   throw new Error(
-    "Usage: npm run runtime -- status|configure [JSON]|catalog|select JSON|login|prepare|acknowledge JSON|activate JSON|cancel JSON|rollback JSON|resume JSON|reconcile JSON. Ordinary T3 coordinator-thread activation is superseded.",
+    "Usage: vp run runtime status|configure [JSON]|catalog|select JSON|login|prepare|acknowledge JSON|activate JSON|cancel JSON|rollback JSON|resume JSON|reconcile JSON. Ordinary T3 coordinator-thread activation is superseded.",
   );
 const origin = `http://127.0.0.1:${process.env.TOT_PORT ?? 4317}`;
 const response = await fetch(

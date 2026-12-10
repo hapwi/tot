@@ -7,9 +7,9 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env.local src/server.ts",
     "runtime": "node --env-file-if-exists=.env.local scripts/runtime.ts",
-    "dev": "vite",
+    "dev": "vp dev",
     "dev:server": "node --env-file-if-exists=.env.local --watch src/server.ts",
-    "build": "vite build",
+    "build": "vp build",
     "test:workspace-host": "node --test test/project-status-inspection.test.ts && node --test --test-name-pattern=\"^a user's workspace activity question reaches the registered bot's read-only inventory$\" test/tot-native-orchestration.test.ts && node --test --test-name-pattern=\"^project bot delivery stays in one project across retries, restart, and model changes$\" test/persona-delivery-order.test.ts",
     "test:milestone": "node --test test/milestone.test.ts",
     "desktop": "node scripts/desktop-rune.ts run",
@@ -25,12 +25,12 @@
     "desktop:rune:install": "node scripts/desktop-rune.ts install",
     "chat:build": "node scripts/tot-chat-build.ts",
     "chat": "node --env-file-if-exists=.env.local scripts/chat.ts",
-    "lint": "oxlint --deny-warnings src public web/src desktop scripts test vite.config.ts",
+    "lint": "vp lint --deny-warnings src public web/src desktop scripts test vite.config.ts",
     "typecheck": "tsc --noEmit && node scripts/typecheck-native.ts",
-    "format:check": "oxfmt --check src public web/src desktop scripts test vite.config.ts",
-    "format": "oxfmt --write src public web/src desktop scripts test vite.config.ts",
+    "format:check": "vp fmt --check src public web/src desktop scripts test vite.config.ts",
+    "format": "vp fmt --write src public web/src desktop scripts test vite.config.ts",
     "test": "node --test test/*.test.ts",
-    "check": "npm run typecheck && npm run lint && npm run format:check",
+    "check": "vp run typecheck && vp run lint && vp run format:check",
     "check:local": "node scripts/check-local.ts",
     "release:local": "node scripts/release-local.ts"
   },
@@ -75,13 +75,16 @@
     "electron": "45.4.1",
     "electron-builder": "26.18.0",
     "electron-updater": "6.8.11",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vite-plus": "1.9.0"
   },
   "engines": {
     "node": ">=24.0.0"
+  },
+  "packageManager": "bun@1.4.1",
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0"
   }
 }

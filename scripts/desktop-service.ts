@@ -148,7 +148,7 @@ export async function prepareDesktopService({
     );
   } catch {
     throw new Error(
-      "Keep the complete Tot checkout, its bundled Hapstack files, a production frontend build, and an executable Node 24+ runtime available. Run npm run build before desktop install. No dependencies were installed.",
+      "Keep the complete Tot checkout, its bundled Hapstack files, a production frontend build, and an executable Node 24+ runtime available. Run vp run build before desktop install. No dependencies were installed.",
     );
   }
   let version;

@@ -46,8 +46,8 @@ Host-approved HTTPS T3 addresses are recorded in the authorized T3 connection; `
 Keep the normal local build separate from hosted output so deployment preparation cannot replace the running interface's files.
 
 ```sh
-npm run build
-VITE_TOT_HOSTED=1 TOT_BUILD_DIR=/tmp/tot-hosted-build npm run build
+vp run build
+VITE_TOT_HOSTED=1 TOT_BUILD_DIR=/tmp/tot-hosted-build vp run build
 ```
 
 `TOT_BUILD_DIR` must name a directory reserved for generated files. Vite empties it. The hosted build opens on machine pairing and allows only HTTPS backend endpoints. Deploy only that static output using Vercel's Build Output API or the root `vercel.json`. Do not upload `.env.local`, Tot data, SQLite databases, source-control metadata, or host credentials. No Git push or version change is required.

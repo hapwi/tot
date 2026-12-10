@@ -130,38 +130,38 @@ Read the [product brief](docs/product-brief.md), [project ownership](docs/owned-
 <details>
 <summary>Development commands and setup details</summary>
 
-Current source requires **Node.js 24+**. The repository uses Vite and does not declare a `packageManager` or minimum Vite+ version. Use your project's agreed dependency tooling and lockfile; use the existing pinned dependencies without upgrades.
+Current source requires **Node.js 24+**, [Vite+](https://viteplus.dev) (`vp`) and Bun, the pinned `packageManager`. Run `vp install` to install the locked dependencies from `bun.lock`; use the existing pinned dependencies without upgrades.
 
 The current package scripts include:
 
 ```sh
-npm run build          # companion frontend
-npm run chat:build     # pinned Tot Chat backend
-npm run start         # companion service, default port 4317
-npm run desktop            # open the native Rune workspace
-npm run desktop:dev        # build and open Tot Development with its own local host
-npm run desktop:build      # package the Rune app and bundled host for this platform
-npm run desktop:build:mac  # package on an Apple Silicon Mac
-npm run desktop:verify -- linux-x64  # verify staged Linux release assets
+vp run build          # companion frontend
+vp run chat:build     # pinned Tot Chat backend
+vp run start         # companion service, default port 4317
+vp run desktop            # open the native Rune workspace
+vp run desktop:dev        # build and open Tot Development with its own local host
+vp run desktop:build      # package the Rune app and bundled host for this platform
+vp run desktop:build:mac  # package on an Apple Silicon Mac
+vp run desktop:verify linux-x64  # verify staged Linux release assets
 ```
 
-These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `npm run dev` runs Vite; `npm run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
+These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `vp run dev` runs the Vite+ dev server; `vp run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
 
 ### Test a desktop PR before release
 
-In a clean checkout of the PR or `origin/main`, run `npm ci` and `npm run desktop:dev`
-with Node.js 24+, pnpm, Rust, and the platform's native Rune build prerequisites.
+In a clean checkout of the PR or `origin/main`, run `vp install` and `vp run desktop:dev`
+with Node.js 24+, Vite+, Bun, pnpm, Rust, and the platform's native Rune build prerequisites.
 The command builds the native Rune app and the matching backend, then opens **Tot Development**
 with both services bound to private loopback ports. It uses fresh host, client, and browser
 state and does not install an app, register a background service, or attach to the installed
 Tot. Configure a test provider in the dev window if you need to run models. Closing the window
 stops both dev services. The terminal prints the temporary state path for finding logs.
 
-Run `npm run desktop:dev -- --check` to verify startup without opening the window.
+Run `vp run desktop:dev --check` to verify startup without opening the window.
 Use a separate checkout if another worker is editing or building Tot.
 
 To run the dev host on Linux and the dev app on a Mac, check out the same revision on both.
-Run `npm run desktop:dev -- --host-only --mac mac` on Linux (where `mac` is the SSH
+Run `vp run desktop:dev --host-only --mac mac` on Linux (where `mac` is the SSH
 alias). Run the printed `--connect PORT INSTANCE_ID` command on the Mac. The SSH
 connection forwards only the Linux dev port to Mac loopback. The app checks the specific
 dev host and source revision before opening, without using installed Tot's pairing or
@@ -169,7 +169,7 @@ config. The host stays on Linux when the Mac window closes.
 
 ### Behavior evals
 
-`node evals/dev.ts setup` builds a disposable dev Tot (instance `dev`, ports 4417–4419, data in `~/.local/share/tot-dev`) with two small projects and snapshots it. It needs a clean checkout whose `npm run chat:build` artifact matches `HEAD`. `node evals/run.ts [scenario ...]` restores that snapshot before each scenario, sends messages the way the composer does, and checks what Tot actually did. Scenarios live in `evals/scenarios.ts`. Runs make real model calls with your configured provider.
+`node evals/dev.ts setup` builds a disposable dev Tot (instance `dev`, ports 4417–4419, data in `~/.local/share/tot-dev`) with two small projects and snapshots it. It needs a clean checkout whose `vp run chat:build` artifact matches `HEAD`. `node evals/run.ts [scenario ...]` restores that snapshot before each scenario, sends messages the way the composer does, and checks what Tot actually did. Scenarios live in `evals/scenarios.ts`. Runs make real model calls with your configured provider.
 
 The [environment example](.env.example) lists optional settings. `TOT_PORT` defaults to `4317`. `TOT_DATA_DIR` defaults to `$XDG_DATA_HOME/tot` or `~/.local/share/tot` and contains private conversation and authorization state. Keep it outside source control and shared artifacts. Keep logins and pairing credentials out of chat.
 
