@@ -6888,3 +6888,26 @@ fn the_closed_sidebar_button_never_covers_a_page_title() {
         }
     }
 }
+
+#[test]
+fn a_worker_result_reads_as_a_compact_card_with_its_report_behind_a_toggle() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Main;
+    s.messages.push(serde_json::from_value(json!({
+        "id":"tot-fact:fixture", "role":"assistant",
+        "text":"**Sol's update** · Run completed · Hapstack: Release Hapstack 0.7.1\n\n> Hapstack 0.7.1 is released on `origin/main`.\n>\n> The worktree was kept.\n\n_Reported by the worker._"
+    })).unwrap());
+    let visible = |rt: &Runtime<State>, text: &str| rt.elements().iter()
+        .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(text)));
+    let mut rt = Runtime::new(s, view, (1180., 844.), Env::new(true, 1.));
+    settle(&mut rt);
+    let key = "entry/tot-fact:fixture";
+    assert!(find(&rt, &format!("{key}/worker-result")).is_some());
+    assert!(visible(&rt, "Hapstack: Release Hapstack 0.7.1") && visible(&rt, "Done"));
+    assert!(visible(&rt, "Hapstack 0.7.1 is released on origin/main."), "the first lines summarize the result");
+    assert!(!visible(&rt, "The worktree was kept."), "the rest of the report stays folded");
+    assert!(rt.elements().iter().all(|e| e.text.as_deref().is_none_or(|text| !text.contains("Run completed"))));
+    press(&mut rt, &format!("{key}/worker-result-toggle"));
+    settle(&mut rt);
+    assert!(visible(&rt, "The worktree was kept."), "Show report opens the full report");
+}

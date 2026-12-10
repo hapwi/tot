@@ -1269,6 +1269,39 @@ fn voice_overview_message<'a>(message: &crate::transcript::Message, body: &'a st
     Some((duration, interrupted, summary))
 }
 
+/// A worker's saved result, shown as a compact card: outcome, subject and first lines.
+struct WorkerResult<'a> {
+    failed: bool,
+    subject: &'a str,
+    summary: String,
+    details: String,
+}
+
+fn worker_result_message<'a>(message: &crate::transcript::Message, body: &'a str) -> Option<WorkerResult<'a>> {
+    let fact = |id: &str| id.contains("tot-fact:");
+    if message.role != "assistant" || !message.id.as_deref().is_some_and(fact) && !message.delivery_id.as_deref().is_some_and(fact) {
+        return None;
+    }
+    let (heading, rest) = body.split_once("\n\n")?;
+    let (_, heading) = heading.strip_prefix("**")?.split_once("** · ")?;
+    let (outcome, subject) = heading.split_once(" · ").unwrap_or((heading, ""));
+    let failed = match outcome { "Run completed" => false, "Run failed" => true, _ => return None };
+    let mut report = Vec::new();
+    let mut lines = rest.lines().peekable();
+    while let Some(line) = lines.peek().filter(|line| line.starts_with('>')) {
+        report.push(line.strip_prefix("> ").unwrap_or(line.trim_start_matches('>')));
+        lines.next();
+    }
+    let after: Vec<&str> = lines.collect();
+    let report = if report.is_empty() { rest.trim().to_owned() } else { report.join("\n") };
+    let first = report.split("\n\n").find(|part| !part.trim().is_empty()).unwrap_or_default();
+    let summary = first.replace(['`', '*'], "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut details = report;
+    let tail = after.join("\n");
+    if !tail.trim().is_empty() { details = format!("{details}\n\n{}", tail.trim()); }
+    Some(WorkerResult { failed, subject, summary, details })
+}
+
 /// A local send and its history row share the client delivery ID even if the host item ID differs.
 pub(crate) fn entry_key(message: &crate::transcript::Message, index: usize) -> String {
     message_row_id(message).map_or_else(|| format!("entry/{index}"), |id| format!("entry/{id}"))
@@ -3166,8 +3199,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             } else {
                 let overview = voice_overview_message(message, body);
-                let inset = handoff && overview.is_none();
+                let result = overview.is_none().then(|| worker_result_message(message, body)).flatten();
+                let inset = handoff && overview.is_none() && result.is_none();
                 let shown = overview.map_or(paced_body, |(_, _, body)| body);
+                let shown = result.as_ref().map_or(shown, |result| result.details.as_str());
                 let content = result_cards::markdown(shown, &prose, &c, s, &entry, &palette.id, message, streaming);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
@@ -3197,7 +3232,43 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .key(format!("{entry}/earlier-request")).max_lines(1));
                     }
                 }
-                if let Some((duration, interrupted, _)) = overview {
+                if let Some(result) = result {
+                    let ident = message_row_id(message).unwrap_or(body).to_owned();
+                    let open = s.expanded_messages.contains(&ident);
+                    let (icon, tint, outcome) = if result.failed {
+                        (&icons::STATUS_FAILED, c.error, "Failed")
+                    } else {
+                        (&icons::STATUS_DONE, c.working, "Done")
+                    };
+                    let subject = if result.subject.is_empty() { "Worker result" } else { result.subject };
+                    let heading = row().key(format!("{entry}/worker-result-heading")).w_full().gap(8.).items_center()
+                        .child(glyph(icon, 14., tint).a11y_hidden())
+                        .child(label(subject, LABEL, c.text).grow(1.).min_w(0.).wrap().max_lines(2))
+                        .child(label(outcome, META, tint));
+                    let anchor = format!("{entry}/worker-result");
+                    let toggle = row().key(format!("{entry}/worker-result-toggle")).min_h(26.).px(6.).ml(-6.).gap(5.)
+                        .items_center().radius(7.).role("button").label(if open { "Hide report" } else { "Show report" })
+                        .expanded(open).focusable(true).cursor(rune::Cursor::Pointer).hover_fill(c.hover)
+                        .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
+                        .child(label(if open { "Hide report" } else { "Show report" }, META, c.secondary))
+                        .on_press_tx({
+                            let anchor = anchor.clone();
+                            move |s: &mut State, tx| {
+                                tx.keep_on_screen(anchor.clone());
+                                if !s.expanded_messages.remove(&ident) { s.expanded_messages.insert(ident.clone()); }
+                            }
+                        });
+                    let mut card = col().key(anchor).w_full().max_w(560.).min_w(0.).gap(6.).px(14.).py(12.)
+                        .role("group").label(format!("{subject} · {outcome}"))
+                        .child(heading);
+                    card = if open {
+                        card.child(content.w_full())
+                    } else {
+                        card.children((!result.summary.is_empty()).then(||
+                            label(&result.summary, BODY, c.secondary).w_full().wrap().max_lines(2)))
+                    };
+                    item = item.child(well(card.child(toggle), &c, 14.));
+                } else if let Some((duration, interrupted, _)) = overview {
                     let heading = row().key(format!("{entry}/voice-overview")).gap(6.).items_center().justify_center()
                         .child(glyph(&icons::PHONE, 14., c.secondary).a11y_hidden())
                         .child(label("Voice call overview", LABEL, c.text))
