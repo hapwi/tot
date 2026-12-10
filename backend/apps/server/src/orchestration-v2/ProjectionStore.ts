@@ -516,7 +516,23 @@ export interface ProjectionStoreV2Shape {
       | "contextHandoffs"
       | "contextTransfers"
       | "turnItems"
-    > & { readonly hasConversation: boolean },
+    > & {
+      readonly hasConversation: boolean;
+      /**
+       * Handoffs already delivered to a native thread are read without their stored history and
+       * omitted item IDs; getContextHandoffs loads those in full when a turn needs them.
+       */
+      readonly slimContextHandoffIds?: ReadonlySet<string>;
+      /** Runs, attempts and provider turns hold recent and unsettled history only. */
+      readonly boundedRunHistory?: boolean;
+    },
+    ProjectionStoreV2Error
+  >;
+  readonly getContextHandoffs: (
+    threadId: ThreadId,
+    handoffIds: ReadonlyArray<string>,
+  ) => Effect.Effect<
+    OrchestrationV2ThreadProjection["contextHandoffs"],
     ProjectionStoreV2Error
   >;
   readonly getUnacknowledgedTotOutcomes: (
@@ -635,6 +651,9 @@ export const ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION = 2;
 const isNonCompactionInput = (message: OrchestrationV2ConversationMessage) =>
   message.role === "user" &&
   (message.text.trim().toLowerCase() !== "/compact" || message.attachments.length > 0);
+
+/** Recent runs (and provider turns) turn start reads; older settled history is loaded on demand. */
+const TURN_START_RECENT_RUNS = 64;
 
 function turnStartMessageIds(
   runs: ReadonlyArray<OrchestrationV2Run>,
@@ -4536,13 +4555,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         .withTransaction(
           Effect.gen(function* () {
             const thread = yield* getThread(threadId);
+            // Turn start needs the recent runs and the few older ones that still matter: ones
+            // that did not complete, carry or continue a restart note, or a handoff targets.
+            // A long thread's thousands of settled runs stay unread.
             const runs = yield* sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_runs
-              WHERE thread_id = ${threadId} ORDER BY ordinal ASC
+              SELECT payload_json FROM orchestration_v2_projection_runs AS run
+              WHERE run.thread_id = ${threadId} AND (
+                run.ordinal > (
+                  SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}
+                ) - ${TURN_START_RECENT_RUNS}
+                OR run.status <> 'completed'
+                OR run.run_id = ${runId}
+                OR json_array_length(run.payload_json, '$.restartCancelledBackgroundWork') > 0
+                OR run.run_id IN (
+                  SELECT json_extract(payload_json, '$.restartContinuationOfRunId')
+                  FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}
+                )
+                OR run.run_id IN (
+                  SELECT json_extract(payload_json, '$.targetRunId')
+                  FROM orchestration_v2_projection_context_handoffs WHERE thread_id = ${threadId}
+                )
+              )
+              ORDER BY run.ordinal ASC
             `.pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
+            const runIds = encodeIdList(runs.map((source) => source.id));
             const attempts = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_run_attempts
-              WHERE thread_id = ${threadId} ORDER BY run_id ASC, attempt_ordinal ASC
+              WHERE thread_id = ${threadId}
+                AND run_id IN (SELECT value FROM json_each(${runIds}))
+              ORDER BY run_id ASC, attempt_ordinal ASC
             `.pipe(Effect.flatMap(decodeRows(decodeRunAttemptPayload, threadId)));
             const nodes = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_nodes
@@ -4556,18 +4597,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               SELECT payload_json FROM orchestration_v2_projection_provider_threads
               WHERE thread_id = ${threadId} ORDER BY COALESCE(first_run_ordinal, 0), provider_thread_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeProviderThreadPayload, threadId)));
+            // The read runs' provider turns, plus each provider thread's latest turns.
             const providerTurns = yield* sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_provider_turns
-              WHERE thread_id = ${threadId} ORDER BY provider_thread_id ASC, ordinal ASC
+              SELECT payload_json FROM orchestration_v2_projection_provider_turns AS turn
+              WHERE turn.thread_id = ${threadId} AND (
+                turn.run_attempt_id IS NULL
+                OR turn.run_attempt_id IN (
+                  SELECT attempt_id FROM orchestration_v2_projection_run_attempts
+                  WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${runIds}))
+                )
+                OR turn.ordinal > (
+                  SELECT max(latest.ordinal) FROM orchestration_v2_projection_provider_turns AS latest
+                  WHERE latest.provider_thread_id = turn.provider_thread_id
+                ) - ${TURN_START_RECENT_RUNS}
+              )
+              ORDER BY turn.provider_thread_id ASC, turn.ordinal ASC
             `.pipe(Effect.flatMap(decodeRows(decodeProviderTurnPayload, threadId)));
             const checkpointScopes = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_checkpoint_scopes
               WHERE thread_id = ${threadId} AND scope_id IN ${sql.in(nodes.flatMap((node) => (node.checkpointScopeId === null ? [] : [node.checkpointScopeId])))} ORDER BY ordinal_within_parent ASC, scope_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeCheckpointScopePayload, threadId)));
-            const contextHandoffs = yield* sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_context_handoffs
+            // A delivered handoff's history is only read again if this turn delivers it, so leave
+            // the bulk of it (most of a long thread's handoff bytes) out of every turn start.
+            const slimHandoff = sql`json_extract(payload_json, '$.delivery.status') IN ('injected', 'inline')
+              AND json_extract(payload_json, '$.targetRunId') IS NOT ${runId}`;
+            const handoffRows = yield* sql<PayloadRow & { readonly slim: number; readonly handoff_id: string }>`
+              SELECT context_handoff_id AS handoff_id,
+                CASE WHEN ${slimHandoff}
+                  THEN json_remove(payload_json, '$.history', '$.delivery.omittedItemIds')
+                  ELSE payload_json END AS payload_json,
+                CASE WHEN ${slimHandoff} THEN 1 ELSE 0 END AS slim
+              FROM orchestration_v2_projection_context_handoffs
               WHERE thread_id = ${threadId} ORDER BY rowid ASC
-            `.pipe(Effect.flatMap(decodeRows(decodeContextHandoffPayload, threadId)));
+            `;
+            const contextHandoffs = yield* decodeRows(decodeContextHandoffPayload, threadId)(handoffRows);
+            const slimContextHandoffIds = new Set(
+              handoffRows.filter((row) => row.slim === 1).map((row) => row.handoff_id),
+            );
             const contextTransfers = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_context_transfers
               WHERE source_thread_id = ${threadId} OR target_thread_id = ${threadId} ORDER BY rowid ASC
@@ -4614,6 +4680,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               messages,
               checkpointScopes,
               contextHandoffs,
+              slimContextHandoffIds,
+              boundedRunHistory: true,
               contextTransfers,
               turnItems,
             };
@@ -4627,6 +4695,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               : new ProjectionStoreReadError({ threadId, cause }),
           ),
         );
+
+    const getContextHandoffs: ProjectionStoreV2Shape["getContextHandoffs"] = (threadId, handoffIds) =>
+      handoffIds.length === 0
+        ? Effect.succeed([])
+        : sql<PayloadRow>`
+            SELECT payload_json FROM orchestration_v2_projection_context_handoffs
+            WHERE thread_id = ${threadId}
+              AND context_handoff_id IN (SELECT value FROM json_each(${encodeIdList(handoffIds)}))
+            ORDER BY rowid ASC
+          `.pipe(
+            Effect.flatMap(decodeRows(decodeContextHandoffPayload, threadId)),
+            Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+          );
 
     const getUnacknowledgedTotOutcomes: ProjectionStoreV2Shape["getUnacknowledgedTotOutcomes"] =
       ({ threadId, providerThreadId, nativeThreadId }, since) =>
@@ -7557,6 +7638,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadWorktreePaths,
       getThreadProjection,
       getTurnStartContext,
+      getContextHandoffs,
       getTurnStartHistory,
       getUnacknowledgedTotOutcomes,
       acknowledgeTotOutcomes,
@@ -8238,6 +8320,12 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             }),
           };
         }),
+      getContextHandoffs: (threadId, handoffIds) =>
+        service.getThreadProjection(threadId).pipe(
+          Effect.map((projection) =>
+            projection.contextHandoffs.filter((handoff) => handoffIds.includes(handoff.id)),
+          ),
+        ),
       getTurnStartContext: (threadId, runId) =>
         service.getThreadProjection(threadId).pipe(
           Effect.map((projection) => {

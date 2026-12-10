@@ -4,6 +4,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import {
   CommandId,
   latestProviderTurnForAttempt,
+  type OrchestrationV2ContextHandoff,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderThread,
@@ -221,6 +222,29 @@ export const layer: Layer.Layer<
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId).pipe(
         Effect.withSpan("orchestrationV2.providerTurnStart.readContext"),
       );
+      // Turn start reads delivered handoffs without their history; reload any it hands on.
+      const fullHandoffs = (
+        handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
+      ): Effect.Effect<ReadonlyArray<OrchestrationV2ContextHandoff>, ProjectionStore.ProjectionStoreV2Error> => {
+        const slim = projection.slimContextHandoffIds;
+        const ids = handoffs.filter((handoff) => slim?.has(handoff.id) === true).map((handoff) => handoff.id);
+        if (ids.length === 0) return Effect.succeed(handoffs);
+        return projectionStore.getContextHandoffs(input.threadId, ids).pipe(
+          Effect.map((full) => {
+            const byId = new Map(full.map((handoff) => [handoff.id, handoff]));
+            return handoffs.map((handoff) => byId.get(handoff.id) ?? handoff);
+          }),
+        );
+      };
+      // Turn start reads recent and unsettled runs only; the rare paths that cover the whole
+      // thread load its full run history here.
+      const loadFullRunHistory: Effect.Effect<
+        Pick<typeof projection, "runs" | "attempts" | "providerTurns">,
+        ProjectionStore.ProjectionStoreV2Error
+      > =
+        projection.boundedRunHistory === true
+          ? projectionStore.getThreadRecords(input.threadId, ["runs", "attempts", "providerTurns"])
+          : Effect.succeed(projection);
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -716,6 +740,7 @@ export const layer: Layer.Layer<
           type: "provider_resume_fallback",
         });
         const createdAt = yield* DateTime.now;
+        const fullRuns = (yield* loadFullRunHistory).runs;
         const handoff = yield* contextHandoffService.prepareProviderHandoff({
           threadId: projection.thread.id,
           targetRunId: run.id,
@@ -726,11 +751,11 @@ export const layer: Layer.Layer<
           toProviderInstanceId: run.providerInstanceId,
           coveredRunOrdinals: { from: 1, to: Math.max(1, run.ordinal - 1) },
           strategy: "full_thread_summary",
-          runs: projection.runs,
+          runs: fullRuns,
           items: (yield* projectionStore.getTurnStartHistory(input.threadId)).filter(
             (item) =>
               item.runId === null ||
-              projection.runs.some(
+              fullRuns.some(
                 (source) => source.id === item.runId && source.ordinal < run.ordinal,
               ),
           ),
@@ -993,49 +1018,68 @@ export const layer: Layer.Layer<
       const deliveredItemIds = new Set(
         settledHandoffs.flatMap((handoff) => handoff.delivery?.itemIds ?? []),
       );
-      const coveredItemIds = new Set([
-        ...deliveredItemIds,
-        ...settledHandoffs.flatMap((handoff) => handoff.delivery?.omittedItemIds ?? []),
-      ]);
-      const deliveredAttemptIds = new Set(
-        projection.providerTurns.map((turn) => turn.runAttemptId),
-      );
-      const acceptedAttempts = projection.attempts.filter(
-        (source) =>
-          source.providerThreadId === providerThread.id && deliveredAttemptIds.has(source.id),
-      );
-      const nativeInputRunIds = new Set(
-        acceptedAttempts
-          .filter(
-            (source) =>
-              source.nativeThreadId !== undefined &&
-              source.nativeThreadId === runningProviderThread.nativeThreadRef?.nativeId,
-          )
-          .map((source) => source.runId),
-      );
-      const legacyInputRunIds = new Set(
-        acceptedAttempts
-          .filter((source) => source.nativeThreadId === undefined)
-          .map((source) => source.runId),
-      );
-      const legacyRecoveredRunIds = new Set(
-        projection.runs
-          .filter(
-            (source) =>
-              source.providerThreadId === providerThread.id &&
-              settledHandoffs.some(
-                (handoff) =>
-                  handoff.strategy === "full_thread_summary" &&
-                  handoff.fromProviderThreadIds.includes(providerThread.id) &&
-                  source.ordinal >= handoff.coveredRunOrdinals.from &&
-                  source.ordinal <= handoff.coveredRunOrdinals.to,
-              ),
-          )
-          .map((source) => source.id),
-      );
+      // Delivered handoffs arrive without their omitted item IDs; load them only when needed.
+      let coveredItemIdsCache: ReadonlySet<string> | undefined;
+      const loadCoveredItemIds = Effect.gen(function* () {
+        if (coveredItemIdsCache !== undefined) return coveredItemIdsCache;
+        const settled = yield* fullHandoffs(settledHandoffs);
+        coveredItemIdsCache = new Set<string>([
+          ...deliveredItemIds,
+          ...settled.flatMap((handoff) => handoff.delivery?.omittedItemIds ?? []),
+        ]);
+        return coveredItemIdsCache;
+      });
+      const inputRunSets = (history: Pick<typeof projection, "runs" | "attempts" | "providerTurns">) => {
+        const deliveredAttemptIds = new Set(history.providerTurns.map((turn) => turn.runAttemptId));
+        const acceptedAttempts = history.attempts.filter(
+          (source) =>
+            source.providerThreadId === providerThread.id && deliveredAttemptIds.has(source.id),
+        );
+        return {
+          deliveredAttemptIds,
+          acceptedAttempts,
+          nativeInputRunIds: new Set(
+            acceptedAttempts
+              .filter(
+                (source) =>
+                  source.nativeThreadId !== undefined &&
+                  source.nativeThreadId === runningProviderThread.nativeThreadRef?.nativeId,
+              )
+              .map((source) => source.runId),
+          ),
+          legacyInputRunIds: new Set(
+            acceptedAttempts
+              .filter((source) => source.nativeThreadId === undefined)
+              .map((source) => source.runId),
+          ),
+          legacyRecoveredRunIds: new Set(
+            history.runs
+              .filter(
+                (source) =>
+                  source.providerThreadId === providerThread.id &&
+                  settledHandoffs.some(
+                    (handoff) =>
+                      handoff.strategy === "full_thread_summary" &&
+                      handoff.fromProviderThreadIds.includes(providerThread.id) &&
+                      source.ordinal >= handoff.coveredRunOrdinals.from &&
+                      source.ordinal <= handoff.coveredRunOrdinals.to,
+                  ),
+              )
+              .map((source) => source.id),
+          ),
+        };
+      };
+      const { deliveredAttemptIds, acceptedAttempts, nativeInputRunIds, legacyInputRunIds } =
+        inputRunSets(projection);
       // Legacy attempts lack native identity; exclude their explicitly recovered history, whose
       // attachments were not replayed into the replacement thread.
       const nativeContextEstimate = Effect.gen(function* () {
+        if (!sameNativeThread) return 0;
+        const coveredItemIds = yield* loadCoveredItemIds;
+        // The estimate covers the whole native thread, so it reads the full run history.
+        const { nativeInputRunIds, legacyInputRunIds, legacyRecoveredRunIds } = inputRunSets(
+          yield* loadFullRunHistory,
+        );
         return sameNativeThread
           ? (yield* projectionStore.getTurnStartHistory(input.threadId)).reduce((sum, item) => {
               if (
@@ -1083,13 +1127,18 @@ export const layer: Layer.Layer<
       const missedItems =
         missedRunIds.size === 0
           ? []
-          : (yield* projectionStore.getTurnStartHistory(input.threadId, [...missedRunIds])).filter(
-              (item) =>
-                item.runId !== null &&
-                missedRunIds.has(item.runId) &&
-                !coveredItemIds.has(item.id) &&
-                historicalMessage(item) !== null,
-            );
+          : yield* Effect.gen(function* () {
+              const coveredItemIds = yield* loadCoveredItemIds;
+              return (
+                yield* projectionStore.getTurnStartHistory(input.threadId, [...missedRunIds])
+              ).filter(
+                (item) =>
+                  item.runId !== null &&
+                  missedRunIds.has(item.runId) &&
+                  !coveredItemIds.has(item.id) &&
+                  historicalMessage(item) !== null,
+              );
+            });
       const startWithHandoffs = (
         turnInput: Parameters<typeof session.startTurn>[0],
         compact = false,
@@ -1118,7 +1167,7 @@ export const layer: Layer.Layer<
                   }),
                 ];
           const delivery = yield* deliverContextHandoffs({
-            handoffs: [...effectiveHandoffs, ...retryHandoff],
+            handoffs: yield* fullHandoffs([...effectiveHandoffs, ...retryHandoff]),
             deferInline: compact,
             providerThread: runningProviderThread,
             budget: Effect.gen(function* () {
