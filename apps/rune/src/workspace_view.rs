@@ -2843,6 +2843,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let activity = if compact || in_worker { None } else { composer_activity_cards(s, title, &c, column) };
     let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_));
     let activity_clearance = if reserve_worker_slot || activity.is_some() { ACTIVITY_CARD_SLOT } else { 0. };
+    // Text scrolling under the activity line fades out behind it instead of showing through.
+    let bottom_fade = if activity.is_some() { ACTIVITY_CARD_SLOT + 14. }
+        else if s.away_from_latest { TRANSCRIPT_BOTTOM_FADE } else { 0. };
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
@@ -2856,7 +2859,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(margin)
         .gap(18.)
         .items_center()
-        .clip_fade_linear(0., 8., 0., if s.away_from_latest { TRANSCRIPT_BOTTOM_FADE } else { 0. })
+        .clip_fade_linear(0., 8., 0., bottom_fade)
         .scroll(ScrollSpec { stick_bottom: true })
         .on_scroll_offset_with_anchor("transcript-rows", "entry/", move |pos, row| {
             let end = pos.max[1];

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chat text no longer shows through the working line and workers pill above the composer when you scroll. It fades out behind them.
+
 - A message you send while Tot or a persona is replying waits under the reply as Queued, then sends when the reply finishes. Choose Steer to send it into the current reply now, or Edit to take it back to the composer.
 
 - Personas and project bots always start with their Tot tools, such as the browser and routines. A persona could start a reply before its tools connected and then say it couldn't use them.
