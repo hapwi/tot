@@ -363,7 +363,8 @@ test("project model choices stay local to their bot and Follow Tot tracks the cu
   assert.throws(() => f.threads.setProjectModel(calendar.id, { ...neon, modelId: "unavailable" }), /available/);
   assert.throws(() => f.threads.setProjectModel(calendar.id, { ...neon, options: { thought_level: "invented" } }), /advertised/);
   assert.throws(() => f.threads.setProjectModel(calendar.id, { ...codex, options: { mode: "full-access" } }), /advertised/);
-  assert.throws(() => f.threads.setProjectModel("reviewer", neon), /registered project bot/);
+  // Personas keep their own model choice too; an unknown project bot is still refused.
+  assert.throws(() => f.threads.setProjectModel("project:missing", neon), /unavailable/);
   f.restart();
   assert.deepEqual(await send(calendar, "cal2"), {
     threadId: first.threadId,
