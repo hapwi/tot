@@ -218,16 +218,23 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               : `Antigravity did not respond to its local health check within ${HEALTH_CHECK_TIMEOUT}.`;
     const supportsTextGeneration =
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
+    // Limits are read whenever the sign-in isn't known to be signed out, not only after a session
+    // confirmed it: a quota read succeeds only for a signed-in account, so it confirms the sign-in.
     const usageLimits =
       initialized !== undefined &&
-      before.draft.auth.status === "authenticated" &&
+      before.draft.auth.status !== "unauthenticated" &&
       options.probeUsage
         ? yield* options.probeUsage
         : undefined;
+    const usageConfirmsSignIn = usageLimits !== undefined && !usageLimits.unavailable;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const next = yield* SubscriptionRef.updateAndGet(metadata, (state) => {
       if (state.authRevision !== before.authRevision) return state;
-      const { message: _previousMessage, ...draft } = state.draft;
+      const { message: _previousMessage, ...current } = state.draft;
+      const draft = usageConfirmsSignIn && current.auth.status !== "authenticated"
+        ? { ...current, auth: { status: "authenticated" as const,
+            type: options.auth?.type ?? "oauth-personal", label: options.auth?.label ?? "Google account" } }
+        : current;
       const authenticated = draft.auth.status === "authenticated";
       const message =
         errorMessage ??
