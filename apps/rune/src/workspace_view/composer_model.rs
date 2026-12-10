@@ -1,4 +1,4 @@
-//! The composer model picker for Main Tot and project bot conversations.
+//! The composer model picker for Main Tot, project bot and persona conversations.
 
 use super::{Colors, selected_fill, well};
 use crate::desktop_surfaces::ui::{picker_heading, picker_row as choice_row, picker_well};
@@ -12,10 +12,25 @@ const META: TextStyle = TextStyle::new(12., 400.).lh(16.);
 const ROW: TextStyle = TextStyle::new(13., 400.).lh(18.);
 const ROW_SELECTED: TextStyle = TextStyle::new(13., 500.).lh(18.);
 
-fn project(s: &State) -> Option<&crate::host::Channel> {
+/// A project bot or persona whose own model the picker sets.
+#[derive(Clone, Copy)]
+struct Bound<'a> {
+    id: &'a String,
+    model: &'a Option<ProjectModel>,
+    persona: bool,
+}
+
+fn owner(bot: Bound<'_>) -> &'static str { if bot.persona { "Persona" } else { "Project bot" } }
+
+fn project(s: &State) -> Option<Bound<'_>> {
     if !s.catalog.project_model_picker { return None; }
-    let Page::Project(id) = &s.page else { return None };
-    s.catalog.project_bots.iter().find(|bot| &bot.id == id)
+    match &s.page {
+        Page::Project(id) => s.catalog.project_bots.iter().find(|bot| &bot.id == id)
+            .map(|bot| Bound { id: &bot.id, model: &bot.model, persona: false }),
+        Page::Persona { id, .. } => s.catalog.personas.iter().find(|persona| &persona.id == id)
+            .map(|persona| Bound { id: &persona.id, model: &persona.model, persona: true }),
+        _ => None,
+    }
 }
 
 pub(crate) fn shows_picker(s: &State) -> bool {
@@ -31,7 +46,7 @@ fn project_catalog_model<'a>(lm: &'a LeadModelSnapshot, selection: &ProjectModel
 fn save_project_model(s: &mut State, model: Option<ProjectModel>, close: bool) {
     if s.project_model_save.is_pending() || !s.surfaces.scopes().can_write_settings { return; }
     let Some(bot) = project(s) else { return };
-    if bot.model == model {
+    if *bot.model == model {
         if close { close_popovers(s); }
         return;
     }
@@ -46,11 +61,13 @@ fn save_project_model(s: &mut State, model: Option<ProjectModel>, close: bool) {
 
 pub(crate) fn project_model_poll(s: &mut State) -> bool {
     let Some((id, close, result)) = s.project_model_save.take() else { return false };
-    let showing = matches!(&s.page, Page::Project(open) if open == &id);
+    let showing = matches!(&s.page, Page::Project(open) | Page::Persona { id: open, .. } if open == &id);
     match result {
         Ok(model) => {
             if let Some(bot) = s.catalog.project_bots.iter_mut().find(|bot| bot.id == id) {
                 bot.model = model;
+            } else if let Some(persona) = s.catalog.personas.iter_mut().find(|persona| persona.id == id) {
+                persona.model = model;
             }
             s.refresh_catalog();
             if showing && close { close_popovers(s); }
@@ -172,6 +189,8 @@ fn model_strip(s: &State, c: &Colors) -> El {
             .find(|p| p.provider_instance_id == choice.provider_id))
             .and_then(|p| p.models.iter().find(|model| model.id == choice.model_id))
             .map_or_else(|| choice.model_id.clone(), |model| model.display_label().to_owned())
+    } else if bot.is_some_and(|bot| bot.persona) {
+        "Default".into()
     } else if bot.is_some() {
         "Follow Tot".into()
     } else {
@@ -234,7 +253,9 @@ fn model_strip(s: &State, c: &Colors) -> El {
         };
         let disabled = static_lock.is_some() || switching;
         let open = surfaces.composer_model_open;
-        let help = static_lock.unwrap_or(if bot.is_some() {
+        let help = static_lock.unwrap_or(if bot.is_some_and(|bot| bot.persona) {
+            "Change this persona’s model"
+        } else if bot.is_some() {
             "Change this project bot’s model"
         } else {
             "Tot’s lead model for this conversation"
@@ -251,8 +272,8 @@ fn model_strip(s: &State, c: &Colors) -> El {
             .border_gradient(1., c.edge_top, c.edge)
             .role("button")
             .label(match (&reasoning, bot) {
-                (Some(effort), Some(_)) => format!("Project bot model: {full_label}, reasoning {effort}"),
-                (_, Some(_)) => format!("Project bot model: {full_label}"),
+                (Some(effort), Some(bot)) => format!("{} model: {full_label}, reasoning {effort}", owner(bot)),
+                (_, Some(bot)) => format!("{} model: {full_label}", owner(bot)),
                 (Some(effort), None) => format!("Model: {full_label}, reasoning {effort}"),
                 (None, None) => format!("Model: {full_label}"),
             })
@@ -786,14 +807,23 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let body_height = (window.1 - if bot.is_some() { 216. } else { 180. }).clamp(72., PICKER_H);
     let mut card = col()
         .key("composer-model-list")
-        .label(if bot.is_some() { "Choose the project bot model" } else { "Choose Tot’s model" })
+        .label(match bot {
+            Some(bot) if bot.persona => "Choose the persona model",
+            Some(_) => "Choose the project bot model",
+            None => "Choose Tot’s model",
+        })
         .w(width)
         .min_h(0.)
         .child(search);
     if let Some(bot) = bot {
-        let label = surfaces.lead_model_label()
-            .map_or_else(|| "Follow Tot".to_owned(), |model| format!("Follow Tot · {}", super::short_model_label(&model)));
-        let follow = choice_row("project-model-follow".into(), "Follow Tot’s model".to_owned(),
+        let (label, title) = if bot.persona {
+            ("Its skill’s model, or Tot’s".to_owned(), "Default".to_owned())
+        } else {
+            (surfaces.lead_model_label()
+                .map_or_else(|| "Follow Tot".to_owned(), |model| format!("Follow Tot · {}", super::short_model_label(&model))),
+             "Follow Tot’s model".to_owned())
+        };
+        let follow = choice_row("project-model-follow".into(), title,
             &label, None, bot.model.is_none(), s.project_model_save.is_pending() || !surfaces.scopes().can_write_settings, true, c)
             .on_press(|s: &mut State| save_project_model(s, None, true));
         card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));

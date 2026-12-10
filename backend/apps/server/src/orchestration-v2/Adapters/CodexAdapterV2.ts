@@ -1384,6 +1384,8 @@ export const CODEX_THREAD_CONFIG = {
   mcp_optional_startup_grace_ms: 10_000,
 } as const;
 
+const TOT_REQUIRED_MCP = /^tot-(chat|persona|project-bot):/;
+
 // T3 wait tools can block for up to an hour. Keep Codex's MCP timeout above
 // that limit so the server's own wait timeout ends a long call.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
@@ -1419,7 +1421,10 @@ export function codexThreadRuntimeParams(input: {
                   // The upstream T3 direct-tool surface keeps host operations callable
                   // when the provider's optional Code Mode helper is unavailable.
                   ? {
-                      ...(mcpSession.threadId.startsWith("tot-chat:") ? { required: true } : {}),
+                      // Tot, its personas and project bots do their work through these tools.
+                      // An optional server can still be connecting when the turn starts, and
+                      // the turn then runs without them.
+                      ...(TOT_REQUIRED_MCP.test(mcpSession.threadId) ? { required: true } : {}),
                       default_tools_approval_mode: "approve",
                       omit_tools_from: ["code_mode", "deferred"],
                     }

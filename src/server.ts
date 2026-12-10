@@ -3725,6 +3725,7 @@ const server = createServer(async (req, res) => {
         }),
         personas: actAs.list().map((persona) => ({
           ...persona,
+          model: personaThreads.personaModelChoice(persona.id),
           threadId: actAs.threadOf(persona.id),
           latestReplyId: store.get(`project-last-reply:${actAs.threadOf(persona.id)}`)?.id ?? null,
           latestReplyAt: store.get(`project-last-reply:${actAs.threadOf(persona.id)}`)?.at ?? null,
