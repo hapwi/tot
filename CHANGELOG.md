@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A device that fell behind now offers the newest release instead of an older one. Opening Updates re-checks, and an update already started moves to the newest release instead of failing.
+
 ## 2.14.0 - 2026-12-10
 
 - Desktop updates download and verify in the background, so a new release is ready to install with one Restart. Snapshot builds, returning to stable and updates that include this computer's host still ask first.

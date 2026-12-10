@@ -796,6 +796,8 @@ impl DesktopSurfacesState {
             self.fleet.sidebar_notes_open = true;
             self.load_visible_latest_notes();
             if self.fleet.run.is_none() && !self.update_check_pending() {
+                // Opening the updates re-checks, so a device that fell behind offers the newest.
+                self.discover_updates();
                 self.read_peers();
             }
         }
@@ -1227,6 +1229,8 @@ impl DesktopSurfacesState {
             self.client_update_phase,
             ClientUpdatePhase::Idle
                 | ClientUpdatePhase::Current { .. }
+                | ClientUpdatePhase::Available { .. }
+                | ClientUpdatePhase::Ready { .. }
                 | ClientUpdatePhase::Error {
                     context: ErrorContext::Check,
                     ..
@@ -1253,6 +1257,18 @@ impl DesktopSurfacesState {
                     ..
                 }
         );
+        // A device that fell behind replaces a stale offer or staged update with the newest one.
+        let stale = match (&self.client_update_phase, &result) {
+            (ClientUpdatePhase::Available { offer: old, .. }, Ok(Some(offer))) => !old.same_target(offer),
+            (ClientUpdatePhase::Ready { offer: old, staged }, Ok(Some(offer)))
+                if !old.same_target(offer) && self.fleet.run.is_none() && !self.client_update_confirm_install =>
+            {
+                let _ = std::fs::remove_dir_all(&staged.stage_dir);
+                true
+            }
+            _ => false,
+        };
+        let settled = settled || stale;
         match result {
             Ok(Some(offer)) if settled => {
                 // A regular release downloads and verifies in the background, so the user only
