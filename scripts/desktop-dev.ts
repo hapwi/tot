@@ -4,6 +4,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { serviceStart, serviceStatus, supervisorSpecText } from "../src/host-service.ts";
@@ -134,13 +135,18 @@ async function runDev(options: Options) {
   const app = join(appTarget, "debug/tot-rune");
   const origin = `http://127.0.0.1:${env.TOT_PORT}`;
   const children = new Set<ChildProcess>();
-  const launch = (command: string, args: string[], stdio: ("pipe" | "ignore" | "inherit")[]) => {
+  const launch = (
+    command: string,
+    args: string[],
+    stdio: ("pipe" | "ignore" | "inherit")[],
+    overrides: NodeJS.ProcessEnv = {},
+  ) => {
     const child = spawn(command, args, {
       cwd: root,
       env:
         command === "cargo"
-          ? { ...env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" }
-          : env,
+          ? { ...env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0", ...overrides }
+          : { ...env, ...overrides },
       stdio,
     });
     children.add(child);
@@ -197,7 +203,8 @@ async function runDev(options: Options) {
           appTarget,
           "--bin",
           "tot-rune",
-          ...((process.platform === "darwin" || process.platform === "linux") && env.TOT_RUNE_CEF_APP
+          ...((process.platform === "darwin" || process.platform === "linux") &&
+          env.TOT_RUNE_CEF_APP
             ? ["--features", "cef-dev"]
             : []),
         ],
@@ -206,10 +213,14 @@ async function runDev(options: Options) {
       ...(matching || options.mode === "connect"
         ? []
         : [
+            // Vite+ reads its package-manager setup from the user's config, not the dev state.
             launch(
               process.execPath,
               ["scripts/tot-chat-build.ts"],
               ["inherit", "inherit", "inherit"],
+              {
+                XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"),
+              },
             ).completion,
           ]),
     ];
