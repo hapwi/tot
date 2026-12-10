@@ -26,6 +26,7 @@ mod provider_icons;
 mod transcript;
 #[cfg(not(target_os = "ios"))]
 mod voice;
+mod echo;
 mod work_area;
 mod work_area_client;
 mod work_window;

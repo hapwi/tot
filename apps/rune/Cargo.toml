@@ -27,6 +27,8 @@ sha2 = "0.11"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std"] }
 uuid = { version = "1", features = ["v4"] }
 tungstenite = { version = "0.29", features = ["native-tls"] }
+# WebRTC AEC3 echo cancellation for Live Voice on desktop microphones.
+aec3 = { version = "0.5", default-features = false }
 
 # Native Work area browser: system WebKit as a child view of the Rune window.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]

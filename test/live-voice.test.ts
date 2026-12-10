@@ -1402,7 +1402,7 @@ test("readback requests minimal reasoning on supported models without changing V
     const { inbox, upstream, send } = await h.open();
     const setup = await upstream.inbox.event("session.update");
     assert.deepEqual((setup as { session?: { audio: { input: { turn_detection: unknown } } } }).session?.audio.input.turn_detection, {
-      type: "semantic_vad", eagerness: "auto", create_response: false, interrupt_response: false,
+      type: "semantic_vad", eagerness: "high", create_response: false, interrupt_response: false,
     });
     send({ type: "input_audio_buffer.speech_started", item_id });
     await inbox.event("state", (event) => event.phase === "hearing");
