@@ -792,7 +792,7 @@ fn shows_sidebar_footer(s: &State) -> bool {
 
 fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<El> {
     let reply = reply?;
-    s.reply_is_unread(key, reply).then(||
+    (s.reply_is_unread(key, reply) && !s.reading_latest(key)).then(||
         el().key(format!("sidebar-unread/{key}")).size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
 }
@@ -3294,6 +3294,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.)
         .child(transcript);
     if !opening && s.away_from_latest && rendered_entries > 0 {
+        // Like a messaging app: when replies arrived below while you read back, say so.
+        let fresh = matches!(s.unread_visit,
+            Some(crate::UnreadVisit::Waiting { live: true, .. } | crate::UnreadVisit::Placed { live: true, .. }));
+        let jump = if fresh { "New messages" } else { "Jump to latest" };
+        let jump_color = if fresh { c.accent } else { c.text };
         stage = stage.child(
             row()
                 .pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
@@ -3313,15 +3318,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .shadow(2., 8., c.shadow)
                         .cursor(Cursor::Pointer)
                         .role("button")
-                        .label("Jump to latest")
+                        .label(jump)
                         .focusable(true)
                         .press_on_return()
                         .on_press_tx(|s: &mut State, tx| {
-                            s.away_from_latest = false;
-                            tx.scroll_to_bottom("transcript");
+                            // Land on the first new message when it's below; otherwise the end.
+                            if matches!(s.unread_visit, Some(crate::UnreadVisit::Placed { live: true, .. }))
+                                && s.unread_divider_below() {
+                                tx.scroll_key_to("unread-divider", 16.);
+                            } else {
+                                s.away_from_latest = false;
+                                tx.scroll_to_bottom("transcript");
+                            }
                         })
-                        .child(glyph(&icons::ARROW_DOWN, 12., c.secondary))
-                        .child(label("Jump to latest", LABEL, c.text)),
+                        .child(glyph(&icons::ARROW_DOWN, 12., if fresh { c.accent } else { c.secondary }))
+                        .child(label(jump, LABEL, jump_color)),
                 ),
         );
     }

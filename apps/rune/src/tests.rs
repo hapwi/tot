@@ -3012,8 +3012,8 @@ fn only_a_confirmed_run_shows_working_after_message_acceptance() {
     rt.invalidate();
     settle(&mut rt);
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sent")));
-    // An accepted message may still be queued. Only a confirmed run shows Working.
-    assert!(find(&rt, "working-indicator").is_none());
+    // Accepted: Tot is on it right away, as a messaging app shows the other side typing.
+    assert!(find(&rt, "working-indicator").is_some());
     rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
         state: "running".into(),
         ..Default::default()
@@ -3021,6 +3021,71 @@ fn only_a_confirmed_run_shows_working_after_message_acceptance() {
     rt.invalidate();
     settle(&mut rt);
     assert!(find(&rt, "working-indicator").is_some());
+}
+
+/// Accepts a Main message and ages its send past the old 15 s window, as a host still
+/// starting up after an update leaves it waiting.
+fn slow_main_start() -> Runtime<State> {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.can_operate = true;
+    s.history_loaded = true;
+    s.editor = TextEdit::new("hi");
+    assert!(s.send());
+    let id = s.outbox.entries(&Page::Main)[0].id.clone();
+    s.outbox.clear_in_flight(&Page::Main);
+    s.outbox.apply_result(&Page::Main, &id, Ok(()), &s.host.clone(), None);
+    let send = s.send_started.get_mut(&Page::Main).unwrap();
+    send.at = Instant::now() - Duration::from_secs(25);
+    send.optimistic_until = None;
+    s.messages = serde_json::from_value(json!([
+        {"id":"earlier","role":"assistant","text":"Earlier reply"},
+        {"id": id,"role":"user","text":"hi"},
+    ])).unwrap();
+    s.outbox.reconcile(&Page::Main, s.messages.iter());
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt
+}
+
+#[test]
+fn a_slow_start_keeps_the_working_line_until_the_reply_arrives() {
+    let mut rt = slow_main_start();
+    assert!(rt.state.outbox.entries(&Page::Main).is_empty(), "history holds the message");
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_some(), "still on it 25 s after sending");
+    rt.state.messages.push(serde_json::from_value(json!({"id":"reply","role":"assistant","text":"Hi!"})).unwrap());
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_none(), "the reply ends the wait");
+}
+
+#[test]
+fn a_slow_start_ends_when_the_host_moves_past_the_message() {
+    let mut rt = slow_main_start();
+    rt.poll = Some(poll);
+    let id = rt.state.send_started[&Page::Main].id.clone();
+    rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+        state: "sending".into(), active_work_id: Some(id), ..Default::default()
+    }));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_some());
+    // Handled without a reply (or folded into other work): the host is idle again.
+    rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+        state: "idle".into(), ..Default::default()
+    }));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_none());
+}
+
+#[test]
+fn a_slow_start_gives_up_after_two_minutes() {
+    let mut rt = slow_main_start();
+    rt.state.send_started.get_mut(&Page::Main).unwrap().at = Instant::now() - Duration::from_secs(121);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_none());
 }
 
 /// A local stand-in for the host's attachment routes: it keeps every uploaded byte, every send
@@ -4880,6 +4945,57 @@ fn unread_worker_native_snapshots() {
             .try_run().unwrap();
         drop(release);
     }
+}
+
+#[test]
+fn a_reply_you_are_watching_never_flashes_the_sidebar_unread_dot() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.history_loaded = true;
+    s.catalog_loaded = true;
+    s.read_receipts.insert("main".into(), "seen".into());
+    s.catalog.latest_reply_id = Some("newest".into());
+    s.messages = serde_json::from_value(json!([
+        {"id":"seen","role":"assistant","text":"Earlier"},
+        {"id":"newest","role":"assistant","text":"Just arrived"},
+    ])).unwrap();
+    s.transcript_scroll.set(Some(TranscriptScroll { offset: 0., end: 0., moved_by_hand: false, reached_end_by_hand: false }));
+    assert!(s.reply_is_unread("main", "newest"), "not yet recorded as read");
+    assert!(s.reading_latest("main"), "on screen at the newest message");
+    assert!(!s.reading_latest("project"), "only the open conversation");
+    s.away_from_latest = true;
+    assert!(!s.reading_latest("main"), "reading back up: the dot is honest");
+    s.away_from_latest = false;
+    s.window_focused = false;
+    assert!(!s.reading_latest("main"), "another window has focus");
+}
+
+#[test]
+fn the_jump_pill_says_new_messages_when_replies_arrive_below() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.history_loaded = true;
+    s.messages = (0..40)
+        .map(|i| serde_json::from_value(json!({"id":format!("r{i}"),"role":"assistant","text":format!("Reply {i}\n\nwith a second paragraph")})).unwrap())
+        .collect();
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    for _ in 0..3 { rt.frame(0.); }
+    let [x, y, w, h] = find(&rt, "transcript").unwrap();
+    for _ in 0..10 {
+        rt.wheel(x + w / 2., y + h / 2., 200.);
+        rt.frame(1. / 60.);
+    }
+    for _ in 0..30 { rt.frame(1. / 60.); }
+    let pill = |rt: &Runtime<State>| rt.elements().iter()
+        .find(|e| e.key.as_deref() == Some("jump-latest")).and_then(|e| e.label.clone());
+    assert!(rt.state.away_from_latest);
+    assert_eq!(pill(&rt).as_deref(), Some("Jump to latest"));
+    rt.state.unread_visit = Some(UnreadVisit::Placed { before: "r39".into(), live: true });
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert_eq!(pill(&rt).as_deref(), Some("New messages"));
+    assert!(rt.state.unread_divider_below(), "the first new message is below the rows being read");
+    let top = workspace_view::entry_key(&rt.state.messages[39], 39);
+    rt.state.transcript_row.replace(Some((top, 0.)));
+    assert!(!rt.state.unread_divider_below(), "already reading the first new message");
 }
 
 #[test]
