@@ -226,6 +226,7 @@ fn create(s: &mut State) {
 }
 
 /// Opens Chats for a project: its most recent chat, or a new chat about it.
+#[cfg(test)]
 pub(crate) fn open_for_project(s: &mut State, bot: &str) {
     let latest = s.catalog.groups.iter().filter(|room| room.project.as_ref().is_some_and(|p| p.id == bot))
         .max_by(|a, b| a.updated_at.cmp(&b.updated_at)).map(|room| room.id.clone());
@@ -240,11 +241,6 @@ pub(crate) fn open_for_project(s: &mut State, bot: &str) {
             });
         }
     }
-}
-
-/// How many chats are about `bot`'s project.
-pub(crate) fn project_chat_count(s: &State, bot: &str) -> usize {
-    s.catalog.groups.iter().filter(|room| room.project.as_ref().is_some_and(|p| p.id == bot)).count()
 }
 
 fn room<'a>(s: &'a State) -> Option<&'a GroupRoom> {
@@ -937,32 +933,6 @@ mod tests {
             escape(&mut rt);
             assert!(!rt.state.show_groups, "and finally leaves Chats");
         }
-    }
-
-    #[test]
-    fn a_project_page_opens_its_chat_or_starts_one_about_it() {
-        let mut s = room_state();
-        s.show_groups = false;
-        let bot = s.catalog.project_bots[0].clone();
-        s.open(crate::Page::Project(bot.id.clone()));
-        let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
-        settle(&mut rt);
-        press(&mut rt, "project-chats");
-        settle(&mut rt);
-        assert!(rt.state.show_groups);
-        let creator = rt.state.group_chat.creator.as_ref().expect("no chat about it yet, so the creator opens");
-        assert_eq!(creator.project.as_deref(), Some(bot.id.as_str()));
-        assert!(creator.members.contains(&bot.id), "the project's bot is already in");
-        assert!(find(&rt, "group-about-pick").is_some());
-
-        rt.state.catalog.groups[0].project = Some(crate::host::GroupMember { id: bot.id.clone(), name: bot.name.clone() });
-        rt.state.open(crate::Page::Project(bot.id.clone()));
-        rt.invalidate();
-        settle(&mut rt);
-        press(&mut rt, "project-chats");
-        settle(&mut rt);
-        assert_eq!(rt.state.group_chat.room.as_deref(), Some("g1"), "its existing chat opens");
-        assert!(rt.state.group_chat.creator.is_none());
     }
 
     #[test]
