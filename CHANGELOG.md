@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Review works on every connected device, such as a Mac reaching the host over Tailscale. It used to say "This device has not been approved for this action." Group chats work from connected devices too.
+- Review shows all your pull requests instead of failing with "This PR page is too large" when you have many projects.
+
 - Project bots in a group chat now reply. They used to fail with "The project bot needs an authorized request that is still active." Sending changes back from Review to a project's bot works again for the same reason.
 - Tot is optional in group chats. Add or remove Tot like any other member, so two project bots can plan together on their own.
 - Chats has a proper first screen that explains what a chat is for, instead of the same prompt twice. Checkboxes in the member list stay visible when you hover a row, and a chat's title no longer slides under the sidebar button when the sidebar is closed.

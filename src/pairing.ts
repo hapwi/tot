@@ -36,6 +36,9 @@ const writes: Record<string, string> = {
   "/api/host-links/remove": "settings:write",
   // The fleet handler separately verifies control grants for every mutation.
   "/api/fleet": "read",
+  // Review and group chats check approval and chat access per action.
+  "/api/review": "read",
+  "/api/groups": "read",
   // Browser registration/events and the control stream also pass the server's full-control check.
   "/api/desktop-browser": "agents:operate",
   "/api/desktop-browser/stream": "agents:operate",
@@ -240,6 +243,7 @@ const reads = new Set([
   "/api/agent",
   "/api/worker-activity",
   "/api/memory",
+  "/api/review/proof",
 ]);
 const readablePath = (path: string) =>
   reads.has(path) ||
