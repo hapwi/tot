@@ -25,7 +25,10 @@ jobs:
           node-manager: false
           run-install: false
       - name: Install locked dependencies without lifecycle scripts
-        run: vp install --frozen-lockfile --ignore-scripts
+        run: |
+          vp install --frozen-lockfile --ignore-scripts
+          # Some focused tests import backend sources; Vite+ installs those with the backend's pnpm.
+          vp -C backend install --filter "t3..." --frozen-lockfile --ignore-scripts
       - name: Milestone
         run: vp run test:milestone
       - name: Fixed harness checks
