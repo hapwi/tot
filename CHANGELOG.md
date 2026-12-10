@@ -15,6 +15,10 @@
 - Mentions now show as chips in group chat messages and in the composer. Arrow keys move through the mention list, and Enter adds the mention while you keep typing.
 - On a Mac that has the system setting turned on, typing two quick spaces after a word now adds a period.
 
+<!--
+Verified private Stable release 476869219, source e382bd93bff46257219a0d966fad1618309422d7, 12 assets.
+-->
+
 ## 2.13.1 - 2026-12-10
 
 - Project and worker conversations open faster after your computer sleeps or changes networks. Tot no longer waits on a dead connection before loading them.
