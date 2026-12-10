@@ -97,7 +97,7 @@ pub fn settings_providers_body<S: 'static>(
     body = body.child(lead_model_section(s, write, c, mutating));
     if s.voice_settings.is_some() || s.voice_key.is_some() {
         let mut section = col().key("voice-key-section").w_full().gap(8.)
-            .child(txt("LIVE VOICE", SECTION_TITLE, c.text));
+            .child(txt("Live voice", SECTION_TITLE, c.text).role("heading").level(2));
         if let Some(settings) = &s.voice_settings {
             let disabled = mutating || !scopes.can_write_settings;
             let mut choices = col().w_full().gap(2.);
@@ -268,7 +268,7 @@ pub fn settings_providers_body<S: 'static>(
                         .child(txt("Disabled providers", SECTION_TITLE, c.text))
                         .child(txt(&disabled_providers.len().to_string(), META, c.muted)),
                 )
-                .child(well_box(disabled_list, c, 10.)),
+                .child(card_box(disabled_list, c, 10.)),
         );
     }
 
@@ -480,7 +480,7 @@ fn provider_brand_tile(
         txt(&initial, LABEL, if enabled { c.secondary } else { c.muted })
     });
     if enabled {
-        well_box(el().size(28., 28.).center().child(mark), c, 7.)
+        super::ui::field_box(el().size(28., 28.).center().child(mark), c, 7.)
     } else {
         el().size(26., 26.)
             .radius(7.)
@@ -551,6 +551,16 @@ fn enabled_provider_row<S: 'static>(
     }
 
     let mut controls = row().gap(6.).items_center().justify_end();
+    if let Some(account) = s.provider_usage_account(&provider.driver, provider.auth_label.as_deref()) {
+        let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
+        let account_id = account.id.clone();
+        let label = if pinned { format!("Unpin {display_name} usage from the top bar") } else { format!("Pin {display_name} usage to the top bar") };
+        controls = controls.child(super::ui::icon_button(
+            format!("provider-pin-{}", provider.instance_id), &crate::hugeicons::PIN, &label,
+            pinned, false, false, c,
+            move |root: &mut S| write(root).toggle_usage_pin(&account_id),
+        ));
+    }
     if provider.installed {
         let pid_apps = pid.clone();
         controls = controls.child(secondary_button(
@@ -572,11 +582,12 @@ fn enabled_provider_row<S: 'static>(
         move |root: &mut S| write(root).toggle_provider_edit(row_for_edit.clone()),
     ));
     let pid_toggle = pid.clone();
+    let locked_on = enabled && provider.in_use;
     controls = controls.child(toggle_pill(
         format!("provider-enable-{}", provider.instance_id),
-        &format!("Enable {display_name}"),
+        &if locked_on { format!("{display_name} is in use, so it stays on") } else { format!("Enable {display_name}") },
         enabled,
-        !scopes.can_write_settings || busy || (enabled && provider.in_use),
+        !scopes.can_write_settings || busy || locked_on,
         c,
         move |root: &mut S| write(root).set_provider_enabled(pid_toggle.clone(), !enabled),
     ));
@@ -1569,7 +1580,7 @@ pub fn settings_apps_body<S: 'static>(
 
             if let Some(view) = &s.plugins_data {
                 if !view.notice.is_empty() {
-                    body = body.child(banner(&view.notice, false, c));
+                    body = body.child(super::ui::permission_note(&view.notice, c));
                 }
                 if view.entries.is_empty() {
                     body = body.child(card_box(
@@ -1581,8 +1592,8 @@ pub fn settings_apps_body<S: 'static>(
                         10.,
                     ));
                 } else {
-                    let mut list = col().w_full().gap(8.);
-                    for entry in &view.entries {
+                    let mut list = col().key("plugins-list").w_full();
+                    for (index, entry) in view.entries.iter().enumerate() {
                         let name = entry.name.as_deref().unwrap_or(&entry.id);
                         let mut actions = row().gap(6.).items_center();
                         for act in &entry.actions {
@@ -1608,11 +1619,12 @@ pub fn settings_apps_body<S: 'static>(
                                 },
                             ));
                         }
-                        list = list.child(card_box(
-                            row()
+                        let description = entry.description.as_deref().unwrap_or("").trim();
+                        let item = row()
                                 .key(format!("plugin-row-{}", entry.id))
                                 .w_full()
-                                .padding(12.)
+                                .px(16.)
+                                .py(11.)
                                 .gap(10.)
                                 .items_center()
                                 .child(
@@ -1623,28 +1635,23 @@ pub fn settings_apps_body<S: 'static>(
                                         .gap(2.)
                                         .child(
                                             row()
+                                                .w_full()
+                                                .min_w(0.)
                                                 .gap(6.)
                                                 .items_center()
-                                                .child(txt(name, LABEL, c.text))
-                                                .child(badge_pill(&entry.kind, c.pill, c.secondary))
-                                                .child(badge_pill(&entry.state, c.pill, c.muted)),
+                                                .child(txt(name, LABEL, c.text).shrink().min_w(0.).truncate().help(name))
+                                                .child(badge_pill(&entry.kind, c.pill, c.secondary)
+                                                    .min_w(entry.kind.chars().count() as f32 * 6.3 + 17.))
+                                                .child(badge_pill(&entry.state, c.pill, c.muted)
+                                                    .min_w(entry.state.chars().count() as f32 * 6.3 + 17.)),
                                         )
-                                        .child(
-                                            txt(
-                                                entry.description.as_deref().unwrap_or(""),
-                                                META,
-                                                c.secondary,
-                                            )
-                                            .w_full()
-                                            .wrap(),
-                                        ),
+                                        .children((!description.is_empty()).then(||
+                                            txt(description, META, c.secondary).w_full().wrap())),
                                 )
-                                .child(actions),
-                            c,
-                            10.,
-                        ));
+                                .child(actions);
+                        list = list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], c.edge_soft) } else { item });
                     }
-                    body = body.child(list);
+                    body = body.child(card_box(list, c, 12.));
                 }
             } else if loading || busy {
                 body = body.child(txt("Loading provider apps…", BODY, c.secondary));

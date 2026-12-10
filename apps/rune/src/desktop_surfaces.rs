@@ -37,7 +37,7 @@ pub(crate) use models::HostUpdateDecision;
 pub(crate) use models::{MemoryEntry, MemoryViewTab};
 #[cfg(test)]
 pub(crate) use models::SettingsTab;
-pub(crate) use ui::usage_ring;
+pub(crate) use ui::{usage_arc, usage_ring};
 
 use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};
 use crate::worker_history::ForegroundRead;
@@ -682,6 +682,9 @@ impl DesktopSurfacesState {
             SettingsTab::Routines => self.request_routines_load(false),
             SettingsTab::Providers => {
                 self.request_providers_load();
+                if self.usage.is_none() && !self.usage_load.is_pending() {
+                    self.request_usage_load();
+                }
                 self.request_lead_model_load();
                 self.request_voice_key_load();
                 let client = self.client.clone();

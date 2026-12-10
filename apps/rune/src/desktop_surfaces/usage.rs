@@ -139,6 +139,15 @@ impl DesktopSurfacesState {
             .collect()
     }
 
+    /// The usage account a provider's pin stands for: the one signed in as the provider's
+    /// account label when it has several, otherwise its first.
+    pub(super) fn provider_usage_account(&self, driver: &str, auth_label: Option<&str>) -> Option<&UsageAccount> {
+        let snapshot = self.usage.as_ref()?;
+        let mut accounts = snapshot.accounts.iter().filter(|a| a.provider.eq_ignore_ascii_case(driver));
+        let first = accounts.clone().next()?;
+        Some(auth_label.and_then(|label| accounts.find(|a| a.label == label || a.plan.as_deref() == Some(label))).unwrap_or(first))
+    }
+
     /// Pins accounts without touching the device's saved pins, for gallery captures.
     #[cfg(test)]
     pub(crate) fn pin_usage_for_test(&mut self, ids: Vec<String>) {
@@ -150,7 +159,7 @@ impl DesktopSurfacesState {
         self.usage_selector_open = true;
     }
 
-    fn toggle_usage_pin(&mut self, account_id: &str) {
+    pub(super) fn toggle_usage_pin(&mut self, account_id: &str) {
         let mut pinned = self.usage_pinned.clone();
         if let Some(at) = pinned.iter().position(|id| id == account_id) {
             pinned.remove(at);
