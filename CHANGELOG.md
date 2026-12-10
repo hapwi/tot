@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.13.0
+## 2.13.0 - 2026-12-10
 
 - Worker threads show live work the way the main chat does: the running step and the Working line shimmer while the worker runs and go still when it finishes. When the working line above the composer changes words, the new words roll up into place.
 
@@ -57,6 +57,10 @@ Candidate: 2.13.0
 
 <!--
 Verified private Stable release 476286610, source 86bec72133b7a5e148723e5dae9e63c7e3e55b12, 12 assets.
+-->
+
+<!--
+Verified private Stable release 476592612, source f1dc5d4d8c9dc57e983f47613bab542bc9c3af63, 12 assets.
 -->
 
 ## 2.11.0 - 2026-12-09
