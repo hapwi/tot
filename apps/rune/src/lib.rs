@@ -1550,6 +1550,44 @@ impl State {
     fn retry(&mut self) -> bool {
         self.retry_entry(None)
     }
+    /// Whether `page`'s conversation is replying, so a new message should wait for it.
+    fn replying(&self, page: &Page) -> bool {
+        activity::active_thread_working(page, &self.catalog, &self.decisions, self.activity.coordinator_session())
+    }
+    /// Sends held follow-ups once their conversation stops replying.
+    fn release_held(&mut self) -> bool {
+        let mut changed = false;
+        for page in self.outbox.held_pages() {
+            if self.replying(&page) { continue; }
+            changed |= self.release_entries(&page, None);
+        }
+        changed
+    }
+    /// Sends held messages now: one when steering with it, or all once the reply finished.
+    fn release_entries(&mut self, page: &Page, id: Option<&str>) -> bool {
+        self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
+        self.outbox.ordered_persona_delivery = self.catalog.ordered_persona_delivery;
+        let released = self.outbox.release(page, id, &self.host, self.wake.as_ref());
+        let direct = *page == Page::Main
+            || (self.catalog.ordered_persona_delivery && matches!(page, Page::Persona { .. }));
+        if direct && let Some(last) = released.last() && *page == self.page {
+            self.track_send(last.clone());
+        }
+        !released.is_empty()
+    }
+    /// Steers the current reply with a held follow-up instead of waiting for it to finish.
+    fn steer_held(&mut self, id: &str) {
+        let page = self.page.clone();
+        self.release_entries(&page, Some(id));
+    }
+    /// Takes a held follow-up back into the composer.
+    fn edit_held(&mut self, id: &str) {
+        let page = self.page.clone();
+        let Some(entry) = self.outbox.take_held(&page, id) else { return };
+        self.attachments.restore(page.clone(), entry.attachments);
+        if let Some(reply) = entry.reply { self.reply_drafts.entry(page).or_insert(reply); }
+        if self.editor.text.trim().is_empty() { self.editor = TextEdit::new(&entry.text); }
+    }
     fn retry_entry(&mut self, id: Option<&str>) -> bool {
         if self.page.is_worker() {
             return false;
@@ -1660,6 +1698,14 @@ impl State {
                 .and_then(workspace_view::message_row_id).map(str::to_owned),
             pending: self.outbox.entries(&self.page).last().map(|entry| entry.id.clone()),
         };
+        // A follow-up while the conversation replies waits under the reply, then sends.
+        if matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Persona { .. })
+            && self.replying(&self.page)
+        {
+            self.outbox.hold(self.page.clone(), target, text, files, self.reply_drafts.remove(&self.page), None, baseline);
+            self.attachment_note = None;
+            return true;
+        }
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
@@ -1757,7 +1803,7 @@ impl State {
         let send = self.send_started.get(&Page::Main)?;
         let entry = self.outbox.entries(&Page::Main).iter().find(|entry| entry.id == send.id);
         match entry.map(|entry| &entry.status) {
-            Some(EntryStatus::Failed(_) | EntryStatus::Queued) => return None,
+            Some(EntryStatus::Failed(_) | EntryStatus::Queued | EntryStatus::Held) => return None,
             _ => {}
         }
         if send.receipt_phase == Some(SendPhase::Unconfirmed) {
@@ -2535,6 +2581,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= workspace_view::document_preview::poll(s, tx);
     if changed || s.media.check_due() { changed |= workspace_view::chat_media::load_visible(s); }
     changed |= browser_chrome && browser_changed;
+    changed |= s.release_held();
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
     for outcome in outcomes {
         if let Some(send) = s.send_started.get_mut(&outcome.page)

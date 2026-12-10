@@ -2991,7 +2991,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let end = s.older_messages.len() + s.messages.len();
         let mut previous = 0;
         outgoing.iter().map(|entry| {
-            let slot = entry.anchor.as_ref().map_or(end, |anchor| {
+            let slot = entry.anchor.as_ref().filter(|_| !entry.is_held()).map_or(end, |anchor| {
                 let confirmed = anchor.confirmed.as_deref()
                     .map_or(s.older_messages.len(), |id| rows.get(id).copied().unwrap_or(s.older_messages.len()));
                 confirmed.max(anchor.pending.as_deref().and_then(|id| rows.get(id).copied()).unwrap_or(0))
@@ -4039,6 +4039,21 @@ fn outgoing_bubble(
                 .child(row().gap(10.).items_center().child(status).child(actions))
                 .child(reason),
         );
+    } else if entry.is_held() {
+        // Waits under the reply; Steer sends it into the reply now, Edit takes it back.
+        let small = |key: String, name: &'static str, help: &'static str| row()
+            .key(key).h(if s.embedded { 32. } else { 22. }).px(7.).items_center().radius(6.)
+            .cursor(Cursor::Pointer).role("button").label(name).help(help).focusable(true)
+            .hover_fill(c.hover).child(label(name, META, c.secondary));
+        let steer_id = entry.id.clone();
+        let edit_id = entry.id.clone();
+        item = item.child(row().key(format!("{key}/held")).gap(2.).items_center()
+            .child(row().gap(5.).items_center().role("status").label("Queued until the reply finishes")
+                .child(glyph(&icons::STATUS_QUEUED, 12., c.muted)).child(label("Queued", META, c.muted)))
+            .child(small(format!("{key}/steer"), "Steer", "Send this now so the current reply takes it into account")
+                .on_press(move |s: &mut State| s.steer_held(&steer_id)))
+            .child(small(format!("{key}/edit"), "Edit", "Take this back to the composer")
+                .on_press(move |s: &mut State| s.edit_held(&edit_id))));
     } else if entry.is_queued() {
         item = item.child(if matches!(entry.target, outbox::DeliveryTarget::Project(_)) {
             outgoing_status(&key, "Waiting to send", &icons::STATUS_QUEUED, c)

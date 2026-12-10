@@ -25,6 +25,9 @@ pub enum DeliveryTarget {
 pub enum EntryStatus {
     /// Waiting behind an earlier in-flight message on the same thread.
     Queued,
+    /// Sent while the conversation was replying: held here, below the reply, until the reply
+    /// finishes or the user steers with it.
+    Held,
     /// HTTP request is currently in flight to the host.
     Sending,
     /// Host accepted the message; kept visible in place until history includes it.
@@ -67,6 +70,10 @@ impl OutboxEntry {
 
     pub fn is_queued(&self) -> bool {
         matches!(self.status, EntryStatus::Queued)
+    }
+
+    pub fn is_held(&self) -> bool {
+        matches!(self.status, EntryStatus::Held)
     }
 
     pub fn is_failed(&self) -> bool {
@@ -215,6 +222,58 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         });
         self.dispatch_next(&page, host, wake);
         id
+    }
+
+    /// Adds a message that waits for the conversation's current reply to finish before it is
+    /// sent. [`Outbox::release`] sends it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hold(
+        &mut self,
+        page: P,
+        target: DeliveryTarget,
+        text: String,
+        attachments: Vec<Attachment>,
+        reply: Option<crate::workspace_view::message_actions::Reply>,
+        anchor: Option<TranscriptAnchor>,
+        history_matching: usize,
+    ) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let queue = self.pages.entry(page).or_default();
+        let earlier_same = queue.entries.iter().filter(|e| e.text == text && !matches!(e.target, DeliveryTarget::Addressed(_))).count();
+        queue.entries.push(OutboxEntry {
+            id: id.clone(), text, target, attachments, reply, anchor,
+            baseline: history_matching + earlier_same,
+            status: EntryStatus::Held,
+        });
+        id
+    }
+
+    /// Pages with messages held for a reply to finish.
+    pub fn held_pages(&self) -> Vec<P> {
+        self.pages.iter().filter(|(_, queue)| queue.entries.iter().any(OutboxEntry::is_held))
+            .map(|(page, _)| page.clone()).collect()
+    }
+
+    /// Sends held messages on `page`: the one with `id`, or all of them in order. Returns the
+    /// ids released.
+    pub fn release(&mut self, page: &P, id: Option<&str>, host: &Host, wake: Option<&Waker>) -> Vec<String> {
+        let Some(queue) = self.pages.get_mut(page) else { return Vec::new() };
+        let mut released = Vec::new();
+        for entry in queue.entries.iter_mut().filter(|e| e.is_held() && id.is_none_or(|wanted| e.id == wanted)) {
+            entry.status = EntryStatus::Queued;
+            released.push(entry.id.clone());
+        }
+        if !released.is_empty() { self.dispatch_next(page, host, wake); }
+        released
+    }
+
+    /// Drops a held message so its text can return to the composer.
+    pub fn take_held(&mut self, page: &P, id: &str) -> Option<OutboxEntry> {
+        let queue = self.pages.get_mut(page)?;
+        let index = queue.entries.iter().position(|e| e.is_held() && e.id == id)?;
+        let entry = queue.entries.remove(index);
+        if queue.entries.is_empty() && queue.in_flight.is_empty() { self.pages.remove(page); }
+        Some(entry)
     }
 
     /// Retries a failed message under its exact original id and target.
@@ -515,6 +574,32 @@ mod tests {
         outbox.reconcile(&page, [&other, &echo]);
         assert!(outbox.entries(&page).is_empty());
         assert_eq!(echo.queue_status.unwrap().label(), "Queued");
+    }
+
+    #[test]
+    fn a_follow_up_waits_for_the_reply_and_can_steer_or_return_to_the_composer() {
+        let host = dummy_host();
+        let mut outbox = Outbox::<&'static str>::default();
+        let first = outbox.hold("main", DeliveryTarget::Main, "also check tests".into(), Vec::new(), None, None, 0);
+        let second = outbox.hold("main", DeliveryTarget::Main, "and the docs".into(), Vec::new(), None, None, 0);
+        let third = outbox.hold("main", DeliveryTarget::Main, "never mind".into(), Vec::new(), None, None, 0);
+        assert!(outbox.entries(&"main").iter().all(OutboxEntry::is_held), "nothing sends while Tot replies");
+        assert!(!outbox.is_sending(&"main"));
+        outbox.reconcile(&"main", std::iter::empty::<&Message>());
+        assert_eq!(outbox.entries(&"main").len(), 3, "history never drops a held message");
+        assert_eq!(outbox.held_pages(), vec!["main"]);
+
+        // Steer sends just that message now; the others keep waiting.
+        assert_eq!(outbox.release(&"main", Some(&second), &host, None), vec![second.clone()]);
+        assert!(outbox.entries(&"main")[1].is_sending());
+        assert!(outbox.entries(&"main")[0].is_held() && outbox.entries(&"main")[2].is_held());
+
+        // Edit takes one back; the reply finishing sends the rest in order.
+        assert_eq!(outbox.take_held(&"main", &third).unwrap().text, "never mind");
+        outbox.clear_in_flight(&"main");
+        assert_eq!(outbox.release(&"main", None, &host, None), vec![first.clone()]);
+        assert_eq!(outbox.entries(&"main").iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec![first, second]);
+        assert!(outbox.held_pages().is_empty());
     }
 
     #[test]
