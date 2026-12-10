@@ -61,6 +61,8 @@ pub(crate) struct Panel {
     /// The catalog state the transcript was read at: its latest message and who was replying.
     seen: Option<String>,
     draft: TextEdit,
+    /// The highlighted row of the @mention list; arrow keys move it, Return or Tab takes it.
+    mention_pick: usize,
     creator: Option<Creator>,
     /// The details panel: members, rename and delete.
     details: bool,
@@ -183,8 +185,10 @@ fn open(s: &mut State, id: String) {
 }
 
 fn send(s: &mut State) {
-    if let Some(first) = suggestions(s).into_iter().next() {
-        complete(s, &first.1);
+    let found = suggestions(s);
+    if !found.is_empty() {
+        let pick = s.group_chat.mention_pick.min(found.len() - 1);
+        complete(s, &found[pick].1);
         return;
     }
     let Some(id) = s.group_chat.room.clone() else { return };
@@ -270,6 +274,51 @@ fn mention_query(draft: &str) -> Option<(usize, &str)> {
     Some((at, query))
 }
 
+/// Every finished `@Name` in `text` that names a member (longest name first) or everyone:
+/// (byte range including the `@`, member id).
+fn mention_ranges(text: &str, members: &[(String, String)]) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut names = members.iter().map(|(id, name)| (id.as_str(), name.as_str()))
+        .chain([("everyone", "everyone"), ("everyone", "all")]).collect::<Vec<_>>();
+    names.sort_by_key(|(_, name)| std::cmp::Reverse(name.len()));
+    let lower = text.to_lowercase();
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        if at > 0 && !text[..at].ends_with(|c: char| c.is_whitespace() || "([{\"'".contains(c)) { continue; }
+        // Lowercasing can shift byte offsets for some scripts; only trust aligned text.
+        if lower.len() != text.len() { break; }
+        let rest = &lower[at + 1..];
+        let hit = names.iter().find(|(_, name)| {
+            let name = name.to_lowercase();
+            rest.starts_with(&name) && !rest[name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-')
+        });
+        if let Some((id, name)) = hit { out.push((at..at + 1 + name.len(), (*id).to_owned())); }
+    }
+    out
+}
+
+fn room_names(s: &State, room: &GroupRoom) -> Vec<(String, String)> {
+    room.members.iter().map(|m| (m.id.clone(), m.name.clone()))
+        .chain(std::iter::once((TOT.to_owned(), member_name(s, TOT)))).collect()
+}
+
+/// A mention's chip: accent text on a soft accent pill.
+fn chip_span(range: std::ops::Range<usize>, c: &Colors) -> rune::Span {
+    rune::Span::new(range.start, range.end).color(c.accent).weight(600.).bg(c.accent.alpha(0.14), 3.)
+}
+
+/// Rewrites `@Name` mentions as `tot-mention:` links so the message renders them as chips.
+fn link_mentions(text: &str, names: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut last = 0;
+    for (range, id) in mention_ranges(text, names) {
+        out.push_str(&text[last..range.start]);
+        out.push_str(&format!("[{}](tot-mention:{})", &text[range.clone()], id));
+        last = range.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// Members whose name continues the `@` being typed: (id, name).
 fn suggestions(s: &State) -> Vec<(String, String)> {
     let Some(room) = room(s) else { return Vec::new() };
@@ -289,6 +338,31 @@ fn complete(s: &mut State, name: &str) {
     let draft = s.group_chat.draft.text.clone();
     let Some((at, _)) = mention_query(&draft) else { return };
     s.group_chat.draft = TextEdit::new(&format!("{}@{name} ", &draft[..at]));
+    s.group_chat.mention_pick = 0;
+}
+
+/// Up and Down move through the open @mention list; Tab takes the highlighted name.
+fn mention_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo || ev.mods.shift { return false; }
+    let found = suggestions(s);
+    if found.is_empty() { return false; }
+    let count = found.len();
+    let current = s.group_chat.mention_pick.min(count - 1);
+    match ev.key {
+        rune::Key::Down | rune::Key::Up => {
+            let next = if ev.key == rune::Key::Down { (current + 1) % count } else { (current + count - 1) % count };
+            s.group_chat.mention_pick = next;
+            tx.scroll_into_view_in("group-mentions", format!("group-suggest/{}", found[next].0));
+            true
+        }
+        // Taking a name stays in the composer: Return here never reaches submit.
+        rune::Key::Tab | rune::Key::Enter => {
+            complete(s, &found[current].1);
+            tx.focus("group-input", false);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn member_mark(s: &State, id: &str, name: &str, size: f32, c: &Colors) -> El {
@@ -549,14 +623,23 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
 /// A member's words as Markdown, flowing in while the stream pacer reveals them. The user's own
 /// words stay plain text.
 fn message_body(s: &State, message: &Message, c: &Colors) -> El {
+    let names = room(s).map(|room| room_names(s, room)).unwrap_or_default();
     if let Author::User = message.author {
-        return label(&message.text, BUBBLE_BODY, c.prose).w_full().wrap_anywhere().selectable(true);
+        let chips = mention_ranges(&message.text, &names).into_iter().map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>();
+        return label(&message.text, BUBBLE_BODY, c.prose).spans(chips).w_full().wrap_anywhere().selectable(true);
     }
     let paced = s.stream_reveal.shown(&message.id);
     let text = paced_slice(&message.text, &message.text, paced);
-    rune::memo::memo(&format!("group-body/{}", message.id), (text, c.dark, paced.is_some()), || {
-        let markdown = rune_kit::Markdown::new(text).wrap_anywhere(true).autolink(true).selectable(true)
+    let accent = c.accent;
+    rune::memo::memo(&format!("group-body/{}", message.id), (text, c.dark, paced.is_some(), names.len()), || {
+        let linked = link_mentions(text, &names);
+        let markdown = rune_kit::Markdown::new(linked).wrap_anywhere(true).autolink(true).selectable(true)
+            .link_style(move |href| href.starts_with("tot-mention:").then(|| (
+                rune::Span::new(0, 0).color(accent).weight(600.).bg(accent.alpha(0.14), 3.),
+                rune::LinkPaint::new().bg(accent.alpha(0.22)),
+            )))
             .on_link_tx(|s: &mut State, target, tx| {
+                if target.starts_with("tot-mention:") { return; }
                 if let crate::ChatLink::System(url) = s.route_chat_link(target) { let _ = tx.open_url(&url); }
             });
         let markdown = if paced.is_some() { markdown.streaming(true).reveal(WORD_FADE) } else { markdown };
@@ -572,18 +655,22 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
     if !found.is_empty() {
         let mut list = list_well(col(), c, 10.).key("group-mentions").w_full().max_w(360.).padding(4.).gap(1.)
             .role("listbox").label("People to mention");
+        let picked = panel.mention_pick.min(found.len() - 1);
         for (i, (id, name)) in found.iter().enumerate() {
             let pick = name.clone();
             let mut item = row().key(format!("group-suggest/{id}")).w_full().h(34.).px(8.).gap(8.).items_center()
                 .radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer).role("option").label(format!("Mention {name}"))
                 .focusable(true).press_on_return()
                 .child(if id == "everyone" { glyph(&icons::PERSONAS, 16., c.secondary) } else { member_mark(s, id, name, 20., c) })
-                .child(label(name, NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
+                .child(label(name, NAV_ITEM, c.text).max_lines(1).shrink().min_w(0.))
+                // Two members can share a name (Tot and a project bot called Tot); the kind tells them apart.
+                .child(label(if id == "everyone" { "All members" } else { kind_of(s, id) }, META, c.muted).max_lines(1))
+                .child(el().grow(1.))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     complete(s, &pick);
                     tx.focus_when_shown("group-input", true);
                 });
-            if i == 0 { item = item.fill(c.well_hover).child(label("Enter", META, c.muted)); }
+            if i == picked { item = item.fill(c.well_hover).checked(true).child(label("Enter", META, c.muted)); }
             list = list.child(item);
         }
         stack = stack.child(list);
@@ -596,7 +683,11 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
         .child(rune::auto_grow(text_input(&panel.draft, BODY).w_full().wrap_anywhere()
             .key("group-input").label(format!("Message {}", room.name)).color(c.text)
             .placeholder(&format!("Message {}", room.name), c.muted).max_len(20_000)
+            .spans(mention_ranges(&panel.draft.text, &room_names(s, room)).into_iter()
+                .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>())
             .on_edit(|s: &mut State| &mut s.group_chat.draft)
+            .on_input_change(|s: &mut State, _| super::automatic_period(&mut s.group_chat.draft, &mut s.previous_space))
+            .on_input_key(mention_key)
             .on_submit(|s: &mut State, _| send(s)), 1, 8).grow(1.).min_w(0.))
         .child(el().key("group-send").size(34., 34.).center().radius(17.).self_end()
             .fill(if can_send { c.accent } else { c.well_hover }).role("button").label("Send")
@@ -637,7 +728,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
         transcript = transcript.child(col().w_full().gap(8.).pt(24.).pb(12.)
             .child(faces(s, room, 34., c))
             .child(label(&format!("This is the start of {}", room.name), TITLE, c.text))
-            .child(label("Message everyone, or @mention someone to ask just them. Members can @mention each other to hand off.",
+            .child(label("@mention someone to ask them, or @everyone to ask the whole chat. Members can @mention each other to hand off.",
                 META, c.muted).max_w(460.).wrap()));
     }
     let mut previous: Option<&Message> = None;
@@ -798,7 +889,7 @@ fn welcome(s: &State, c: &Colors, docked: bool) -> El {
         .child(label("Put project bots, personas and Tot in one conversation so they can plan together, then each one takes its part back to its own project.",
             META, c.muted).w_full().wrap())
         .child(col().w_full().gap(8.).py(6.).px(4.)
-            .child(point("Message everyone, or @mention someone to ask just them."))
+            .child(point("@mention someone to ask them, or @everyone to ask the whole chat."))
             .child(point("Bots @mention each other to hand off, and pause after a few turns until you reply."))
             .child(point("Add Tot when you want your lead in the room too.")))
         .child(primary_button("group-start", "Start a chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -915,6 +1006,25 @@ mod tests {
             settle(&mut rt);
             assert_eq!(rt.state.group_chat.draft.text, format!("hi @{} ", bot.name));
             assert!(find(&rt, "group-mentions").is_none());
+
+            // With every member listed, Down moves the highlight and Return takes that one.
+            rt.state.group_chat.draft = TextEdit::new("@");
+            rt.invalidate();
+            settle(&mut rt);
+            let all = suggestions(&rt.state);
+            assert!(all.len() > 1, "{all:?}");
+            press(&mut rt, "group-input");
+            settle(&mut rt);
+            rt.key(KeyEvent { key: Key::Down, mods: Default::default() });
+            settle(&mut rt);
+            assert_eq!(rt.state.group_chat.mention_pick, 1);
+            rt.key(KeyEvent { key: Key::Up, mods: Default::default() });
+            rt.key(KeyEvent { key: Key::Up, mods: Default::default() });
+            settle(&mut rt);
+            assert_eq!(rt.state.group_chat.mention_pick, all.len() - 1, "Up wraps to the last");
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            settle(&mut rt);
+            assert_eq!(rt.state.group_chat.draft.text, format!("@{} ", all[all.len() - 1].1));
 
             press(&mut rt, "group-details");
             settle(&mut rt);

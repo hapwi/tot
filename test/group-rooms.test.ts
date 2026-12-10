@@ -53,15 +53,24 @@ test("mentions match the longest member name and ignore code", () => {
   assert.equal(mentionedMembers("@everyone thoughts?", members).everyone, true);
 });
 
-test("a user post wakes the mentioned members, or everyone when none is named", async (t) => {
-  const { groups, sent } = rooms(t);
+test("a user post wakes only the mentioned members, or everyone on @everyone", async (t) => {
+  const fixture = rooms(t);
+  const { groups, sent } = fixture;
   const room = groups.create("Launch", ["nova", "project-bot-pickem", TOT_MEMBER]);
   groups.post(room.id, "@Nova draft the tweet", "msg-0000000000000001");
   await settle();
   assert.deepEqual(sent.map((item) => item.id), ["nova"]);
   assert.match(sent[0]!.text, /Group chat "Launch"\. You are Nova\./);
   assert.match(sent[0]!.text, /wrote to you:\n@Nova draft the tweet/);
-  groups.post(room.id, "what does everyone think?", "msg-0000000000000002");
+  // No mention in a chat of several: it's posted for everyone to read, and nobody is woken.
+  groups.post(room.id, "just a note for the room", "msg-0000000000000009");
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(groups.list()[0]!.working, ["nova"], "only the earlier @Nova is still replying");
+  const { replies } = fixture;
+  replies.set("m-1", "On it, here's the draft.");
+  await groups.check();
+  groups.post(room.id, "@everyone what does everyone think?", "msg-0000000000000002");
   await settle();
   assert.deepEqual(sent.slice(1).map((item) => item.id), ["nova", "project-bot-pickem"]);
   assert.deepEqual(groups.list()[0]!.working.toSorted(), ["nova", "project-bot-pickem", TOT_MEMBER].toSorted());
@@ -74,7 +83,7 @@ test("replies land in the room, pass stays quiet and bot hand-offs pause after t
   await settle();
   for (let hop = 0; hop <= MAX_HOPS; hop++) {
     const last = sent.at(-1)!;
-    replies.set(`m-${sent.length}`, last.id === "nova" ? "@Nova Pro your turn" : "@Nova back to you");
+    replies.set(`m-${sent.length}`, last.id === "nova" ? `@Nova Pro your turn ${hop}` : `@Nova back to you ${hop}`);
     await groups.check();
     await settle();
   }
@@ -91,7 +100,7 @@ test("replies land in the room, pass stays quiet and bot hand-offs pause after t
 
   groups.post(room.id, "@Tot your view?", "msg-0000000000000005");
   await groups.check();
-  assert.match(tot.at(-1)!, /Answer in the room with tot_groups action=post/);
+  assert.match(tot.at(-1)!, /Answer in the room with one tot_groups action=post/);
   groups.postAsTot(room.id, "Looks good. @Nova ship it");
   await settle();
   assert.equal(groups.read(room.id).messages.at(-1)!.author.kind, "bot");
@@ -106,7 +115,7 @@ test("a chat about a project brings its bot in and tells every member who owns t
   assert.deepEqual(groups.list()[0]!.project, { id: "project-bot-pickem", name: "nfl-pickem" });
   assert.throws(() => groups.create("x", ["nova"], "nova"), /project is unavailable/);
 
-  groups.post(room.id, "How do picks lock?", "msg-0000000000000006");
+  groups.post(room.id, "@everyone How do picks lock?", "msg-0000000000000006");
   await settle();
   assert.match(sent.find((item) => item.id === "nova")!.text, /about the project nfl-pickem\. @nfl-pickem is its project bot/);
   assert.match(sent.find((item) => item.id === "project-bot-pickem")!.text, /about your project, nfl-pickem/);
@@ -114,4 +123,20 @@ test("a chat about a project brings its bot in and tells every member who owns t
   // Removing the project's bot ends the project focus.
   assert.equal(groups.update(room.id, { memberIds: ["nova", TOT_MEMBER] }).projectBotId, undefined);
   assert.equal(groups.update(room.id, { projectBotId: "project-bot-pickem" }).memberIds.includes("project-bot-pickem"), true);
+});
+
+test("a member is prompted once while it answers and an echoed reply posts once", async (t) => {
+  const { groups, sent, replies } = rooms(t);
+  const room = groups.create("Busy", ["nova", "project-bot-pickem", TOT_MEMBER]);
+  groups.post(room.id, "@Nova first", "msg-0000000000000011");
+  groups.post(room.id, "@Nova second", "msg-0000000000000012");
+  await settle();
+  assert.deepEqual(sent.map((item) => item.id), ["nova"], "the second mention doesn't prompt Nova again");
+  replies.set(`m-${sent.length}`, "Done.");
+  await groups.check();
+  groups.post(room.id, "@Nova again", "msg-0000000000000013");
+  await settle();
+  replies.set(`m-${sent.length}`, "Done.");
+  await groups.check();
+  assert.equal(groups.read(room.id).messages.filter((message) => message.text === "Done.").length, 1);
 });
