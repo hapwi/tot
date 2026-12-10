@@ -208,11 +208,15 @@ fn update(s: &mut State, change: Value) {
     run(s, body, |_| Ok(Done::Saved));
 }
 
+/// A chat needs one persona or project bot; Tot alone is just Tot chat.
+fn ready_to_create(creator: &Creator) -> bool {
+    creator.members.iter().any(|id| id != TOT)
+}
+
 fn create(s: &mut State) {
     let Some(creator) = &s.group_chat.creator else { return };
-    if (creator.members.is_empty() && creator.project.is_none()) || s.group_chat.job.is_pending() { return; }
-    let mut members = vec![TOT.to_owned()];
-    members.extend(creator.members.iter().cloned());
+    if !ready_to_create(creator) || s.group_chat.job.is_pending() { return; }
+    let members = creator.members.iter().cloned().collect::<Vec<_>>();
     let name = creator.name.text.trim().to_owned();
     let project = creator.project.clone();
     run(s, json!({"action": "create", "name": name, "memberIds": members, "projectBotId": project}), |value| {
@@ -248,9 +252,10 @@ fn room<'a>(s: &'a State) -> Option<&'a GroupRoom> {
     s.catalog.groups.iter().find(|room| &room.id == id)
 }
 
-/// Everyone who could be in a chat: personas, then project bots.
+/// Everyone who could be in a chat: Tot, personas, then project bots.
 fn candidates(s: &State) -> Vec<(String, String, &'static str)> {
-    s.catalog.personas.iter().map(|p| (p.id.clone(), p.name.clone(), "Persona"))
+    std::iter::once((TOT.to_owned(), "Tot".to_owned(), "Your lead"))
+        .chain(s.catalog.personas.iter().map(|p| (p.id.clone(), p.name.clone(), "Persona")))
         .chain(s.catalog.project_bots.iter().map(|p| (p.id.clone(), p.name.clone(), "Project bot")))
         .collect()
 }
@@ -370,13 +375,7 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
     rooms.sort_by(|a, b| (a.working.is_empty(), &b.updated_at).cmp(&(b.working.is_empty(), &a.updated_at)));
     let mut list = col().w_full().px(8.).py(8.).gap(2.);
     if rooms.is_empty() {
-        list = list.child(col().w_full().px(8.).pt(12.).gap(10.)
-            .child(label("Put Tot, personas and project bots in one conversation. Talk to everyone, or @mention someone to ask just them.",
-                META, c.muted).w_full().wrap())
-            .child(row().child(primary_button("group-start", "Start a chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
-                s.group_chat.creator = Some(Creator::default());
-                tx.focus_when_shown("group-create-name", true);
-            }))));
+        list = list.child(label("No chats yet", META, c.muted).px(8.).pt(10.));
     }
     for room in rooms {
         let id = room.id.clone();
@@ -425,10 +424,6 @@ fn back_button(c: &Colors) -> El {
 fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: bool) -> El {
     let busy = s.group_chat.job.is_pending();
     let mut choices = list_well(col(), c, 12.).w_full().padding(4.).gap(2.);
-    choices = choices.child(row().w_full().min_h(44.).px(10.).gap(10.).items_center()
-        .child(mark(s, None, 26., c))
-        .child(label("Tot", LABEL, c.text).grow(1.))
-        .child(label("Always here", META, c.muted)));
     for (id, name, kind) in candidates(s) {
         let on = creator.members.contains(&id);
         let key = id.clone();
@@ -440,7 +435,7 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
             }));
     }
     let picker = project_picker(s, creator, c);
-    let ready = (!creator.members.is_empty() || creator.project.is_some()) && !busy;
+    let ready = ready_to_create(creator) && !busy;
     let mut create_button = primary_button("group-create", "Create", ready, c);
     if ready { create_button = create_button.on_press(create); }
     let body = col().w_full().max_w(560.).gap(12.)
@@ -453,7 +448,7 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
         .child(label("Members", SECTION, c.muted).pt(4.))
         .child(choices)
         .children(s.group_chat.error.as_ref().map(|e| label(e, META, c.error).wrap().role("alert")));
-    let mut header = header(narrow && docked, c);
+    let mut header = header(docked, c);
     if narrow { header = header.child(back_button(c)); }
     col().key("group-creator").w_full().h_full().min_h(0.)
         .child(header.child(label("New chat", LABEL, c.text).grow(1.)).child(create_button))
@@ -519,8 +514,8 @@ fn member_toggle(
         .child(col().grow(1.).min_w(0.).gap(1.)
             .child(label(name, LABEL, c.text).max_lines(1))
             .child(label(kind, META, c.muted).max_lines(1)))
-        .child(el().size(18., 18.).radius(5.).center().border(1.5, if on { c.accent } else { c.edge })
-            .fill(if on { c.accent } else { c.card })
+        .child(el().size(18., 18.).radius(5.).center().border(1.5, if on { c.accent } else { c.secondary.alpha(0.55) })
+            .fill(if on { c.accent } else { c.card.alpha(0.) })
             .children(on.then(|| glyph(&icons::CHECK, 11., c.card))))
         .on_press(toggle)
 }
@@ -618,7 +613,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
     let panel = &s.group_chat;
     let now = crate::work_area_project::models::now_secs();
     let people = format!("{} {}", room.members.len(), if room.members.len() == 1 { "member" } else { "members" });
-    let mut header = header(narrow && docked, c);
+    let mut header = header(docked, c);
     if narrow { header = header.child(back_button(c)); }
     // Avatars and a people count, as in a modern chat header; the button opens the members.
     let details = row().key("group-details").h(34.).pl(4.).pr(8.).gap(6.).items_center().radius(17.)
@@ -734,7 +729,8 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
             .child(col().grow(1.).min_w(0.).gap(1.)
                 .child(label(&member.name, NAV_ITEM, c.text).max_lines(1))
                 .child(if replying { label("Replying…", META, c.working) } else { label(kind_of(s, &member.id), META, c.muted) }));
-        if member.id != TOT && others > 1 {
+        // Anyone can leave while one persona or project bot stays.
+        if member.id == TOT || others > 1 {
             let remove = member.id.clone();
             let keep = room.members.iter().filter(|m| m.id != remove).map(|m| m.id.clone()).collect::<Vec<_>>();
             line = line.child(icon_button(&format!("group-remove/{}", member.id), &format!("Remove {}", member.name), &crate::hugeicons::MINUS_CIRCLE, c)
@@ -784,6 +780,41 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
+/// Chats before the first one: what a chat is for, with a few of the bots it could hold.
+fn welcome(s: &State, c: &Colors, docked: bool) -> El {
+    let picks = candidates(s).into_iter().skip(1).take(4).collect::<Vec<_>>();
+    let size = 40.;
+    let ring = 3.;
+    let step = size * 0.7;
+    let count = picks.len() + 1;
+    let mut stack = el().w(size + 2. * ring + (count - 1) as f32 * step).h(size + 2. * ring);
+    let faces = std::iter::once((TOT.to_owned(), "Tot".to_owned())).chain(picks.into_iter().map(|(id, name, _)| (id, name)));
+    for (i, (id, name)) in faces.collect::<Vec<_>>().into_iter().enumerate().rev() {
+        stack = stack.child(el().size(size + 2. * ring, size + 2. * ring).center().radius(size / 2. + ring)
+            .fill(c.panel).absolute(i as f32 * step, 0.).child(member_mark(s, &id, &name, size, c)));
+    }
+    let point = |text: &str| row().w_full().gap(10.).items_start()
+        .child(el().size(5., 5.).mt(7.).radius(3.).fill(c.accent))
+        .child(label(text, META, c.secondary).grow(1.).min_w(0.).wrap());
+    let body = col().w_full().max_w(400.).items_start().gap(14.)
+        .child(stack.a11y_hidden())
+        .child(label("Get your bots in one room", TITLE, c.text))
+        .child(label("Put project bots, personas and Tot in one conversation so they can plan together, then each one takes its part back to its own project.",
+            META, c.muted).w_full().wrap())
+        .child(col().w_full().gap(8.).py(6.).px(4.)
+            .child(point("Message everyone, or @mention someone to ask just them."))
+            .child(point("Bots @mention each other to hand off, and pause after a few turns until you reply."))
+            .child(point("Add Tot when you want your lead in the room too.")))
+        .child(primary_button("group-start", "Start a chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.group_chat.creator = Some(Creator::default());
+            tx.focus_when_shown("group-create-name", true);
+        }));
+    col().key("group-welcome").w_full().h_full().min_h(0.)
+        .child(header(docked, c).child(label("Chats", LABEL, c.text).grow(1.)))
+        .child(col().w_full().grow(1.).min_h(0.).px(24.).py(24.).center()
+            .scroll(ScrollSpec { stick_bottom: false }).child(body))
+}
+
 fn empty_main(c: &Colors) -> El {
     col().w_full().h_full().center().gap(10.)
         .child(empty_state(c, &icons::PERSONAS, "Pick a chat, or start one"))
@@ -807,7 +838,9 @@ pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
         room(s).map(|room| room_view(s, room, c, narrow, main_docked))
     };
     let details = details_open.then(|| room(s)).flatten().map(|room| details_view(s, room, c, narrow && docked));
-    let body = if narrow {
+    let body = if main.is_none() && s.catalog.groups.is_empty() {
+        welcome(s, c, docked)
+    } else if narrow {
         details.or(main).unwrap_or_else(|| room_list(s, c, docked))
     } else {
         let mut layout = row().w_full().h_full().min_h(0.);
