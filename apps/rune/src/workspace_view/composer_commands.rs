@@ -312,6 +312,17 @@ mod tests {
     }
 
     #[test]
+    fn two_quick_spaces_after_a_word_type_a_period() {
+        let mut rt = runtime();
+        press(&mut rt, "message");
+        for ch in ["h", "i", " ", " "] { key(&mut rt, Key::Text(ch.to_owned())); }
+        assert_eq!(rt.state.editor.text, "hi. ");
+        key(&mut rt, Key::Text(" ".to_owned()));
+        key(&mut rt, Key::Text(" ".to_owned()));
+        assert_eq!(rt.state.editor.text, "hi.   ", "spaces after a period stay spaces");
+    }
+
+    #[test]
     fn slash_pointer_keyboard_and_creation_keep_the_right_drafts() {
         let mut rt = runtime();
         press(&mut rt, "message");

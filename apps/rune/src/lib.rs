@@ -268,7 +268,6 @@ struct State {
     send_started: HashMap<Page, RecentSend>,
     worker_title: String,
     editor: TextEdit,
-    #[cfg(target_os = "macos")]
     previous_space: Option<(std::time::Instant, usize)>,
     composer_commands: workspace_view::composer_commands::Commands,
     drafts: HashMap<Page, String>,
@@ -1413,8 +1412,7 @@ impl State {
         self.composer_commands.reset_picker();
         self.surfaces.close_composer_model_picker();
         self.surfaces.composer_model_error = None;
-        #[cfg(target_os = "macos")]
-        { self.previous_space = None; }
+        self.previous_space = None;
         self.editor = TextEdit::new(self.drafts.get(&page).map(String::as_str).unwrap_or(""));
         if let Page::Worker { project, thread } = &page {
             self.worker_title = self
@@ -3116,7 +3114,6 @@ impl State {
             send_started: HashMap::new(),
             worker_title: String::new(),
             editor: TextEdit::new(""),
-            #[cfg(target_os = "macos")]
             previous_space: None,
             composer_commands: Default::default(),
             drafts: HashMap::new(),

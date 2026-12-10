@@ -213,26 +213,41 @@ pub(crate) fn project_mark(s: &State, project_id: &str, name: &str, size: f32, c
     identity_mark(name, s.marks.get(project_id).and_then(Option::as_ref), None, size, colors)
 }
 
-#[cfg(target_os = "macos")]
-fn automatic_period(s: &mut State, ev: &rune::KeyEvent) -> bool {
-    use objc2_foundation::{NSString, NSUserDefaults};
-    let previous = s.previous_space.take();
-    if !matches!(&ev.key, rune::Key::Text(t) if t == " ") || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt
-        || s.editor.anchor != s.editor.focus { return false; }
-    let caret = s.editor.focus;
-    let Some(before) = s.editor.text.get(..caret) else { return false };
-    if previous.is_some_and(|(at, pos)| pos == caret && at.elapsed().as_millis() <= 650)
-        && before.strip_suffix(' ').and_then(|s| s.chars().last()).is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | ']' | '”' | '’' | '"')) {
+/// The system's "Add period with double-space" text setting. On by default on macOS; tests
+/// exercise it everywhere, and other platforms have no such setting.
+fn double_space_period_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSString, NSUserDefaults};
         let prefs = NSUserDefaults::standardUserDefaults();
         let key = NSString::from_str("NSAutomaticPeriodSubstitutionEnabled");
-        if prefs.objectForKey(&key).is_none() || prefs.boolForKey(&key) {
-            s.editor.anchor = caret - 1;
-            s.editor.insert(". ");
-            return true;
-        }
+        prefs.objectForKey(&key).is_none() || prefs.boolForKey(&key)
     }
-    s.previous_space = Some((std::time::Instant::now(), caret + 1));
-    false
+    #[cfg(not(target_os = "macos"))]
+    { cfg!(test) }
+}
+
+/// Two quick spaces after a word become ". ", as macOS text fields do. Runs after the text
+/// changes, so it works whether the space came as a key or from the input method. `previous`
+/// remembers when a single space after a word was typed and where the caret was.
+pub(super) fn automatic_period(edit: &mut rune::TextEdit, previous: &mut Option<(std::time::Instant, usize)>) {
+    let last = previous.take();
+    if edit.anchor != edit.focus { return; }
+    let caret = edit.focus;
+    let Some(before) = edit.text.get(..caret) else { return };
+    let word = |s: &str| s.chars().last().is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | ']' | '”' | '’' | '"'));
+    if let Some(stem) = before.strip_suffix("  ")
+        && word(stem)
+        && last.is_some_and(|(at, pos)| pos + 1 == caret && at.elapsed().as_millis() <= 650)
+        && double_space_period_enabled()
+    {
+        edit.anchor = caret - 2;
+        edit.insert(". ");
+        return;
+    }
+    if before.strip_suffix(' ').is_some_and(word) {
+        *previous = Some((std::time::Instant::now(), caret));
+    }
 }
 
 fn recipient_mark(s: &State, to: &composer_commands::Recipient, size: f32, c: &Colors) -> El {
@@ -3518,9 +3533,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .placeholder(format!("Message {composer_title}"), c.muted)
                         .on_edit(|s: &mut State| &mut s.editor)
                         .on_input_paste(composer_files::paste)
+                        .on_input_change(|s: &mut State, _| automatic_period(&mut s.editor, &mut s.previous_space))
                         .on_input_key(|s: &mut State, ev, tx| {
-                            #[cfg(target_os = "macos")]
-                            if automatic_period(s, ev) { return true; }
                             if ev.is_command('v') && ev.mods.shift && !ev.mods.alt {
                                 composer_files::paste_inline(s, tx);
                                 return true;

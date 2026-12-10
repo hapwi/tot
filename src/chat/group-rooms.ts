@@ -4,19 +4,22 @@ import type { McpTool } from "../shared/worker-mcp.ts";
 
 /**
  * Group chats: a room where the user, Tot, personas and project bots talk together. A post wakes
- * the members it @mentions (@everyone wakes all; a user post with no mention goes to everyone).
+ * the members it @mentions (@everyone wakes all). A user post with no mention wakes nobody,
+ * except in a chat with a single member, where that member answers.
  * Each persona or project bot answers in its own continuous thread, and the room collects its
  * reply. A bot reply that @mentions another member hands the conversation on, up to MAX_HOPS bot
  * turns per user post, so two bots can never talk forever. Tot answers in the room with tot_groups.
  */
 
 export const TOT_MEMBER = "tot";
-export const MAX_HOPS = 4;
+export const MAX_HOPS = 2;
 const MAX_MESSAGES = 400;
 const CONTEXT_MESSAGES = 14;
 const POLL_MS = 3_000;
 const TOT_TIMEOUT_MS = 20 * 60_000;
 const PASS = /^\(?pass\)?\.?$/i;
+/** A member's identical reply within this window is the same answer read twice, not a new one. */
+const ECHO_MS = 3 * 60_000;
 
 export type GroupAuthor = { kind: "user" } | { kind: "bot"; id: string; name: string } | { kind: "system" };
 export type GroupMessage = {
@@ -120,8 +123,12 @@ export class GroupRooms {
     this.store.set(PENDING, items);
   }
   private member(id: string): Member | undefined {
-    if (id === TOT_MEMBER) return { id, name: this.host.totName() };
-    return this.host.members().find((member) => member.id === id);
+    const tot = this.host.totName();
+    if (id === TOT_MEMBER) return { id, name: tot };
+    const found = this.host.members().find((member) => member.id === id);
+    // A project bot that shares Tot's name (the Tot project itself) needs its own handle, or
+    // "@Tot" would wake whichever matched first.
+    return found && found.name.toLowerCase() === tot.toLowerCase() ? { ...found, name: `${found.name} project` } : found;
   }
   private room(id: unknown) {
     const room = this.rooms().find((item) => item.id === id);
@@ -258,9 +265,10 @@ export class GroupRooms {
     if (existing) return existing;
     const members = room.memberIds.flatMap((id) => this.member(id) ?? []);
     const { ids, everyone } = mentionedMembers(body, members);
-    const targets = everyone || !ids.length ? room.memberIds : ids;
+    // Only who you @mention answers, so the room stays quiet unless you ask someone.
+    const targets = everyone ? room.memberIds : ids.length ? ids : room.memberIds.length === 1 ? room.memberIds : [];
     const message = this.append(roomId, { kind: "user" }, body, { addressed: targets, hop: 0 }, messageId);
-    this.wake(room, message, targets, 0);
+    if (targets.length) this.wake(room, message, targets, 0);
     this.host.changed();
     return message;
   }
@@ -281,6 +289,8 @@ export class GroupRooms {
   private relayReply(room: GroupRoom, memberId: string, text: string, hop: number) {
     const author = this.member(memberId);
     if (!author) return undefined;
+    const echo = this.messages(room.id).findLast((message) => message.author.kind === "bot" && message.author.id === memberId);
+    if (echo && echo.text.trim() === text.trim() && Date.now() - Date.parse(echo.createdAt) < ECHO_MS) return echo;
     const members = room.memberIds.filter((id) => id !== memberId).flatMap((id) => this.member(id) ?? []);
     const { ids, everyone } = mentionedMembers(text, members);
     const targets = everyone ? members.map((member) => member.id) : ids;
@@ -294,8 +304,11 @@ export class GroupRooms {
   }
 
   private wake(room: GroupRoom, message: GroupMessage, targets: string[], hop: number) {
+    // A member already answering in this room isn't prompted again: another prompt in the same
+    // thread would come back as the same reply posted twice.
+    const busy = new Set(this.pending().filter((item) => item.roomId === room.id).map((item) => item.memberId));
     const fresh = targets.filter((memberId) =>
-      !(message.author.kind === "bot" && message.author.id === memberId));
+      !(message.author.kind === "bot" && message.author.id === memberId) && !busy.has(memberId));
     if (!fresh.length) return;
     this.setPending([
       ...this.pending(),
@@ -331,8 +344,8 @@ export class GroupRooms {
       recent ? `Recent messages:\n${recent}` : "",
       `${source ? this.authorName(source.author) : "The user"} wrote${directed ? " to you" : " to the group"}:\n${source?.text ?? ""}`,
       memberId === TOT_MEMBER
-        ? `Answer in the room with tot_groups action=post id=${JSON.stringify(room.id)}. Keep it conversational and short. Your reply in Tot chat can be one line or nothing.`
-        : "Reply with your message to the group, conversational and short. Do the work your job calls for first when the message asks for it. To hand off or ask someone here, @mention them by name. If you have nothing useful to add, reply exactly (pass).",
+        ? `Answer in the room with one tot_groups action=post id=${JSON.stringify(room.id)} once you have the answer. Post once: never post progress such as "I'll check" to the room. Keep it conversational and short. @mention a member only when you need them to act. Your reply in Tot chat can be one line or nothing.`
+        : "Reply with your one message to the group, conversational and short. Do any work first and reply with the result: never announce what you are about to check. @mention someone here only when you need them to act; don't @mention just to acknowledge or say thanks. If you have nothing useful to add, reply exactly (pass).",
     ].filter(Boolean).join("\n\n");
   }
 
