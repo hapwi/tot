@@ -3736,7 +3736,7 @@ fn main_flight_wait_label(s: &State) -> Option<String> {
 }
 
 /// Text with a soft light sweep across it while work runs, like a live status line.
-fn shimmer_text(s: &State, key: &str, text: &str, style: TextStyle, c: &Colors, color: Color) -> El {
+pub(super) fn shimmer_text(s: &State, key: &str, text: &str, style: TextStyle, c: &Colors, color: Color) -> El {
     let mut node = el().key(key).shrink().min_w(0.).clip_rounded(0.)
         .child(label(text, style, color).max_lines(1));
     if s.activity.motion_allowed(s.surfaces.motion_enabled()) {
@@ -3824,7 +3824,13 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
             bot = bot.child(activity::working_glyph(&s.activity, 14., 15., reply).a11y_hidden());
         }
         bot = bot.child(if working {
-            shimmer_text(s, key, &phrase, META, c, c.secondary).a11y_hidden()
+            // New words roll up into place once; a fresh key per phrase replays the rise.
+            el().key(format!("composer-phrase-{phrase}")).shrink().min_w(0.).clip_rounded(0.)
+                .child(el().shrink().min_w(0.)
+                    .looping(rune::LoopSpec::slide(0.26, [0., 0.7], [0., 0.]).easing(rune::Easing::EASE_OUT))
+                    .loop_times(1)
+                    .child(shimmer_text(s, key, &phrase, META, c, c.secondary)))
+                .a11y_hidden()
         } else {
             label(&phrase, META, c.secondary).key(key).max_lines(1).shrink().min_w(0.).a11y_hidden()
         });

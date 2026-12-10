@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Worker threads show live work the way the main chat does: the running step and the Working line shimmer while the worker runs and go still when it finishes. When the working line above the composer changes words, the new words roll up into place.
+
 - Tot keeps replies in the main chat short and on the latest message. Casual questions get a few sentences instead of an essay, and quick reactions like "huh?" get a direct answer instead of a recap.
 
 - Pinned usage in the top bar sits in one outlined group with thin dividers between providers. Pointing at one gives a soft highlight instead of a dark block.
