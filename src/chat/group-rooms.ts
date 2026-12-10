@@ -57,8 +57,9 @@ export type GroupRoomsHost = {
   /** Deliver one room post to a persona's or project bot's own thread. */
   send: (id: string, text: string, sourceId: string) => Promise<{ delivered: boolean; threadId?: string; messageId?: string; note?: string }>;
   replyTo: (threadId: string, messageId: string) => Promise<{ state: "working" } | { state: "done"; status: string; text: string } | null>;
-  /** Start a Tot turn for a room post, or false while Tot is busy. */
-  submitToTot: (text: string, id: string) => Promise<boolean>;
+  /** Start a Tot turn for a room post, or false while Tot is busy. It arrives as a notification
+   * named after the room, never as a message the user typed in Tot chat. */
+  submitToTot: (text: string, id: string, room: string) => Promise<boolean>;
   changed: () => void;
 };
 
@@ -382,7 +383,7 @@ export class GroupRooms {
             changed = true;
           } else if (item.queued) {
             const id = `group-${hash([item.roomId, item.sourceId])}`;
-            if (await this.host.submitToTot(this.prompt(room, TOT_MEMBER, item.sourceId), id).catch(() => false)) {
+            if (await this.host.submitToTot(this.prompt(room, TOT_MEMBER, item.sourceId), id, room.name).catch(() => false)) {
               this.setPending(this.pending().map((entry) => entry.roomId === item.roomId && entry.memberId === TOT_MEMBER &&
                 entry.sourceId === item.sourceId ? { ...entry, queued: false } : entry));
               changed = true;
