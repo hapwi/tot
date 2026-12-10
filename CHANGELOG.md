@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.12.0
+## 2.12.0 - 2026-12-10
 
 - Settings has a cleaner, flatter look. Buttons are compact outline buttons of one height. Switches are flat, and a provider that can't be turned off looks like any other switch that's on, with a tooltip saying why. Fields and tab bars sit on soft wells instead of black boxes. Personas, Routines, Apps & connections and Hapstack show their items as one list with dividers instead of a stack of separate cards. Delete is a trash icon. Pages the previous refresh missed now match the rest.
 - Each provider in Settings › Providers has a pin. A pinned provider's usage shows in the top bar as a compact pill with its logo, a ring and the percent left in its tightest limit, turning orange and then red as it runs low. Pins from the Usage page show the same way.
@@ -15,6 +15,10 @@ Candidate: 2.12.0
 - Tot's backend no longer freezes while it reads or writes its database. All database work now runs on worker threads. A slow disk or a large read delays only that one request, instead of stalling every open conversation for several seconds at a time.
 - Replies in long conversations start sooner. Before Tot sends your message to the model, it now reads only the recent part of the conversation's history plus the few older records that still matter, instead of all of it. On a conversation with thousands of turns, each message used to read about 34 MB of stored history; now it reads about 1 MB. Older history is still loaded on demand for the rare cases that cover the whole conversation, such as switching providers.
 - New-message indicators work like a messaging app. A reply you're already watching at the bottom of the conversation no longer flashes an unread dot in the sidebar. When replies arrive while you're scrolled up, the pill reads "New messages" and takes you to the first new one.
+
+<!--
+Verified private Stable release 476286610, source 86bec72133b7a5e148723e5dae9e63c7e3e55b12, 12 assets.
+-->
 
 ## 2.11.0 - 2026-12-09
 
