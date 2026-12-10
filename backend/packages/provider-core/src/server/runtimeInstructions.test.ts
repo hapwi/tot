@@ -10,12 +10,13 @@ import {
 } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
-  it("separates default project workers from optional helper subagents", () => {
+  it("does small fixes directly and keeps project workers for larger work", () => {
     const instructions = totChatApplicationInstructions(null, "tot-project-bot:fixture");
-    expect(instructions).toContain("Default for every requested implementation, including a small fix");
+    expect(instructions).toContain("Do a small, focused implementation yourself with your shell");
+    expect(instructions).toContain("Use Tot’s own project worker thread when the work is large");
     expect(instructions).toContain("delegate_task with role implementation");
     expect(instructions).toContain("do not require a second request to start the project worker");
-    expect(instructions).toContain("Do not edit the project in this coordination thread as a fallback");
+    expect(instructions).not.toContain("Do not edit the project in this coordination thread");
     expect(instructions).toContain("Do not add optional provider or coding-session helper subagents");
   });
 

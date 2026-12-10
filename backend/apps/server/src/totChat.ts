@@ -31,7 +31,7 @@ export function totChatShadowedAppConfig(apps: unknown): Record<string, boolean>
   return config;
 }
 
-// Coordinators dispatch through MCP. Project workers and research children keep
+// Coordinators keep their shell for direct work and dispatch larger work through MCP. Project workers and research children keep
 // native execution; their IDs never match this app-owned coordinator boundary.
 export function totChatCoordinatorConfig(threadId?: string): Record<string, boolean> {
   if (!process.env.TOT_CHAT_GATEWAY_URL || !/^(tot-chat|tot-background|tot-persona|tot-project-bot):/.test(threadId ?? ""))
@@ -43,7 +43,7 @@ export function totChatCoordinatorConfig(threadId?: string): Record<string, bool
     ...(threadId?.startsWith("tot-project-bot:")
       ? { "features.apps": false, "features.plugins": false, "features.multi_agent": false } : {}),
     ...(/^(tot-chat|tot-background|tot-project-bot):/.test(threadId ?? "")
-      ? { "features.shell_tool": false, "tools.update_plan.enabled": false } : {}),
+      ? { "tools.update_plan.enabled": false } : {}),
   };
 }
 
