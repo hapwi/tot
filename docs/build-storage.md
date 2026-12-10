@@ -14,7 +14,7 @@ The figures show allocated KiB. Check configured output roots and release logs s
 
 ## Rune desktop
 
-Use `npm run test:rune -- --lib FILTER` for targeted Rune tests. It shares Cargo's checkout-local `apps/rune/target` with `npm run desktop` and direct Cargo commands when they use the default target directory. Use the same `CARGO_TARGET_DIR` for compatible development commands if the checkout is short on space. Keep it on the execution host, not in an installed app or a release checkout. Cargo manages its target/profile outputs and locking. Release packaging still uses its own `out/rune` by default.
+Use `vp run test:rune --lib FILTER` for targeted Rune tests. It shares Cargo's checkout-local `apps/rune/target` with `vp run desktop` and direct Cargo commands when they use the default target directory. Use the same `CARGO_TARGET_DIR` for compatible development commands if the checkout is short on space. Keep it on the execution host, not in an installed app or a release checkout. Cargo manages its target/profile outputs and locking. Release packaging still uses its own `out/rune` by default.
 
 ## iPhone simulator QA
 

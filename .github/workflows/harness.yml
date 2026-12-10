@@ -19,27 +19,14 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      # Browser routing tests also load ws. Install only its existing lockfile entry;
-      # the rest of the source harness needs no full dependency install or packaging.
-      - name: Locked browser transport dependency
-        run: |
-          node --input-type=module <<'NODE'
-          import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-          import { join } from "node:path";
-          const directory = join(process.env.RUNNER_TEMP, "tot-browser-harness");
-          const ws = JSON.parse(readFileSync("package-lock.json", "utf8")).packages["node_modules/ws"];
-          const manifest = { name: "tot-browser-harness", private: true, dependencies: { ws: ws.version } };
-          mkdirSync(directory, { recursive: true });
-          writeFileSync(join(directory, "package.json"), JSON.stringify(manifest));
-          writeFileSync(join(directory, "package-lock.json"), JSON.stringify({
-            name: manifest.name, lockfileVersion: 3, requires: true,
-            packages: { "": manifest, "node_modules/ws": ws },
-          }));
-          NODE
-          npm ci --prefix "$RUNNER_TEMP/tot-browser-harness" --ignore-scripts --no-audit --no-fund --omit=optional
-          mkdir -p node_modules
-          ln -s "$RUNNER_TEMP/tot-browser-harness/node_modules/ws" node_modules/ws
+      # Vite+ installs with the pinned Bun; tests keep setup-node's Node 24.
+      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
+        with:
+          node-manager: false
+          run-install: false
+      - name: Install locked dependencies without lifecycle scripts
+        run: vp install --frozen-lockfile --ignore-scripts
       - name: Milestone
-        run: npm run test:milestone
+        run: vp run test:milestone
       - name: Fixed harness checks
         run: node scripts/check-local.ts --focused

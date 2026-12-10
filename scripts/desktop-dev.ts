@@ -59,7 +59,6 @@ const environmentKeys = new Set([
   "SSL_CERT_DIR",
   "CARGO_HOME",
   "RUSTUP_HOME",
-  "PNPM_BIN",
   "TOT_RUNE_CEF_APP",
 ]);
 

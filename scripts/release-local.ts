@@ -222,7 +222,7 @@ export async function localRelease(
         !existsSync(native.entry)
       )
         await node("scripts/tot-chat-build.ts");
-      execFileSync("bun", ["run", "build"], { env: environment, stdio: "inherit" });
+      execFileSync("vp", ["run", "build"], { env: environment, stdio: "inherit" });
       await buildLocalPackages(target, node);
       await node("scripts/release-verify.ts", target);
       await node("scripts/release-smoke.ts", target, "--local");

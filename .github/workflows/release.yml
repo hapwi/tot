@@ -86,9 +86,12 @@ jobs:
         with:
           go-version: '1.27.3'
           cache-dependency-path: network/tailnet/go.sum
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # Vite+ installs with the pinned package managers (Bun for Tot, pnpm for the backend).
+      # Keep setup-node's runtime: the host bundle ships that Node binary.
+      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
         with:
-          bun-version-file: package.json
+          node-manager: false
+          run-install: false
       - name: Verify exact release version and main ancestry
         shell: bash
         run: |
@@ -102,9 +105,7 @@ jobs:
         if: matrix.target == 'linux-x64'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev
       - name: Install locked dependencies without lifecycle scripts
-        run: |
-          bun install --frozen-lockfile --ignore-scripts
-          npm install --global pnpm@11.10.0 --ignore-scripts --no-audit --no-fund
+        run: vp install --frozen-lockfile --ignore-scripts
       - name: Reserve Linux build memory
         if: matrix.target == 'linux-x64'
         run: |
@@ -118,8 +119,8 @@ jobs:
           free -m
       - name: Build the matching interfaces
         run: |
-          bun run build
-          bun run chat:build
+          vp run build
+          vp run chat:build
       - name: Load the Developer ID signing identity and notarization key
         if: matrix.target == 'darwin-arm64' && env.TOT_BUILD_CHANNEL == 'release'
         env:

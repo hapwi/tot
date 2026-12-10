@@ -10,7 +10,7 @@ The survey covers 33 GET variants and 13 Chromium interactions across Main, Sett
 
 ## Controlled comparison
 
-Run both revisions with the same Node 26.14.0, Git 2.56.1 and headless Chromium 158.0.8127.107. Build each with `npm run build` in a development checkout. Run the fixture with an isolated data directory, a fresh browser profile, and dynamically assigned local ports. Do not point the fixture at a running Tot or T3 installation.
+Run both revisions with the same Node 26.14.0, Git 2.56.1 and headless Chromium 158.0.8127.107. Build each with `vp run build` in a development checkout. Run the fixture with an isolated data directory, a fresh browser profile, and dynamically assigned local ports. Do not point the fixture at a running Tot or T3 installation.
 
 - **Inventory.** Time GET through complete response body. Cold is the first request after server readiness in a new process, not a cold OS disk cache or server startup. Warm is repeated GETs after priming. Compare exact response bytes and check immediate edits and reversions.
 - **Changelog.** Open the project workbench, then time the Changelog tab click through the ready document and two animation frames. Cold uses a fresh page and cleared browser cache. Warm switches away to Brief and back in the same Workbench. Compare the full rendered document text and link destinations, check the last heading by scrolling, and refresh after changing the working file. These samples are not app-startup or full highlighter-settle metrics.

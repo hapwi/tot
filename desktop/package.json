@@ -14,5 +14,6 @@
   "overrides": {
     "@electron-webauthn/macos": "1.3.1",
     "objc-js": "1.5.0"
-  }
+  },
+  "packageManager": "bun@1.4.1"
 }
