@@ -525,7 +525,7 @@ const groupRooms = new GroupRooms({
   totName: () => botName(store),
   members: () => [...actAs.list(), ...actAs.projectBots()].map(({ id, name, description, projectBot }) =>
     ({ id, name, description, projectBot: Boolean(projectBot) })),
-  send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, undefined, [], { projectConversation: true }),
+  send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true }),
   replyTo: (threadId, messageId) => personaThreads.replyTo(threadId, messageId),
   async submitToTot(text, id) {
     const session = chatProvider.session();
@@ -547,7 +547,7 @@ const reviewQueue = new ReviewQueue({
     { host: "github.com", ...ref, action: action as "merge", ...(options?.mergeMethod ? { mergeMethod: options.mergeMethod as "squash" } : {}) }, { mutation: true }),
   comment: (ref, body) => chatProvider.rpc.request("pullRequests.comment", { host: "github.com", ...ref, body }, { mutation: true }),
   projectBot: (projectId) => actAs.projectBots().find((bot) => bot.projectId === projectId),
-  send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, undefined, [], { projectConversation: true }),
+  send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true }),
   proofDirectories: [join(dataDir, "proof"), join(dataDir, "provider", "workspace", "proof")],
   changed: () => sendChatUpdate("activity"),
 });
