@@ -2914,17 +2914,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut rendered_entries = 0usize;
     let opening = s.transcript_opening.as_ref().is_some_and(|opening| !opening.previewed);
     let reconnecting = matches!(s.history_error, Some(super::HistoryNotice::Reconnecting));
+    // Rows sit in a growth stack inside the scroll view: a streaming reply's row eases taller
+    // and its newest lines reveal through a feathered edge. The stick-to-bottom view follows the
+    // stack's presented height, so it never scrolls ahead into room the text has not filled.
+    let mut rows = col().key("transcript-rows").w_full().gap(18.).items_center()
+        .growth(rune::GrowthSpec::default());
     if in_worker || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
+        rows = rows.instant_changes();
     }
-    // Rows sit in a growth stack: a streaming reply's row eases taller and its newest lines
-    // reveal through a feathered edge instead of jumping a line at a time.
-    let (scroll, mut transcript) = if s.transcript_windowed == Some(true) {
-        (Some(transcript), col().key("transcript-rows").w_full().gap(18.).items_center()
-            .growth(rune::GrowthSpec::default()).virtualize(104.).virtual_overscan(0.5, 0.5))
+    let scroll = transcript;
+    let mut transcript = if s.transcript_windowed == Some(true) {
+        rows.virtualize(104.).virtual_overscan(0.5, 0.5)
     } else {
-        (None, transcript.growth(rune::GrowthSpec::default()))
+        rows
     };
     let mut unread_before = match &s.unread_visit {
         Some(crate::UnreadVisit::Placed { before, .. }) => Some(before.as_str()),
@@ -2963,7 +2967,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if opening && reconnecting {
         transcript = transcript.child(label("Reconnecting to Tot’s conversation backend…", META, c.secondary)
-            .key("history-reconnecting").role("status").w(column).py(6.));
+            .key("history-reconnecting").role("status").w(column).py(6.).transition(rune::Transition::none()));
     } else if s.history_error.is_none() {
         let notice = if opening || (in_worker && !s.history_loaded && s.history_pending()) {
             Some((if in_worker { "worker-history-loading" } else { "transcript-opening" }, "Loading conversation…"))
@@ -2978,8 +2982,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         } else { None };
         if let Some((key, text)) = notice {
+            // It leaves at once when history lands rather than folding out above the rows.
             transcript = transcript.child(label(text, META, c.secondary).key(key)
-                .role("status").w(column).py(6.));
+                .role("status").w(column).py(6.).transition(rune::Transition::none()));
         }
     }
     let project_chat = matches!(s.page, Page::Project(_));
@@ -3270,10 +3275,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Scroll extent ends at the last child, so padding alone can't clear the floating card.
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
-    let transcript = match scroll {
-        Some(scroll) => scroll.child(transcript),
-        None => transcript,
-    };
+    // Each conversation gets its own stack, so opening one lands its rows at full height at
+    // once instead of growing them in as if they had just arrived.
+    let transcript = scroll.child(col().key(format!("conversation/{:?}", s.page)).w_full().child(transcript));
 
     let mut stage = col()
         .key("transcript-stage")
@@ -3338,7 +3342,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     if !compact && !opening && reconnecting {
         body = body.child(label("Reconnecting to Tot’s conversation backend…", META, c.secondary)
-            .key("history-reconnecting").role("status").w(column).py(6.));
+            .key("history-reconnecting").role("status").w(column).py(6.).transition(rune::Transition::none()));
     }
     if !compact && let Some(super::HistoryNotice::Failed(error) | super::HistoryNotice::EarlierFailed(error)) = &s.history_error {
         body = body.child(

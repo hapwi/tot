@@ -65,12 +65,17 @@ impl RuntimeCore {
                     return (y < at.viewport[1]).then_some((key, y));
                 }
                 let top = viewport.target[1] + at.offset[1];
+                // A mounted list that isn't virtual (a growth stack inside the viewport) holds
+                // the rows; otherwise they are the viewport's direct children.
+                let rows = self.tree.nodes.iter().enumerate().skip(*i + 1)
+                    .take_while(|(_, n)| n.parent.is_some_and(|parent| parent >= *i))
+                    .find(|(_, n)| n.key.as_deref() == Some(list)).map_or(*i, |(j, _)| j);
                 self.tree.nodes.iter().enumerate().skip(*i + 1)
                     .take_while(|(_, n)| n.parent.is_some_and(|parent| parent >= *i))
                     .find_map(|(j, n)| {
                         let key = n.key.as_ref().filter(|key| key.starts_with(prefix))?;
                         let y = n.target[1] - top;
-                        (n.parent == Some(*i) && n.local.h > 0. && n.target[3] > top
+                        (n.parent == Some(rows) && n.local.h > 0. && n.target[3] > top
                             && y < at.viewport[1] && !self.subtree_exiting(j)).then(|| (key.clone(), y))
                     })
             });
