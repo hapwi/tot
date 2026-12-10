@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project and worker conversations open faster after your computer sleeps or changes networks. Tot no longer waits on a dead connection before loading them.
+
 - Review is easier to read. Pull request descriptions render as formatted text without raw HTML, and long bot changelogs are left out. List rows wrap instead of cutting off titles and details. After you send a pull request back, Approve is hidden until the branch updates.
 
 ## 2.13.0 - 2026-12-10
