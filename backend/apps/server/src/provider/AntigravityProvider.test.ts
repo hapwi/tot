@@ -709,7 +709,10 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           const usage = yield* Ref.make(limits);
           const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
           yield* harness.initialize;
-          expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+          // Limits show before any session: a successful read confirms the sign-in.
+          const first = yield* harness.provider.snapshot.getSnapshot;
+          expect(first.usageLimits).toEqual(limits);
+          expect(first.auth.status).toBe("authenticated");
           yield* harness.provider.onSessionStarted(started);
           expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits);
           yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
