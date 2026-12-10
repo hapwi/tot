@@ -960,6 +960,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
     readonly projectSnapshot?: { readonly projectId: ProjectId; readonly leadThreadId: ThreadId };
+    readonly projectsOnly?: boolean;
     readonly afterSequence?: number;
     readonly requestCompletionMarker?: boolean;
   }) {
@@ -1149,6 +1150,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           threads: lead ? [...threads, lead] : threads,
         };
         return Stream.make({ kind: "snapshot" as const, snapshot });
+      }
+      if (input.projectsOnly === true) {
+        // Skips the thread inventory, which on a long-used host is the slow part of a snapshot.
+        const loaded = yield* loadProjectMetadataSnapshot(
+          yield* applicationEvents.latestApplicationSequence,
+        );
+        return Stream.make({ kind: "snapshot" as const, snapshot: loaded.snapshot });
       }
       if (input.afterSequence === undefined) {
         const loaded = yield* loadSnapshot();

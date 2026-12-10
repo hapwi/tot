@@ -6209,6 +6209,7 @@ export type ChatEvent8 = { [key: string]: unknown; runId: string; text: string }
 export type ChatInput9 = {
   [key: string]: unknown;
   projectSnapshot?: { [key: string]: unknown; projectId: string; leadThreadId: string };
+  projectsOnly?: boolean;
   afterSequence?: number;
   requestCompletionMarker?: boolean;
 };

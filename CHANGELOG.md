@@ -7,6 +7,7 @@
 
 - After you send a message, the working line above the composer appears at once and stays until Tot's reply starts, even when the host takes a while to start, such as just after an update. Before, it disappeared after 15 seconds and could come back only after the reply had already arrived.
 - Tot's backend database stops growing without limit. Every six hours, a background pass deletes event-log history that is more than a day old and already saved in the conversation records Tot reads, then returns the freed space to disk a little at a time. Your conversations, replies and work history are untouched. On a long-used install this shrinks a database of several gigabytes to a fraction of that, so the first message after a break no longer waits on a cold, oversized database. The pass runs at low priority and doesn't hold up chats. After a restart it waits until its next scheduled time instead of starting over.
+- Tot reads only the project list when that's all it needs, such as for project settings, pull request lookups and handoffs. Before, each of those loaded every thread the backend had ever run, which slowed any reply that started at the same moment.
 - New-message indicators work like a messaging app. A reply you're already watching at the bottom of the conversation no longer flashes an unread dot in the sidebar. When replies arrive while you're scrolled up, the pill reads "New messages" and takes you to the first new one.
 
 ## 2.11.0 - 2026-12-09
