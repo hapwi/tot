@@ -2497,3 +2497,34 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
         }
     }
 }
+
+#[test]
+fn a_background_check_downloads_a_regular_release_but_leaves_a_return_to_stable_for_review() {
+    use self_update::{ClientUpdateOffer, ClientUpdatePhase};
+    let offer = |returning: bool| {
+        let mut offer = ClientUpdateOffer {
+            version: "1.12.0".into(), snapshot: None, returning_to_stable: false,
+            release_url: "https://example.test/release".into(),
+            history: Default::default(), stable_label_version: None,
+        };
+        offer.returning_to_stable = returning;
+        offer
+    };
+    let mut surfaces = populated_settings();
+    surfaces.fleet.coordinates_local_host_override = Some(false);
+    surfaces.desktop_update_channel = snapshot_updates::UpdateChannel::Stable;
+    surfaces.client_update_env.manual_reason = None;
+    surfaces.client_update_phase = ClientUpdatePhase::Idle;
+    surfaces.apply_background_desktop_check(Ok(Some(offer(false))));
+    assert!(matches!(surfaces.client_update_phase, ClientUpdatePhase::Downloading { .. }),
+        "a regular release starts downloading so only Restart is left");
+    assert!(surfaces.sidebar_update_capsule().is_none(), "the background download stays quiet");
+
+    let mut surfaces = populated_settings();
+    surfaces.fleet.coordinates_local_host_override = Some(false);
+    surfaces.desktop_update_channel = snapshot_updates::UpdateChannel::Stable;
+    surfaces.client_update_env.manual_reason = None;
+    surfaces.client_update_phase = ClientUpdatePhase::Idle;
+    surfaces.apply_background_desktop_check(Ok(Some(offer(true))));
+    assert!(matches!(surfaces.client_update_phase, ClientUpdatePhase::Available { .. }));
+}

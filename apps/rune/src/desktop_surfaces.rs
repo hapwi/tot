@@ -298,6 +298,9 @@ pub struct DesktopSurfacesState {
     installing_offer: Option<self_update::ClientUpdateOffer>,
     client_download_after_check: Option<(self_update::ClientUpdateOffer, bool)>,
     pub(crate) client_update_download: Latest<Result<self_update::StagedUpdate, String>>,
+    /// The running download started on its own from a background check, so it stays quiet
+    /// until it is ready and falls back to the plain offer if it fails.
+    client_update_background: bool,
     pub(crate) review_update_decision: Option<HostUpdateDecision>,
     pub(crate) mutation: Latest<Result<MutationOutcome, String>>,
 
@@ -523,6 +526,7 @@ impl DesktopSurfacesState {
             installing_offer: None,
             client_download_after_check: None,
             client_update_download: Latest::default(),
+            client_update_background: false,
             review_update_decision: None,
             client_update_install: Latest::default(),
             mutation: Latest::default(),
@@ -1154,6 +1158,12 @@ impl DesktopSurfacesState {
                             self_update::ClientUpdatePhase::Ready { offer, staged };
                     }
                 }
+                Err(_) if self.client_update_background && current_offer.is_some() => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Available {
+                        offer: current_offer.unwrap(),
+                        checked_at_ms: self_update::now_ms(),
+                    };
+                }
                 Err(message) => {
                     self.client_update_phase = self_update::ClientUpdatePhase::Error {
                         context: self_update::ErrorContext::Download,
@@ -1163,6 +1173,7 @@ impl DesktopSurfacesState {
                     };
                 }
             }
+            self.client_update_background = false;
             changed = true;
         }
 
@@ -3336,6 +3347,7 @@ impl DesktopSurfacesState {
     }
 
     fn begin_client_update_download(&mut self, offer: self_update::ClientUpdateOffer) {
+        self.client_update_background = false;
         let stable_scope = if offer.returning_to_stable {
             match self.stable_switch_scope() {
                 Ok(scope) => Some(scope),

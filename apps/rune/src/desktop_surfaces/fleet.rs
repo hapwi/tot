@@ -940,6 +940,7 @@ impl DesktopSurfacesState {
 
         // Surface single-device activity/errors started from Settings › Updates too.
         match &self.client_update_phase {
+            ClientUpdatePhase::Downloading { .. } if self.client_update_background => {}
             ClientUpdatePhase::Downloading { progress, .. } => {
                 return Some(SidebarUpdateCapsule {
                     tone: SidebarUpdateTone::Default,
@@ -1254,10 +1255,23 @@ impl DesktopSurfacesState {
         );
         match result {
             Ok(Some(offer)) if settled => {
-                self.client_update_phase = ClientUpdatePhase::Available {
-                    offer,
-                    checked_at_ms: self_update::now_ms(),
-                };
+                // A regular release downloads and verifies in the background, so the user only
+                // sees Restart to update. Snapshots, returns to stable and host-coupled
+                // updates still wait for the user to review them.
+                let background = offer.snapshot.is_none() && !offer.returning_to_stable
+                    && self.client_update_env.manual_reason.is_none()
+                    && self.desktop_update_channel != super::snapshot_updates::UpdateChannel::Latest
+                    && !self.delegated_to_local_host() && !self.coordinates_local_host()
+                    && !self.update_controls_locked();
+                if background {
+                    self.begin_client_update_download(offer);
+                    self.client_update_background = true;
+                } else {
+                    self.client_update_phase = ClientUpdatePhase::Available {
+                        offer,
+                        checked_at_ms: self_update::now_ms(),
+                    };
+                }
                 self.load_visible_latest_notes();
             }
             Ok(None) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
