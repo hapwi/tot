@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Review is easier to read. Pull request descriptions render as formatted text without raw HTML, and long bot changelogs are left out. List rows wrap instead of cutting off titles and details. After you send a pull request back, Approve is hidden until the branch updates.
+
 ## 2.13.0 - 2026-12-10
 
 - Worker threads show live work the way the main chat does: the running step and the Working line shimmer while the worker runs and go still when it finishes. When the working line above the composer changes words, the new words roll up into place.

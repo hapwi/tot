@@ -633,16 +633,17 @@ fn list_view(s: &State, c: &Colors, docked: bool) -> El {
 fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     let selected = s.review.selected.as_ref() == Some(&item.key);
     let tone = status_tone(&item.status, c);
-    let mut meta = row().w_full().gap(8.).items_center().min_w(0.)
+    // Meta wraps onto a second line instead of clipping words; the title takes two lines.
+    let mut meta = row().w_full().gap(8.).items_center().min_w(0.).flex_wrap()
         .child(label(&format!("#{}", item.pr.number), CODE_META, c.muted))
         .child(row().gap(3.).items_center()
             .child(label(&format!("+{}", item.additions), CODE_META, c.working.alpha(0.85)))
             .child(label(&format!("−{}", item.deletions), CODE_META, c.error.alpha(0.8))));
     if item.status == "updated" { meta = meta.child(label("Updated", META, c.accent)); }
-    if item.status == "changes-requested" { meta = meta.child(label("Waiting on agent", META, c.paused)); }
+    if item.status == "changes-requested" { meta = meta.child(label("Waiting", META, c.paused)); }
     if item.mergeability == "conflicting" { meta = meta.child(label("Conflicts", META, c.error)); }
     if item.is_draft { meta = meta.child(label("Draft", META, c.muted)); }
-    if !item.by_tot { meta = meta.child(label(item.author.as_deref().unwrap_or("external"), META, c.muted).max_lines(1).shrink().min_w(0.)); }
+    if !item.by_tot { meta = meta.child(label(item.author.as_deref().unwrap_or("external"), META, c.muted).max_lines(1)); }
     let mut marks = row().gap(8.).items_center();
     if item.proof_count > 0 {
         marks = marks.child(glyph(&crate::hugeicons::IMAGE, 13., c.secondary).label(format!("{} proof", item.proof_count)).role("img"));
@@ -654,10 +655,10 @@ fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
         .label(format!("{}, {}", item.title, status_text(&item.status)))
         .child(el().size(18., 20.).center().child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 15., tone)).a11y_hidden())
         .child(col().grow(1.).shrink().min_w(0.).gap(2.)
-            .child(row().w_full().gap(8.).items_center()
-                .child(label(&item.title, NAV, c.text).grow(1.).shrink().min_w(0.).max_lines(1))
+            .child(row().w_full().gap(8.).items_start()
+                .child(label(&item.title, NAV, c.text).grow(1.).shrink().min_w(0.).wrap().max_lines(2))
                 .child(label(&when(&item.updated_at, now), META, c.muted)))
-            .child(row().w_full().gap(8.).items_center().child(meta.grow(1.).shrink()).child(marks)))
+            .child(row().w_full().gap(8.).items_start().child(meta.grow(1.).shrink().min_w(0.)).child(marks)))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             select(s, &pick);
             tx.focus_when_shown("review-detail-title", tx.by_keys());
@@ -736,6 +737,15 @@ fn actions(s: &State, detail: &Detail, c: &Colors) -> Option<El> {
             s.review.compose = Some(Compose { mode: Mode::Proof, text: TextEdit::default(), comment: false });
             tx.focus_when_shown("review-compose", true);
         });
+    }
+    // Sent back: the worker owns the next move, so nothing here approves or re-sends until the
+    // branch updates and the status turns to Updated.
+    if item.status == "changes-requested" {
+        let waiting = "Waiting for the branch to update";
+        return Some(row().gap(6.).items_center()
+            .children(busy.then(|| activity::working_glyph(&s.activity, 12., 13., "Working")))
+            .child(label(waiting, META, c.muted).key("review-waiting").role("status").max_lines(1))
+            .child(proof_button));
     }
     Some(row().gap(6.).items_center()
         .children(busy.then(|| activity::working_glyph(&s.activity, 12., 13., "Working")))
@@ -841,10 +851,11 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: boo
     if !detail.proof.is_empty() {
         body = body.child(col().w_full().gap(8.).child(section("Proof", c)).child(proof_view(s, detail, c)));
     }
-    if !detail.body.trim().is_empty() {
-        let lines = detail.body.lines().count();
-        let shown = if panel.body_open || lines <= BODY_LINES { detail.body.trim().to_owned() }
-            else { detail.body.lines().take(BODY_LINES).collect::<Vec<_>>().join("\n") };
+    let description = clean_description(&detail.body);
+    if !description.is_empty() {
+        let lines = description.lines().count();
+        let shown = if panel.body_open || lines <= BODY_LINES { description.clone() }
+            else { description.lines().take(BODY_LINES).collect::<Vec<_>>().join("\n") };
         let mut description = col().w_full().gap(6.).child(section("Description", c)).child(prose(&shown, c));
         if lines > BODY_LINES {
             let open = panel.body_open;
@@ -890,26 +901,50 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: boo
 
 /// A pull request body with its headings and bullets drawn plainly, not as raw markdown.
 fn prose(text: &str, c: &Colors) -> El {
-    let mut out = col().w_full().gap(4.);
-    let mut in_code = false;
-    for line in text.lines() {
-        let trimmed = line.trim_end();
-        if trimmed.trim_start().starts_with("```") { in_code = !in_code; continue; }
-        if in_code {
-            out = out.child(label(trimmed, CODE_META, c.secondary).w_full().wrap_anywhere().selectable(true));
-        } else if trimmed.trim().is_empty() {
-            out = out.child(el().h(4.));
-        } else if let Some(heading) = trimmed.trim_start().strip_prefix('#') {
-            out = out.child(label(heading.trim_start_matches('#').trim(), LABEL, c.text).pt(6.).wrap());
-        } else if let Some(item) = trimmed.trim_start().strip_prefix("- ").or_else(|| trimmed.trim_start().strip_prefix("* ")) {
-            out = out.child(row().w_full().gap(8.).items_start()
-                .child(label("•", BUBBLE_BODY, c.muted))
-                .child(label(&item.replace('`', ""), BUBBLE_BODY, c.prose).grow(1.).min_w(0.).wrap_anywhere().selectable(true)));
-        } else {
-            out = out.child(label(&trimmed.replace("**", "").replace('`', ""), BUBBLE_BODY, c.prose).w_full().wrap_anywhere().selectable(true));
+    let style = rune_kit::MarkdownStyle::neutral(c.dark);
+    rune_kit::Markdown::new(text).wrap_anywhere(true).autolink(true).selectable(true)
+        .on_link_tx(|_: &mut State, href, tx| { let _ = tx.open_url(href); })
+        .render(&style).w_full().min_w(0.)
+}
+
+/// A pull request body as a reviewer wants it: Markdown with forge HTML removed. Collapsed
+/// `<details>` blocks (bot changelogs, commit lists, notes) and HTML comments are dropped, and
+/// any other tags are stripped to their text so nothing shows as raw markup.
+pub(super) fn clean_description(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    let lower = |s: &str| s.to_ascii_lowercase();
+    loop {
+        let l = lower(rest);
+        let next = [l.find("<details"), l.find("<!--")].into_iter().flatten().min();
+        let Some(at) = next else { out.push_str(rest); break };
+        out.push_str(&rest[..at]);
+        let tail = &l[at..];
+        let close = if tail.starts_with("<!--") { ("-->", 3) } else { ("</details>", 10) };
+        match tail.find(close.0) {
+            Some(end) => rest = &rest[at + end + close.1..],
+            None => break,
         }
     }
-    out
+    let mut text = String::with_capacity(out.len());
+    let mut chars = out.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let tag = ch == '<' && chars.peek().is_some_and(|n| n.is_ascii_alphabetic() || *n == '/');
+        if !tag { text.push(ch); continue; }
+        let mut name = String::new();
+        for n in chars.by_ref() {
+            if n == '>' { break; }
+            name.push(n);
+        }
+        let name = name.trim_start_matches('/').split([' ', '/']).next().unwrap_or("").to_ascii_lowercase();
+        if matches!(name.as_str(), "br" | "p" | "li" | "div" | "h1" | "h2" | "h3" | "h4" | "tr") { text.push('\n'); }
+    }
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() && lines.last().is_some_and(|l: &&str| l.trim().is_empty()) { continue; }
+        lines.push(line);
+    }
+    lines.join("\n").trim().replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
 }
 
 fn viewer_view(s: &State, id: &str, c: &Colors) -> El {
@@ -947,7 +982,7 @@ pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
         main.unwrap_or_else(|| list_view(s, c, docked))
     } else {
         row().w_full().h_full().min_h(0.)
-            .child(col().w(340.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c, docked)))
+            .child(col().w(360.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c, docked)))
             .child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(||
                 col().w_full().h_full().center().child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 22., c.muted).a11y_hidden()))))
     };
@@ -956,6 +991,16 @@ pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn descriptions_drop_forge_html_and_collapsed_blocks() {
+        let body = "Bumps the group.\n\nUpdates `a` from 1 to 2\n<details>\n<summary>Changelog</summary>\n<p>noise</p>\n</details>\n<!-- hidden -->\nSee <a href=\"x\">the notes</a> &amp; <strong>more</strong>.";
+        let out = super::clean_description(body);
+        assert!(!out.contains('<'), "{out}");
+        assert!(!out.contains("noise") && !out.contains("hidden"), "{out}");
+        assert!(out.contains("Updates `a` from 1 to 2"), "{out}");
+        assert!(out.contains("See the notes & more."), "{out}");
+    }
     use super::super::super::{on_key, view};
     use crate::tests::{find, press, settle, state};
     use rune::{Env, Key, KeyEvent, Runtime};
@@ -1003,7 +1048,9 @@ mod tests {
         rt.invalidate();
         settle(&mut rt);
         assert!(find(&rt, "review-detail").is_some());
-        assert!(find(&rt, "review-approve").is_some());
+        // Sent back: no approving until the branch updates.
+        assert!(find(&rt, "review-approve").is_none());
+        assert!(find(&rt, "review-waiting").is_some());
         press(&mut rt, "review-ask-proof");
         settle(&mut rt);
         assert!(find(&rt, "review-compose").is_some());

@@ -96,6 +96,8 @@ test("reject sends the feedback to the project's bot and returns to review when 
   assert.deepEqual(actions, ["disable-auto-merge"]);
   assert.match(comments[0]!, /Changes requested/);
   assert.equal((await review.list()).items[0]!.status, "changes-requested");
+  await assert.rejects(review.approve(REF, "aaa"), /sent this back/);
+  assert.deepEqual(actions, ["disable-auto-merge"]);
   current.detail = detail({ headSha: "bbb", updatedAt: "2026-12-10T00:00:00Z" });
   const list = await review.list();
   assert.equal(list.items[0]!.status, "updated");
