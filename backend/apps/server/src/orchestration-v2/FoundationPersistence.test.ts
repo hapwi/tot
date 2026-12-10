@@ -351,6 +351,68 @@ it.effect("verifies thread membership using only the thread-created partial inde
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("prunes covered events a day after marking them and keeps what readers need", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const append = (id: string, stream: string, type: string, payload: string) => sql<{
+      readonly sequence: number;
+    }>`
+      INSERT INTO orchestration_events (
+        event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+      )
+      VALUES (${id}, 'thread', ${stream}, (SELECT COUNT(*) FROM orchestration_events
+        WHERE stream_id = ${stream}), ${type}, ${now}, 'server', ${payload}, '{}', 2)
+      RETURNING sequence
+    `.pipe(Effect.map((rows) => rows[0]!.sequence));
+    const created = yield* append("a:created", "thread:a", "thread.created", "{}");
+    const anchor = yield* append("a:item-1", "thread:a", "turn-item.updated", "{}");
+    const superseded = yield* append("a:item-2", "thread:a", "turn-item.updated", "{}");
+    const running = yield* append("a:running", "thread:a", "run.updated", '{"status":"running"}');
+    const completed = yield* append("a:done", "thread:a", "run.updated", '{"status":"completed"}');
+    const otherHead = yield* append("b:only", "thread:b", "turn-item.updated", "{}");
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_metadata
+        (projection_name, schema_version, last_sequence, updated_at)
+      VALUES ('thread-projections', ${ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION},
+        ${otherHead}, ${now})
+      ON CONFLICT(projection_name) DO UPDATE SET last_sequence = excluded.last_sequence
+    `;
+    const sequences = sql<{ readonly sequence: number }>`
+      SELECT sequence FROM orchestration_events ORDER BY sequence
+    `.pipe(Effect.map((rows) => rows.map((row) => row.sequence)));
+    const before = yield* sequences;
+
+    // The first pass only marks the head, so a day of history always remains.
+    assert.equal((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
+    assert.deepEqual(yield* sequences, before);
+
+    const later = yield* append(
+      "a:later",
+      "thread:a",
+      "turn-item.updated",
+      JSON.stringify({ promptSequence: anchor }),
+    );
+    yield* sql`
+      UPDATE orchestration_v2_projection_metadata
+      SET updated_at = ${DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { days: 2 }))}
+      WHERE projection_name = 'event-log-prune-mark'
+    `;
+    const pruned = yield* maintenance.pruneEventStore();
+    assert.equal(pruned.deletedEventCount, 2);
+    assert.deepEqual(yield* sequences, [created, anchor, running, otherHead, later]);
+    assert.isFalse((yield* sequences).includes(superseded));
+    assert.isFalse((yield* sequences).includes(completed));
+    const boundary = yield* sql<{ readonly last_sequence: number }>`
+      SELECT last_sequence FROM orchestration_v2_projection_metadata
+      WHERE projection_name = 'event-log-pruned-through'
+    `;
+    assert.equal(boundary[0]?.last_sequence, otherHead);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps other database work runnable while discovering compaction candidates", () =>
   Effect.scoped(
     Effect.gen(function* () {

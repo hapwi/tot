@@ -1,7 +1,10 @@
 import type { DatabaseStorageStatus } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
@@ -16,6 +19,7 @@ import { forkParked } from "../serverActivation.ts";
 
 /** Pages returned per reclaim pass; one minute of churn, not a backlog. */
 const RECLAIM_PAGES_PER_PASS = 1024;
+const COMPACTION_INTERVAL = Duration.hours(6);
 
 export class DatabaseStorage extends Context.Service<
   DatabaseStorage,
@@ -28,16 +32,17 @@ export class DatabaseStorage extends Context.Service<
 >()("t3/persistence/DatabaseStorage") {}
 
 /**
- * Deletes superseded history every few hours and hands freed pages back to
- * the filesystem every minute. Deleted events are always superseded by a
- * retained event with a higher sequence, so a client replaying from an older
- * cursor still reaches the same state; no replay boundary is published.
+ * Every few hours, prunes events older than a day that the projections already cover, then
+ * deletes superseded history in what remains. Freed pages go back to the filesystem every minute.
+ * Pruning publishes a replay boundary first, so a client resuming from an older cursor takes a
+ * snapshot instead of a partial replay.
  */
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
   const statusRef = yield* SubscriptionRef.make<DatabaseStorageStatus | null>(null);
 
   // The notice shows this verbatim; quote for the host's shell. Desktop
@@ -89,21 +94,51 @@ const make = Effect.gen(function* () {
     Effect.catch((cause) => Effect.logWarning("Database space reclamation failed", { cause })),
   );
 
-  const compact = maintenance.compactEventStore.pipe(
-    Effect.tap((result) =>
-      result.deletedEventCount > 0 || result.deletedReceiptCount > 0
-        ? Effect.logInfo("Compacted orchestration history", result)
-        : Effect.void,
-    ),
+  // Even a pass that deletes nothing scans the event log. Persist completion so a restart
+  // does not start another scan before the interval is up.
+  const compactedAtPath = path.join(path.dirname(config.dbPath), "compacted-at-v2");
+  const compact = Effect.gen(function* () {
+    let sliceStarted = yield* Clock.monotonicTimeNanos;
+    const betweenPages = Effect.gen(function* () {
+      const elapsed = (yield* Clock.monotonicTimeNanos) - sliceStarted;
+      if (elapsed < 25_000_000n) return;
+      // Keep background maintenance at 10% duty so chats never wait behind it.
+      yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
+      sliceStarted = yield* Clock.monotonicTimeNanos;
+    });
+    const pruned = yield* maintenance.pruneEventStore(betweenPages);
+    const compacted = yield* maintenance.compactEventStore;
+    yield* fs
+      .writeFileString(compactedAtPath, String(yield* Clock.currentTimeMillis))
+      .pipe(Effect.ignore);
+    const result = { ...compacted, prunedEventCount: pruned.deletedEventCount };
+    if (result.prunedEventCount > 0 || result.deletedEventCount > 0 || result.deletedReceiptCount > 0) {
+      yield* Effect.logInfo("Compacted orchestration history", result);
+    }
+  }).pipe(
     Effect.catch((cause) =>
       Effect.logWarning("Orchestration history compaction failed", { cause }),
     ),
   );
+  const lastCompactedAt = yield* fs.readFileString(compactedAtPath).pipe(
+    Effect.map(Number),
+    Effect.orElseSucceed(() => Number.NaN),
+  );
+  const intervalMs = Duration.toMillis(COMPACTION_INTERVAL);
+  const untilDueMs = Number.isFinite(lastCompactedAt)
+    ? lastCompactedAt + intervalMs - (yield* Clock.currentTimeMillis)
+    : 0;
+  const firstCompactionDelay = Duration.millis(
+    Math.min(intervalMs, Math.max(Duration.toMillis(Duration.minutes(1)), untilDueMs)),
+  );
 
   yield* forkParked(
-    Effect.sleep("1 minute").pipe(
+    Effect.sleep(firstCompactionDelay).pipe(
       Effect.andThen(
-        compact.pipe(Effect.andThen(publishStatus), Effect.repeat(Schedule.spaced("6 hours"))),
+        compact.pipe(
+          Effect.andThen(publishStatus),
+          Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
+        ),
       ),
     ),
   );
