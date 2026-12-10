@@ -660,16 +660,21 @@ export class T3ChatClient {
     );
   }
   async projectSnapshot(): Promise<ShellProjects> {
-    return (await this.shellSnapshot()).projects;
+    // Projects only: the thread inventory is the slow part of a snapshot on a long-used host.
+    return (await this.shellSnapshot(undefined, 15000, { projectsOnly: true })).projects;
   }
-  async shellSnapshot(projectSnapshot?: { projectId: string; leadThreadId: string }, timeoutMs = 15000) {
+  async shellSnapshot(
+    projectSnapshot?: { projectId: string; leadThreadId: string },
+    timeoutMs = 15000,
+    options: { projectsOnly?: true } = {},
+  ) {
     // Take just the initial frame on the existing authenticated RPC connection.
     const subscription = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<ShellSnapshot>((resolve, reject) => {
         timer = setTimeout(() => reject(new Error("Tot Chat did not provide its project snapshot.")), timeoutMs);
-        void this.request("orchestration.subscribeShell", projectSnapshot ? { projectSnapshot } : {}, {
+        void this.request("orchestration.subscribeShell", projectSnapshot ? { projectSnapshot } : options, {
           signal: subscription.signal,
           onItem: (item) => {
             if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined) resolve(item.snapshot);

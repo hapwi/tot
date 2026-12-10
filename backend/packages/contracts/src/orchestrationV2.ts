@@ -3337,6 +3337,8 @@ export type OrchestrationV2GetThreadProjectionInput =
 
 export const OrchestrationV2SubscribeShellInput = Schema.Struct({
   projectSnapshot: Schema.optionalKey(Schema.Struct({ projectId: ProjectId, leadThreadId: ThreadId })),
+  /** One snapshot frame with projects and no threads, for callers that only list projects. */
+  projectsOnly: Schema.optionalKey(Schema.Boolean),
   afterSequence: Schema.optionalKey(NonNegativeInt),
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
 });

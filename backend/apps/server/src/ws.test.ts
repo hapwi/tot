@@ -445,6 +445,42 @@ it.live.each(["thread", "shell"] as const)(
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+it.effect("a projects-only shell snapshot lists projects without reading threads", () =>
+  Effect.gen(function* () {
+    const shell = {
+      id: "project:only",
+      workspaceRoot: "/tmp/project-only",
+    } as unknown as OrchestrationProjectShell;
+    const updates = yield* PubSub.unbounded();
+    const items = yield* subscribeOrchestrationV2Shell({ projectsOnly: true }).pipe(
+      Effect.flatMap(Stream.runCollect),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        readShellSnapshot: () => Effect.die("projects-only must not read the thread inventory"),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+      Effect.provideService(ProjectStore.ProjectStoreV2, {
+        listShells: () => Effect.succeed([shell]),
+      } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+      Effect.provideService(ProjectService.ProjectService, {
+        getShell: () => Effect.succeedSome(shell),
+      } as unknown as ProjectService.ProjectService["Service"]),
+      Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
+        subscribeChanges: PubSub.subscribe(updates),
+        getAvailable: () =>
+          Effect.succeed({ repositoryIdentity: null, repositoryIdentityResolved: true }),
+      } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+    );
+    assert.equal(items.length, 1);
+    const [item] = items;
+    assert.equal(item?.kind, "snapshot");
+    if (item?.kind !== "snapshot") return;
+    assert.deepEqual(
+      item.snapshot.projects.map((project) => project.id),
+      ["project:only"],
+    );
+    assert.deepEqual(item.snapshot.threads, []);
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 // Compaction keeps the oldest and newest event per message, so a cursor older
 // than the deleted rows still replays each message where the client would
 // first have seen it (reducers append on first sight) and reaches the same
