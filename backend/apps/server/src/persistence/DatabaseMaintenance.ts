@@ -185,7 +185,12 @@ const make = Effect.gen(function* () {
         if (!(yield* maintenance.verify).valid) {
           return yield* new DatabaseProjectionsInvalidError({ path: databasePath });
         }
-        const summary = yield* maintenance.compactEventStore;
+        const pruned = yield* maintenance.pruneEventStore();
+        const compacted = yield* maintenance.compactEventStore;
+        const summary = {
+          ...compacted,
+          deletedEventCount: compacted.deletedEventCount + pruned.deletedEventCount,
+        };
         if (!(yield* maintenance.verify).valid) {
           return yield* new DatabaseProjectionsInvalidError({ path: databasePath });
         }
