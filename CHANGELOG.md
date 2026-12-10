@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pinned usage in the top bar sits in one outlined group with thin dividers between providers. Pointing at one gives a soft highlight instead of a dark block.
+
 - Chat text no longer shows through the working line and workers pill above the composer when you scroll. They sit on a solid backdrop that fades into the chat above.
 - Worker activity groups say what the worker did, such as "Edited 2 files · 3 reads, 1 command", "Explored 4 files, 2 searches" or "Ran 3 commands". While a worker is thinking, the group shows "Thinking" with the topic it's on.
 

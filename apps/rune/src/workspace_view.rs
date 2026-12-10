@@ -1334,15 +1334,24 @@ fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
     if rings.is_empty() {
         return None;
     }
-    let width = rings.len() as f32 * PIN_W + (rings.len() as f32 - 1.) * PIN_GAP;
-    let mut group = row().key("chrome-usage-pins").gap(PIN_GAP).items_center();
-    for (label_text, provider, left, window) in rings {
+    // One outlined group, a hairline between pins, so they read as a set rather than floating
+    // numbers; hover is a soft inset tint inside the group.
+    const PAD: f32 = 2.;
+    const DIVIDER: f32 = 1. + 2. * PIN_GAP;
+    let count = rings.len() as f32;
+    let width = count * PIN_W + (count - 1.) * DIVIDER + 2. * PAD + 2.;
+    let mut group = row().key("chrome-usage-pins").h(PIN_H).padding(PAD).items_center()
+        .radius(10.).continuous_corners().border(1., c.edge_soft);
+    for (index, (label_text, provider, left, window)) in rings.into_iter().enumerate() {
+        if index > 0 {
+            group = group.child(el().w(1.).h(14.).mx(PIN_GAP).fill(c.edge_soft).a11y_hidden());
+        }
         let help = format!("{label_text} · {window}: {left:.0}% left");
         let tone = crate::desktop_surfaces::ui::usage_tone(left, c);
         group = group.child(row().key(format!("chrome-usage-pin-{provider}-{label_text}"))
-            .size(PIN_W, PIN_H).gap(6.).center().radius(8.).continuous_corners()
+            .size(PIN_W, PIN_H - 2. * PAD - 2.).gap(6.).center().radius(7.).continuous_corners()
             .role("button").label(&help).help(&help).focusable(true).no_window_drag()
-            .hover_fill(c.hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
+            .hover_fill(c.text.alpha(0.06)).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
             .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
             .children(crate::desktop_surfaces::ui::provider_brand_mark(&provider, 13., c).map(|mark| mark.a11y_hidden()))
             .child(crate::desktop_surfaces::usage_arc(left, 15., 2.5, c).a11y_hidden())
