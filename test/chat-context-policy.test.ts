@@ -57,7 +57,6 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1/private-test";
   assert.deepEqual(totChatCoordinatorConfig("tot-chat:main"), {
     "features.concurrent_reasoning_summaries": true,
-    "features.shell_tool": false,
     "tools.update_plan.enabled": false,
   });
   assert.deepEqual(
