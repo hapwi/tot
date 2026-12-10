@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Group chats no longer show up in Tot chat as messages you didn't type. When a room needs Tot, it arrives as a small notice named after the room, and Tot answers in the room.
+- Tot stops repeating what project bots and personas say. Their replies already show in Tot chat under their own names, so Tot only adds what you need from it.
+
 - The project page is quieter. Project work drops its helper text: an empty list just says "Nothing running", the task above a group of workers is one muted line, and Project knowledge no longer explains itself above Memory and instructions. The Chat button is gone from project headers; start a group chat from Chats. A running worker no longer turns into a black box when you point at it.
 
 - A project bot can open pull requests and ship work you ask for in its own conversation. Its workers used to push the branch and then stop with "this request holds or forbids a PR or push", because only requests sent through Tot chat counted.

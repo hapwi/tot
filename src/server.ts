@@ -527,10 +527,26 @@ const groupRooms = new GroupRooms({
     ({ id, name, description, projectBot: Boolean(projectBot) })),
   send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true }),
   replyTo: (threadId, messageId) => personaThreads.replyTo(threadId, messageId),
-  async submitToTot(text, id) {
+  async submitToTot(text, id, room) {
     const session = chatProvider.session();
     if (!session || !chatProvider.active() || session.activeRunId || session.state === "running") return false;
-    await chatProvider.submit(text, id);
+    // A room turn is a notification in Tot's conversation, like a persona's message, so the room
+    // prompt never shows as something the user typed. Tot answers in the room with tot_groups.
+    if (chatProvider.work(id)) return true;
+    const at = new Date().toISOString();
+    const work = {
+      id, project_id: "__workspace__", coordinator_id: `tot-t3:${session.id}`, request: "", prompt: "",
+      status: "queued", thread_id: session.threadId, run_id: null, message_id: null, credential_id: null,
+      result: null, error: null, activity: "[]", created_at: at, updated_at: at,
+    };
+    store.transaction(() => {
+      store.put("work", work);
+      store.set(`work-kind:${id}`, "group-message");
+      store.set(`work-source:${id}`, { backend: "tot-t3", sessionId: session.id, epoch: session.epoch,
+        environmentId: session.environmentId, threadId: session.threadId });
+      store.set(`work-environment:${id}`, session.environmentId);
+    });
+    await chatProvider.dispatch(work, [{ kind: "tot-persona-message", messageId: id, summary: room, text }]);
     return true;
   },
   changed: () => actAs.changed(),

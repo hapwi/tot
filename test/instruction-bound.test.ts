@@ -142,7 +142,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Ordinary chat needs one reply, no tools or commentary/,
     /Don't turn acknowledgment into work/,
     /Answer directly and resolve ambiguity from nearby context/,
-    /For mixed requests, answer what is known and perform every authorized part; relay project answers as they arrive/,
+    /For mixed requests, answer what is known and perform every authorized part. Project bots' and personas' replies show in this conversation under their own names; never repeat or summarize them/,
     /keep current, in-progress and verified apart/,
     /Use no-change for routine progress, not for answers to user questions/,
     /answer the user's questions it settles, then say what is done/,
