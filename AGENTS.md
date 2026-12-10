@@ -16,7 +16,7 @@ Read `README.md` and `docs/product-brief.md` for the agreed product direction. T
 - Check Git status before editing and at handoff. Checkpoint only your scoped, checked changes on the assigned branch unless the user asks to leave them uncommitted. Preserve pre-existing staged and unstaged changes and name any leftovers. A local commit does not authorize shipping or deployment.
 - Deliver all development changes through a focused PR, inspect required checks, then merge into main. Never push commits directly to main. Running clients and hosts stay pinned to their installed artifacts. Merging or publishing does not authorize installation, activation or restart; those require the user's explicit instruction.
 - Keep development and test outputs separate from paths used by running services or clients. Inspect the actual runtime paths before assuming a source checkout or build output is isolated.
-- Update `CHANGELOG.md` for user-visible changes. Keep unapproved work under Unreleased; record release dates, versions and commits only from verified release evidence.
+- Update `CHANGELOG.md` for user-visible changes. Entries describe what changed for the user, never where the idea or code came from: no comparisons to or credit for other products, projects or references ("like T3 Code", "in the style of", "adapted from"). Keep unapproved work under Unreleased; record release dates, versions and commits only from verified release evidence.
 - Tot releases use stable SemVer starting at `0.1.0`; historical alpha releases retain their original identities. Follow [the release policy](docs/release-policy.md) for version selection, metadata and delivery evidence. Local preparation is not shipment.
 
 ## Authority

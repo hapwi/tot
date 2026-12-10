@@ -4,7 +4,7 @@
 
 Candidate: 2.12.0
 
-- Settings has a cleaner, flatter look in the style of T3 Code and Orca. Buttons are compact outline buttons of one height. Switches are flat, and a provider that can't be turned off looks like any other switch that's on, with a tooltip saying why. Fields and tab bars sit on soft wells instead of black boxes. Personas, Routines, Apps & connections and Hapstack show their items as one list with dividers instead of a stack of separate cards. Delete is a trash icon. Pages the previous refresh missed now match the rest.
+- Settings has a cleaner, flatter look. Buttons are compact outline buttons of one height. Switches are flat, and a provider that can't be turned off looks like any other switch that's on, with a tooltip saying why. Fields and tab bars sit on soft wells instead of black boxes. Personas, Routines, Apps & connections and Hapstack show their items as one list with dividers instead of a stack of separate cards. Delete is a trash icon. Pages the previous refresh missed now match the rest.
 - Each provider in Settings › Providers has a pin. A pinned provider's usage shows in the top bar as a compact pill with its logo, a ring and the percent left in its tightest limit, turning orange and then red as it runs low. Pins from the Usage page show the same way.
 
 - After you send a message, the working line above the composer appears at once and stays until Tot's reply starts, even when the host takes a while to start, such as just after an update. Before, it disappeared after 15 seconds and could come back only after the reply had already arrived.
@@ -12,7 +12,7 @@ Candidate: 2.12.0
 - Tot reads only the project list when that's all it needs, such as for project settings, pull request lookups and handoffs. Before, each of those loaded every thread the backend had ever run, which slowed any reply that started at the same moment.
 - A project's bot makes small fixes itself instead of always starting a separate worker. A quick, focused change in a clean checkout happens right in the project conversation, on its own branch with a pull request, so it finishes sooner. Larger or longer work, work that needs its own checkout, and anything you ask a worker for still go to a project worker. Tot's coordinators on Codex also have their shell back, so they can run quick commands directly the way they can on Claude.
 - Tot's four longest tool descriptions (personas, routines, request tracking and starting a project worker) are less than half as long. They now say what each tool does and when to use it, instead of restating rules the server already enforces. Every reply sends less text to the model.
-- Tot's backend no longer freezes while it reads or writes its database. All database work now runs on worker threads, the way T3 Code does it. A slow disk or a large read delays only that one request, instead of stalling every open conversation for several seconds at a time.
+- Tot's backend no longer freezes while it reads or writes its database. All database work now runs on worker threads. A slow disk or a large read delays only that one request, instead of stalling every open conversation for several seconds at a time.
 - Replies in long conversations start sooner. Before Tot sends your message to the model, it now reads only the recent part of the conversation's history plus the few older records that still matter, instead of all of it. On a conversation with thousands of turns, each message used to read about 34 MB of stored history; now it reads about 1 MB. Older history is still loaded on demand for the rare cases that cover the whole conversation, such as switching providers.
 - New-message indicators work like a messaging app. A reply you're already watching at the bottom of the conversation no longer flashes an unread dot in the sidebar. When replies arrive while you're scrolled up, the pill reads "New messages" and takes you to the first new one.
 
@@ -1191,7 +1191,7 @@ GitHub published release `467411810` as Latest stable from `bab21ecb83e0c547d64f
 - Replace the large sidebar update status pill above Usage with a compact progress ring, loading spinner, and status indicator on the update icon beside Settings.
 - Add Stop and Delete controls (with inline confirmation, leftover report/wake/worktree cleanup, and project-bot memory notification) for worker threads in Project team and the worker header.
 - Open sent thread photos in the full lightbox preview modal when clicked, polish project icons with subtle lifted 3D squircle depth, fix layout overlaps and gray-out-on-refresh toggles in Settings (Providers, Host & devices, Updates, Apps), and stabilize row borders and refresh button widths to eliminate subtle UI shifting.
-- Skip settled subagents and replace full-table `provider_threads` scans with indexed `UNION` seeks in Orchestrator V2 command projections (adapted from T3 Code).
+- Skip settled subagents and replace full-table `provider_threads` scans with indexed `UNION` seeks in Orchestrator V2 command projections.
 
 ## 0.84.2 - 2026-12-03
 
@@ -2573,7 +2573,7 @@ Published as [`v0.34.0`](https://github.com/hapwi/tot/releases/tag/v0.34.0) from
 - The iPhone chat header centers a slightly larger Tot orb on the screen. Tasks, Provider limits and Settings now open from one More button at the top right as a native menu anchored to the button, and opening it puts the keyboard away. Each choice opens the same view as before. The More button sits on one round glass circle centered on smaller dots, instead of a wide oval.
 - iPhone jump-to-latest now works while the chat is still coasting after a swipe. One tap stops the scroll and carries you down to the latest message, and the button hides when you arrive. Before, the leftover scroll fought the jump and the chat could stall or bounce. Dragging again still takes over, and Reduce Motion jumps without animating.
 - iPhone provider limits show one small "Checked" time under the title instead of repeating it on every provider. A provider that only has last known limits keeps its own date beside current ones.
-- iPhone questions and approvals now dock above the composer, like T3 mobile, instead of scrolling away in the chat. The card fits above the keyboard and scrolls inside itself. Tap its header to collapse it into an "Input needed" bar. Your chosen options, typed answers and chat draft are kept. When several requests wait, page through them. Questions from project workers are answered through their own host request and can open their thread. Read-only pairings, unverified sessions and changed questions still block sending.
+- iPhone questions and approvals now dock above the composer instead of scrolling away in the chat. The card fits above the keyboard and scrolls inside itself. Tap its header to collapse it into an "Input needed" bar. Your chosen options, typed answers and chat draft are kept. When several requests wait, page through them. Questions from project workers are answered through their own host request and can open their thread. Read-only pairings, unverified sessions and changed questions still block sending.
 - iPhone chat reserves room above the composer for one compact status card. The working pill can appear on Send and disappear when the reply finishes while the conversation stays in place. Expanded questions open over the thread and collapse back into the same space.
 - A sent iPhone message now appears in the first frame after you tap Send, with a short rise and no fade-in. Persona routing and message formatting are prepared before the first send, and delivery status no longer redraws every visible bubble.
 - iPhone dictation now keeps Cancel, the waveform and Finish on one centerline in the compact and expanded composer. The waveform grows in place from its centerline when you start and settles back when you cancel or finish, without moving the composer, the keyboard or a scrolling thread. The plus menu opens from the plus button and leaves the composer visible. An empty or short draft no longer scrolls or bounces inside the editor. Scrolling inside the editor starts only when the text is taller than the editor.
@@ -2780,7 +2780,7 @@ Tot can file local project issues, steer ongoing work, and customize the interfa
 - Project workers and private helpers get Tot's exact Hapstack pin for engineering work without a separate plugin install. Fixed-time routines explain missed runs and can catch up once when requested.
 - iPhone web app dialogs stay above the keyboard toolbar and clear the notch in landscape. Notification taps open their work once Tot reconnects.
 - The iPhone web app keeps the chat composer controls above the keyboard’s floating toolbar.
-- Usage opens with cached subscription limits and refreshes in the background, like T3 Code. Provider filters cover external usage links, failed account checks stay visible, and Claude pool totals and upcoming refills use the right limits. Reset credit confirmation uses the same account report as the displayed balance.
+- Usage opens with cached subscription limits and refreshes in the background. Provider filters cover external usage links, failed account checks stay visible, and Claude pool totals and upcoming refills use the right limits. Reset credit confirmation uses the same account report as the displayed balance.
 - Open a persona or worker thread in the work area to see its provider and model. The display follows the active run when the thread is working.
 - Persona follow-ups steer the active run using its current provider and model. Tot checks for unfinished work when a persona reports that it left an authorized step unresolved.
 - The Mac passkey bridge keeps silent sign-in checks out of its interactive prompt. Mac builds with Apple’s browser-passkey profile can open HTTP and HTTPS links sent to Tot by macOS.
@@ -2832,7 +2832,7 @@ Published as [`v0.22.1`](https://github.com/hapwi/tot/releases/tag/v0.22.1) from
 
 Worker follow-ups stay pending until delivered, local source stays available, and conversation details stay quieter.
 
-- Message timestamps sit beside Copy and Reply below the answer, appearing on hover or keyboard focus like T3 Code, with the full date in a tooltip.
+- Message timestamps sit beside Copy and Reply below the answer, appearing on hover or keyboard focus, with the full date in a tooltip.
 - A persona answer relayed before its last tool finishes is not posted again when its run completes. Personas are also instructed to avoid repeating questions already answered during ongoing work; follow-through requests ask for new results rather than a recap.
 
 - Tot can deliver tools from a live run marked waiting when no user decision blocks it, while preserving stopped-run, session and approval checks. Attempted worker follow-ups stay pending until their exact worker accepts them; ending a reply or finishing an earlier task no longer silently drops the instruction.
@@ -2840,7 +2840,7 @@ Worker follow-ups stay pending until delivered, local source stays available, an
 
 - Local projects need no Git repository or remote. Workers keep source in its original folder when a new worktree would omit uncommitted or untracked files or start from an empty commit, and distinguish missing source from missing Git metadata. Tot also checks a changed worker run before retrying a correction, keeping routine ownership recovery out of the user’s task.
 
-- Usage follows T3 Code’s compact toolbar and summary layout, with consistent provider and period menus, segmented metric controls and loading placeholders. Recorded usage appears independently of provider limits and stays visible during refresh; reopening reuses the last result while updating it.
+- Usage has a compact toolbar and summary layout, with consistent provider and period menus, segmented metric controls and loading placeholders. Recorded usage appears independently of provider limits and stays visible during refresh; reopening reuses the last result while updating it.
 
 ## 0.22.0 - 2026-11-17
 
@@ -2943,7 +2943,7 @@ Published as [`v0.18.0`](https://github.com/hapwi/tot/releases/tag/v0.18.0) from
 - Give tasks a short generated name when their title would only repeat your request, using the same model that names T3 threads. Your renames and the titles Tot chooses still take precedence.
 - Keep the computer from sleeping while Tot or its workers are running, then let it sleep a minute after work stops. Closing a laptop lid still sleeps it.
 - Show each task's result summary in "While you were away", so a row says what was done instead of only repeating your request and "Done".
-- Remove a task's worktree automatically once its pull request is merged with the exact checkout head, as T3 Code does. Worktrees with uncommitted changes are still kept. Other cleanup rules stay off unless you turn them on.
+- Remove a task's worktree automatically once its pull request is merged with the exact checkout head. Worktrees with uncommitted changes are still kept. Other cleanup rules stay off unless you turn them on.
 - Type `/customize` in the composer to have Tot restyle its own interface with custom CSS, applied live on web and desktop. The CSS cannot load remote files. Settings → Appearance can undo the last change or remove the custom style.
 
 ## 0.17.7 - 2026-11-14
@@ -2997,7 +2997,7 @@ Published as [`v0.17.2`](https://github.com/hapwi/tot/releases/tag/v0.17.2) from
 
 - Tot answers quick questions directly instead of announcing "I'll check…" before every lookup, reuses what the conversation already established, and fetches only what is missing. It still says what it is starting before longer work such as project threads.
 
-- Name persona threads by their engine titles, as T3 Code's sidebar does, instead of the raw text of the latest message or "Independent thread". Idle threads say Idle instead of "Previous work".
+- Name persona threads by their engine titles instead of the raw text of the latest message or "Independent thread". Idle threads say Idle instead of "Previous work".
 - Fix agents and personas failing to open browser pages since 0.16. Tabs Tot opens for an agent are marked as Tot-requested, which requires a request identity the agent path never supplied, so every opening failed with "A stable Tot preview request identity is required."
 - Give each Tasks tab its own empty state with an icon, what belongs there and one next step, and show older tasks only on Resolved. "Load more tasks" no longer appears on Active, Up next or empty lists.
 
@@ -3023,11 +3023,11 @@ Published as [`v0.17.0`](https://github.com/hapwi/tot/releases/tag/v0.17.0) from
 
 - Lower the host's steady background work further. Merged-worktree cleanup no longer fetches every idle checkout's remote each minute; a checkout waits out its recheck delay before Git is asked again. Question polling parses its saved questions once per change instead of twice for each of about 290 worker threads every five seconds.
 
-- Replace update dialogs with the header's update control, as T3 Code does. Check for Updates starts the download when one is found or briefly says Tot is up to date; a failed earlier update shows there instead of in a dialog; and the server inside the app moves to the app's version on its own, without a second "Update Tot" question. Background checks run shortly after launch and every four hours instead of every 30 minutes and on each window focus.
+- Replace update dialogs with the header's update control. Check for Updates starts the download when one is found or briefly says Tot is up to date; a failed earlier update shows there instead of in a dialog; and the server inside the app moves to the app's version on its own, without a second "Update Tot" question. Background checks run shortly after launch and every four hours instead of every 30 minutes and on each window focus.
 
-- Sign and notarize Mac releases with a Developer ID and update signed Macs through Electron's updater, as T3 Code does, instead of Tot's own swap script. A Mac release build requires the signing identity and an App Store Connect API key. Macs on an earlier unsigned build move to the first signed release through their existing updater.
+- Sign and notarize Mac releases with a Developer ID and update signed Macs through Electron's updater instead of Tot's own swap script. A Mac release build requires the signing identity and an App Store Connect API key. Macs on an earlier unsigned build move to the first signed release through their existing updater.
 
-- Run Tot's server and engine inside the app, as T3 Code runs its backend, instead of as separate systemd or launchd services. Closing the window while this computer hosts Tot keeps it running in the tray, so other devices stay connected and work continues; Quit stops everything. The first launch moves an existing host off its services with the same data, port and identity, and puts the services back if the move fails. Service logs are written beside the app's supervisor in `tot-host/supervisor`.
+- Run Tot's server and engine inside the app instead of as separate systemd or launchd services. Closing the window while this computer hosts Tot keeps it running in the tray, so other devices stay connected and work continues; Quit stops everything. The first launch moves an existing host off its services with the same data, port and identity, and puts the services back if the move fails. Service logs are written beside the app's supervisor in `tot-host/supervisor`.
 
 - Stop updates from keeping copies. A successful host install now deletes its own database backups (they only exist to undo a failed install), earlier host releases and engine copies it no longer uses; one Linux host had tens of gigabytes of these. Desktop installs and launcher repairs no longer save a copy of the launcher and menu entry each time.
 
@@ -3070,15 +3070,15 @@ Published as [`v0.16.0`](https://github.com/hapwi/tot/releases/tag/v0.16.0) from
 
 - Tasks no longer stay "waiting for workers" forever. A task whose worker runs were all interrupted or cancelled takes the last run's status once an hour has passed with no restart picking it up, and a restart that does continue one reopens the task. Results from before worker reports existed count as told after a day.
 
-- Opening Tot, reconnecting and refreshing the thread list no longer cost the backend most of a second. The thread list scanned every run in the database once per thread, looking for a pending secret request; it now reads only active runs, as T3 Code does.
+- Opening Tot, reconnecting and refreshing the thread list no longer cost the backend most of a second. The thread list scanned every run in the database once per thread, looking for a pending secret request; it now reads only active runs.
 
-- Tot's host no longer asks the backend for a fresh copy of the whole thread list every five seconds while the app is open. It keeps one live thread-list subscription, like T3 Code, and serves the worker list from it. On a large install each copy cost the backend about 0.8 seconds.
+- Tot's host no longer asks the backend for a fresh copy of the whole thread list every five seconds while the app is open. It keeps one live thread-list subscription and serves the worker list from it. On a large install each copy cost the backend about 0.8 seconds.
 
 - Leftover worker checkouts that cleanup keeps for the same reason, such as uncommitted changes, are checked less often each time, up to once an hour, instead of every five minutes with a fetch and a backend scan each time.
 
 - A change you send while Tot is replying no longer lets the live turn act on an earlier task after Tot recorded that task's outcome, or on a message whose ownership moved. Tot also no longer refuses to resend a brief it prepared again after its first send with "Prepared content has ambiguous source or track identities".
 
-- Tot's first reply after a restart or update no longer waits 20–30 seconds. Tot's own Codex home shared your Codex session history but not Codex's index of it, so each cold start re-indexed every session first. Tot's main chat and personas now share that index, as T3 Code's own Codex homes do. Memories and logs stay Tot's own.
+- Tot's first reply after a restart or update no longer waits 20–30 seconds. Tot's own Codex home shared your Codex session history but not Codex's index of it, so each cold start re-indexed every session first. Tot's main chat and personas now share that index. Memories and logs stay Tot's own.
 
 - You can send Tot a second, separate change while it is still replying to the first, and each change gets its own task and worker. Tot used to file the first change under your newest message, then refuse the second with "This task already has a worker" and fold it into the first worker's run.
 
@@ -3290,7 +3290,7 @@ Published as [`v0.11.1`](https://github.com/hapwi/tot/releases/tag/v0.11.1) from
 
 Published as [`v0.11.0`](https://github.com/hapwi/tot/releases/tag/v0.11.0) from `bbc86017dd9911cb73301d8e8f32864779ffa17c` by [release workflow run 42708007741](https://github.com/hapwi/tot/actions/runs/42708007741). Release ID `439698625` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
-- Use a Tot-owned synchronization lifecycle adapted from the reference client: allow slow snapshot replay, preserve healthy sockets when a subscription stalls, resume saved cursors and avoid reconnecting merely because the page was asleep.
+- Use a Tot-owned synchronization lifecycle: allow slow snapshot replay, preserve healthy sockets when a subscription stalls, resume saved cursors and avoid reconnecting merely because the page was asleep.
 - Combine the composer’s model and reasoning-effort choices in one searchable popup. Keep the popup open while choosing, show supported effort levels beside the models and retain keyboard navigation and saved choices.
 - Display images from Tot thread replies through signed assets on the owning host, including workspace-relative and local screenshot paths. Add retry for failed image loads and retain full-image expansion.
 
@@ -3373,7 +3373,7 @@ Published as [`v0.9.9`](https://github.com/hapwi/tot/releases/tag/v0.9.9) from `
 
 Published as [`v0.9.8`](https://github.com/hapwi/tot/releases/tag/v0.9.8) from `98fad1a41ae017c73bef88e72690a84104146a44` by [release workflow run 41618698784](https://github.com/hapwi/tot/actions/runs/41618698784). Release ID `432544018` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
-- Refine the chat header, gather questions and approvals into a single composer tray, and unify settings fields, grouped rows and workbench tabs. Keep keyboard focus, touch actions and existing work controls available. Inspired by Maria’s T3 Code redesign.
+- Refine the chat header, gather questions and approvals into a single composer tray, and unify settings fields, grouped rows and workbench tabs. Keep keyboard focus, touch actions and existing work controls available.
 
 - Show image messages immediately with upload feedback and keep the composer available for the next draft. Upload new attachments directly to Tot Chat, retain failed images and drafts, and reconcile reconnects without duplicate sends.
 - Simplify welcome, settings and work-area layouts with concise actions and less repeated copy. Keep connection errors, unavailable-action reasons, accessible labels and task details.
@@ -3512,7 +3512,7 @@ Published as [`v0.7.0`](https://github.com/hapwi/tot/releases/tag/v0.7.0) from `
 - Show a task as Stopped when its worker run was cancelled or interrupted, instead of leaving it on "Checking result" for a result that never comes.
 - Tell Tot that repository limits on subagents never block its own project threads, so a requested change starts a project thread instead of being refused.
 - Tell Tot that global, workspace and repository instruction files guide its project workers, not Tot itself, so a personal "only use subagents when asked" rule no longer makes it ask permission before starting a project thread.
-- Work in project folders that are not Git repositories, or have no commits yet, directly in the folder like T3 Code does, instead of failing to create a worktree.
+- Work in project folders that are not Git repositories, or have no commits yet, directly in the folder instead of failing to create a worktree.
 - Keep the Mac app's header buttons in the same place when the work area opens or closes.
 - Keep the browser in the Mac app's work area when the window is narrow, instead of hiding it as if on a phone.
 - Show search in work area pickers only for long lists, and center each choice in its row.
@@ -3681,10 +3681,10 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 - Tot's host stopped its last idle writes: the desktop updater's heartbeat, project details that blinked out each minute while the backend refreshed them, and pull request cards rewritten every minute just to bump their read time. The host now saves only real changes.
 - Tot replies once per message instead of announcing what it's about to do and then saying it again.
 - Tot's host does almost nothing while idle. Its recovery checks now run only when something has changed, with a 30-second safety check, instead of every 5 seconds.
-- Tot's queue of worker updates moved into its own indexed table, the way T3 keeps its pending work. Finding what's due is a quick lookup instead of reading thousands of saved settings (about 38× faster on current data). Every update now ends in a final state: stopping or cancelling a task cancels its updates, old ones become history, and settled ones are cleared after a week so the queue can't pile up again. Existing updates move over automatically on first start.
+- Tot's queue of worker updates moved into its own indexed table. Finding what's due is a quick lookup instead of reading thousands of saved settings (about 38× faster on current data). Every update now ends in a final state: stopping or cancelling a task cancels its updates, old ones become history, and settled ones are cleared after a week so the queue can't pile up again. Existing updates move over automatically on first start.
 - Tot's host stops reviving worker results that can no longer be delivered, such as day-old results or ones from an earlier conversation. These were being retired and revived on every pass, which kept the host busy.
 - A follow-up that waited for another thread to finish working in the same project is now delivered when that thread finishes. Before, Tot's own safety check refused it and the follow-up was dropped.
-- Images send faster. Each image starts uploading to the chat as soon as you attach it, like T3, so pressing send no longer waits for a whole upload to begin.
+- Images send faster. Each image starts uploading to the chat as soon as you attach it, so pressing send no longer waits for a whole upload to begin.
 - Task names read like tasks. Titles drop chat phrasing ("okay can you have Claude…"), asides and trailing clauses, cut at a word, and the task chip above Tot's replies is a compact pill with an icon and status.
 - Tot's host does less work while a request is open. Recovering open requests no longer rescans the whole task history for each one.
 - New project threads get short titles from Tot's task label or the brief's goal, instead of the first sentence of your message.
@@ -3698,9 +3698,9 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 - Scrolling and moving the mouse in the host browser no longer lag after you take control. Trackpad scrolling is sent once per frame instead of as a flood of tiny events that queued up on the host.
 - Routines have a new look. Each card shows its schedule in plain words ("Weekdays · 9:00 AM"), when it runs next, its last result and a history of runs, with a switch to turn it on or off. You can delete a routine from its card, and the list refreshes on its own as routines run.
 - Providers in Settings are now cards with each provider's icon, version, sign-in status and an on/off switch, with Apps & connections, Update and Settings one click away.
-- Apps & connections looks closer to ChatGPT's: logos fill their tiles, each row shows the developer and description, and a plugin's page opens instantly with its logo and summary while the rest loads. Opening the same plugin again is immediate.
+- Apps & connections looks cleaner: logos fill their tiles, each row shows the developer and description, and a plugin's page opens instantly with its logo and summary while the rest loads. Opening the same plugin again is immediate.
 - Routines in Settings match the other pages, and an empty list offers ready-made routines that drop into the composer. Tot offers to set up a routine when you describe something that recurs.
-- Adding a project opens a folder browser like T3 Code's. It shows which computer you are adding from, lists folders with repositories marked, and works from any of your devices, not only the host's desktop app. Project rows show their icons and short paths, and a startup hiccup no longer leaves "fetch failed" on screen after it recovers.
+- Adding a project opens a folder browser. It shows which computer you are adding from, lists folders with repositories marked, and works from any of your devices, not only the host's desktop app. Project rows show their icons and short paths, and a startup hiccup no longer leaves "fetch failed" on screen after it recovers.
 - Codex plugins come from Codex's own catalog: every app has its real name, description and logo, featured apps come first, and the Installed count matches the Codex app. Click any plugin to open its page with starter prompts, what it includes and its details, and install it from there.
 - Work-area tabs and the add button now look exactly like the header buttons.
 - The While you were away card is easier to scan: a one-line summary in its header, and each task with its project's icon, a status badge, a one-line title and its project and status underneath.
@@ -4535,7 +4535,7 @@ Delivered through [PR #9](https://github.com/hapwi/tot/pull/9) at `51d1dbf5c9923
 - Retain a terminal worker recheck when its completion first surfaces a pending question, so resolving that question cannot swallow the completion report. Preserve visible-delivery acknowledgement and request-scoped deduplication, including existing pending reports.
 - Recover oversized worker snapshots through bounded reads of exact accepted T3 runs instead of repeatedly disconnecting and missing their results. Keep the native stream cursor unchanged.
 - Let the embedded conversation fit Tot's viewport without adding T3's standalone top safe-area inset a second time. Preserve the visual viewport's height during keyboard pan and refresh layout and theme backgrounds on app resume.
-- In the installed iPhone app, extend the page as T3 does while the keyboard is closed, so the resting composer and Send button are no longer cut off a status-bar height above the bottom of the screen. Safari and the keyboard-open layout are unchanged.
+- In the installed iPhone app, extend the page while the keyboard is closed, so the resting composer and Send button are no longer cut off a status-bar height above the bottom of the screen. Safari and the keyboard-open layout are unchanged.
 - Keep the image viewer and the file-drop outline inside the status-bar and home-indicator safe areas, and let open conversation dialogs cover Tot's floating header instead of sitting beneath its buttons.
 - Start on the themed background instead of gray placeholders, and show the conversation frame only once its own page has loaded, removing an intermittent blank frame during startup.
 - Use T3's smaller attachment remove button on phones; touch devices keep a 44px hit area.
@@ -4640,8 +4640,8 @@ Delivered through [PR #1](https://github.com/hapwi/tot/pull/1) at `df98eb5a5964d
 - Reuse T3's persistent provider-account binding on a verified same-host connection, including Cursor's SDK login, without copying tokens. Keep Tot's server authorization isolated and subscribe to T3's native provider-status stream so completed authentication checks reach the picker.
 - Clear live working/Stop state when the native run ends and measure elapsed work from the native run start instead of an old request's creation time.
 - Keep streaming replies near the composer without moving new turns to the top or reserving an empty viewport. Remove the working-row divider and redundant Sending/Starting transcript labels; retain elapsed working time, real queued state, composer submission feedback and manual scroll position. Display steered activity once while live updates hand off to saved history.
-- Run Tot's chat on its own backend's thread stream, the way T3's web app runs a thread. Run starts, streaming replies and Thinking/tool activity go from Tot's backend straight to the browser with no database write or state rebuild in between. The send button turns into Stop as soon as the backend starts the run. Stream bookkeeping no longer rebuilds the whole state on every event, and state updates skip the unused saved-prompt column.
-- Show Tot's thinking as soon as the model starts, as T3 does. The Tot Chat fork had turned off Codex reasoning summaries, so nothing appeared until the reply arrived. Reasoning text still never reaches Tot's feed. Apply a new work item from the live delta instead of re-reading the full state snapshot after each send.
+- Run Tot's chat on its own backend's thread stream. Run starts, streaming replies and Thinking/tool activity go from Tot's backend straight to the browser with no database write or state rebuild in between. The send button turns into Stop as soon as the backend starts the run. Stream bookkeeping no longer rebuilds the whole state on every event, and state updates skip the unused saved-prompt column.
+- Show Tot's thinking as soon as the model starts. Tot Chat had turned off Codex reasoning summaries, so nothing appeared until the reply arrived. Reasoning text still never reaches Tot's feed. Apply a new work item from the live delta instead of re-reading the full state snapshot after each send.
 - Send delegated work as the brief alone, without the generated assignment/history preamble. Ask Tot to write short, developer-style briefs that do not repeat its persona or policies. Ownership and safety checks still run in the route.
 - Redesign assignment cards: a short task title (from Tot's progress or the worker thread instead of your raw message), a status line, real progress and next steps only when recorded, plus Open worker thread, View assignment and organized details. The sidebar uses the same titles.
 
@@ -4680,7 +4680,7 @@ Delivered through [PR #1](https://github.com/hapwi/tot/pull/1) at `df98eb5a5964d
 - Added Connections host/device controls showing the Linux execution host and its private HTTPS address. Kept remote clients on the same Linux conversation; host-only invitations and revocation reuse existing scoped device pairing without exposing backend listeners.
 
 - Retained old worker notifications as history across cutover, without waking historical backlog. New Tot Chat routes keep their direct worker completion notifications.
-- Added Tot Chat as a pinned, MIT-attributed fork of T3's actual backend, with its own isolated service, provider catalog, native conversation and streaming. Kept normal T3 Code separate for projects and workers, so disconnected project access does not disable chat.
+- Added Tot Chat with its own backend, isolated service, provider catalog, native conversation and streaming. Kept normal T3 Code separate for projects and workers, so disconnected project access does not disable chat.
 - Sent genuine user text directly through T3 message dispatch with compact Tot Bot instructions, on-demand scoped context and sanitized event delivery. Added explicit legacy/native/Tot-Chat namespaces, exact-source offline handoff, retained history/cursors and guarded migration controls.
 
 - Made Tot's ongoing native conversation answer directly without mandatory per-message context fetches. Kept optional project tools separate from ordinary chat and refreshed bounded identity/guidance instructions at the next idle session boundary.
