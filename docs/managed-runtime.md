@@ -20,14 +20,14 @@ Configure `TOT_PORT` for the host service and `TOT_PUBLIC_ORIGIN` for its exact 
 
 Files, Git changes, project favicons, local worker media and checkout-based shipment verification require regular T3's loopback connection on the Tot host. A separately hosted T3's reported paths are unavailable locally, even if the same path exists. Worker orchestration still uses the supported remote T3 API. HTTPS connections are conservatively treated as remote for filesystem access, including an HTTPS proxy back to this host.
 
-Tot owns the editable engine in `backend/`, including T3's MIT license. `backend/UPSTREAM.json` records historical source lineage. `npm run chat:build` bundles this source directly with frozen dependencies, without lifecycle scripts or provider upgrades. `out/tot-chat-artifact.json` retains its installed-reader field names: `upstreamCommit` and `archiveSha256` record historical lineage, while `patchSha256` now hashes the sorted backend source paths and contents (excluding dependencies and generated outputs). `sourceDirectory` points at `backend/`; native checks use that directory directly. Installation requires a clean matching source artifact. T3's declared CLI externals and their frozen dependency closure are copied without upgrades or lifecycle scripts, including installed native dependencies. Tot copies the package into its own content-addressed runtime directory and verifies every regular file and internal dependency link before starting; future builds do not overwrite the running runtime.
+Tot owns the editable engine in `backend/`, including T3's MIT license. `backend/UPSTREAM.json` records historical source lineage. `vp run chat:build` bundles this source directly with frozen dependencies, without lifecycle scripts or provider upgrades. `out/tot-chat-artifact.json` retains its installed-reader field names: `upstreamCommit` and `archiveSha256` record historical lineage, while `patchSha256` now hashes the sorted backend source paths and contents (excluding dependencies and generated outputs). `sourceDirectory` points at `backend/`; native checks use that directory directly. Installation requires a clean matching source artifact. T3's declared CLI externals and their frozen dependency closure are copied without upgrades or lifecycle scripts, including installed native dependencies. Tot copies the package into its own content-addressed runtime directory and verifies every regular file and internal dependency link before starting; future builds do not overwrite the running runtime.
 
 On the Linux host, stop Tot at a verified idle boundary before using the offline app setup command:
 
 ```sh
-npm run chat -- setup
-npm run chat -- status
-npm run chat -- prepare
+vp run chat setup
+vp run chat status
+vp run chat prepare
 ```
 
 Setup installs `tot-chat.service` under the user's systemd directory, binds only `127.0.0.1:4319`, and uses Tot's own `chat/backend-data` and `chat/workspace`. It creates authorization through the owned backend's supported pairing CLI and OAuth exchange. Those grants never authenticate normal T3. It preserves normal T3, its data, providers and logins, and the superseded headless foundation service. Existing custom units block replacement.
@@ -53,8 +53,8 @@ Preparation records a new exact epoch, source manifest and target acknowledgemen
 When the user has explicitly taken Tot offline and authorized the implementation owner to migrate it, the offline app command can acknowledge that exact idle source:
 
 ```sh
-npm run chat -- acknowledge-idle '{"epoch":"EXACT_EPOCH","ownerThreadId":"EXACT_IMPLEMENTATION_OWNER","authorization":"user-authorized-offline-source-handoff"}'
-npm run chat -- activate '{"epoch":"EXACT_EPOCH"}'
+vp run chat acknowledge-idle '{"epoch":"EXACT_EPOCH","ownerThreadId":"EXACT_IMPLEMENTATION_OWNER","authorization":"user-authorized-offline-source-handoff"}'
+vp run chat activate '{"epoch":"EXACT_EPOCH"}'
 ```
 
 This performs a public native `thread/read`, checks its exact last accepted terminal input, pending decisions, uncertain sends, stops, and accepted children. It records an app-owned shutdown acknowledgement rather than pretending a historical model run consented. Activation revalidates the exact source cursor, guidance hash, retained normal-T3 sources/children, target selection and decision-free state. Offline activation does not dispatch queued inputs until the app is resumed. Uncertain target creation is retained for reconciliation, never retried as a new thread.
@@ -69,7 +69,7 @@ Builds and installation establish artifact identity only. Actual migration, runn
 
 ## Updating an installed Tot Chat backend
 
-After building an exact clean development commit, stop Tot intake at an idle boundary and run `npm run chat -- update`. This updates only the owned Tot Chat service. It verifies the existing environment and thread, terminal runs and native children, confirmed stops, blocking decisions and uncertain sends before changing the unit. T3's non-blocking message questions remain saved; the update does not answer them. Restart Tot and its native client after installing the matching frontend/desktop build. The normal T3 Code service and provider login are not changed.
+After building an exact clean development commit, stop Tot intake at an idle boundary and run `vp run chat update`. This updates only the owned Tot Chat service. It verifies the existing environment and thread, terminal runs and native children, confirmed stops, blocking decisions and uncertain sends before changing the unit. T3's non-blocking message questions remain saved; the update does not answer them. Restart Tot and its native client after installing the matching frontend/desktop build. The normal T3 Code service and provider login are not changed.
 
 Tot's Codex coordinator uses read-only local execution with shell and native children disabled. Project work is routed through MCP to the regular T3 Code workers under their existing access grants. The model/profile selection and worker access ceiling are not silently remapped. Native acceptance of the next genuine turn remains separate from build and installation checks.
 

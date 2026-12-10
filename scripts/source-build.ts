@@ -12,10 +12,7 @@ export async function stageDesktopSource(source: string, output: string): Promis
     filter: (path) => !/\.(?:ts|cts)$/.test(path) && !path.includes(`${sep}node_modules`),
   });
   if ((await readdir(source)).includes("service-screen.html")) {
-    await cp(
-      join(source, "../public/assets/tot-marble.png"),
-      join(output, "service-tot.png"),
-    );
+    await cp(join(source, "../public/assets/tot-marble.png"), join(output, "service-tot.png"));
   }
   for (const name of await readdir(source)) {
     if (!/\.(?:ts|cts)$/.test(name) || name.endsWith(".d.ts")) continue;
@@ -89,8 +86,8 @@ export async function stageDesktopSource(source: string, output: string): Promis
   const metadata = JSON.parse(await readFile(join(output, "package.json"), "utf8"));
   if (metadata.dependencies)
     execFileSync(
-      process.platform === "win32" ? "npm.cmd" : "npm",
-      ["ci", "--omit=dev", "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund"],
+      "vp",
+      ["install", "--prod", "--frozen-lockfile", "--ignore-scripts", "--", "--omit=peer"],
       { cwd: output, stdio: "inherit" },
     );
 }

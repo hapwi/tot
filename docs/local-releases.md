@@ -2,14 +2,14 @@
 
 For Stable, local builds can publish the same GitHub Release archives, manifests, checksums, Linux update feed and Mac blockmap used by the in-app updater. Stable packaging is manual. [Latest snapshots](desktop-update-channels.md) build only in GitHub Actions.
 
-Reuse a dedicated clean build checkout on each machine, checked out at the exact merged release commit, rather than creating a permanent directory for every version. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 24 or newer, npm, pinned pnpm 11.10.0, Go 1.27.3, and Git. Only the publishing machine needs authenticated `gh`.
+Reuse a dedicated clean build checkout on each machine, checked out at the exact merged release commit, rather than creating a permanent directory for every version. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 24 or newer, [Vite+](https://viteplus.dev) (`vp`), Go 1.27.3, and Git. Vite+ runs the pinned Bun for Tot and the pinned pnpm 11.10.0 for the backend. Only the publishing machine needs authenticated `gh`.
 
-Install locked root dependencies with `npm ci --ignore-scripts --no-audit --no-fund`. Add the pinned Go and pnpm binaries to the build's PATH (or set `PNPM_BIN` to pnpm's JS entry). These commands do not install, activate or restart Tot.
+Install locked root dependencies with `vp install --frozen-lockfile --ignore-scripts`. Add the pinned Go binary to the build's PATH. These commands do not install, activate or restart Tot.
 
 Prepare once on the publishing machine, substituting the release version and full merged source commit:
 
 ```sh
-npm run release:local -- prepare 2.10.0 FULL_SOURCE_SHA
+vp run release:local prepare 2.10.0 FULL_SOURCE_SHA
 ```
 
 Save the printed numeric draft ID. Preparation can reset an unpublished draft for a corrected-source rebuild; do not repeat it between platform uploads. Published releases and existing tags are immutable.
@@ -17,7 +17,7 @@ Save the printed numeric draft ID. Preparation can reset an unpublished draft fo
 On each native machine:
 
 ```sh
-npm run release:local -- build 2.10.0 FULL_SOURCE_SHA
+vp run release:local build 2.10.0 FULL_SOURCE_SHA
 ```
 
 The Mac Rune app retains Tot’s bundle identifier and ships with a Developer ID signature and a notarization ticket. Set these on the Mac for the build command; the build refuses a Mac release without them:
@@ -38,14 +38,14 @@ Both platforms still verify assets and start the packaged host, backend, and rea
 Copy the complete `out/install/darwin-arm64` directory from the Mac to the publishing checkout if publishing from Linux. Transfer or upload each platform as soon as its checks pass. Do not prepare the draft again between uploads. Publish only after both verified platform uploads complete:
 
 ```sh
-npm run release:local -- upload 2.10.0 FULL_SOURCE_SHA DRAFT_ID linux-x64
-npm run release:local -- upload 2.10.0 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
-npm run release:local -- publish 2.10.0 FULL_SOURCE_SHA DRAFT_ID
+vp run release:local upload 2.10.0 FULL_SOURCE_SHA DRAFT_ID linux-x64
+vp run release:local upload 2.10.0 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
+vp run release:local publish 2.10.0 FULL_SOURCE_SHA DRAFT_ID
 ```
 
 Publication requires both platform receipts and matching uploaded digests, then performs the existing manifest/source/tag verification before creating the final immutable tag and marking the release Latest. A failed or incomplete build cannot receive a receipt. Keep partial drafts unpublished, retain build logs, and retry at the same source. A source correction requires rebuilding both platforms.
 
-For ordinary development, `npm run check:local` runs the same milestone and focused test list as the manual harness workflow. `npm run check:local -- --list` lists the focused files. Update `scripts/focused-tests.json` when adding a required regression check.
+For ordinary development, `vp run check:local` runs the same milestone and focused test list as the manual harness workflow. `vp run check:local --list` lists the focused files. Update `scripts/focused-tests.json` when adding a required regression check.
 
 See the [release timing notes](release-flow-performance.md) for measured bottlenecks and which checks cannot be skipped.
 
@@ -74,7 +74,7 @@ publication receipts after installation.
 After updating the app, finish on **each build machine**, including the Mac when Linux published:
 
 ```sh
-npm run release:local -- cleanup VERSION FULL_SOURCE_SHA /path/to/publication-vVERSION.json
+vp run release:local cleanup VERSION FULL_SOURCE_SHA /path/to/publication-vVERSION.json
 ```
 
 Copy that publication receipt back from the publishing machine along with the normal release

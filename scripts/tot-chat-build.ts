@@ -32,19 +32,10 @@ await withBuildLock(root, "backend", async () => {
       );
     });
   // Frozen upstream dependencies only. Lifecycle, test, lint and typecheck scripts do not run.
-  const manager = process.env.PNPM_BIN ?? "pnpm";
+  // Vite+ installs with the backend's pinned packageManager (pnpm).
   await run(
-    /\.[cm]js$/.test(manager) ? process.execPath : manager,
-    [
-      ...(/\.[cm]js$/.test(manager) ? [manager] : []),
-      "--config.manage-package-manager-versions=false",
-      "--config.package-manager-strict=false",
-      "--filter",
-      "t3...",
-      "install",
-      "--frozen-lockfile",
-      "--ignore-scripts",
-    ],
+    "vp",
+    ["install", "--filter", "t3...", "--frozen-lockfile", "--ignore-scripts"],
     directory,
   );
   const server = join(directory, "apps/server");
