@@ -832,8 +832,14 @@ impl Host {
             .read_timeout(Duration::from_secs(65))
             .build()
             .map_err(|e| e.to_string())?;
+        // Opening a conversation waits on this client. A pooled connection that went stale
+        // while the computer slept or changed networks would otherwise hang until the timeout
+        // before the retry: drop idle connections soon, probe live ones, and fail fast on connect.
         let history_client = reqwest::Client::builder()
             .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(10))
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| e.to_string())?;
