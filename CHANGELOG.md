@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.13.1
+## 2.13.1 - 2026-12-10
 
 - Project and worker conversations open faster after your computer sleeps or changes networks. Tot no longer waits on a dead connection before loading them.
 
@@ -46,6 +46,10 @@ Candidate: 2.13.1
 - Project bots in a group chat now reply. They used to fail with "The project bot needs an authorized request that is still active." Sending changes back from Review to a project's bot works again for the same reason.
 - Tot is optional in group chats. Add or remove Tot like any other member, so two project bots can plan together on their own.
 - Chats has a proper first screen that explains what a chat is for, instead of the same prompt twice. Checkboxes in the member list stay visible when you hover a row, and a chat's title no longer slides under the sidebar button when the sidebar is closed.
+
+<!--
+Verified private Stable release 476651028, source cae09bbe36dfcc9128a06bd8e25ff6ccd139fb10, 12 assets.
+-->
 
 ## 2.12.0 - 2026-12-10
 
