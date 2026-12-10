@@ -6833,3 +6833,45 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     let [pins_x, _, pins_w, _] = find(&rt, "chrome-usage-pins").unwrap();
     assert!(pins_x + pins_w <= 1180., "the pins stay inside the window");
 }
+
+#[test]
+fn the_closed_sidebar_button_never_covers_a_page_title() {
+    use crate::desktop_surfaces::DesktopSurface;
+    let pages: [(&str, fn(&mut State)); 7] = [
+        ("Tot chat", |_| {}),
+        ("Personas", |s| s.open_personas()),
+        ("Chats", |s| s.open_groups()),
+        ("Chat room", |s| {
+            s.catalog.groups = serde_json::from_value(serde_json::json!([{
+                "id": "g1", "name": "Public hosting", "updatedAt": "2026-12-09T10:00:00Z", "working": [],
+                "members": [{"id": "tot", "name": "Tot"}],
+            }])).unwrap();
+            crate::workspace_view::group_chat::show_for_test(s, "g1", serde_json::json!([]));
+            s.open_groups();
+            s.group_chat.room = Some("g1".into());
+            s.group_chat.toggle_details_for_test();
+        }),
+        ("Review", |s| s.open_review()),
+        ("Settings", |s| s.open_surface(DesktopSurface::Settings)),
+        ("Project", |s| { let id = s.catalog.project_bots[0].id.clone(); s.open(Page::Project(id)); }),
+    ];
+    for (name, open) in pages {
+        for width in [1440., 1100., 900., 600.] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.catalog_loaded = true;
+            let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+            rt.on_key = Some(on_key);
+            settle(&mut rt);
+            open(&mut rt.state);
+            rt.state.rail_hidden = true;
+            rt.invalidate();
+            settle(&mut rt);
+            let Some(toggle) = find(&rt, "sidebar-toggle") else { continue };
+            for e in rt.elements() {
+                if e.exiting || e.opacity <= 0. || e.text.as_deref().is_none_or(|t| t.trim().is_empty()) { continue; }
+                assert!(!overlaps(toggle, e.rect),
+                    "{name} at {width}: the sidebar button {toggle:?} covers {:?} {:?} {:?}", e.key, e.text, e.rect);
+            }
+        }
+    }
+}
