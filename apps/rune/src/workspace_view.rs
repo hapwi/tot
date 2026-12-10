@@ -2844,8 +2844,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_));
     let activity_clearance = if reserve_worker_slot || activity.is_some() { ACTIVITY_CARD_SLOT } else { 0. };
     // Text scrolling under the activity line fades out behind it instead of showing through.
-    let bottom_fade = if activity.is_some() { ACTIVITY_CARD_SLOT + 14. }
-        else if s.away_from_latest { TRANSCRIPT_BOTTOM_FADE } else { 0. };
+    let bottom_fade = if s.away_from_latest { TRANSCRIPT_BOTTOM_FADE } else { 0. };
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
@@ -3317,6 +3316,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    // The panel colour behind the line, fading upward, so chat text never reads through it.
+    stage = stage.children(activity.is_some().then(|| {
+        el().key("composer-activity-backdrop").w(panel_width).h(ACTIVITY_CARD_SLOT + 18.)
+            .linear_gradient(0., [(0., c.panel), (0.55, c.panel), (1., c.panel.alpha(0.))])
+            .a11y_hidden().pin(Some(0.), None, None, Some(0.))
+    }));
     stage = stage.children(activity.map(|card| {
         card.pin(Some((panel_width - column) / 2.), None, None, Some(ACTIVITY_CARD_INSET))
     }));
