@@ -1696,14 +1696,8 @@ impl State {
                 .and_then(workspace_view::message_row_id).map(str::to_owned),
             pending: self.outbox.entries(&self.page).last().map(|entry| entry.id.clone()),
         };
-        // A follow-up while the conversation replies waits under the reply, then sends.
-        if matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Persona { .. })
-            && self.replying(&self.page)
-        {
-            self.outbox.hold(self.page.clone(), target, text, files, self.reply_drafts.remove(&self.page), None, baseline);
-            self.attachment_note = None;
-            return true;
-        }
+        // A follow-up while the conversation replies goes straight to the host, which steers
+        // the running reply and queues it only when that reply can't take it yet.
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,

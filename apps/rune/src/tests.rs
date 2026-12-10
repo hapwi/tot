@@ -2902,33 +2902,16 @@ fn waiting_and_unconfirmed_sends_keep_their_recovery_controls() {
 }
 
 #[test]
-fn a_follow_up_while_tot_replies_waits_below_the_reply_and_can_steer() {
-    let running = |state: &str| Some(host::CoordinatorSession {
-        id: "main".into(), epoch: Some("epoch".into()), state: state.into(),
-        thread_id: Some("main-thread".into()), active_run_id: (state == "running").then(|| "main-run".into()),
-        ..Default::default()
-    });
+fn a_follow_up_while_tot_replies_steers_instead_of_waiting() {
     let mut s = state("http://127.0.0.1:1", false);
-    s.activity.set_coordinator_session_for_test(running("running"));
+    s.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+        id: "main".into(), epoch: Some("epoch".into()), state: "running".into(),
+        thread_id: Some("main-thread".into()), active_run_id: Some("main-run".into()),
+        ..Default::default()
+    }));
     s.editor = TextEdit::new("Also update the docs");
     assert!(s.send());
-    s.editor = TextEdit::new("And the changelog");
-    assert!(s.send());
-    let ids: Vec<String> = s.outbox.entries(&Page::Main).iter().map(|e| e.id.clone()).collect();
-    assert!(s.outbox.entries(&Page::Main).iter().all(|e| e.is_held()), "nothing is sent while Tot replies");
-    let mut rt = Runtime::new(s, view, (1180., 844.), Env::new(true, 1.));
-    settle(&mut rt);
-    let steer = format!("entry/{}/steer", ids[1]);
-    assert!(find(&rt, &steer).is_some(), "a held follow-up offers Steer");
-    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Queued until the reply finishes")));
-    press(&mut rt, &steer);
-    assert!(!rt.state.outbox.entries(&Page::Main)[1].is_held(), "Steer sends that message now");
-    assert!(rt.state.outbox.entries(&Page::Main)[0].is_held(), "the other keeps waiting");
-    rt.update(|s, tx| {
-        s.activity.set_coordinator_session_for_test(running("idle"));
-        poll(s, 0., tx);
-    });
-    assert!(rt.state.outbox.entries(&Page::Main).iter().all(|e| !e.is_held()), "the reply ending sends the rest");
+    assert!(s.outbox.entries(&Page::Main).iter().all(|e| !e.is_held()), "a follow-up is sent to steer the reply");
 }
 
 #[test]
