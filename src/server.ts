@@ -539,7 +539,7 @@ nativeProvider.groupRooms = chatProvider.groupRooms = groupRooms;
 const reviewQueue = new ReviewQueue({
   store,
   async list() {
-    const page = await readRegisteredProjectPullRequests(chatProvider.rpc, { state: "all", limit: 50 });
+    const page = await readRegisteredProjectPullRequests(chatProvider.rpc, { state: "all", limit: 30 });
     return { entries: page.pullRequests, errors: page.errors };
   },
   detail: (ref) => chatProvider.rpc.request("pullRequests.detail", { host: "github.com", ...ref }) as unknown as Promise<ReviewDetail>,

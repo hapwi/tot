@@ -3277,7 +3277,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     // Each conversation gets its own stack, so opening one lands its rows at full height at
     // once instead of growing them in as if they had just arrived.
-    let transcript = scroll.child(col().key(format!("conversation/{:?}", s.page)).w_full().child(transcript));
+    let transcript = scroll.child(col().key(format!("conversation/{:?}", s.page)).w_full()
+        .transition(rune::Transition::none()).child(transcript));
 
     let mut stage = col()
         .key("transcript-stage")

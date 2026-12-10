@@ -639,7 +639,9 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
             .children(room.project.as_ref().map(|p| label(&format!("About {}", p.name), META, c.muted).max_lines(1))))
         .child(if panel.details { selected_fill(details, c) } else { details });
 
-    let mut transcript = col().w_full().max_w(760.).gap(4.).px(4.).growth(rune::GrowthSpec::default());
+    // Keyed by room: opening another chat lands its messages at once instead of growing them in.
+    let mut transcript = col().key(format!("group-rows/{}", room.id)).w_full().max_w(760.).gap(4.).px(4.)
+        .growth(rune::GrowthSpec::default());
     if panel.messages.is_empty() && !panel.job.is_pending() {
         transcript = transcript.child(col().w_full().gap(8.).pt(24.).pb(12.)
             .child(faces(s, room, 34., c))
