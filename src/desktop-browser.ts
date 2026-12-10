@@ -405,6 +405,11 @@ export class DesktopBrowsers {
       return { id, pending: true };
     return { id: this.client(id, access).id, pending: false };
   }
+  /** Whether this browser is registered and connected right now. */
+  available(id: string) {
+    const client = this.clients.get(id);
+    return Boolean(client?.response && !client.response.destroyed);
+  }
   registeredOnDevice(id: string, deviceId: string) {
     return this.clients.get(id)?.device === deviceId;
   }

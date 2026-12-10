@@ -734,6 +734,11 @@ test("a child routes browser actions by its own accepted request, not the parent
   f.store.set("work-client:mac-work", { browserClientId: "disconnected:mac" });
   assert.match((await act()).content[0].text, /browser is unresolved/);
   assert.equal(seen.length, 4);
+  // A saved browser that is offline or no longer registered falls back to the hosting browser.
+  f.store.set("work-client:mac-work", { browserClientId: "mac-device" });
+  Object.assign(f.chat.nativeMcp.browsers!, { available: (id: string) => id !== "mac-device" });
+  assert.equal((await act()).isError, false);
+  assert.equal(seen.at(-1), "hosting-device");
 });
 
 test("children receive compound tool but must validate ancestry and provider on every invocation", async (t) => {

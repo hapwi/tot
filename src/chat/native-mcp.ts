@@ -806,7 +806,24 @@ export class NativeMcp {
       "This request's device link has not reached the host yet. Retry this browser call in a moment; the request stays pending and no other computer's browser was used.",
     );
   }
+  /** The hosting computer's browser, when the bound one is unresolved or offline. */
+  private hostFallback() {
+    try {
+      return this.browsers?.backgroundClientId?.(true) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
   private browserClient(route: BrowserRoute) {
+    if (route.binding === "device" && this.browsers?.available && !this.browsers.available(route.clientId)) {
+      const host = this.hostFallback();
+      if (host) return host;
+    }
+    // A scheduled routine has no requesting window, so its browser work uses the hosting browser.
+    if (route.binding === "unresolved" && route.pinnedByRoutine) {
+      const host = this.hostFallback();
+      if (host) return host;
+    }
     if (route.binding === "unresolved")
       throw new Error(
         "The requesting computer's Tot browser is unresolved: this request has no usable device binding. Ask the user to open Tot on the computer they want to use, then send this persona or task a message from that window to bind its browser. Keep only the browser step pending and continue it there. This is a browser routing problem, not a general tool failure: a read-only check of a public URL can still use native fetch or a direct GET with tot_terminal when available. This does not establish a site login problem; no other device was used.",
