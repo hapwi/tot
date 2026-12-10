@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A project bot can open pull requests and ship work you ask for in its own conversation. Its workers used to push the branch and then stop with "this request holds or forbids a PR or push", because only requests sent through Tot chat counted.
+
 - Review works on every connected device, such as a Mac reaching the host over Tailscale. It used to say "This device has not been approved for this action." Group chats work from connected devices too.
 - Review shows all your pull requests instead of failing with "This PR page is too large" when you have many projects.
 

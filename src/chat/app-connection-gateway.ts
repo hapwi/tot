@@ -22,6 +22,7 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { AppSession } from "../shared/app-connections.ts";
 import type { AppConnections } from "../app-connections.ts";
 import { listMcpTools } from "../t3.ts";
+import type { Store } from "../store.ts";
 import { BROWSER_ACT } from "./browser-actions.ts";
 import { browserOperation, projectBrowserTools } from "./tot-browser.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
@@ -355,7 +356,7 @@ export async function appConnectionGateway(
           }, current);
         } else {
           const owner = await chat.nativeMcp.projectRequestOrigin(projection, identity.environmentId, run.id);
-          const request = owner && chat.work(owner.originId)?.request;
+          const request = owner && (chat.work(owner.originId)?.request ?? projectBotRequest(chat.store, owner.originId));
           const verify = async () => {
             current();
             const [{ projection: latest, source: provider }] = await Promise.all([currentSession(), native.rpc("ping", {})]);
@@ -637,4 +638,20 @@ export function oauthCallbackPage() {
     nonce,
     html: `<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tot connection</title><body><p id="status">Finishing your connection…</p><script nonce="${nonce}">const input=Object.fromEntries(new URLSearchParams(location.search));history.replaceState(null,'',location.pathname);fetch('/api/app-connections/callback',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','x-tot-request':'1'},body:JSON.stringify(input)}).then(async r=>{const v=await r.json();document.getElementById('status').textContent=r.ok?(v.status==='connected'?'Connected. Return to Tot to choose agent access.':'Sign-in did not complete. Return to Apps & connections to reconnect.'):'Sign-in could not be completed on this device. Return to Tot and reconnect.'}).catch(()=>{document.getElementById('status').textContent='Connection unavailable. Return to Tot and reconnect.'});</script></body></html>`,
   };
+}
+
+/**
+ * The user's words for work a project bot started from its own conversation. That message never
+ * becomes a Main request, so its intake receipt is the authority: [session, epoch, environment,
+ * device, recipient, text, ...].
+ */
+export function projectBotRequest(store: Pick<Store, "get">, originId: string) {
+  const raw = store.get<string>(`project-bot-input:${originId}`);
+  if (!raw) return undefined;
+  try {
+    const text = (JSON.parse(raw) as unknown[])[5];
+    return typeof text === "string" && text.trim() ? text : undefined;
+  } catch {
+    return undefined;
+  }
 }
