@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Open and close Work area from the top-right split-panel button, even with the sidebar hidden. The button stays in place and turns blue while open.
+- Open and close Work area from the top-right split-panel button, even with the sidebar hidden. The button stays in place and has a subtle shaded background while open.
 - Pinned providers show the percentage left above a slim color meter. Hover for the reset countdown. Adding or removing a pin keeps the terminal and changes buttons clear.
 - Draft pull requests stay out of To review and its badge until ready. Retry a stopped change request with the original feedback, move it back to review, or clear it while the branch is still a draft.
 - The Claude reset timer sends its check in a private Haiku thread and records success only after an OK reply and a fresh five-hour window from the same account.
