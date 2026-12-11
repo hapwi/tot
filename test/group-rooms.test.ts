@@ -76,20 +76,19 @@ test("a user post wakes only the mentioned members, or everyone on @everyone", a
   assert.deepEqual(groups.list()[0]!.working.toSorted(), ["nova", "project-bot-pickem", TOT_MEMBER].toSorted());
 });
 
-test("replies land in the room, pass stays quiet and bot hand-offs pause after the hop limit", async (t) => {
+test("replies land in the room, pass stays quiet and bot mentions cannot reawaken earlier participants", async (t) => {
   const { groups, sent, replies, tot } = rooms(t);
   const room = groups.create("Pair", ["nova", "nova-pro", TOT_MEMBER]);
   groups.post(room.id, "@Nova start", "msg-0000000000000003");
   await settle();
-  for (let hop = 0; hop <= MAX_HOPS; hop++) {
-    const last = sent.at(-1)!;
-    replies.set(`m-${sent.length}`, last.id === "nova" ? `@Nova Pro your turn ${hop}` : `@Nova back to you ${hop}`);
-    await groups.check();
-    await settle();
-  }
-  const texts = groups.read(room.id).messages.map((message) => message.text);
-  assert.equal(texts.filter((text) => text.includes("your turn") || text.includes("back to you")).length, MAX_HOPS + 1);
-  assert.match(texts.at(-1)!, new RegExp(`Paused after ${MAX_HOPS + 1} bot replies`));
+  replies.set("m-1", "@Nova Pro your turn");
+  await groups.check();
+  await settle();
+  replies.set("m-2", "@Nova back to you");
+  await groups.check();
+  await settle();
+  assert.deepEqual(sent.map(({ id }) => id), ["nova", "nova-pro"]);
+  assert.equal(groups.read(room.id).messages.at(-1)!.text, "@Nova back to you");
   assert.equal(groups.list()[0]!.working.length, 0);
 
   groups.post(room.id, "@Nova anything else?", "msg-0000000000000004");
@@ -105,6 +104,21 @@ test("replies land in the room, pass stays quiet and bot hand-offs pause after t
   await settle();
   assert.equal(groups.read(room.id).messages.at(-1)!.author.kind, "bot");
   assert.equal(sent.at(-1)!.id, "nova");
+});
+
+test("distinct bot hand-offs still pause at the hop limit", async (t) => {
+  const { groups, sent, replies, tot } = rooms(t);
+  const room = groups.create("Team", [...members.map(({ id }) => id), TOT_MEMBER]);
+  groups.post(room.id, "@Nova start", "msg-0000000000000006");
+  await settle();
+  for (const reply of ["@Nova Pro please check", "@nfl-pickem confirm", "@Tot report"]) {
+    replies.set(`m-${sent.length}`, reply);
+    await groups.check();
+    await settle();
+  }
+  assert.equal(sent.length, MAX_HOPS + 1);
+  assert.equal(tot.length, 0);
+  assert.match(groups.read(room.id).messages.at(-1)!.text, new RegExp(`Paused after ${MAX_HOPS + 1} bot replies`));
 });
 
 test("a chat about a project brings its bot in and tells every member who owns the project", async (t) => {

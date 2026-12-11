@@ -1045,18 +1045,18 @@ final class ViewportTests: XCTestCase {
             app.buttons[choice].firstMatch.tap()
         }
         XCTAssertTrue(current.waitForExistence(timeout: 10))
-        shows("dark #17212B") // The paired host's mode and Ocean palette, with no phone override.
-        choose("dark", "Iris")
-        shows("dark #1D1929") // A real scoped PATCH and state fetch through the isolated HTTP fixture.
+        shows("dark #0A0A0A") // The paired host's mode and T3 Code palette, with no phone override.
+        choose("dark", "Tot")
+        shows("dark #141414") // A real scoped PATCH and state fetch through the isolated HTTP fixture.
         capture("appearance-host-synced")
         choose("target", "This iPhone only")
         choose("mode", "Light")
         shows("light #F6F6F6")
-        choose("light", "Grove")
-        shows("light #F3F7F4")
+        choose("light", "T3 Code")
+        shows("light #FCFCFC")
         capture("appearance-iphone-override")
         choose("target", "Host & synced")
-        shows("dark #1D1929") // The shared mode and palette were not changed by phone-only edits.
+        shows("dark #141414") // The shared mode and palette were not changed by phone-only edits.
     }
 
     func testProjectTeamOpensOnlyTheAskingWorkersQuestion() {

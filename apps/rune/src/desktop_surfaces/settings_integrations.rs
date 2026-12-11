@@ -7,7 +7,7 @@ use super::models::{
     valid_https_url,
 };
 use super::ui::{
-    BODY, LABEL, META, META_ON, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
+    BODY, LABEL, META, META_ON, SETTINGS_HEADING, badge_pill, banner, settings_group, confirm_bar,
     external_url_button, input_field, picker_row, primary_button, secondary_button,
     segment, segment_track, toggle_pill, txt, well_box,
 };
@@ -97,7 +97,7 @@ pub fn settings_providers_body<S: 'static>(
     body = body.child(lead_model_section(s, write, c, mutating));
     let voice = if s.voice_settings.is_some() || s.voice_key.is_some() {
         let mut section = col().key("voice-key-section").w_full().gap(8.)
-            .child(txt("Live voice", SECTION_TITLE, c.text).role("heading").level(2));
+            .child(txt("Live voice", SETTINGS_HEADING, c.text).role("heading").level(2));
         if let Some(settings) = &s.voice_settings {
             let disabled = mutating || !scopes.can_write_settings;
             let mut choices = col().w_full().gap(2.);
@@ -116,7 +116,7 @@ pub fn settings_providers_body<S: 'static>(
             } else {
                 "Changes apply to the next call on desktop or iPhone.".into()
             };
-            section = section.child(card_box(col().w_full().padding(12.).gap(8.)
+            section = section.child(settings_group(col().w_full().padding(12.).gap(8.)
                 .child(txt("Voice model", LABEL, c.text))
                 .child(choices)
                 .child(txt(&detail, META, c.secondary).w_full().wrap()), c, 10.));
@@ -132,7 +132,7 @@ pub fn settings_providers_body<S: 'static>(
             .flex_wrap()
             .gap(8.)
             .items_center()
-            .child(txt(title, SECTION_TITLE, c.text));
+            .child(txt(title, SETTINGS_HEADING, c.text));
         if let Some(n) = count {
             heading = heading.child(txt(&n.to_string(), META, c.muted));
         }
@@ -237,7 +237,7 @@ pub fn settings_providers_body<S: 'static>(
             }
             list = list.child(enabled_provider_row(s, provider, scopes, mutating, write, c));
         }
-        enabled_section = enabled_section.child(card_box(list, c, 10.));
+        enabled_section = enabled_section.child(settings_group(list, c, 10.));
     }
     body = body.child(enabled_section).children(voice);
 
@@ -261,10 +261,10 @@ pub fn settings_providers_body<S: 'static>(
                         .w_full()
                         .gap(6.)
                         .items_center()
-                        .child(txt("Disabled providers", SECTION_TITLE, c.text))
+                        .child(txt("Disabled providers", SETTINGS_HEADING, c.text))
                         .child(txt(&disabled_providers.len().to_string(), META, c.muted)),
                 )
-                .child(card_box(disabled_list, c, 10.)),
+                .child(settings_group(disabled_list, c, 10.)),
         );
     }
 
@@ -278,7 +278,7 @@ pub fn settings_providers_body<S: 'static>(
             .child(divider(c))
             .child(provider_add_row(s, snapshot, scopes, mutating, write, c));
     }
-    body = body.child(card_box(footer, c, 10.));
+    body = body.child(settings_group(footer, c, 10.));
 
     body
 }
@@ -365,7 +365,7 @@ fn voice_key_card<S: 'static>(
     if !from_env {
         card = card.child(actions);
     }
-    card_box(card, c, 10.)
+    settings_group(card, c, 10.)
 }
 
 fn divider(c: &ThemeColors) -> El {
@@ -1184,10 +1184,10 @@ fn lead_model_section<S: 'static>(
     let mut section = col()
         .w_full()
         .gap(8.)
-        .child(txt("Lead model", SECTION_TITLE, c.text));
+        .child(txt("Lead model", SETTINGS_HEADING, c.text));
 
     let Some(lm) = &s.lead_model_data else {
-        return section.child(card_box(
+        return section.child(settings_group(
             row()
                 .w_full()
                 .padding(12.)
@@ -1320,11 +1320,11 @@ fn lead_model_section<S: 'static>(
                 .child(model_button),
         );
 
-    if let Some((_, model)) = lm.current_model() {
-        card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some() || s.pending_model.is_some(), model));
+    if let Some((setting, value)) = lm.current_reasoning() {
+        card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some() || s.pending_model.is_some(), setting, value));
     }
 
-    section = section.child(card_box(card, c, 10.));
+    section = section.child(settings_group(card, c, 10.));
     section
 }
 
@@ -1335,55 +1335,35 @@ fn lead_reasoning<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     locked: bool,
-    model: &super::models::LeadModelOption,
+    setting: &super::models::ModelSetting,
+    value: Option<serde_json::Value>,
 ) -> El {
     let locked = locked || s.composer_model_switching;
-    let current = s.lead_model_data.as_ref().and_then(|lm| lm.current_reasoning());
-    let mut copy = col().grow(1.).shrink().min_w(0.).gap(2.).child(txt("Reasoning", LABEL, c.text));
-    let control = match current {
-        Some((setting, value)) => {
-            copy = copy.child(
-                txt("Used from Tot’s next main conversation turn. The composer changes the same setting.", META, c.secondary)
-                    .w_full()
-                    .wrap(),
-            );
-            let mut track = segment_track("lead-reasoning", c).flex_wrap();
-            for choice in &setting.options {
-                let choice_value = serde_json::Value::String(choice.id.clone());
-                let selected = value.as_ref() == Some(&choice_value);
-                track = track.child(
-                    segment(
-                        format!("lead-reasoning/{}", choice.id),
-                        &choice.label,
-                        selected,
-                        locked,
-                        c,
-                        move |root: &mut S| write(root).choose_lead_reasoning(choice_value.clone()),
-                    )
-                    .h(26.)
-                    .px(10.),
-                );
-            }
-            Some(track)
-        }
-        None => {
-            copy = copy.child(
-                txt(&format!("{} doesn’t offer a reasoning setting.", model.display_label()), META, c.muted)
-                    .key("lead-reasoning-none")
-                    .w_full()
-                    .wrap(),
-            );
-            None
-        }
-    };
+    let mut track = segment_track("lead-reasoning", c).flex_wrap();
+    for choice in &setting.options {
+        let choice_value = serde_json::Value::String(choice.id.clone());
+        let selected = value.as_ref() == Some(&choice_value);
+        track = track.child(
+            segment(
+                format!("lead-reasoning/{}", choice.id),
+                &choice.label,
+                selected,
+                locked,
+                c,
+                move |root: &mut S| write(root).choose_lead_reasoning(choice_value.clone()),
+            )
+            .h(26.)
+            .px(10.),
+        );
+    }
     col()
         .key("lead-reasoning-row")
         .w_full()
         .gap(8.)
         .pt(10.)
         .border_sides([1., 0., 0., 0.], c.edge_soft)
-        .child(copy)
-        .children(control)
+        .child(txt("Reasoning", LABEL, c.text))
+        .child(track)
 }
 
 // ---------------------------------------------------------------------------
@@ -1419,14 +1399,10 @@ pub fn settings_apps_body<S: 'static>(
         ));
     let subtab_row = row().w_full().flex_wrap().gap(8.).items_center().justify_between()
         .child(tabs)
-        .child(secondary_button(
-            "apps-refresh".into(),
-            if loading { "Refreshing…" } else { "Refresh" },
-            false,
-            loading || busy,
-            c,
+        .child(super::ui::refresh_button(
+            "apps-refresh", "Refresh apps", loading || busy, c,
             move |root: &mut S| write(root).request_apps_load(),
-        ).min_w(96.));
+        ));
 
     body = body.child(subtab_row);
 
@@ -1449,7 +1425,7 @@ pub fn settings_apps_body<S: 'static>(
                     ));
                 }
                 body = body.child(col().w_full().gap(6.)
-                    .child(txt("Provider", SECTION_TITLE, c.text).role("heading").level(2))
+                    .child(txt("Provider", SETTINGS_HEADING, c.text).role("heading").level(2))
                     .child(picker));
             }
 
@@ -1458,7 +1434,7 @@ pub fn settings_apps_body<S: 'static>(
                     body = body.child(super::ui::permission_note(&view.notice, c));
                 }
                 if view.entries.is_empty() {
-                    body = body.child(card_box(
+                    body = body.child(settings_group(
                         col()
                             .w_full()
                             .padding(14.)
@@ -1526,12 +1502,12 @@ pub fn settings_apps_body<S: 'static>(
                                 .child(actions);
                         list = list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], c.edge_soft) } else { item });
                     }
-                    body = body.child(card_box(list, c, 12.));
+                    body = body.child(settings_group(list, c, 12.));
                 }
             } else if loading || busy {
                 body = body.child(txt("Loading provider apps…", BODY, c.secondary));
             } else {
-                body = body.child(card_box(
+                body = body.child(settings_group(
                     col()
                         .w_full()
                         .padding(14.)
@@ -1554,12 +1530,12 @@ pub fn settings_apps_body<S: 'static>(
 
             // Add custom service form
             let url_ok = valid_https_url(&s.app_conn_url.text).is_some();
-            body = body.child(card_box(
+            body = body.child(settings_group(
                 col()
                     .w_full()
                     .padding(12.)
                     .gap(8.)
-                    .child(txt("CONNECT A CUSTOM SERVICE", SECTION_TITLE, c.text))
+                    .child(txt("CONNECT A CUSTOM SERVICE", SETTINGS_HEADING, c.text))
                     .child(
                         row()
                             .w_full()
@@ -1739,7 +1715,7 @@ pub fn settings_apps_body<S: 'static>(
                         }
                     }
 
-                    body = body.child(card_box(card, c, 10.));
+                    body = body.child(settings_group(card, c, 10.));
                 }
             } else if loading || busy {
                 body = body.child(txt("Loading connections…", BODY, c.secondary));
@@ -1761,21 +1737,24 @@ pub fn settings_browser_body<S: 'static>(
     mut body: El,
 ) -> El {
     let cap = crate::browser::capability();
+    let chromium = crate::browser_engine::chromium_requested();
     let (status_badge, status_detail, is_ok) = match cap {
         Capability::Embedded => (
             "Ready",
-            "Native embedded WebKit browser is available in this Rune desktop session.".to_owned(),
+            if chromium { "Chromium · Work area" } else { "WebKit · Work area" }.to_owned(),
             true,
         ),
         Capability::NativeWindow => (
             "Ready",
-            "On Wayland, Tot opens pages in a separate native WebKit window.".into(),
+            "WebKit · Separate window on Wayland".into(),
             true,
         ),
         Capability::Unsupported(reason) => ("Unavailable", reason, false),
     };
 
-    let sign_in_detail = if cfg!(target_os = "linux") {
+    let sign_in_detail = if chromium {
+        "Tot does not connect to password vaults."
+    } else if cfg!(target_os = "linux") {
         "Tot does not connect to password vaults. This WebKit browser does not support passkeys or security keys."
     } else {
         "Tot does not connect to password vaults. Passkeys and security keys for third-party sites require Apple browser authorization that this build does not have."
@@ -1785,8 +1764,8 @@ pub fn settings_browser_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("Browser access", SECTION_TITLE, c.text))
-            .child(card_box(
+            .child(txt("Browser access", SETTINGS_HEADING, c.text))
+            .child(settings_group(
                 col()
                     .w_full()
                     .padding(12.)
@@ -1796,7 +1775,7 @@ pub fn settings_browser_body<S: 'static>(
                             .w_full()
                             .gap(8.)
                             .items_center()
-                            .child(txt("Embedded browser runtime", LABEL, c.text).grow(1.))
+                            .child(txt("Browser engine", LABEL, c.text).grow(1.))
                             .child(badge_pill(
                                 status_badge,
                                 if is_ok { c.working_bg } else { c.paused_bg },
@@ -1809,10 +1788,10 @@ pub fn settings_browser_body<S: 'static>(
                         col()
                             .w_full()
                             .gap(2.)
-                            .child(txt("Tot on this device", LABEL, c.text))
+                            .child(txt("Tab privacy", LABEL, c.text))
                             .child(
                                 txt(
-                                    "Tabs on this computer share one sign-in profile. Use Sign in privately in the browser menu to keep the tab out of Tot’s tools.",
+                                    "Tabs share a sign-in profile on this device. Choose “Sign in privately” to keep a tab out of Tot’s tools.",
                                     META,
                                     c.secondary,
                                 )

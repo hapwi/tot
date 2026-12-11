@@ -3,7 +3,7 @@
 use super::DesktopSurfacesState;
 use super::models::{HostMachineInfo, NetworkMode, PairingAccessLevel, PrivateNetworkStatus};
 use super::ui::{
-    BODY, LABEL, META, PAGE_TITLE, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
+    BODY, LABEL, META, PAGE_TITLE, SETTINGS_HEADING, badge_pill, banner, settings_group, confirm_bar,
     external_url_button, input_field, primary_button, secondary_button, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
@@ -35,16 +35,12 @@ pub fn settings_host_devices_body<S: 'static>(
         row()
             .w_full()
             .items_center()
-            .child(txt("Connected host", SECTION_TITLE, c.text).role("heading").level(2))
+            .child(txt("Connected host", SETTINGS_HEADING, c.text).role("heading").level(2))
             .child(el().grow(1.))
-            .child(secondary_button(
-                "host-devices-refresh".into(),
-                if loading { "Refreshing…" } else { "Refresh" },
-                false,
-                loading || busy,
-                c,
+            .child(super::ui::refresh_button(
+                "host-devices-refresh", "Refresh host and devices", loading || busy, c,
                 move |root: &mut S| write(root).request_host_devices_load(),
-            ).min_w(96.)),
+            )),
     );
 
     if let Some(data) = &s.host_devices_data {
@@ -82,7 +78,7 @@ pub fn settings_host_devices_body<S: 'static>(
                 .w_full()
                 .gap(8.)
                 .items_center()
-                .child(txt("Paired devices", SECTION_TITLE, c.text))
+                .child(txt("Paired devices", SETTINGS_HEADING, c.text))
                 .child(el().grow(1.));
             if can_manage_devices {
                 devices_header = devices_header.child(secondary_button(
@@ -270,7 +266,7 @@ pub fn settings_host_devices_body<S: 'static>(
                 }
             }
 
-            body = body.child(card_box(card, c, 10.));
+            body = body.child(settings_group(card, c, 10.));
         }
 
         // 2. Worker environments
@@ -279,7 +275,7 @@ pub fn settings_host_devices_body<S: 'static>(
                 row()
                     .w_full()
                     .items_center()
-                    .child(txt("Worker environments", SECTION_TITLE, c.text))
+                    .child(txt("Worker environments", SETTINGS_HEADING, c.text))
                     .child(el().grow(1.))
                     .child(secondary_button(
                         "envs-discover".into(),
@@ -293,7 +289,7 @@ pub fn settings_host_devices_body<S: 'static>(
 
             if let Some(local) = &envs.local {
                 let enabled = local.enabled;
-                env_section = env_section.child(card_box(
+                env_section = env_section.child(settings_group(
                     row()
                         .w_full()
                         .padding(12.)
@@ -437,7 +433,7 @@ pub fn settings_host_devices_body<S: 'static>(
                         move |root: &mut S| write(root).confirm_remove_environment(slot_go.clone()),
                     ));
                 }
-                env_section = env_section.child(card_box(card, c, 10.));
+                env_section = env_section.child(settings_group(card, c, 10.));
             }
 
             body = body.child(env_section);
@@ -539,8 +535,8 @@ pub fn settings_host_devices_body<S: 'static>(
                 col()
                     .w_full()
                     .gap(8.)
-                    .child(txt("Linked Tot hosts", SECTION_TITLE, c.text))
-                    .child(card_box(links_card, c, 10.)),
+                    .child(txt("Linked Tot hosts", SETTINGS_HEADING, c.text))
+                    .child(settings_group(links_card, c, 10.)),
             );
         }
     } else if loading || busy {
@@ -641,7 +637,7 @@ fn host_network_card<S: 'static>(
                 .child(txt("Tailscale HTTPS", LABEL, c.text))
                 .child(txt(&desc, META, c.secondary).w_full().wrap()),
         );
-        return card_box(card, c, 10.);
+        return settings_group(card, c, 10.);
     }
 
     let mode = s.effective_network_mode();
@@ -885,7 +881,7 @@ fn host_network_card<S: 'static>(
         }
     }
 
-    card_box(card, c, 10.)
+    settings_group(card, c, 10.)
 }
 
 fn own_device_pairing_panel<S: 'static>(
@@ -1269,9 +1265,9 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
             c.secondary,
             Some(*progress),
         ),
-        ClientUpdatePhase::Ready { offer, staged } => (
+        ClientUpdatePhase::Ready { .. } => (
             "Ready to install",
-            format!("{}. {}", label(offer), staged.verified_summary),
+            String::new(),
             c.working,
             None,
         ),
@@ -1319,7 +1315,7 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
                     .child(txt(title, super::ui::LABEL_STRONG, if is_error { c.error } else { c.text }).grow(1.).min_w(0.).wrap()
                     .role(if is_error { "alert" } else { "status" })
                     .label(if is_error { format!("{title}. {detail}") } else { title.to_owned() })))
-                .child(txt(&detail, META, c.secondary).w_full().wrap_anywhere()))
+                .children((!detail.is_empty()).then(|| txt(&detail, META, c.secondary).w_full().wrap_anywhere())))
             .children(progress.map(|pct| {
                 txt(&format!("{}%", pct.min(100)), META, c.text).w(42.).align(rune::Align::End)
             })))
@@ -1340,7 +1336,10 @@ fn client_self_update_section<S: 'static>(
     let can_read = s.client.scopes().can_read;
     let checking = s.update_check_pending();
     let checking_download = s.client_download_after_check.is_some();
-    let installed = env.installed_build_label();
+    let mut installed = env.installed_build_label();
+    if let ClientUpdatePhase::Ready { offer, .. } = phase {
+        installed.push_str(&format!(" → v{}", offer.display_version()));
+    }
     let heading = if s.coordinates_local_host() {
         format!("{} · {installed}", s.host_display_name())
     } else {
@@ -1407,7 +1406,7 @@ fn client_self_update_section<S: 'static>(
         .w_full()
         .padding(14.)
         .gap(12.)
-        .child(row().w_full().gap(12.).items_start().instant_changes()
+        .child(row().w_full().flex_wrap().gap(12.).items_start().instant_changes()
             .child(update_glyph(&crate::hugeicons::LAPTOP, c))
             .child(col().grow(1.).min_w(160.).gap(6.)
                 .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
@@ -1465,7 +1464,7 @@ fn client_self_update_section<S: 'static>(
     let offer = s.desktop_offer_for_notes();
     card = card.children(confirmation)
         .children(offer.and_then(|offer| desktop_notes_inset(s, offer, write, c)));
-    card_box(card, c, 10.)
+    settings_group(card, c, 10.)
 }
 
 fn update_notes_panel<S: 'static>(
@@ -1586,7 +1585,7 @@ fn settings_notes_inset<S: 'static>(
     if earlier.is_none() && !history.sections.iter().any(|section| section.notes.is_some() || section.full_notes_url.is_some()) {
         return history.notice.as_deref().map(compact_status);
     }
-    let heading = txt("What’s new", SECTION_TITLE, c.text).w_full().wrap().role("heading").level(2);
+    let heading = txt("What’s new", SETTINGS_HEADING, c.text).w_full().wrap().role("heading").level(2);
     Some(well_box(col().key(key).w_full()
         .child(row().w_full().px(10.).py(8.).border_sides([0., 0., 1., 0.], c.edge_soft).child(heading))
         .child(update_notes_panel::<S>(format!("{key}-scroll"), Some(history), false, |_: &mut S| {}, 200., c, write))
@@ -1630,7 +1629,7 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
     Some(col().w_full().min_h(0.).shrink().gap(6.).children(stable_version_unavailable.then(||
         txt("Current Stable version unavailable", META, c.secondary).w_full().wrap()
     ))
-        .child(card_box(col().w_full().min_h(0.).shrink().child(button)
+        .child(settings_group(col().w_full().min_h(0.).shrink().child(button)
             .children(panel)
             .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 10.)
             .clip_rounded(10.)))
@@ -1667,6 +1666,11 @@ pub(super) fn settings_updates_actions<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
 ) -> El {
+    if s.coordinates_local_host() && s.fleet.run.is_none()
+        && matches!(s.client_update_phase, super::self_update::ClientUpdatePhase::Installing { .. })
+    {
+        return row();
+    }
     let checking = s.update_check_pending();
     let busy = checking || s.update_controls_locked();
     let plan = s.update_plan();
@@ -1692,6 +1696,11 @@ pub fn settings_updates_body<S: 'static>(
     mut body: El,
 ) -> El {
     let can_manage = s.client.scopes().can_manage_limits;
+    if s.coordinates_local_host() && s.fleet.run.is_none()
+        && matches!(s.client_update_phase, super::self_update::ClientUpdatePhase::Installing { .. })
+    {
+        return body.child(client_self_update_section(s, write, c));
+    }
     let checking = s.update_check_pending();
     let mutating = s.mutation.is_pending();
     let busy = checking || mutating;
@@ -1773,30 +1782,14 @@ pub fn settings_updates_body<S: 'static>(
             ));
             run_box = run_box.child(run_actions);
         }
-        body = body.child(card_box(run_box, c, 10.));
+        body = body.child(settings_group(run_box, c, 10.));
     }
     let delegated_local = s.delegated_to_local_host();
     let local_hosted = s.coordinates_local_host();
     let host_name = s.host_display_name();
     if let Some(msg) = &s.fleet.feedback { body = body.child(banner(msg, true, c)); }
-    // When a background hosting desktop on this exact computer owns the updater, do not show
-    // a duplicate "This desktop" card that would race it; show one unified card for this computer.
-    if !delegated_local {
-        body = body.child(client_self_update_section(s, write, c));
-    }
-    if s.preparation_request_pending() {
-        body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
-            .w_full().wrap().role("status"));
-    } else if plan.count() > 1 && !confirming && !working
-        && (s.can_prepare_desktop(&plan) || plan.hosts.iter().any(|t| s.can_prepare_target(t)))
-    {
-        body = body.child(card_box(col().key("updates-prepare-fleet").w_full().padding(12.).gap(8.)
-            .child(txt("Download and verify updates on supported computers. Nothing restarts until you confirm installation.", META, c.secondary).w_full().wrap())
-            .child(row().child(secondary_button("updates-prepare-all".into(), "Prepare updates", false, busy, c,
-                move |root: &mut S| write(root).prepare_fleet(None)))), c, 10.));
-    }
     let local = s.updates_data.as_ref().and_then(|d| d.host_update.as_ref());
-    body = body.children(host_update_decision(s, write, c).map(|decision| card_box(decision.padding(14.), c, 10.)));
+    body = body.children(host_update_decision(s, write, c).map(|decision| settings_group(decision.padding(14.), c, 10.)));
     let release_check = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref());
     let next = release_check.and_then(|r| r.as_ref().ok()).filter(|r| r.available).and_then(|r| r.version.as_deref());
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
@@ -1879,7 +1872,7 @@ pub fn settings_updates_body<S: 'static>(
                     .child(txt(state, super::ui::LABEL_STRONG, if failed { c.error } else { c.text })))
                 .children((message != state && !(needs_update && message.starts_with("Version ") && message.ends_with(" is available.")))
                     .then(|| txt(&message, META, c.secondary).w_full().wrap().role("status"))));
-        let mut actions = row().gap(6.).items_center().self_center();
+        let mut actions = row().flex_wrap().gap(6.).items_center().self_center();
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
             if preparation.is_none_or(|r| r.phase == "prepared" && r.version == t.version) {
@@ -1911,7 +1904,7 @@ pub fn settings_updates_body<S: 'static>(
             .and_then(|request| request.progress)
             .map(|percent| super::fleet::update_progress("update-host-progress", percent.clamp(0., 100.).round() as u8, c));
         let show_actions = can_discard || (target.is_some() && !confirming);
-        let top = row().w_full().gap(12.).items_start()
+        let top = row().w_full().flex_wrap().gap(12.).items_start()
             .child(update_glyph(&crate::hugeicons::LAPTOP, c))
             .child(info)
             .children(show_actions.then_some(actions));
@@ -1936,7 +1929,7 @@ pub fn settings_updates_body<S: 'static>(
         {
             card = card.children(desktop_notes_inset(s, offer, write, c));
         }
-        card_box(card, c, 10.)
+        settings_group(card, c, 10.)
     };
     let host_target = plan.hosts.iter().find(|t| t.peer.is_none());
     // This desktop runs the host itself: the desktop card above already names this computer and
@@ -1951,6 +1944,22 @@ pub fn settings_updates_body<S: 'static>(
     for peer in &s.fleet.peers {
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));
         body = body.child(render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(), peer.version.as_deref(), peer.error.as_deref(), target, !peer.control));
+    }
+    // When a background hosting desktop on this exact computer owns the updater, do not show
+    // a duplicate "This desktop" card that would race it; show one unified card for this computer.
+    if !delegated_local {
+        body = body.child(client_self_update_section(s, write, c));
+    }
+    if s.preparation_request_pending() {
+        body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
+            .w_full().wrap().role("status"));
+    } else if plan.count() > 1 && !confirming && !working
+        && (s.can_prepare_desktop(&plan) || plan.hosts.iter().any(|t| s.can_prepare_target(t)))
+    {
+        body = body.child(settings_group(col().key("updates-prepare-fleet").w_full().padding(12.).gap(8.)
+            .child(txt("Download and verify updates on supported computers. Nothing restarts until you confirm installation.", META, c.secondary).w_full().wrap())
+            .child(row().child(secondary_button("updates-prepare-all".into(), "Prepare updates", false, busy, c,
+                move |root: &mut S| write(root).prepare_fleet(None)))), c, 10.));
     }
     let mut prefs = col().w_full().padding(14.).gap(13.);
     if !delegated_local {
@@ -1983,8 +1992,8 @@ pub fn settings_updates_body<S: 'static>(
     }
     if !delegated_local || s.update_policy.is_some() {
         body = body.child(col().w_full().gap(8.)
-            .child(txt("Preferences", SECTION_TITLE, c.text).role("heading").level(2))
-            .child(card_box(prefs, c, 10.)));
+            .child(txt("Preferences", SETTINGS_HEADING, c.text).role("heading").level(2))
+            .child(settings_group(prefs, c, 10.)));
     }
     if s.updates_data.is_none() && busy {
         body = body.child(txt("Reading host update status…", BODY, c.secondary));

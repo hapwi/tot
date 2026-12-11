@@ -54,6 +54,7 @@ enum Done {
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    single_pane: std::cell::Cell<bool>,
     pub(crate) room: Option<String>,
     messages: Vec<Message>,
     /// The open room's messages have been read once, so later ones are new arrivals.
@@ -90,11 +91,11 @@ impl Panel {
     pub(crate) fn toggle_details_for_test(&mut self) { self.details = !self.details; }
 
     /// Something above the room list is open: the creator, a room's details or (narrow) a room.
-    pub(crate) fn back(&mut self, narrow: bool) -> bool {
+    pub(crate) fn back(&mut self) -> bool {
         if self.creator.take().is_some() { return true; }
         if self.adding.take().is_some() || self.rename.take().is_some() { return true; }
         if self.details { self.details = false; return true; }
-        if narrow && self.room.is_some() { self.leave_room(); return true; }
+        if self.single_pane.get() && self.room.is_some() { self.leave_room(); return true; }
         false
     }
 
@@ -485,8 +486,8 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
 
 fn back_button(c: &Colors) -> El {
     icon_button("group-back", "Back to chats", &icons::CHEVRON_LEFT, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
-        let narrow = s.narrow.get();
-        s.group_chat.back(narrow);
+        // This control is only drawn in a single-pane chat, even in a wide window.
+        s.group_chat.back();
         tx.focus_when_shown("group-new", tx.by_keys());
     })
 }
@@ -702,15 +703,12 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
     let people = format!("{} {}", room.members.len(), if room.members.len() == 1 { "member" } else { "members" });
     let mut header = header(docked, c);
     if narrow { header = header.child(back_button(c)); }
-    // Avatars and a people count, as in a modern chat header; the button opens the members.
-    let details = row().key("group-details").h(34.).pl(4.).pr(8.).gap(6.).items_center().radius(17.)
+    let details = row().key("group-details").h(28.).px(9.).gap(6.).items_center().radius(8.).no_window_drag()
         .continuous_corners().border(1., c.edge_soft)
         .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
         .expanded(panel.details).label(format!("{people}. Show chat details")).help("Members and chat details")
-        .child(faces(s, room, 24., c))
-        .child(row().gap(3.).items_center().a11y_hidden()
-            .child(glyph(&crate::hugeicons::USER_MULTIPLE, 14., c.secondary))
-            .child(label(&room.members.len().to_string(), NAV_ITEM, c.secondary)))
+        .child(glyph(&crate::hugeicons::USER_MULTIPLE, 15., c.secondary).a11y_hidden())
+        .child(label(&people, META, c.text).a11y_hidden())
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
             s.group_chat.details = !s.group_chat.details;
             if s.group_chat.details { tx.focus_when_shown("group-details-close", tx.by_keys()); }
@@ -915,6 +913,7 @@ fn empty_main(c: &Colors) -> El {
 pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
     let panel = &s.group_chat;
     let narrow = width < 760.;
+    panel.single_pane.set(narrow);
     let details_open = panel.details && panel.creator.is_none() && room(s).is_some();
     // A room with its details open needs the width; the list steps aside below this.
     let list_shown = !narrow && !(details_open && width < 1180.);
@@ -983,7 +982,7 @@ mod tests {
 
     #[test]
     fn a_chat_opens_from_its_list_completes_mentions_and_escape_steps_back() {
-        for width in [1100., 390.] {
+        for width in [1100., 700., 390.] {
             let mut rt = Runtime::new(room_state(), view, (width, 760.), Env::new(true, 1.));
             rt.on_key = Some(on_key);
             settle(&mut rt);
@@ -994,7 +993,14 @@ mod tests {
             press(&mut rt, "group/g1");
             settle(&mut rt);
             assert!(find(&rt, "group-room").is_some());
-            assert_eq!(find(&rt, "group/g1").is_some(), width > 600., "{width}: the list stays beside a wide room");
+            assert_eq!(find(&rt, "group/g1").is_some(), width > 760., "{width}: the list stays beside a wide room");
+            if width < 760. {
+                press(&mut rt, "group-back");
+                settle(&mut rt);
+                assert!(find(&rt, "group/g1").is_some());
+                press(&mut rt, "group/g1");
+                settle(&mut rt);
+            }
             let bot = rt.state.catalog.project_bots[0].clone();
             let prefix: String = bot.name.chars().take(2).collect();
             rt.state.group_chat.draft = TextEdit::new(&format!("hi @{prefix}"));
@@ -1036,7 +1042,7 @@ mod tests {
             };
             while find(&rt, "group-details-panel").is_some() { escape(&mut rt); }
             assert!(rt.state.show_groups && rt.state.group_chat.room.is_some(), "Escape closes the details first");
-            if width < 600. {
+            if width < 760. {
                 escape(&mut rt);
                 assert!(rt.state.show_groups && rt.state.group_chat.room.is_none(), "then steps back to the list");
             }

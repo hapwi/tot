@@ -145,15 +145,12 @@ pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     let selected = s.project_context.project.as_ref() == Some(&id);
     let name = if selected { "Hide project knowledge" } else { "Project knowledge" };
     let compact = s.embedded || s.narrow.get();
-    let mut button = row().key("project-context-open").h(if compact { 44. } else { 28. })
+    let button = row().key("project-context-open").h(if compact { 44. } else { 28. })
         .px(if compact { 12. } else { 8. }).gap(6.).items_center().radius(8.).continuous_corners()
         .hover_fill(c.hover).role("button").label(name)
         .help("Project knowledge · instructions and documents this project's bot and workers read")
         .focusable(true).press_on_return().cursor(Cursor::Pointer).no_window_drag()
-        .child(glyph(&BOOK_OPEN, 15., c.secondary).a11y_hidden());
-    if !compact {
-        button = button.child(label("Knowledge", NAV, c.text).a11y_hidden());
-    }
+        .child(glyph(&BOOK_OPEN, 16., c.secondary).a11y_hidden());
     let button = if selected { selected_fill(button, c) } else { button };
     Some(button.on_press_tx(move |s: &mut State, tx: &mut Tx| {
         s.project_context.close();

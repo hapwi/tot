@@ -161,7 +161,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
                 "GET",
                 "/api/state?native=1&messages=1",
                 None::<(&str, &str)>,
-                r#"{"preferences":{"theme":"dark","lightPalette":"grove","darkPalette":"ocean","nickname":"Totty","motion":false,"detailedReplies":true,"progressUpdates":true,"promptSuggestions":false,"customInstructions":"Be concise.","hapstack":true},"service":{"version":"0.4.2"},"hapstack":{"version":"1.2.0","source":"bundled"}}"#,
+                r#"{"preferences":{"theme":"dark","lightPalette":"t3-code","darkPalette":"t3-chat","nickname":"Totty","motion":false,"detailedReplies":true,"progressUpdates":true,"promptSuggestions":false,"customInstructions":"Be concise.","hapstack":true},"service":{"version":"0.4.2"},"hapstack":{"version":"1.2.0","source":"bundled"}}"#,
             ),
             (
                 "GET",
@@ -172,7 +172,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
             (
                 "POST",
                 "/api/preferences",
-                Some(("darkPalette", "iris")),
+                Some(("darkPalette", "t3-chat")),
                 r#"{"ok":true}"#,
             ),
             (
@@ -296,8 +296,8 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
     let client = DesktopClient::new(&endpoint, "", "", None, None).unwrap();
     let settings = client.fetch_settings().unwrap();
     assert_eq!(settings.preferences.appearance.mode, AppearanceMode::Dark);
-    assert_eq!(settings.preferences.appearance.palettes.light, "grove");
-    assert_eq!(settings.preferences.appearance.palettes.dark, "ocean");
+    assert_eq!(settings.preferences.appearance.palettes.light, "t3-code");
+    assert_eq!(settings.preferences.appearance.palettes.dark, "t3-chat");
     assert_eq!(settings.preferences.nickname, "Totty");
     assert!(!settings.preferences.motion);
     assert_eq!(settings.owner_name.as_deref(), Some("Taylor"));
@@ -309,7 +309,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
 
     client
         .save_preferences(&PreferencesPatch {
-            dark_palette: Some("iris".into()),
+            dark_palette: Some("t3-chat".into()),
             ..PreferencesPatch::default()
         })
         .unwrap();
@@ -722,7 +722,7 @@ fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
     // Device theme override works even on read-only connection.
     click_key(&mut rt, "settings-tab-appearance");
     click_key(&mut rt, "appearance-mode-dark");
-    click_key(&mut rt, "theme-dark-ember");
+    click_key(&mut rt, "theme-dark-t3-code");
     let colors = rt.state.surfaces.colors(false);
     assert!(colors.dark);
     assert!(rt.state.surfaces.appearance().has_device_override());
@@ -1945,6 +1945,9 @@ fn settings_visual_fixture() {
             inspect(&mut rt, label);
             let elements = rt.elements();
             let find = |key| elements.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key));
+            if label == "ready" {
+                assert!(!elements.iter().any(|el| el.text.as_deref().is_some_and(|text| text.contains("Fixture verified"))));
+            }
             let current_top = find("updates-host-card").expect("host card").rect[1];
             if label != "confirm" {
                 let host_top = if rt.state.surfaces.desktop_offer_for_notes().is_some() {

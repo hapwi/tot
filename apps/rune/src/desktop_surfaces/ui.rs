@@ -64,6 +64,26 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
         .shadow(1., 2., c.shadow.alpha(shadow_alpha))
 }
 
+/// Keep grouped preferences quieter than controls raised above them.
+pub fn settings_group(node: El, c: &ThemeColors, radius: f32) -> El {
+    node.fill(c.panel.mix(c.card, 0.72))
+        .radius(radius).continuous_corners()
+        .border_gradient(1., c.edge_soft, c.edge)
+}
+
+pub const SETTINGS_HEADING: TextStyle = LABEL_STRONG;
+
+pub(super) fn refresh_button<S: 'static>(
+    key: &str, name: &str, busy: bool, c: &ThemeColors, refresh: impl Fn(&mut S) + 'static,
+) -> El {
+    neutral_focus(el().key(key).size(BUTTON_H, BUTTON_H).center().radius(7.), c)
+        .role("button").label(name).help(name).focusable(true).press_on_return()
+        .disabled(busy).hover_fill(c.hover)
+        .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
+        .child(rune::icon(&crate::hugeicons::REFRESH, 15.).color(if busy { c.muted } else { c.secondary }))
+        .on_press(refresh)
+}
+
 /// A settings row keeps actions at the trailing edge. Text fields move under their labels
 /// when the available column is too narrow to read both at once.
 pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &ThemeColors) -> El {
@@ -272,8 +292,7 @@ pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeC
     let fill = button_fill(c);
     let hover = if c.dark { fill.mix(Color::WHITE, 0.06) } else { c.hover };
     if selected {
-        let tint = c.action.alpha(if c.dark { 0.16 } else { 0.10 });
-        return node.fill(tint).border(1., c.action.alpha(0.55)).hover_fill(tint).press_fill(c.well_hover);
+        return lifted(node, c).press_fill(c.well_hover);
     }
     node.fill(fill)
         .border(1., hairline(c))

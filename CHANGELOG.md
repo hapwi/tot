@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Settings now has a dedicated sidebar, clearer groups and compact controls across all twelve pages. Tot, T3 Code and T3 Chat keep distinct inset surfaces in light and dark modes. Retired palettes fall back to Tot.
+- Desktop updates show one installation progress view while the local host restarts. Ready updates keep the version visible without technical verification text.
+- Project chats group work, knowledge and pull requests in a compact toolbar. Mini chat shows its conversation title and keeps worker activity clear of the transcript.
+- Back returns to the chat list in single-pane layouts. Group chats show a simpler member count and skip bots already addressed in the same hand-off chain.
+- Desktop browser cleanup leaves tabs you opened or interacted with in place, even after you hand control back to Tot.
+
 ## 2.15.1 - 2026-12-11
 
 - When Claude reports 0% without a five-hour reset time, a Claude-only usage recheck waits briefly for confirmation without sending another model request.

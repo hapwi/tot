@@ -474,7 +474,7 @@ final class AppearanceFixtureHost: URLProtocol, @unchecked Sendable {
         instanceId: "00000000-0000-4000-8000-000000000044", origin: "https://appearance.fixture.invalid",
         deviceId: "fixture", accessToken: "fixture", expiresAt: nil, scopes: ["read", "settings:write"])
     private static let lock = NSLock()
-    private nonisolated(unsafe) static var preferences = ["theme": "dark", "lightPalette": "tot-bot", "darkPalette": "ocean"]
+    private nonisolated(unsafe) static var preferences = ["theme": "dark", "lightPalette": "tot-bot", "darkPalette": "t3-code"]
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "appearance.fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

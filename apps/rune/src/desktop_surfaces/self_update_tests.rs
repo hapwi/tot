@@ -2160,10 +2160,10 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             }
         };
         inspect(&mut rt, "ready-empty-notes");
+        assert!(!rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("Verified package"))));
         assert!(!has_key(&rt, "sidebar-update-notes"));
         assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Ready to install")));
         for text in ["This desktop & host", "v1.14.0 → v1.14.1",
-            "Verified package signature, integrity, and version.",
             "Tot and its host will restart on this computer, interrupting active runs."] {
             assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(text)), "{text}");
         }
@@ -2243,6 +2243,15 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Updating Tot")));
         check_notes(&mut rt);
         inspect(&mut rt, "updating-scrolled-notes");
+        rt.update(|s, _| {
+            s.surfaces.fleet.run = None;
+            s.surfaces.fleet.peers_error = Some("Couldn’t check linked computers.".into());
+            s.surfaces.client_update_phase = ClientUpdatePhase::Installing { version: "1.14.1".into() };
+        });
+        inspect(&mut rt, "local-installing");
+        assert!(has_key(&rt, "client-updates-status"));
+        assert!(!has_key(&rt, "sidebar-update-confirm"));
+        assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref().is_some_and(|t| t.contains("Couldn’t check"))));
     }
 }
 

@@ -224,7 +224,7 @@ impl Browser {
             session.send(json!({ "type": "control-released", "threadId": key.thread_id, "tabId": key.tab_id, "releaseId": release }));
             return true;
         }
-        if binding.control != Control::You && !tab.floating && !self.device.pending.iter().any(|p| p.id == tab.id) {
+        if tab.agent_disposable && binding.control != Control::You && !tab.floating && !self.device.pending.iter().any(|p| p.id == tab.id) {
             self.close_tab(index);
             return true;
         }
@@ -259,8 +259,10 @@ impl Browser {
                 error("Close an unused browser tab before opening a new one.");
                 return false;
             }
+            let index = self.tabs.len();
             self.add_tab(next_tab_id(), url);
-            self.tabs.len() - 1
+            self.tabs[index].agent_disposable = true;
+            index
         };
         let tab = &mut self.tabs[index];
         let binding = tab.binding.get_or_insert_with(|| Binding::new(tab.id, key, message["localTabId"].is_null()));
@@ -297,7 +299,7 @@ impl Browser {
                 } else if message["expectedUrl"].as_str() != Some(page_url(tab).as_str()) {
                     return (fail("changed"), false);
                 }
-                if busy || binding.is_none() {
+                if busy || binding.is_none() || !tab.agent_disposable {
                     return (fail("protected"), false);
                 }
                 self.close_tab(index);
@@ -568,6 +570,7 @@ impl Browser {
         let Some(tab) = self.tabs.get_mut(index) else { return false; };
         if tab.binding.as_ref().is_some_and(|b| b.control == Control::Tot) { return false; }
         tab.human_at = Some(Instant::now());
+        tab.agent_disposable = false;
         if let Some(binding) = &mut tab.binding { binding.invalidate_observation(); }
         true
     }
@@ -680,8 +683,28 @@ mod tests {
         assert!(!queued_before_claim.live(), "a new owner must not inherit the previous owner's commands");
         assert_eq!(browser.manage_device_tabs(&session, &reveal, true).0["error"], "changed");
         assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
-            "expectedOwner":target, "expectedUrl":"https://page.example/"}), true).0["status"], "closed");
-        assert_eq!(browser.tabs.len(), 2);
+            "expectedOwner":target, "expectedUrl":"https://page.example/"}), true).0["error"], "protected");
+        assert_eq!(browser.tabs.len(), 3, "claiming cannot undo user interaction");
+    }
+
+    #[test]
+    fn device_cleanup_only_closes_untouched_agent_tabs() {
+        let (session, _outgoing) = Session::fixture();
+        let mut browser = Browser::new();
+        browser.new_tab("https://local.example/");
+        let id = browser.tabs[0].local_id;
+        let mut open = json!({"type":"open","threadId":"thread","tabId":"user","localTabId":id});
+        assert!(browser.device_command(&session, &open, true));
+        let close = json!({"operation":"close","localTabId":id,"expectedUrl":"https://local.example/"});
+        assert_eq!(browser.manage_device_tabs(&session, &close, true).0["error"], "protected");
+        open["type"] = json!("close");
+        assert!(!browser.device_command(&session, &open, true));
+        let fresh = json!({"type":"open","threadId":"thread","tabId":"agent","url":"https://agent.example/"});
+        assert!(browser.device_command(&session, &fresh, true));
+        let cleanup = json!({"operation":"close","localTabId":browser.tabs[1].local_id,"expectedOwner":fresh});
+        assert_eq!(browser.manage_device_tabs(&session, &cleanup, true).0["status"], "closed");
+        assert_eq!(browser.tabs.len(), 1);
+        assert_eq!(browser.tabs[0].local_id, id);
     }
 
     #[test]
