@@ -361,6 +361,7 @@ export function mainVoiceChat(
     mayDispatch: () => boolean,
     explicitProject: boolean,
     matchingPersona?: string,
+    resolvedProjectId?: string,
   ): Promise<{ id: string } | { answer: string; saved?: true }> | null => {
     if (!safeMemoryText(text)) return Promise.resolve({ answer: "I won’t send a request that may contain a credential." });
     if (direct.has(messageId)) return Promise.resolve({ id: messageId });
@@ -383,7 +384,9 @@ export function mainVoiceChat(
         activeBot,
       )
       : { exact: [], close: [] };
-    const matches = matched.exact;
+    const matches = resolvedProjectId
+      ? (bots ?? []).filter((bot) => bot.projectId === resolvedProjectId)
+      : matched.exact;
     if (matches.length > 1) {
       const folders = [...new Set(matches.flatMap((bot) => bot.projectIdentity?.folder ? [bot.projectIdentity.folder] : []))];
       return Promise.resolve({ answer: folders.length === matches.length && folders.length <= 4
@@ -1240,17 +1243,23 @@ export function mainVoiceChat(
 
   // Named corrections clear the previous target before looking anything up.
   let lastReleaseProject: string | null | undefined;
-  const shippedUpdate = async (projectName?: string): Promise<VoiceToolResult> => {
+  const shippingTarget = (projectName?: string) => {
     assertCurrent();
     const previous = lastReleaseProject;
     if (projectName) lastReleaseProject = null;
     const resolved = projectName ? resolveRegisteredProject(projectName)
       : { ok: true as const, project: registeredProjects()?.find((row) => row.id ===
         (previous === undefined ? projectId : previous)) ?? null };
-    if (!resolved.ok) return { ok: false, error: resolved.error };
+    if (!resolved.ok) return { ok: false as const, error: resolved.error };
     const target = resolved.project;
-    if (!target) return { ok: false, error: "Which project's latest release should I check?" };
+    if (!target) return { ok: false as const, error: "Which project's latest release should I check?" };
     lastReleaseProject = target.id;
+    return { ok: true, target } as const;
+  };
+  const shippedUpdate = async (projectName?: string): Promise<VoiceToolResult> => {
+    const resolved = shippingTarget(projectName);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    const { target } = resolved;
     const title = projectLabel(target.id, target.title);
     const repository = projectIdentity(target).repository;
     const locator = repository && repository.startsWith("github.com/") ? repository : null;
@@ -1276,7 +1285,7 @@ export function mainVoiceChat(
     if (!entry) return { ok: false, error: `I couldn’t verify a published release or a merged pull request for ${title}.` };
     const details = await pullRequestDetail(target.title, entry.number, target).catch(() => null);
     const changes = details?.ok ? (JSON.parse(details.result) as { summary: string }).summary : "";
-    return { ok: true, result: `I couldn’t verify a published release for ${title}. Its latest verified merge was ${entry.title}.${changes ? " " + changes : ""}` };
+    return { ok: true, result: `I couldn’t verify a published release for ${title}. Its latest verified merge was PR #${entry.number}, ${entry.title}.${changes ? " " + changes : ""}` };
   };
 
   return {
@@ -1382,6 +1391,16 @@ export function mainVoiceChat(
       return call.end(interrupted, () => assertHandoffAllowed(() => true, true));
     },
     started(at) { if (current()) call.started(at); },
+    shippingOwner(projectName, messageId, mayDispatch) {
+      const resolved = shippingTarget(projectName);
+      if (!resolved.ok) return Promise.resolve({ answer: resolved.error });
+      const { target } = resolved;
+      if (!chat.actAs?.delivery || !chat.actAs.projectBots().some((bot) => bot.projectId === target.id)) return null;
+      const question = "What shipped last in this project? Read only. Check published releases, deployment evidence and recent merged pull requests. " +
+        "Give a short spoken answer with the date, PR number and what changed. Distinguish a merge from a verified deployment. " +
+        "If shipping cannot be confirmed, report the latest verified merge. Do not change anything.";
+      return dispatchProjectHandoff(projectName ?? target.title, question, messageId, mayDispatch, true, undefined, target.id);
+    },
     projectRequest(text, messageId, mayDispatch) {
       if (spokenMainRequest(text)) return null;
       const request = spokenProjectRequest(text);

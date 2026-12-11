@@ -66,8 +66,13 @@ function generatedOverview(call: CallEnd, source: CallSource[], result: unknown)
     return text.replace(/[\\`*_~\[\]<>!]/g, "\\$&");
   };
   const section = (label: string, value: unknown) => {
-    if (!Array.isArray(value) || value.length > 2) throw new Error(unavailable);
-    return value.length ? [`**${label}**\n${value.map((item) => `- ${line(item, 190)}`).join("\n")}`] : [];
+    if (!Array.isArray(value)) return [];
+    // An unusable optional bullet must not discard an independently validated summary.
+    const items = value.slice(0, 2).flatMap((item) => {
+      try { return [`- ${line(item, 190)}`]; }
+      catch { return []; }
+    });
+    return items.length ? [`**${label}**\n${items.join("\n")}`] : [];
   };
   if (!result || typeof result !== "object") throw new Error(unavailable);
   const { summary, decisions, takeaways, openItems } = result as Record<string, unknown>;
@@ -140,19 +145,28 @@ export class VoiceCallThreads {
       turns.clear();
       if (!source.length || !this.canPost(call)) return "none";
       this.save(id, { ...call, state: "generating" });
-      let receipt = failure(call, unavailable);
+      let reason = "No eligible call content was available for an overview.";
+      let receipt = failure(call, reason);
       const assertGrant = () => {
+        reason = "Tot couldn’t confirm permission to summarize this call.";
         if (!this.canPost(call) || !sameVoiceCallBinding(this.current(), binding) || !maySynthesize())
           throw new Error("Voice overview access changed.");
+        reason = "The selected provider couldn’t generate the overview.";
       };
       try {
         assertGrant();
-        if (this.synthesize && source.some(({ caller, tot }) => caller !== "[Omitted]" || tot)) {
+        if (source.some(({ caller, tot }) => caller !== "[Omitted]" || tot)) {
+          if (!this.synthesize) throw new Error(unavailable);
           const result = await this.synthesize(id, binding, JSON.stringify({ interrupted, ownerKnown, turns: source }), assertGrant);
+          assertGrant();
+          reason = "The generated overview didn’t pass the summary and privacy checks.";
           receipt = { ...call, state: "ready", failed: false, text: generatedOverview(call, source, result) };
         }
-      } catch {
-        // No transcript fallback, provider error text, or second model request after uncertain acceptance.
+      } catch (error) {
+        // Never persist the provider error or transcript, or retry an uncertain model request.
+        if (error instanceof Error && /timed out|timeout/i.test(error.message))
+          reason = "The overview request timed out.";
+        receipt = failure(call, reason);
       }
       this.save(id, receipt);
       await this.flush();
