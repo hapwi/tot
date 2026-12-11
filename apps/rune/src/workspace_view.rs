@@ -1370,41 +1370,35 @@ fn chrome_actions(s: &State, c: &Colors) -> El {
 
 }
 
-const PIN_H: f32 = 28.;
-const PIN_W: f32 = 68.;
-const PIN_GAP: f32 = 2.;
+const PIN_H: f32 = 30.;
+const PIN_W: f32 = 60.;
 
-/// Usage for the accounts pinned in Settings › Providers or on the Usage page: each a compact
-/// pill with the provider's mark, a ring for its tightest window and the percent left.
-/// A press opens Usage.
 fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
-    let rings = s.surfaces.pinned_usage_rings();
-    if rings.is_empty() {
-        return None;
-    }
-    // One outlined group, a hairline between pins, so they read as a set rather than floating
-    // numbers; hover is a soft inset tint inside the group.
-    const PAD: f32 = 2.;
-    const DIVIDER: f32 = 1. + 2. * PIN_GAP;
-    let count = rings.len() as f32;
-    let width = count * PIN_W + (count - 1.) * DIVIDER + 2. * PAD + 2.;
-    let mut group = row().key("chrome-usage-pins").h(PIN_H).padding(PAD).items_center()
-        .radius(10.).continuous_corners().border(1., c.edge_soft);
-    for (index, (label_text, provider, left, window)) in rings.into_iter().enumerate() {
+    let meters = s.surfaces.pinned_usage_meters();
+    if meters.is_empty() { return None; }
+    const TRACK: f32 = 44.;
+    let count = meters.len() as f32;
+    let width = count * PIN_W + (count - 1.) + 6.;
+    let mut group = well(row().key("chrome-usage-pins").size(width, PIN_H).padding(2.)
+        .items_center().instant_changes().instant_entrances(), c, 10.);
+    for (index, (id, provider, left, label, reset)) in meters.into_iter().enumerate() {
         if index > 0 {
-            group = group.child(el().w(1.).h(14.).mx(PIN_GAP).fill(c.edge_soft).a11y_hidden());
+            group = group.child(el().w(1.).h(14.).fill(c.edge_soft).a11y_hidden());
         }
-        let help = format!("{label_text} · {window}: {left:.0}% left");
+        let help = reset.map_or_else(|| label.clone(), |time| format!("{label} · {time}"));
         let tone = crate::desktop_surfaces::ui::usage_tone(left, c);
-        group = group.child(row().key(format!("chrome-usage-pin-{provider}-{label_text}"))
-            .size(PIN_W, PIN_H - 2. * PAD - 2.).gap(6.).center().radius(7.).continuous_corners()
-            .role("button").label(&help).help(&help).focusable(true).no_window_drag()
-            .hover_fill(c.text.alpha(0.06)).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
-            .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
-            .children(crate::desktop_surfaces::ui::provider_brand_mark(&provider, 13., c).map(|mark| mark.a11y_hidden()))
-            .child(crate::desktop_surfaces::usage_arc(left, 15., 2.5, c).a11y_hidden())
+        let meter = el().size(TRACK, 3.).radius(1.5).fill(c.text.alpha(0.14)).a11y_hidden()
+            .children((left > 0.).then(|| el().size((TRACK * left / 100.).max(2.), 3.).radius(1.5).fill(tone)));
+        let value = row().h(16.).gap(5.).center().a11y_hidden()
+            .children(crate::desktop_surfaces::ui::provider_brand_mark(provider, 14., c))
             .child(text(format!("{left:.0}%")).font(TextStyle::new(12., 600.).lh(16.))
-                .color(if left <= 25. { tone } else { c.text }).max_lines(1).a11y_hidden()));
+                .color(c.text).max_lines(1));
+        group = group.child(col().key(format!("chrome-usage-pin-{id}"))
+            .size(PIN_W, PIN_H - 6.).gap(2.).center().radius(7.).continuous_corners()
+            .role("button").label(&label).help(&help).focusable(true).no_window_drag()
+            .hover_fill(c.well_hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
+            .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
+            .child(value).child(meter));
     }
     Some((group, width))
 }
@@ -2383,15 +2377,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     |s| &s.browser, |s| &mut s.browser,
                 ));
             }
-            window = window.child(if show_work_tabs { lane } else { lane.inert() })
-                .child(chrome_actions(s, &c).absolute(actions_x, action_y).frame_motion(work_motion));
+            // Anchor the meters to the actions. Pin count changes only extend to the left,
+            // while opening Work still moves both together on the same spring.
+            let mut actions = chrome_actions(s, &c);
             if !narrow && let Some((pins, pins_w)) = pinned_usage(s, &c) {
-                let pins_x = actions_x - pins_w - GROUP_GAP;
-                if pins_x > chrome_start + SIDEBAR_TOGGLE_W + GROUP_GAP {
-                    window = window.child(pins.absolute(pins_x, chrome_y + (CHROME_BAND_H - PIN_H) / 2.)
-                        .frame_motion(work_motion));
+                let offset = -pins_w - GROUP_GAP;
+                if actions_x + offset > chrome_start + SIDEBAR_TOGGLE_W + GROUP_GAP {
+                    actions = actions.child(pins.absolute(offset, (CHROME_BUTTON_H - PIN_H) / 2.));
                 }
             }
+            window = window.child(if show_work_tabs { lane } else { lane.inert() })
+                .child(actions.absolute(actions_x, action_y).frame_motion(work_motion));
         }
         // Above the chrome band and sidebar toggle, so neither shows through or takes a press.
         if s.changes_menu.open {

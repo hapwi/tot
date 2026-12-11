@@ -37,7 +37,6 @@ pub(crate) use models::HostUpdateDecision;
 pub(crate) use models::{MemoryEntry, MemoryViewTab};
 #[cfg(test)]
 pub(crate) use models::SettingsTab;
-pub(crate) use ui::{usage_arc, usage_ring};
 
 use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};
 use crate::worker_history::ForegroundRead;
@@ -1369,7 +1368,7 @@ impl DesktopSurfacesState {
                 && !self.usage_load.is_pending()
                 && now - self.usage_pins_read_at >= 60.
             {
-                // Pinned rings in the top bar read the host's cached limits each minute and
+                // Pinned meters in the top bar read the host's cached limits each minute and
                 // ask for a provider refresh at most every five minutes.
                 self.request_usage_load();
                 self.trigger_usage_refresh(false);
