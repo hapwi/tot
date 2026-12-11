@@ -80,7 +80,7 @@ export type Decision = {
   /** Approve armed auto-merge rather than merging at once. */
   armed?: boolean;
 };
-export type Status = "needs-review" | "changes-requested" | "updated" | "merging" | "merged" | "closed";
+export type Status = "draft" | "needs-review" | "changes-requested" | "updated" | "merging" | "merged" | "closed";
 export type ProofFileView = { id: string; name: string; mimeType: string; sizeBytes: number; type: "image" | "file"; recordedAt: string };
 
 const DECISIONS = "review-decisions";
@@ -105,9 +105,10 @@ function parseUrl(url: string) {
 }
 
 /** The review state of one pull request from its forge state and the user's last decision. */
-export function reviewStatus(detail: Pick<Detail, "state" | "headSha" | "autoMergeEnabled">, decision?: Decision): Status {
+export function reviewStatus(detail: Pick<Detail, "state" | "headSha" | "autoMergeEnabled"> & { isDraft?: boolean }, decision?: Decision): Status {
   if (detail.state === "merged") return "merged";
   if (detail.state === "closed") return "closed";
+  if (detail.isDraft && !(decision?.state === "rejected" && decision.headSha === detail.headSha)) return "draft";
   if (decision?.state === "approved" && decision.headSha === detail.headSha) return "merging";
   if (decision?.state === "rejected")
     return decision.headSha === detail.headSha ? "changes-requested" : "updated";
@@ -256,8 +257,8 @@ export class ReviewQueue {
     const { entries, errors } = await this.host.list();
     const recentCutoff = Date.now() - DONE_DAYS * 86_400_000;
     const decisions = this.decisions();
-    const wanted = entries.filter((entry) => entry.state === "open" ||
-      (decisions[prKey(entry)] && Date.parse(entry.updatedAt) > recentCutoff))
+    const wanted = entries.filter((entry) => (entry.state === "open" && (!entry.isDraft || decisions[prKey(entry)]?.state === "rejected")) ||
+      (entry.state !== "open" && decisions[prKey(entry)] && Date.parse(entry.updatedAt) > recentCutoff))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, MAX_ITEMS);
     const items: ReturnType<ReviewQueue["item"]>[] = [];
@@ -269,8 +270,10 @@ export class ReviewQueue {
         const ref: Ref = { projectId: entry.projectId, host: entry.host, repository: entry.repository, number: entry.number };
         this.refs.set(prKey(ref), ref);
         try {
+          const cached = this.details.get(prKey(ref));
           // eslint-disable-next-line no-await-in-loop -- a small worker pool reads details a few at a time
-          items.push(this.item(ref, await this.cachedDetail(ref, entry.updatedAt)));
+          const item = this.item(ref, await this.cachedDetail(ref, entry.updatedAt, cached?.detail.isDraft !== entry.isDraft));
+          if (item.status !== "draft") items.push(item);
         } catch (error) {
           failures.push({ title: `${entry.projectTitle} #${entry.number}`, message: error instanceof Error ? error.message : String(error) });
         }
@@ -316,6 +319,7 @@ export class ReviewQueue {
     const key = prKey(ref);
     if (detail.state === "merged") return { status: "merged" as const };
     if (detail.state === "closed") throw new Error("This pull request is closed. Reopen it on the forge to review it again.");
+    if (detail.isDraft) throw new Error("This pull request is still a draft.");
     if (reviewStatus(detail, this.decisions()[key]) === "changes-requested")
       throw new Error("You sent this back for changes. Approve it after the branch updates.");
     if (detail.mergeability === "conflicting")
@@ -323,8 +327,7 @@ export class ReviewQueue {
     if (detail.checks.some(failing) && !override)
       throw new Error("Checks are failing. Request changes, or approve anyway if the failures don't matter.");
     const method = detail.mergeCapabilities.squash ? "squash" : detail.mergeCapabilities.merge ? "merge" : "rebase";
-    if (detail.isDraft) await this.host.action(ref, "ready");
-    const waiting = detail.checks.some(pending) || Boolean(detail.behindBy) || detail.isDraft;
+    const waiting = detail.checks.some(pending) || Boolean(detail.behindBy);
     let armed = false;
     if (waiting) {
       if (!detail.autoMergeEnabled) {
@@ -368,7 +371,10 @@ export class ReviewQueue {
         "It returns to the review queue as soon as the branch moves.",
       ...(task ? ["", `This belongs to task ${task.taskId}.`] : []),
     ].join("\n");
-    const sent = await this.host.send(bot.id, message, `review:${key}:${detail.headSha}`);
+    // Each explicit retry must reach the bot even if the stopped attempt never pushed.
+    const previous = this.decisions()[key];
+    const attempt = previous?.headSha === detail.headSha ? previous.at : crypto.randomUUID();
+    const sent = await this.host.send(bot.id, message, `review:${key}:${detail.headSha}:${attempt}`);
     if (!sent.delivered) throw new Error(sent.note ?? `${bot.name} couldn't take the feedback right now.`);
     if (options.comment !== false)
       await this.host.comment(ref, `**Changes requested in Tot review**\n\n${text}`).catch(() => undefined);
@@ -393,8 +399,11 @@ export class ReviewQueue {
   }
 
   /** Forget a decision so the pull request is reviewed fresh. */
-  reopen(ref: Ref) {
+  async reopen(ref: Ref, expectedHeadSha: unknown) {
+    const detail = await this.exact(ref, expectedHeadSha);
+    if (reviewStatus(detail, this.decisions()[prKey(ref)]) !== "changes-requested")
+      throw new Error("This request is no longer waiting for changes. Refresh the review queue.");
     this.decide(prKey(ref), null);
-    return { status: "needs-review" as const };
+    return { status: reviewStatus(detail) };
   }
 }

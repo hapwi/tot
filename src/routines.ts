@@ -1,3 +1,4 @@
+import { privateResetModel } from "./chat/claude-reset.ts";
 import { specialistRoutinePrompt } from "./specialists.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
@@ -55,6 +56,7 @@ export type RoutineRun = {
   timeZone: string;
   scheduledFor: string;
   status: RunStatus;
+  privateResetModel?: string;
   finishedAt?: number;
   error: string | null;
   outcome?: { text: string; runId: string; messageId: string; delivered: boolean };
@@ -122,6 +124,7 @@ export type WebhookDelivery =
 export type RoutineRunner = {
   ready: () => boolean;
   start: (run: RoutineRun, mayDispatch: () => boolean) => Promise<void>;
+  refresh?: (run: RoutineRun) => Promise<void>;
   reconcileUnconfirmed?: (run: RoutineRun) => Promise<void>;
   inspect: (run: RoutineRun) => Pick<RoutineRun, "status" | "error" | "outcome">;
 };
@@ -470,6 +473,7 @@ export class RoutineScheduler {
   readonly runner: RoutineRunner;
   /** Runs persona-bound occurrences in the persona's own thread. */
   personaRunner?: RoutineRunner;
+  resetRunner?: RoutineRunner;
   personaExists?: (id: string) => boolean;
   hostBrowserClientId?: () => string | null;
   liveProjectTarget?: (id: string) => Promise<RoutineProjectTarget>;
@@ -560,6 +564,10 @@ export class RoutineScheduler {
       });
   }
   private runnerOf(run: RoutineRun) {
+    if (run.privateResetModel) {
+      if (!this.resetRunner) throw new Error("The private Claude reset runner is unavailable.");
+      return this.resetRunner;
+    }
     return run.actAs && this.personaRunner ? this.personaRunner : this.runner;
   }
   private persona(value: unknown) {
@@ -1288,6 +1296,7 @@ export class RoutineScheduler {
         .all();
       for (const row of deletedRuns) {
         const run: RoutineRun = JSON.parse(String(row.value));
+        await this.runnerOf(run).refresh?.(run);
         this.saveRun({ ...run, ...this.runnerOf(run).inspect(run) });
       }
       const resetLimits = await this.refreshResetSchedules().catch(() => undefined);
@@ -1300,6 +1309,7 @@ export class RoutineScheduler {
         let run = this.unfinishedRun(id);
         if (run) {
           const runner = this.runnerOf(run);
+          if (runner.refresh) await runner.refresh(run);
           const previous = run;
           run = { ...run, ...runner.inspect(run) };
           if (run.status === "unconfirmed" && routine.enabled &&
@@ -1361,6 +1371,7 @@ export class RoutineScheduler {
             ...(routine.apps !== undefined ? { apps: routine.apps } : {}),
             timeZone: routine.timeZone,
             scheduledFor,
+            privateResetModel: privateResetModel(routine),
             status: missed ? "skipped" : "pending",
             error: missed ? missedReason : null,
           };

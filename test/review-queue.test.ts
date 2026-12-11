@@ -27,7 +27,7 @@ function queue(t: test.TestContext, current: { detail: Detail }) {
     rmSync(directory, { recursive: true, force: true });
   });
   const actions: string[] = [];
-  const sent: { id: string; text: string }[] = [];
+  const sent: { id: string; text: string; sourceId: string }[] = [];
   const comments: string[] = [];
   const proofDir = join(directory, "proof");
   mkdirSync(proofDir);
@@ -46,7 +46,7 @@ function queue(t: test.TestContext, current: { detail: Detail }) {
     },
     async comment(_ref, body) { comments.push(body); return {}; },
     projectBot: (projectId) => (projectId === "p1" ? { id: "bot-p1", name: "App" } : undefined),
-    async send(id, text) { sent.push({ id, text }); return { delivered: true }; },
+    async send(id, text, sourceId) { sent.push({ id, text, sourceId }); return { delivered: true }; },
     proofDirectories: [proofDir],
     changed() {},
   });
@@ -69,10 +69,10 @@ test("approve merges a green pull request, arms auto-merge while checks run, and
   assert.deepEqual(await review.approve(REF, "aaa"), { status: "merged" });
   assert.deepEqual(actions, ["merge:squash"]);
 
-  current.detail = detail({ number: 8, isDraft: true, checks: [{ name: "ci", status: "pending" }] });
+  current.detail = detail({ number: 8, checks: [{ name: "ci", status: "pending" }] });
   const pending = { ...REF, number: 8 };
   assert.deepEqual(await review.approve(pending, "aaa"), { status: "merging" });
-  assert.deepEqual(actions.slice(1), ["ready", "enable-auto-merge:squash"]);
+  assert.deepEqual(actions.slice(1), ["enable-auto-merge:squash"]);
   assert.equal((await review.list()).items[0]!.status, "merging");
 });
 
@@ -118,4 +118,25 @@ test("proof for the pull request is listed and only recorded files are served", 
   assert.equal(review.proofFile(`${sha}.png`).bytes.toString(), "png-bytes");
   assert.throws(() => review.proofFile(`${"b".repeat(64)}.png`), /Unknown proof file/);
   assert.throws(() => review.proofFile("../../etc/passwd"), /Unknown proof file/);
+});
+
+test("drafts stay out of review and stopped requests can be retried or cleared", async (t) => {
+  const current = { detail: detail({ isDraft: true }) };
+  const { review, actions, sent, comments } = queue(t, current);
+  assert.equal((await review.list()).items.length, 0);
+  await assert.rejects(review.approve(REF, "aaa"), /draft/);
+  assert.deepEqual(actions, []);
+  await review.reject(REF, "aaa", "Fix the toggle");
+  assert.equal((await review.list()).items[0]?.status, "changes-requested");
+  await review.reject(REF, "aaa", "Fix the toggle", { comment: false });
+  assert.notEqual(sent[0]?.sourceId, sent[1]?.sourceId);
+  assert.equal(comments.length, 1);
+  await assert.rejects(review.reopen(REF, "old"), /changed/);
+  assert.equal((await review.reopen(REF, "aaa")).status, "draft");
+  assert.equal((await review.list()).waiting, 0);
+  current.detail = detail();
+  assert.equal((await review.list()).waiting, 1);
+  await review.reject(REF, "aaa", "More changes");
+  assert.equal((await review.reopen(REF, "aaa")).status, "needs-review");
+  assert.equal((await review.list()).waiting, 1);
 });

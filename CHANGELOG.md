@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Draft pull requests stay out of To review and its badge until ready. Retry a stopped change request with the original feedback, move it back to review, or clear it while the branch is still a draft.
+- The Claude reset timer sends its check in a private Haiku thread and records success only after an OK reply and a fresh five-hour window from the same account.
+
 ## 2.14.1 - 2026-12-11
 
 - Replies show as soon as their text arrives. A long first chunk appears at once, and the end of a finished reply lands within a few frames instead of trickling in for up to a second.

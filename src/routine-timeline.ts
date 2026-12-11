@@ -44,7 +44,7 @@ export function routineTimeline(store: ReadStore, now = Date.now()): RoutineTime
   let rows: { value: unknown }[];
   try {
     rows = store.db
-      .prepare("SELECT value FROM tot_routine_runs WHERE json_extract(value, '$.actAs') IS NULL ORDER BY scheduled_for DESC LIMIT ?")
+      .prepare("SELECT value FROM tot_routine_runs WHERE json_extract(value, '$.actAs') IS NULL AND json_extract(value, '$.privateResetModel') IS NULL ORDER BY scheduled_for DESC LIMIT ?")
       .all(LIMIT) as { value: unknown }[];
   } catch {
     // Hosts that have not created a schedule yet have no routine tables.

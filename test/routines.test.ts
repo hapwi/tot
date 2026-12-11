@@ -1353,3 +1353,78 @@ test("webhook daily caps reset at the routine's local midnight, across DST", (t)
     outcome: "not_found",
   });
 });
+
+test("Claude reset privately verifies the exact Haiku run and fresh account window after restart", async t => {
+  const { claudeResetRunner, privateResetModel } = await import("../src/chat/claude-reset.ts");
+  const { routineTimeline } = await import("../src/routine-timeline.ts");
+  const f = fixture(t);
+  const model = "claude-haiku-5-5";
+  const instanceId = "claudeAgent";
+  const routine = f.scheduler.command({
+    ...f.input, title: "Claude Reset Window Timer",
+    prompt: "Start a new test thread using Claude provider claudeAgent and model claude-haiku-5-5. Send the minimal prompt 'Reply OK'. Report failure if the requested model or account is unavailable; do not substitute another provider or model. Do not claim the usage window started without verification.",
+    schedule: { type: "provider_reset", instanceId, windowId: "five_hour", delayMinutes: 0 },
+  }, "source") as Routine;
+  assert.equal(privateResetModel({ ...routine, prompt: routine.prompt + " Also do other work." }), undefined);
+  const commands: Record<string, unknown>[] = [];
+  const session = { id: "main", threadId: "main", environmentId: "local", projectId: "workspace", state: "running" };
+  let verified = false;
+  const reset = new Date(Date.now() + 4 * 3600_000).toISOString();
+  const chat = {
+    get store() { return f.store; }, active: () => true, synchronized: true,
+    session: () => session, requireSession: () => session,
+    command: async (command: Record<string, unknown>) => { commands.push(command); },
+    rpc: { request: async (method: string) => {
+      if (method === "server.refreshProviders") return;
+      if (method === "server.getConfig") return { providers: [{
+        instanceId, driver: instanceId, enabled: true, auth: { status: "authenticated" }, models: [{ slug: model }],
+        usageLimits: { checkedAt: verified ? new Date().toISOString() : "2020-01-01", windows: [{ id: "five_hour", resetsAt: reset }] },
+      }] };
+      assert.equal(method, "orchestration.getThreadProjection");
+      return { runs: [{ id: "turn", providerInstanceId: instanceId, modelSelection: { model },
+        userMessageId: commands[1]?.messageId, status: "completed" }],
+        messages: [{ id: "reply", runId: "turn", role: "assistant", text: "OK" }] };
+    } },
+  } as unknown as T3ChatCoordinator;
+  f.scheduler.resetRunner = claudeResetRunner(chat);
+  f.scheduler.readResetLimits = async () => [{ instanceId, provider: instanceId, label: "Claude",
+    limits: { checkedAt: "2026-10-21T15:59:00Z", windows: [{ id: "five_hour", kind: "session", label: "Session",
+      usedPercent: 10, resetsAt: "2026-10-21T16:00:00Z" }] } }];
+  await f.scheduler.tick();
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(commands.map(c => c.type), ["thread.create", "message.dispatch"]);
+  assert.notEqual(commands[0]?.threadId, "main");
+  assert.equal(commands[1]?.threadId, commands[0]?.threadId);
+  assert.equal(commands[1]?.text, "Reply OK");
+  for (const c of commands) assert.deepEqual(c.modelSelection, { instanceId, model, options: [] });
+  f.reopen();
+  f.scheduler.resetRunner = claudeResetRunner(chat);
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.history(routine.id)[0]?.status, "running");
+  verified = true;
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.history(routine.id)[0]?.status, "succeeded");
+  assert.ok(f.scheduler.history(routine.id)[0]?.outcome?.text.includes(reset));
+  assert.deepEqual(commands.map(c => c.type), ["thread.create", "message.dispatch", "thread.archive"]);
+  assert.deepEqual(routineTimeline(f.store), []);
+});
+
+test("private reset never substitutes a different available Claude model", async t => {
+  const { claudeResetRunner } = await import("../src/chat/claude-reset.ts");
+  const f = fixture(t);
+  const session = { id: "main", environmentId: "local" };
+  const commands: unknown[] = [];
+  const runner = claudeResetRunner({
+    store: f.store, active: () => true, synchronized: true, session: () => session, requireSession: () => session,
+    command: async (command: unknown) => commands.push(command),
+    rpc: { request: async () => ({ providers: [{ instanceId: "claudeAgent", driver: "claudeAgent",
+      enabled: true, auth: { status: "authenticated" }, models: [{ slug: "claude-haiku-4-5" }] }] }) },
+  } as unknown as T3ChatCoordinator);
+  const run = { id: "missing", privateResetModel: "claude-haiku-5-5" } as RoutineRun;
+  await runner.start(run, () => true);
+  assert.equal(runner.inspect(run).status, "failed");
+  assert.match(runner.inspect(run).error ?? "", /claude-haiku-5-5 unavailable/);
+  assert.deepEqual(commands, []);
+});
