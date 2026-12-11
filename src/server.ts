@@ -154,6 +154,7 @@ import { PersonaThreads } from "./chat/persona-threads.ts";
 import { GroupRooms } from "./chat/group-rooms.ts";
 import { isRetiredTotGroupThread } from "../backend/packages/shared/src/totGroupThread.ts";
 import { Processes } from "./processes.ts";
+import { claudeResetRunner } from "./chat/claude-reset.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow, type ThreadWindowOptions } from "./thread-window.ts";
 import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
@@ -490,6 +491,7 @@ const routines = new RoutineScheduler(
   store,
   new RoutineChatRunner(chatProvider, liveRoutineProjectTarget),
 );
+routines.resetRunner = claudeResetRunner(chatProvider);
 routines.readResetLimits = async () => {
   const config = await readUsageConfig(chatProvider);
   return usageLimits(
@@ -1745,7 +1747,7 @@ const server = createServer(async (req, res) => {
           if (action === "reject")
             return json(res, 200, await reviewQueue.reject(exact, input.headSha, input.feedback, { comment: input.comment !== false }));
           if (action === "proof") return json(res, 200, await reviewQueue.requestProof(exact, input.note));
-          if (action === "reopen") return json(res, 200, reviewQueue.reopen(exact));
+          if (action === "reopen") return json(res, 200, await reviewQueue.reopen(exact, input.headSha));
         } catch (error) {
           return json(res, 400, { error: error instanceof Error ? error.message : String(error) });
         }

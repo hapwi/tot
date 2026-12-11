@@ -221,6 +221,7 @@ struct Compose {
 }
 
 enum Done {
+    Reopened(String, bool),
     Approved(String, String),
     Sent(String, String),
 }
@@ -339,6 +340,14 @@ pub(crate) fn poll(s: &mut State) -> bool {
     if let Some(result) = s.review.action_job.take() {
         changed = true;
         match result {
+            Ok(Done::Reopened(key, draft)) => {
+                if s.review.selected.as_ref() == Some(&key) {
+                    s.review.deselect();
+                    s.review.filter = Filter::ToReview;
+                }
+                s.review.notice = Some((true, if draft { "Cleared. This draft will appear when ready." } else { "Moved back to review." }.into()));
+                s.review.loaded_at = None;
+            }
             Ok(Done::Approved(key, message) | Done::Sent(key, message)) => {
                 s.review.compose = None;
                 s.review.confirm_override = false;
@@ -466,6 +475,7 @@ fn status_tone(status: &str, c: &Colors) -> Color {
 
 fn status_text(status: &str) -> &'static str {
     match status {
+        "draft" => "Draft",
         "needs-review" => "Needs review",
         "updated" => "Updated",
         "changes-requested" => "Sent back",
@@ -722,11 +732,18 @@ fn actions(s: &State, detail: &Detail, c: &Colors) -> Option<El> {
     if can_approve { approve_button = approve_button.on_press(approve); }
     if pending && !merging { approve_button = approve_button.help("Merges when checks pass"); }
     if conflicting { approve_button = approve_button.help("Has conflicts"); }
-    let can_reject = !busy && item.status != "changes-requested";
-    let mut reject_button = button_el("review-reject", "Request changes", None, Look::Secondary, can_reject, c);
+    let retry = item.status == "changes-requested";
+    if item.is_draft && !retry { return None; }
+    let can_reject = !busy;
+    let mut reject_button = button_el("review-reject", if retry { "Retry changes" } else { "Request changes" }, None, Look::Secondary, can_reject, c);
     if can_reject {
         reject_button = reject_button.on_press_tx(|s: &mut State, tx: &mut Tx| {
-            s.review.compose = Some(Compose { mode: Mode::Reject, text: TextEdit::default(), comment: true });
+            let mut text = TextEdit::default();
+            let previous = s.review.detail.as_ref().filter(|d| d.item.status == "changes-requested")
+                .and_then(|d| d.item.decision.as_ref()?.feedback.clone());
+            let comment = previous.is_none();
+            if let Some(feedback) = previous { text.text = feedback; }
+            s.review.compose = Some(Compose { mode: Mode::Reject, text, comment });
             s.review.confirm_override = false;
             tx.focus_when_shown("review-compose", true);
         });
@@ -738,14 +755,17 @@ fn actions(s: &State, detail: &Detail, c: &Colors) -> Option<El> {
             tx.focus_when_shown("review-compose", true);
         });
     }
-    // Sent back: the worker owns the next move, so nothing here approves or re-sends until the
-    // branch updates and the status turns to Updated.
-    if item.status == "changes-requested" {
-        let waiting = "Waiting for the branch to update";
-        return Some(row().gap(6.).items_center()
-            .children(busy.then(|| activity::working_glyph(&s.activity, 12., 13., "Working")))
-            .child(label(waiting, META, c.muted).key("review-waiting").role("status").max_lines(1))
-            .child(proof_button));
+    if retry {
+        let mut clear = button_el("review-reopen", if item.is_draft { "Clear request" } else { "Back to review" }, None, Look::Secondary, !busy, c);
+        if !busy {
+            clear = clear.on_press(|s: &mut State| {
+                let Some(item) = s.review.detail.as_ref().map(|d| &d.item) else { return };
+                let key = item.key.clone();
+                let body = json!({"action": "reopen", "ref": item.pr, "headSha": item.head_sha});
+                act(s, body, key.clone(), move |value| Done::Reopened(key, value["status"] == "draft"));
+            });
+        }
+        return Some(row().gap(6.).items_center().child(proof_button).child(clear).child(reject_button));
     }
     Some(row().gap(6.).items_center()
         .children(busy.then(|| activity::working_glyph(&s.activity, 12., 13., "Working")))
@@ -1050,7 +1070,15 @@ mod tests {
         assert!(find(&rt, "review-detail").is_some());
         // Sent back: no approving until the branch updates.
         assert!(find(&rt, "review-approve").is_none());
-        assert!(find(&rt, "review-waiting").is_some());
+        assert!(find(&rt, "review-reopen").is_some());
+        press(&mut rt, "review-reject");
+        settle(&mut rt);
+        let retry = rt.state.review.compose.as_ref().unwrap();
+        assert_eq!(retry.text.text, "Persist the toggle.");
+        assert!(!retry.comment);
+        rt.state.review.compose = None;
+        rt.invalidate();
+        settle(&mut rt);
         press(&mut rt, "review-ask-proof");
         settle(&mut rt);
         assert!(find(&rt, "review-compose").is_some());
