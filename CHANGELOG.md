@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 2.15.0
+## 2.15.0 - 2026-12-11
 
 - Ask Voice what shipped last in a project. Tot asks the project bot to check releases, deployments and merged pull requests. With no bot available, Tot checks releases and pull requests directly.
 - Call overviews have longer to finish and keep the summary when an optional bullet fails validation. Failures now explain what went wrong without posting call excerpts.
@@ -11,6 +11,10 @@ Candidate: 2.15.0
 - Pinned providers show the percentage left above a slim color meter. Hover for the reset countdown. Adding or removing a pin keeps the terminal and changes buttons clear.
 - Draft pull requests stay out of To review and its badge until ready. Retry a stopped change request with the original feedback, move it back to review, or clear it while the branch is still a draft.
 - The Claude reset timer sends its check in a private Haiku thread and records success only after an OK reply and a fresh five-hour window from the same account.
+
+<!--
+Verified published Stable release 478923435 (2026-12-11), source 62d8dcffcbd4766c0c98bfb9fc2b4e73de0c59ae, 12 assets.
+-->
 
 ## 2.14.1 - 2026-12-11
 
