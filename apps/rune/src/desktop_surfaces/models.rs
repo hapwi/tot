@@ -86,7 +86,7 @@ impl SettingsTab {
         match self {
             Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom",
             Self::Memory => "memory learn learned remember preferences decisions facts forget direction",
-            Self::Appearance => "motion animation theme themes dark light system mode palette colors colours grove ocean ember iris",
+            Self::Appearance => "motion animation theme themes dark light system mode palette colors colours",
             Self::Projects => "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
             Self::Personas => "new create personas profiles bots slash commands act as",
             Self::Routines => "schedule scheduled scheduler automations recurring reminders repeat once one time",

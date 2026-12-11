@@ -46,12 +46,14 @@ function firstPaint(saved: unknown, { dark, phone }: { dark: boolean; phone: boo
 test("Tot is the default, followed by every bundled T3 Code theme", () => {
   assert.deepEqual(
     appThemeIds.map((id) => appThemeLabels[id]),
-    ["Tot", "T3 Code", "T3 Chat", "Grove", "Ocean", "Ember", "Iris"],
+    ["Tot", "T3 Code", "T3 Chat"],
   );
   assert.equal(normalizeAppTheme(undefined), "tot-bot");
   assert.equal(normalizeAppTheme("t3-chat-dark"), "tot-bot");
   assert.equal(parseAppTheme("light"), undefined);
-  assert.equal(parseAppTheme("grove"), "grove");
+  for (const retired of ["grove", "ocean", "ember", "iris"]) {
+    assert.deepEqual(resolveThemePair({ palette: retired }), { light: "tot-bot", dark: "tot-bot" });
+  }
 });
 
 test("the stylesheet is rendered from the theme data", () => {
@@ -61,24 +63,24 @@ test("the stylesheet is rendered from the theme data", () => {
 
 test("light and dark themes are saved independently, and earlier single choices still load", () => {
   assert.deepEqual(resolveThemePair(undefined), { light: "tot-bot", dark: "tot-bot" });
-  assert.deepEqual(resolveThemePair({ palette: "grove" }), { light: "grove", dark: "grove" });
-  assert.deepEqual(resolveThemePair({ palette: "grove", darkPalette: "iris" }), {
-    light: "grove",
-    dark: "iris",
-  });
-  assert.deepEqual(resolveThemePair({ lightPalette: "retired", darkPalette: "ocean" }), {
-    light: "tot-bot",
-    dark: "ocean",
-  });
-  const stored = { lightPalette: "ember", darkPalette: "iris" };
-  assert.deepEqual(resolveThemePairSave(stored, {}), { light: "ember", dark: "iris" });
-  assert.deepEqual(resolveThemePairSave(stored, { darkPalette: "t3-chat" }), {
-    light: "ember",
+  assert.deepEqual(resolveThemePair({ palette: "t3-code" }), { light: "t3-code", dark: "t3-code" });
+  assert.deepEqual(resolveThemePair({ palette: "t3-code", darkPalette: "t3-chat" }), {
+    light: "t3-code",
     dark: "t3-chat",
   });
-  assert.deepEqual(resolveThemePairSave(stored, { palette: "grove" }), {
-    light: "grove",
-    dark: "grove",
+  assert.deepEqual(resolveThemePair({ lightPalette: "retired", darkPalette: "t3-chat" }), {
+    light: "tot-bot",
+    dark: "t3-chat",
+  });
+  const stored = { lightPalette: "tot-bot", darkPalette: "t3-chat" };
+  assert.deepEqual(resolveThemePairSave(stored, {}), { light: "tot-bot", dark: "t3-chat" });
+  assert.deepEqual(resolveThemePairSave(stored, { darkPalette: "t3-code" }), {
+    light: "tot-bot",
+    dark: "t3-code",
+  });
+  assert.deepEqual(resolveThemePairSave(stored, { palette: "t3-code" }), {
+    light: "t3-code",
+    dark: "t3-code",
   });
   assert.equal(resolveThemePairSave(stored, { lightPalette: "nope" }), undefined);
   assert.equal(resolveThemePairSave(stored, { palette: 3 }), undefined);
@@ -88,7 +90,7 @@ test("the first paint applies both saved themes and the shown one's background b
   for (const light of appThemeIds)
     for (const dark of [false, true])
       for (const phone of [false, true]) {
-        const darkId: AppThemeId = light === "iris" ? "t3-code" : "iris";
+        const darkId: AppThemeId = light === "t3-chat" ? "t3-code" : "t3-chat";
         const paint = firstPaint(
           { theme: dark ? "dark" : "light", lightPalette: light, darkPalette: darkId },
           { dark, phone },
@@ -97,11 +99,11 @@ test("the first paint applies both saved themes and the shown one's background b
         assert.equal(paint.dark, darkId);
         assert.equal(paint.background, themeBackground(dark ? darkId : light, dark, phone), light);
       }
-  const legacy = firstPaint({ theme: "dark", palette: "ember" }, { dark: true, phone: false });
+  const legacy = firstPaint({ theme: "dark", palette: "tot-bot" }, { dark: true, phone: false });
   assert.deepEqual(legacy, {
-    light: "ember",
-    dark: "ember",
-    background: themeBackground("ember", true, false),
+    light: "tot-bot",
+    dark: "tot-bot",
+    background: themeBackground("tot-bot", true, false),
   });
   const unknown = firstPaint({ lightPalette: "retired" }, { dark: false, phone: true });
   assert.equal(unknown.light, "tot-bot");

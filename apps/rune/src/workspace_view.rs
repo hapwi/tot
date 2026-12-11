@@ -1013,7 +1013,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     nav = nav.child(el().grow(1.));
 
-    if narrow || !s.rail_hidden {
+    if narrow || s.app_rail_visible() {
         nav = nav.children(voice_strip::docked(s, c));
     }
     if s.phone_host.is_some() {
@@ -1278,7 +1278,7 @@ pub(crate) const WORKER_ACTIVITY_DISCLOSURE_PREFIX: &str = "worker-details/";
 /// Keep a single keyed control across sidebar transitions so it moves with the rail and
 /// retains focus as it moves between the rail and the active pane.
 fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
-    let open = if narrow { s.sidebar } else { !s.rail_hidden };
+    let open = if narrow { s.sidebar } else { s.app_rail_visible() };
     let action = if open { "Hide sidebar" } else { "Show sidebar" };
     let shortcut = if cfg!(target_os = "macos") { "⌘B" } else { "Ctrl+B" };
     let button = el().key("sidebar-toggle")
@@ -1855,29 +1855,21 @@ impl<'a> TeamRoster<'a> {
     }
 }
 
-fn team_live_count(roster: &TeamRoster<'_>, c: &Colors) -> El {
-    let text = roster.running.to_string();
-    row().h(19.).px(6.).gap(4.).items_center()
-        .radius(5.).continuous_corners().fill(c.working_bg)
-        .child(el().size(5., 5.).radius(3.).fill(c.working))
-        .child(label(&text, BADGE, c.working))
-}
-
 fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
     let accessible = if roster.running > 0 {
         format!("Show project work, {}", roster.running_label())
     } else {
         "Show project work".to_owned()
     };
-    let mut contents = row().h(28.).px(8.).gap(6.).items_center()
-        .child(glyph(&icons::PROJECT_TEAM, 15., c.secondary).a11y_hidden())
-        .child(label("Work", NAV, c.text).a11y_hidden());
+    let mut contents = row().px(8.).gap(5.).items_center()
+        .child(glyph(&icons::PROJECT_TEAM, 16., if roster.running > 0 { c.working } else { c.secondary }).a11y_hidden());
     if roster.running > 0 {
-        contents = contents.child(team_live_count(roster, c).key("team-trigger-count").a11y_hidden());
+        contents = contents.child(label(&roster.running.to_string(), LABEL, c.text)
+            .key("team-trigger-count").a11y_hidden());
     }
     let open = row().key("open-team").h(if s.embedded { 44. } else { 28. }).items_center()
         .radius(8.).continuous_corners().hover_fill(c.hover).cursor(Cursor::Pointer).no_window_drag()
-        .help("Project work · the workers this project's bot started");
+        .help(if roster.running > 0 { format!("Project work · {}", roster.running_label()) } else { "Project work".to_owned() });
     let open = if s.show_team { selected_fill(open, c) } else { open };
     open.role("button").label(accessible).focusable(true).press_on_return()
         .on_press_tx(open_team)
@@ -2245,7 +2237,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let keyboard = cx.keyboard_inset();
     let rail_width = (width * 0.205).clamp(232., 256.);
     let inset = if narrow { PHONE_INSET } else { INSET };
-    let rail = !narrow && !s.rail_hidden;
+    let rail = !narrow && s.app_rail_visible();
     let nav_only = narrow && s.sidebar;
     let docked = !s.embedded && !rail && !nav_only;
     let mut root = row()
@@ -2845,28 +2837,36 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !compact_actions {
         heading = heading.children(worker_actions.take().map(El::self_center));
     }
+    let mut tools = row().items_center().gap(1.);
+    let mut has_tools = false;
     if !in_worker && !split && let Some(roster) = roster.as_ref() {
-        heading = heading.child(open_team_button(s, roster, &c));
+        has_tools = true;
+        tools = tools.child(open_team_button(s, roster, &c));
     }
     if matches!(s.page, Page::Project(_))
         && let Some(button) = project.and_then(|project| project_context::button(s, project, &c))
     {
-        heading = heading.child(button);
+        has_tools = true;
+        tools = tools.child(button);
     }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());
-        let face = recessed(row().size(30., 28.).justify_center()
-            .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., c.secondary)), &c).px(0.);
-        heading = heading.child(el().key("project-pulls-open")
+        let face = row().size(30., 28.).center().radius(7.).hover_fill(c.hover)
+            .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., c.secondary));
+        has_tools = true;
+        tools = tools.child(el().key("project-pulls-open")
             .size(if narrow { NARROW_PROJECT_PULLS_SIZE } else { 30. }, if narrow { NARROW_PROJECT_PULLS_SIZE } else { 28. })
             .center().cursor(Cursor::Pointer)
-            .role("button").label("Pull requests").help("Pull requests")
+            .no_window_drag().role("button").label("Pull requests").help("Pull requests")
             .focusable(true).press_on_return()
             .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                 s.work_area_state.open_inset_pulls(&project_id, &title);
                 tx.focus_when_shown("project-pulls-back", false);
             })
             .child(face));
+    }
+    if has_tools {
+        heading = heading.child(list_well(tools.padding(2.), &c, 10.));
     }
     let header = col()
         .key("conversation-header")
@@ -2882,7 +2882,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let activity = if compact || in_worker { None } else { composer_activity_cards(s, title, &c, column) };
     let reserve_worker_slot = !compact && matches!(s.page, Page::Main | Page::Project(_));
-    let activity_clearance = if reserve_worker_slot || activity.is_some() { ACTIVITY_CARD_SLOT } else { 0. };
+    let (activity, mini_status) = if mini { (None, activity) } else { (activity, None) };
+    let activity_clearance = if !mini && reserve_worker_slot || activity.is_some() { ACTIVITY_CARD_SLOT } else { 0. };
     // Text scrolling under the activity line fades out behind it instead of showing through.
     let bottom_fade = if s.away_from_latest { TRANSCRIPT_BOTTOM_FADE } else { 0. };
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
@@ -3365,7 +3366,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     row()
                         .key("jump-latest")
                         .h(if s.embedded { 44. } else { 30. })
-                        .px(12.)
+                        .px(if mini { 9. } else { 12. })
+                        .help(jump)
                         .gap(6.)
                         .items_center()
                         .radius(15.)
@@ -3390,7 +3392,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             }
                         })
                         .child(glyph(&icons::ARROW_DOWN, 12., if fresh { c.accent } else { c.secondary }))
-                        .child(label(jump, LABEL, jump_color)),
+                        .children((!mini).then(|| label(jump, LABEL, jump_color))),
                 ),
         );
     }
@@ -3411,7 +3413,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.)
         .items_center();
     if mini {
-        body = body.child(mini_chat_header(s, project, &c, work_area_size, worker_status()));
+        body = body.child(mini_chat_header(s, project, title, &c, work_area_size, worker_status()));
     } else if s.page != Page::Main {
         body = body.child(header);
     } else if s.embedded {
@@ -3419,7 +3421,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     // Compact keeps only the draft and its controls.
     if !compact {
-        body = body.grow(1.).h_full().child(stage);
+        body = body.grow(1.).h_full().child(stage).children(mini_status);
     }
 
     if !compact && !opening && reconnecting {
@@ -3625,14 +3627,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let composer = col()
                 .key("composer")
                 .w(column)
-                .min_h(52.)
-                .py(5.)
+                .min_h(if mini { 44. } else { 52. })
+                .py(if mini { 3. } else { 5. })
                 .gap(3.)
                 .radius(16.)
                 .continuous_corners()
                 .fill(c.composer)
                 .border_gradient(1., c.edge_top, c.edge)
-                .shadow(4., 16., c.shadow)
+                .shadow(2., if mini { 5. } else { 16. }, c.shadow)
                 .on_background_press_tx(|s: &mut State, tx| {
                     s.browser.composer_focused();
                     #[cfg(not(target_os = "ios"))]
@@ -3711,7 +3713,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// The mini chat's header: a drag handle with the conversation's mark (arrow keys move it too),
 /// then compact/expand and hide.
 fn mini_chat_header(
-    s: &State, project: Option<&Channel>, c: &Colors, area: [f32; 2], worker_status: Option<El>,
+    s: &State, project: Option<&Channel>, title: &str, c: &Colors, area: [f32; 2], worker_status: Option<El>,
 ) -> El {
     let minimized = s.work_area_state.mini_chat.minimized;
     let small = |key: &str, name: &str, body: El, press: fn(&mut State)| {
@@ -3747,7 +3749,7 @@ fn mini_chat_header(
         s.work_area_state.mini_chat.open = false;
     });
     row()
-        .key("mini-chat-header")
+        .key("mini-chat-header").border_sides([0., 0., 1., 0.], c.edge_soft)
         .w_full()
         .h(40.)
         .items_center()
@@ -3757,8 +3759,7 @@ fn mini_chat_header(
                 .key("mini-chat-move")
                 .grow(1.)
                 .h_full()
-                .pl(60.)
-                .justify_center()
+                .pl(12.).gap(7.).min_w(0.)
                 .items_center()
                 .role("button")
                 .label("Move mini chat")
@@ -3781,7 +3782,8 @@ fn mini_chat_header(
                     s.work_area_state.mini_chat.nudge(area, dx, dy);
                     true
                 })
-                .child(mark(s, project, 22., c)),
+                .child(mark(s, project, 18., c))
+                .child(label(title, LABEL, c.text).max_lines(1).shrink().min_w(0.)),
         )
         .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }

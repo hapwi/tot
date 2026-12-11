@@ -8,7 +8,7 @@ import type { McpTool } from "../shared/worker-mcp.ts";
  * except in a chat with a single member, where that member answers.
  * Each persona or project bot answers in its own continuous thread, and the room collects its
  * reply. A bot reply that @mentions another member hands the conversation on, up to MAX_HOPS bot
- * turns per user post, so two bots can never talk forever. Tot answers in the room with tot_groups.
+ * turns per user post. A hand-off skips members already asked in that chain. Tot answers in the room with tot_groups.
  */
 
 export const TOT_MEMBER = "tot";
@@ -45,6 +45,8 @@ type Pending = {
   memberId: string;
   sourceId: string;
   hop: number;
+  /** Members already asked in this hand-off chain, including parallel recipients. */
+  asked?: string[];
   at: string;
   threadId?: string;
   messageId?: string;
@@ -281,29 +283,30 @@ export class GroupRooms {
     const waiting = this.pending().find((item) => item.roomId === roomId && item.memberId === TOT_MEMBER);
     const hop = waiting ? waiting.hop : 0;
     this.setPending(this.pending().filter((item) => !(item.roomId === roomId && item.memberId === TOT_MEMBER)));
-    const message = this.relayReply(room, TOT_MEMBER, body, hop);
+    const message = this.relayReply(room, TOT_MEMBER, body, hop, waiting?.asked);
     this.host.changed();
     return { posted: true, messageId: message?.id };
   }
 
-  private relayReply(room: GroupRoom, memberId: string, text: string, hop: number) {
+  private relayReply(room: GroupRoom, memberId: string, text: string, hop: number, asked: string[] = []) {
     const author = this.member(memberId);
     if (!author) return undefined;
     const echo = this.messages(room.id).findLast((message) => message.author.kind === "bot" && message.author.id === memberId);
     if (echo && echo.text.trim() === text.trim() && Date.now() - Date.parse(echo.createdAt) < ECHO_MS) return echo;
     const members = room.memberIds.filter((id) => id !== memberId).flatMap((id) => this.member(id) ?? []);
     const { ids, everyone } = mentionedMembers(text, members);
-    const targets = everyone ? members.map((member) => member.id) : ids;
+    const targets = (everyone ? members.map((member) => member.id) : ids)
+      .filter((id) => !asked.includes(id));
     const allowed = hop + 1 <= MAX_HOPS;
     const message = this.append(room.id, { kind: "bot", id: memberId, name: author.name }, text,
       { hop, ...(targets.length && allowed ? { addressed: targets } : {}) });
-    if (targets.length && allowed) this.wake(room, message, targets, hop + 1);
+    if (targets.length && allowed) this.wake(room, message, targets, hop + 1, [...asked, memberId]);
     else if (targets.length)
       this.append(room.id, { kind: "system" }, `Paused after ${hop + 1} bot replies in a row. Reply to keep it going.`);
     return message;
   }
 
-  private wake(room: GroupRoom, message: GroupMessage, targets: string[], hop: number) {
+  private wake(room: GroupRoom, message: GroupMessage, targets: string[], hop: number, asked: string[] = []) {
     // A member already answering in this room isn't prompted again: another prompt in the same
     // thread would come back as the same reply posted twice.
     const busy = new Set(this.pending().filter((item) => item.roomId === room.id).map((item) => item.memberId));
@@ -313,7 +316,7 @@ export class GroupRooms {
     this.setPending([
       ...this.pending(),
       ...fresh.map((memberId) => ({
-        roomId: room.id, memberId, sourceId: message.id, hop, at: now(),
+        roomId: room.id, memberId, sourceId: message.id, hop, asked: [...asked, ...targets], at: now(),
         ...(memberId === TOT_MEMBER ? { queued: true } : {}),
       })),
     ]);
@@ -412,7 +415,7 @@ export class GroupRooms {
         const text = reply.text.trim();
         if (reply.status !== "completed")
           this.append(item.roomId, { kind: "system" }, `${this.member(item.memberId)?.name ?? "A member"}'s reply ${reply.status === "cancelled" ? "was stopped" : "failed"}.`);
-        else if (text && !PASS.test(text)) this.relayReply(room, item.memberId, text, item.hop);
+        else if (text && !PASS.test(text)) this.relayReply(room, item.memberId, text, item.hop, item.asked);
         changed = true;
       }
     } finally {

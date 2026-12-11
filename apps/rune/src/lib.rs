@@ -1890,11 +1890,23 @@ impl State {
         let activity = activity::composer_activity(self);
         activity.spinning()
     }
+    // Settings has its own directory. Revealing the project rail here should
+    // never change the sidebar preference in the conversation we return to.
+    fn app_rail_visible(&self) -> bool {
+        if self.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
+            self.surfaces.settings_app_rail
+        } else {
+            !self.rail_hidden
+        }
+    }
     /// Shows or hides navigation: the rail on desktop, the channel list on a phone.
     fn toggle_sidebar(&mut self) {
         let closing = if self.narrow.get() {
             self.sidebar = !self.sidebar;
             !self.sidebar
+        } else if self.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
+            self.surfaces.settings_app_rail = !self.surfaces.settings_app_rail;
+            !self.surfaces.settings_app_rail
         } else {
             self.rail_hidden = !self.rail_hidden;
             self.rail_hidden
@@ -2081,7 +2093,7 @@ impl State {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
-        } else if self.show_groups && self.group_chat.back(self.narrow.get()) {
+        } else if self.show_groups && self.group_chat.back() {
         } else if self.show_groups {
             self.show_groups = false;
         } else if self.show_review && self.review.back(self.narrow.get()) {

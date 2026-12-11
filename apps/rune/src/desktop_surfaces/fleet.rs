@@ -2725,6 +2725,12 @@ pub(crate) fn sidebar_update_card<S: 'static>(
         return sidebar_run_card(s, run, write, open_settings, c, (width, height), close_btn);
     }
 
+    // The local offer is consumed when installation starts. Replanning here can
+    // present its bundled host as a second update while it is restarting.
+    if matches!(s.client_update_phase, ClientUpdatePhase::Installing { .. }) {
+        return update_popover("Updating Tot", (width, height), close_btn, c)
+            .child(update_details().child(super::settings_system::desktop_update_status(s, c)));
+    }
     sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
 }
 
@@ -2745,12 +2751,9 @@ fn sidebar_offer_card<S: 'static>(
     let desktop_offer = s.desktop_offer_for_notes();
     let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
     let track_offer = desktop_offer.filter(|offer| offer.snapshot.is_some() || offer.returning_to_stable);
-    let ready_desktop = match &s.client_update_phase {
-        ClientUpdatePhase::Ready { offer, staged }
-            if plan.desktop.as_deref() == Some(offer.version.as_str()) => Some(staged),
-        _ => None,
-    };
-    let ready_to_install = ready_desktop.is_some() && count == 1;
+    let ready_desktop = matches!(&s.client_update_phase, ClientUpdatePhase::Ready { offer, .. }
+        if plan.desktop.as_deref() == Some(offer.version.as_str()));
+    let ready_to_install = ready_desktop && count == 1;
     let lifecycle_visible = matches!(&s.client_update_phase,
         ClientUpdatePhase::Downloading { .. }
         | ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Installing { .. }
@@ -2790,7 +2793,7 @@ fn sidebar_offer_card<S: 'static>(
     if let Some(msg) = &s.fleet.feedback {
         details = details.child(banner(msg, true, c));
     }
-    if lifecycle_visible && ready_desktop.is_none() {
+    if lifecycle_visible && !ready_desktop {
         details = details.child(super::settings_system::desktop_update_status(s, c));
     }
     details = details.children(super::settings_system::host_update_decision(s, write, c));
@@ -2835,13 +2838,6 @@ fn sidebar_offer_card<S: 'static>(
     if row_count > 0 {
         details = details.child(card_box(rows, c, 10.));
     }
-    if let Some(staged) = ready_desktop {
-        details = details.child(
-            txt(&staged.verified_summary, META, c.secondary).w_full().wrap()
-                .role("status").label(&staged.verified_summary),
-        );
-    }
-
     // Clear restart confirmation copy.
     if count > 0 {
         let resumes_threads = s.update_policy.as_ref().is_some_and(|p| p.enabled);

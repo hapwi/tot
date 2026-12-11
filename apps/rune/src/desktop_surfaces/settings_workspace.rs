@@ -3,12 +3,12 @@
 use super::DesktopSurfacesState;
 use super::models::HapstackKind;
 use super::ui::{
-    BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, danger_button,
-    external_url_button, icon_button, input_field, inset_control, primary_button, secondary_button, segment,
+    BODY, LABEL, META, SETTINGS_HEADING, badge_pill, banner, settings_group, confirm_bar, danger_button,
+    external_url_button, icon_button, input_field, primary_button, secondary_button, segment,
     segment_track, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
-use rune::{Cursor, El, col, el, icon, row, text_input};
+use rune::{El, col, el, row, text_input};
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -23,7 +23,6 @@ pub fn settings_projects_body<S: 'static>(
 ) -> El {
     let can_manage = s.client.scopes().can_manage_limits;
     let busy = s.projects_load.is_pending() || s.mutation.is_pending();
-    let refresh_label = "Refresh projects";
 
     if !can_manage {
         body = body.child(super::ui::permission_note(
@@ -33,21 +32,15 @@ pub fn settings_projects_body<S: 'static>(
     }
 
     body = body.child(row().w_full().flex_wrap().gap(8.).items_center()
-        .child(primary_button("projects-browse", "Choose project folder…", !can_manage || busy, c,
+        .child(primary_button("projects-browse", "Add project…", !can_manage || busy, c,
             move |root: &mut S| write(root).browse_project_folder(String::new())))
         .child(secondary_button("projects-group".into(), "Group repositories…", s.group_members.is_some(), !can_manage || busy, c,
             move |root: &mut S| {
                 let state = write(root);
                 state.group_members = state.group_members.is_none().then(Default::default);
             }))
-        .child(inset_control(
-            el().key("projects-refresh").size(34., 34.).center().radius(7.).continuous_corners(),
-            false, busy, c,
-        )
-            .role("button").label(refresh_label).help(refresh_label).focusable(true).disabled(busy)
-            .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
-            .child(icon(&crate::hugeicons::REFRESH, 16.).color(if busy { c.muted } else { c.text }))
-            .on_press(move |root: &mut S| write(root).request_projects_load())));
+        .child(super::ui::refresh_button("projects-refresh", "Refresh projects", busy, c,
+            move |root: &mut S| write(root).request_projects_load())));
     if let Some(dir) = &s.project_folders {
         let mut picker = col().w_full().padding(12.).gap(8.)
             .child(txt(&format!("Choose a folder on {}", dir.machine), LABEL, c.text))
@@ -82,7 +75,7 @@ pub fn settings_projects_body<S: 'static>(
                 .child(secondary_button("projects-folder-cancel".into(), "Cancel", false, busy, c, move |root: &mut S| write(root).project_folders = None))
                 .child(primary_button("projects-add-submit", "Add this folder", busy || !can_manage || s.project_add_root.text != selected, c,
                     move |root: &mut S| write(root).submit_add_project())));
-        body = body.child(card_box(picker, c, 10.));
+        body = body.child(settings_group(picker, c, 10.));
     }
     if let Some(snapshot) = &s.projects_data {
         if let Some(err) = &snapshot.error {
@@ -109,12 +102,12 @@ pub fn settings_projects_body<S: 'static>(
             picker = picker.child(well_box(choices, c, 8.)).child(primary_button("create-group", "Create group",
                 !can_manage || busy || s.group_name.text.trim().is_empty() || !(2..=32).contains(&selected.len()), c,
                 move |root: &mut S| write(root).submit_group()));
-            body = body.child(card_box(picker, c, 10.));
+            body = body.child(settings_group(picker, c, 10.));
         }
         // Project list
         let mut list = col().w_full().gap(8.);
         if snapshot.projects.is_empty() {
-            list = list.child(card_box(
+            list = list.child(settings_group(
                 col()
                     .w_full()
                     .padding(14.)
@@ -193,11 +186,11 @@ pub fn settings_projects_body<S: 'static>(
                 let item = if open { item.radius(9.).continuous_corners().fill(c.well_hover.alpha(0.35)).pb(4.) } else { item };
                 list = list.child(item);
             }
-            list = card_box(list.gap(2.).padding(4.), c, 12.);
+            list = settings_group(list.gap(2.).padding(4.), c, 12.);
         }
 
         body = body.child(col().w_full().gap(8.)
-            .child(txt("Registered projects", SECTION_TITLE, c.text).role("heading").level(2))
+            .child(txt("Registered projects", SETTINGS_HEADING, c.text).role("heading").level(2))
             .child(list));
 
         // T3 Code import source section
@@ -298,8 +291,8 @@ pub fn settings_projects_body<S: 'static>(
             col()
                 .w_full()
                 .gap(8.)
-                .child(txt("Import from T3 Code", SECTION_TITLE, c.text))
-                .child(card_box(import_card, c, 10.)),
+                .child(txt("Import from T3 Code", SETTINGS_HEADING, c.text))
+                .child(settings_group(import_card, c, 10.)),
         );
     } else if busy {
         body = body.child(txt("Loading projects…", BODY, c.secondary));
@@ -380,7 +373,7 @@ pub(super) fn remove_dialog<S: 'static>(s: &DesktopSurfacesState, insp: &super::
             .child(danger_button(format!("project-delete-confirm-{id}"), "Remove project",
                 busy || !s.scopes().can_manage_limits || insp.active_work > 0 || s.project_delete_confirm.text != insp.title,
                 c, move |root: &mut S| write(root).confirm_delete_project(id.clone()))));
-    col().w_full().h_full().padding(16.).center().fill(c.well).child(card_box(dialog, c, 12.))
+    col().w_full().h_full().padding(16.).center().fill(c.well).child(settings_group(dialog, c, 12.))
 }
 
 // Personas
@@ -413,14 +406,10 @@ pub fn settings_personas_body<S: 'static>(
     // The form shows on request, while editing, or when there is nothing to list yet.
     let form_open = s.persona_form_open || editing.is_some() || custom.is_empty();
 
-    let mut actions = row().gap(8.).items_center().child(secondary_button(
-            "personas-refresh".into(),
-            if busy { "Refreshing…" } else { "Refresh" },
-            false,
-            busy,
-            c,
+    let mut actions = row().gap(8.).items_center().child(super::ui::refresh_button(
+            "personas-refresh", "Refresh personas", busy, c,
             move |root: &mut S| write(root).request_personas_load(),
-        ).min_w(96.));
+        ));
     if !form_open {
         actions = actions.child(primary_button("persona-new", "New persona", !can_write || busy, c,
             move |root: &mut S| {
@@ -430,7 +419,7 @@ pub fn settings_personas_body<S: 'static>(
             }));
     }
     body = body.child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-        .child(txt("Saved personas", SECTION_TITLE, c.text).role("heading").level(2))
+        .child(txt("Saved personas", SETTINGS_HEADING, c.text).role("heading").level(2))
         .child(actions));
 
     let form = form_open.then(|| persona_form(s, write, c, narrow, busy, can_write));
@@ -450,7 +439,7 @@ pub fn settings_personas_body<S: 'static>(
                 };
                 list = list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], c.edge_soft) } else { item });
             }
-            body = body.child(card_box(list, c, 12.));
+            body = body.child(settings_group(list, c, 12.));
         }
     } else if busy {
         body = body.child(txt("Loading personas…", BODY, c.secondary));
@@ -484,7 +473,7 @@ fn persona_form<S: 'static>(
     } else {
         row().w_full().gap(12.).child(name.grow(1.)).child(command.grow(1.))
     };
-    card_box(
+    settings_group(
         col()
             .key("persona-editor")
             .w_full()
@@ -708,16 +697,12 @@ pub fn settings_routines_body<S: 'static>(
         row()
             .w_full()
             .items_center()
-            .child(txt("Scheduled routines", SECTION_TITLE, c.text))
+            .child(txt("Scheduled routines", SETTINGS_HEADING, c.text))
             .child(el().grow(1.))
-            .child(secondary_button(
-                "routines-refresh".into(),
-                if busy { "Refreshing…" } else { "Refresh" },
-                false,
-                busy,
-                c,
+            .child(super::ui::refresh_button(
+                "routines-refresh", "Refresh routines", busy, c,
                 move |root: &mut S| write(root).request_routines_load(true),
-            ).min_w(96.)),
+            )),
     );
 
     let Some(snapshot) = &s.routines_data else {
@@ -734,7 +719,7 @@ pub fn settings_routines_body<S: 'static>(
         ));
     }
     if snapshot.routines.is_empty() {
-        return body.child(card_box(
+        return body.child(settings_group(
             col()
                 .w_full()
                 .padding(16.)
@@ -833,7 +818,7 @@ pub fn settings_routines_body<S: 'static>(
                 .child(actions.w_full().flex_wrap().justify_end())
         } else {
             row().w_full().flex_wrap().gap(12.).items_center().justify_end()
-                .child(details.w(240.).min_w(240.)).child(actions)
+                .child(details.w(300.).min_w(300.)).child(actions)
         };
         let mut card = col().key(format!("routine-row-{}", routine.id))
             .w_full().px(16.).py(14.).gap(12.).child(head);
@@ -909,7 +894,7 @@ pub fn settings_routines_body<S: 'static>(
 
         list = list.child(card);
     }
-    body.child(card_box(list, c, 12.))
+    body.child(settings_group(list, c, 12.))
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,7 +996,7 @@ pub fn settings_hapstack_body<S: 'static>(
         }
     }
 
-    body = body.child(card_box(header_card, c, 10.));
+    body = body.child(settings_group(header_card, c, 10.));
 
     if let Some(contents) = s.hapstack.as_ref().and_then(|h| h.contents.as_ref()) {
         let mut kind_row = segment_track("hapstack-kind", c).label("In this bundle");
@@ -1066,13 +1051,13 @@ pub fn settings_hapstack_body<S: 'static>(
                 list = list.child(if index > 0 { entry.border_sides([1., 0., 0., 0.], c.edge_soft) } else { entry });
             }
         }
-        let list = card_box(list, c, 12.);
+        let list = settings_group(list, c, 12.);
 
         body = body.child(
             col()
                 .w_full()
                 .gap(8.)
-                .child(txt("Bundle contents", SECTION_TITLE, c.text))
+                .child(txt("Bundle contents", SETTINGS_HEADING, c.text))
                 .child(kind_row)
                 .child(input_field(
                     "hapstack-search",

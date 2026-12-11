@@ -3,7 +3,7 @@
 use super::DesktopSurfacesState;
 use super::models::{AppearanceTarget, MemoryViewTab, valid_bot_name, valid_owner_name};
 use super::ui::{
-    BODY, LABEL, META, SECTION_TITLE, badge_pill, card_box, confirm_bar, input_field,
+    BODY, LABEL, META, SETTINGS_HEADING, badge_pill, settings_group, confirm_bar, input_field,
     preference_row, primary_button, secondary_button, segment, segment_track, toggle_pill, txt,
     well_box,
 };
@@ -54,31 +54,9 @@ pub fn settings_appearance_body<S: 'static>(
         ));
     }
 
-    let target_caption = if !can_write_host {
-        "Saved on this device only."
-    } else if s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override()
-    {
-        "Saved on this device only."
-    } else {
-        "Syncs across your devices."
-    };
-
-    body = body.child(
-        col()
-            .w_full()
-            .gap(8.)
-            .child(txt("Where changes apply", SECTION_TITLE, c.text))
-            .child(card_box(
-                col()
-                    .w_full()
-                    .padding(12.)
-                    .gap(8.)
-                    .child(target_row)
-                    .child(txt(target_caption, META, c.secondary).w_full().wrap()),
-                c,
-                10.,
-            )),
-    );
+    body = body.child(col().w_full().gap(8.)
+        .child(txt("Apply to", SETTINGS_HEADING, c.text))
+        .child(target_row));
 
     let mut modes = segment_track("appearance-mode", c).w_full();
     for mode in AppearanceMode::ALL {
@@ -101,7 +79,7 @@ pub fn settings_appearance_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("Color mode", SECTION_TITLE, c.text))
+            .child(txt("Color mode", SETTINGS_HEADING, c.text))
             .child(modes),
     );
 
@@ -188,21 +166,16 @@ pub fn settings_appearance_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("Themes", SECTION_TITLE, c.text))
-            .child(txt(
-                "Pick one theme, or separate Light and Dark palettes.",
-                META,
-                c.secondary,
-            ))
-            .child(card_box(list, c, 10.)),
+            .child(txt("Themes", SETTINGS_HEADING, c.text))
+            .child(settings_group(list, c, 10.)),
     );
 
     body = body.child(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("Motion", SECTION_TITLE, c.text))
-            .child(card_box(
+            .child(txt("Motion", SETTINGS_HEADING, c.text))
+            .child(settings_group(
                 row()
                     .w_full()
                     .px(12.)
@@ -215,7 +188,7 @@ pub fn settings_appearance_body<S: 'static>(
                             .shrink()
                             .min_w(0.)
                             .gap(2.)
-                            .child(txt("Animate the marble", LABEL, c.text))
+                            .child(txt("Animate the Tot orb", LABEL, c.text))
                             .child(txt(
                                 "Follows your system’s reduced motion setting.",
                                 META,
@@ -224,7 +197,7 @@ pub fn settings_appearance_body<S: 'static>(
                     )
                     .child(toggle_pill(
                         "settings-motion-toggle",
-                        "Animate the marble",
+                        "Animate the Tot orb",
                         s.host_prefs.motion,
                         !can_write_host,
                         c,
@@ -361,7 +334,7 @@ pub fn settings_general_body<S: 'static>(
     );
     let nickname = preference_row(
         "Assistant name",
-        "The name shown in your main chat.",
+        "Shown in the main chat.",
         field_control(
             input_field(
                 "settings-nickname", &s.nickname_edit, "Assistant name", "Tot", c,
@@ -386,8 +359,8 @@ pub fn settings_general_body<S: 'static>(
             card = card.child(item);
         }
         col().w_full().gap(8.)
-            .child(txt(title, SECTION_TITLE, c.text))
-            .child(card_box(card, c, 10.))
+            .child(txt(title, SETTINGS_HEADING, c.text))
+            .child(settings_group(card, c, 10.))
     };
     body = body.child(group("Identity", vec![owner, nickname]));
 
@@ -410,7 +383,7 @@ pub fn settings_general_body<S: 'static>(
             "settings-progress-updates", s.host_prefs.progress_updates, DesktopSurfacesState::toggle_progress_updates,
         ),
         toggle_row(
-            "Suggest my next message", "Show a likely follow-up prompt in an empty composer.",
+            "Suggested replies", "Show a likely follow-up prompt in an empty composer.",
             "settings-prompt-suggestions", s.host_prefs.prompt_suggestions, DesktopSurfacesState::toggle_prompt_suggestions,
         ),
     ]));
@@ -426,8 +399,8 @@ pub fn settings_general_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("Custom instructions", SECTION_TITLE, c.text))
-            .child(card_box(
+            .child(txt("Custom instructions", SETTINGS_HEADING, c.text))
+            .child(settings_group(
                 col()
                     .w_full()
                     .padding(12.)
@@ -507,14 +480,10 @@ pub fn settings_memory_body<S: 'static>(
         ));
     }
     let view_row = row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-        .child(views).child(secondary_button(
-        "memory-refresh".into(),
-        if busy { "Refreshing…" } else { "Refresh" },
-        false,
-        busy,
-        c,
-        move |root: &mut S| write(root).request_memory_load(),
-    ).min_w(96.));
+        .child(views).child(super::ui::refresh_button(
+            "memory-refresh", "Refresh memory", busy, c,
+            move |root: &mut S| write(root).request_memory_load(),
+        ));
 
     let search_row = row()
         .w_full()
@@ -577,7 +546,7 @@ pub fn settings_memory_body<S: 'static>(
                 MemoryViewTab::Review => "All caught up.",
                 MemoryViewTab::History => "No history yet."
             };
-            body = body.child(card_box(
+            body = body.child(settings_group(
                 col()
                     .w_full()
                     .padding(14.)
@@ -659,7 +628,7 @@ pub fn settings_memory_body<S: 'static>(
                 if let Some(cat) = &entry.category {
                     meta_row = meta_row.child(badge_pill(cat, c.pill, c.secondary));
                 }
-                if !entry.status.is_empty() {
+                if !entry.status.is_empty() && entry.status != "active" {
                     meta_row = meta_row.child(badge_pill(&entry.status, c.pill, c.muted));
                 }
                 if let Some(date) = &entry.date {
@@ -820,7 +789,7 @@ pub fn settings_memory_body<S: 'static>(
                     item = item.child(actions);
                 }
 
-                list = list.child(card_box(item, c, 10.));
+                list = list.child(settings_group(item, c, 10.));
             }
             body = body.child(list);
 

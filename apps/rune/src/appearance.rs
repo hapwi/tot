@@ -576,9 +576,9 @@ impl ThemeColors {
         // Dark mode: subtle upper contour above the deep well, brighter lower rim (`well < well_top < well_rim`),
         // paired with a deeper top inset shadow (`well_shade`).
         let well = if dark {
-            set_l(chrome, (chrome_l - 0.045).max(0.03))
+            set_l(chrome, (chrome_l - 0.060).max(0.03))
         } else {
-            set_l(chrome, (chrome_l - 0.032).max(0.82))
+            set_l(chrome, (chrome_l - 0.045).max(0.82))
         };
         let well_l = oklab_l(well);
         let well_hover = if dark {
@@ -965,31 +965,27 @@ mod tests {
         let ids: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["tot-bot", "t3-code", "t3-chat", "grove", "ocean", "ember", "iris"]
+            vec!["tot-bot", "t3-code", "t3-chat"]
         );
         assert_eq!(theme_by_id("tot-bot").label, "Tot");
         assert_eq!(theme_by_id("t3-code").label, "T3 Code");
         assert_eq!(theme_by_id("t3-chat").label, "T3 Chat");
-        assert_eq!(theme_by_id("grove").label, "Grove");
-        assert_eq!(theme_by_id("ocean").label, "Ocean");
-        assert_eq!(theme_by_id("ember").label, "Ember");
-        assert_eq!(theme_by_id("iris").label, "Iris");
         assert_eq!(normalize_theme_id(Some("unknown-theme")), DEFAULT_THEME_ID);
     }
 
     #[test]
     fn theme_pair_matches_shared_resolution_semantics() {
-        let legacy = ThemePair::resolve(Some("ocean"), None, None);
-        assert_eq!(legacy.light, "ocean");
-        assert_eq!(legacy.dark, "ocean");
+        let legacy = ThemePair::resolve(Some("t3-chat"), None, None);
+        assert_eq!(legacy.light, "t3-chat");
+        assert_eq!(legacy.dark, "t3-chat");
 
-        let split = ThemePair::resolve(Some("ocean"), Some("grove"), Some("iris"));
-        assert_eq!(split.light, "grove");
-        assert_eq!(split.dark, "iris");
+        let split = ThemePair::resolve(Some("t3-chat"), Some("t3-code"), Some("t3-chat"));
+        assert_eq!(split.light, "t3-code");
+        assert_eq!(split.dark, "t3-chat");
 
-        let fallback = ThemePair::resolve(Some("missing"), Some("bad"), Some("ember"));
+        let fallback = ThemePair::resolve(Some("missing"), Some("bad"), Some("tot-bot"));
         assert_eq!(fallback.light, "tot-bot");
-        assert_eq!(fallback.dark, "ember");
+        assert_eq!(fallback.dark, "tot-bot");
     }
 
     #[test]
@@ -1052,34 +1048,34 @@ mod tests {
         store.remember_host(AppearancePreference {
             mode: AppearanceMode::Light,
             palettes: ThemePair {
-                light: "grove".into(),
-                dark: "ocean".into(),
+                light: "t3-code".into(),
+                dark: "t3-chat".into(),
             },
         });
         assert!(!store.has_device_override());
         assert_eq!(store.effective().mode, AppearanceMode::Light);
-        assert_eq!(store.effective().palettes.light, "grove");
+        assert_eq!(store.effective().palettes.light, "t3-code");
 
         // Save device-local override.
         store
             .set_device_override(Some(AppearancePreference {
                 mode: AppearanceMode::Dark,
                 palettes: ThemePair {
-                    light: "ember".into(),
-                    dark: "iris".into(),
+                    light: "tot-bot".into(),
+                    dark: "t3-chat".into(),
                 },
             }))
             .unwrap();
         assert!(store.has_device_override());
         assert_eq!(store.resolve_palette(false).0, true);
-        assert_eq!(store.resolve_palette(false).1.id, "iris");
+        assert_eq!(store.resolve_palette(false).1.id, "t3-chat");
 
         // Reload from disk verifies persistence.
         let reloaded = AppearanceStore::new(Some(path.clone()));
         assert!(reloaded.has_device_override());
         assert_eq!(reloaded.effective().mode, AppearanceMode::Dark);
-        assert_eq!(reloaded.effective().palettes.light, "ember");
-        assert_eq!(reloaded.effective().palettes.dark, "iris");
+        assert_eq!(reloaded.effective().palettes.light, "tot-bot");
+        assert_eq!(reloaded.effective().palettes.dark, "t3-chat");
 
         // Clearing removes file and falls back to host.
         store.set_device_override(None).unwrap();
@@ -1089,6 +1085,6 @@ mod tests {
         assert_eq!(cold.effective(), store.host());
         fs::remove_file(path.with_extension("host.json")).unwrap();
         assert_eq!(store.effective().mode, AppearanceMode::Light);
-        assert_eq!(store.effective().palettes.light, "grove");
+        assert_eq!(store.effective().palettes.light, "t3-code");
     }
 }

@@ -139,7 +139,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         summary: "Theme, colors and motion across the app.",
         label: "Appearance",
         keywords:
-          "motion animation theme themes dark light system mode palette colors colours tot bot t3 code chat grove ocean ember iris custom style css customize",
+          "motion animation theme themes dark light system mode palette colors colours tot bot t3 code chat custom style css customize",
         icon: PaletteIcon,
       },
     ],

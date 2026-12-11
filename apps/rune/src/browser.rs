@@ -168,6 +168,9 @@ pub(crate) struct Tab {
     local_id: uuid::Uuid,
     binding: Option<device::Binding>,
     human_at: Option<std::time::Instant>,
+    // A binding grants control, not ownership. Only a fresh device-created
+    // page is disposable, and actual user interaction revokes that permission.
+    agent_disposable: bool,
     #[cfg(target_os = "macos")]
     appearance: PageAppearance,
     error: Option<String>,
@@ -418,7 +421,7 @@ impl Browser {
         self.tabs.push(Tab {
             id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
-            artifact: None, opener: None, private_sign_in: false, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None,
+            artifact: None, opener: None, private_sign_in: false, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
         });

@@ -55,14 +55,12 @@ const GROUPS: &[SettingsGroup] = &[
     },
 ];
 
-const TITLE: TextStyle = TextStyle::new(23., 600.).lh(30.);
-const NAV_WIDTH: f32 = 200.;
-const NAV_GAP: f32 = 28.;
-const SHELL_WIDTH: f32 = 1080.;
+const TITLE: TextStyle = TextStyle::new(20., 600.).lh(26.);
+const NAV_WIDTH: f32 = 212.;
 const NARROW_SIDE: f32 = 16.;
 const NARROW_TOP: f32 = 14.;
-const WIDE_SIDE: f32 = 26.;
-const WIDE_TOP: f32 = 24.;
+const WIDE_SIDE: f32 = 14.;
+const WIDE_TOP: f32 = 14.;
 const BACK_HEIGHT: f32 = 38.;
 
 const MEMORY: Icon = hugeicons::BRAIN;
@@ -103,7 +101,7 @@ fn back_to_app<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &T
 }
 
 fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
-    super::ui::well_box(row().key("settings-search-box").w_full().h(34.).px(10.).gap(8.).items_center(), c, 8.)
+    super::ui::field_box(row().key("settings-search-box").w_full().h(32.).px(9.).gap(7.).items_center(), c, 8.)
         .child(icon(&icons::SEARCH, 15.).color(c.muted))
         .child(
             neutral_focus(text_input(&s.settings_search, BODY).single_line(), c)
@@ -122,6 +120,15 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
                     }
                 }),
         )
+        .children((!s.settings_search.text.is_empty()).then(|| {
+            neutral_focus(el(), c).key("settings-search-clear").role("button").label("Clear search")
+                .size(20., 20.).radius(5.).center().focusable(true).cursor(Cursor::Pointer)
+                .hover_fill(c.hover).child(icon(&icons::CLEAR, 12.).color(c.secondary))
+                .on_press_tx(move |root: &mut S, tx| {
+                    write(root).settings_search = TextEdit::new("");
+                    tx.focus("settings-search", false);
+                })
+        }))
 }
 
 fn directory<S: 'static>(
@@ -129,7 +136,7 @@ fn directory<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
 ) -> El {
-    let mut list = col().key("settings-directory").w_full().gap(14.).px(3.).pb(12.);
+    let mut list = col().key("settings-directory").w_full().gap(16.).px(2.).pb(16.);
     let mut any_match = false;
     for group in GROUPS {
         let mut entries = col().w_full().gap(2.).role("tablist").label(group.label);
@@ -138,20 +145,20 @@ fn directory<S: 'static>(
             visible = true;
             let active = s.settings_tab == tab;
             let fg = if active { c.text } else { c.secondary };
-            let mut item = row().key(tab.key()).w_full().min_h(32.).px(9.).gap(9.).items_center()
+            let mut item = row().key(tab.key()).w_full().min_h(31.).px(10.).gap(9.).items_center()
                 .radius(7.).continuous_corners()
                 .role("tab").label(tab.label()).checked(active).focusable(true).cursor(Cursor::Pointer)
                 .hover_fill(if active { c.active } else { c.hover })
                 .press_fill(c.active).focus_ring(1.5, 1., c.secondary)
                 .child(icon(tab_icon(tab), 16.).color(fg))
-                .child(txt(tab.label(), LABEL, fg).truncate().grow(1.).min_w(0.))
+                .child(txt(tab.label(), if active { super::ui::LABEL_STRONG } else { BODY }, fg).truncate().grow(1.).min_w(0.))
                 .on_press_tx(move |root: &mut S, tx| {
                     tx.instant();
                     write(root).select_settings_tab(tab);
                     tx.scroll_to_y("settings-scroll", 0.);
                 });
             if active {
-                item = item.fill(c.active);
+                item = super::ui::lifted(item, c);
             }
             entries = entries.child(item);
         }
@@ -159,7 +166,7 @@ fn directory<S: 'static>(
             any_match = true;
             list = list.child(
                 col().w_full().gap(4.)
-                    .child(txt(group.label, super::ui::META, c.muted).px(9.))
+                    .child(txt(&group.label.to_uppercase(), TextStyle::new(10.5, 600.).lh(15.), c.secondary).px(10.))
                     .child(entries),
             );
         }
@@ -173,14 +180,14 @@ fn directory<S: 'static>(
 
 impl DesktopSurfacesState {
     /// Leading edge and centerline of the Settings navigation's Back row.
-    pub(crate) fn settings_sidebar_dock(&self, width: f32, narrow: bool, button_height: f32) -> Option<[f32; 2]> {
+    pub(crate) fn settings_sidebar_dock(&self, _width: f32, narrow: bool, button_height: f32) -> Option<[f32; 2]> {
         if self.active != Some(super::DesktopSurface::Settings)
             || (self.settings_tab == SettingsTab::Projects && self.project_inspection.is_some())
         {
             return None;
         }
         let [left, top] = if narrow { [NARROW_SIDE, NARROW_TOP] }
-            else { [WIDE_SIDE + (width - SHELL_WIDTH).max(0.) / 2., WIDE_TOP] };
+            else { [WIDE_SIDE, WIDE_TOP] };
         Some([left, top + (BACK_HEIGHT - button_height) / 2.])
     }
 
@@ -253,9 +260,9 @@ pub fn settings_view<S: 'static>(
             .children((s.settings_tab == SettingsTab::Apps).then(|| badge_pill("Alpha", c.paused_bg, c.paused)))
             .children(updates.then(|| settings_updates_actions(s, write, c)))
     };
-    let heading = header.key("settings-header").w_full().pb(10.)
+    let heading = header.key("settings-header").w_full().pb(8.)
         .border_sides([0., 0., 1., 0.], c.edge_soft);
-    let mut content = col().w_full().gap(20.).pt(16.).pb(28.).px(3.);
+    let mut content = col().w_full().gap(18.).pt(16.).pb(32.).px(2.);
 
     let error = s.settings_error.as_ref().or_else(|| s.settings_read_errors.get(&s.settings_tab));
     if let Some(err) = error && !(s.settings_tab == SettingsTab::Updates && super::fleet::disconnected(err)) {
@@ -305,14 +312,17 @@ pub fn settings_view<S: 'static>(
             .child(if show_directory { directory(s, write, c) } else { page });
     }
 
-    let nav = col().key("settings-nav-sidebar").w(NAV_WIDTH).h_full().min_h(0.).gap(12.).items_start()
+    let nav = col().key("settings-nav-sidebar").w(NAV_WIDTH).h_full().min_h(0.)
+        .px(WIDE_SIDE).pt(WIDE_TOP).gap(14.).items_start()
+        .fill(c.panel.mix(c.chrome, 0.48)).border_sides([0., 1., 0., 0.], c.edge_soft)
         .child(row().pl(dock_room).child(back_to_app(write, c)))
         .child(search(s, write, c))
         .child(directory(s, write, c));
     col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.).items_center()
-        .child(row().key("settings-layout").w_full().max_w(SHELL_WIDTH).h_full().min_h(0.).px(WIDE_SIDE).pt(WIDE_TOP).gap(NAV_GAP)
+        .child(row().key("settings-layout").w_full().h_full().min_h(0.)
             .child(nav)
-            .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.).child(page)))
+            .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.)
+                .px(24.).pt(WIDE_TOP).items_center().child(page)))
 }
 
 #[cfg(test)]
@@ -322,7 +332,7 @@ mod tests {
 
     #[test]
     fn settings_search_opens_real_routines_and_personas_across_desktop_widths() {
-        for (width, rail_hidden, compact) in [(1360., false, false), (1360., true, false), (940., false, false), (840., false, true), (640., false, true)] {
+        for (width, rail_hidden, compact) in [(1360., false, false), (1360., true, false), (940., false, false), (840., false, false), (640., false, true)] {
             let mut state = state("http://127.0.0.1:1", false);
             state.rail_hidden = rail_hidden;
             state.surfaces.routines_data = Some(serde_json::from_value(serde_json::json!({

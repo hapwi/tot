@@ -99,6 +99,7 @@ pub struct DesktopSurfacesState {
     pub(crate) settings_tab: SettingsTab,
     pub(crate) settings_search: TextEdit,
     pub(crate) settings_directory_open: bool,
+    pub(crate) settings_app_rail: bool,
     pub(crate) appearance_target: AppearanceTarget,
 
     // General / Appearance / Hapstack
@@ -357,6 +358,7 @@ impl DesktopSurfacesState {
             settings_tab: SettingsTab::General,
             settings_search: TextEdit::new(""),
             settings_directory_open: false,
+            settings_app_rail: false,
             appearance_target,
             host_prefs: HostPreferences::default(),
             #[cfg(not(target_os = "ios"))]
@@ -608,6 +610,7 @@ impl DesktopSurfacesState {
             DesktopSurface::Settings => {
                 self.settings_search = TextEdit::new("");
                 self.settings_directory_open = false;
+                self.settings_app_rail = false;
                 self.settings_error = None;
                 self.settings_notice = None;
                 self.request_settings_load();
