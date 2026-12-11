@@ -1370,7 +1370,7 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
         let strips: Vec<_> = nodes.iter().filter(|e| e.key.as_deref() == Some("work-area-tabs") && !e.exiting).collect();
         assert_eq!(strips.len(), 1);
         assert!(!on(rt, "chrome-usage"));
-        for key in ["work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes"] {
+        for key in ["work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes", "work-area"] {
             let [x, y, _, h] = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
             assert!(x >= 76. && (y + h / 2. - 26.).abs() < 0.5, "{key} is at {x}, {y} with height {h}");
         }
@@ -1391,7 +1391,9 @@ fn thread_actions_stay_left_of_work_area_tabs_through_reversals() {
         rt.set_titlebar_inset(76.);
         rt.poll = Some(reveal_poll);
         settle_app(&mut rt);
+        let toggle = track(&rt, "work-area").unwrap();
         let verify = |rt: &Runtime<crate::State>| {
+            assert_eq!(track(rt, "work-area").unwrap(), toggle);
             let [x, w, _] = track(rt, "chrome-actions").unwrap();
             let [tabs, _, _] = track(rt, "work-area-chrome-lane").unwrap();
             assert!(x + w <= tabs + 0.5, "global actions overlap Work area chrome at {width}: {x} + {w} > {tabs}");

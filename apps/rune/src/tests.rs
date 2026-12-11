@@ -792,7 +792,7 @@ fn conversation_column_leaves_room_for_the_sidebar_toggle_in_the_heading() {
 }
 
 #[test]
-fn packaged_sidebar_exposes_the_full_workbench_destinations() {
+fn packaged_navigation_exposes_the_full_workbench_destinations() {
     let mut current = state("http://127.0.0.1:1", false);
     current.desktop_navigation = true;
     let mut rt = Runtime::new(current, view, (980., 720.), Env::new(true, 1.));
@@ -1157,7 +1157,7 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
         }
     }
 
-    press(&mut rt, "work-area-close");
+    press(&mut rt, "work-area");
     press(&mut rt, "settings");
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
@@ -2041,9 +2041,25 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
 }
 
 #[test]
-fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
+fn work_area_titlebar_toggle_and_chord_and_escape_return() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
+    settle(&mut rt);
+    let toggle = find(&rt, "work-area").unwrap();
+    let changes = find(&rt, "chrome-project-changes").unwrap();
+    assert!(toggle[0] > changes[0] && toggle[1] == changes[1]);
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    assert!(rt.state.rail_hidden);
+    press(&mut rt, "work-area");
+    settle(&mut rt);
+    assert!(rt.state.work_area && rt.state.rail_hidden);
+    assert_eq!(find(&rt, "work-area").unwrap(), toggle);
+    assert!(find(&rt, "work-area-close").is_none());
+    press(&mut rt, "work-area");
+    settle(&mut rt);
+    assert!(!rt.state.work_area && rt.state.rail_hidden);
+    press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     press(&mut rt, "work-area");
     settle(&mut rt);
@@ -6869,6 +6885,26 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
         let target = rune::render::Offscreen::new(&gpu.device, 1180, 760);
         renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
         rune::render::write_png(std::path::Path::new(&path), 1180, 760, &target.read(&gpu.device)).unwrap();
+    }
+    if let Some(dir) = std::env::var_os("TOT_WORK_TOGGLE_CAPTURE") {
+        let gpu = rune::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, 1180, 760);
+        rt.state.history_loaded = true;
+        rt.state.catalog.project_bots[0].workers.clear();
+        rt.state.catalog.project_bots[0].attention = None;
+        rt.state.catalog.project_bots[0].project_id = Some("field-notes".into());
+        rt.invalidate();
+        for (name, action) in [("closed", None), ("open", Some("work-area")), ("collapsed", Some("sidebar-toggle"))] {
+            if let Some(key) = action { press(&mut rt, key); }
+            rt.pointer_move(480., 340.);
+            settle(&mut rt);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            let path = std::path::PathBuf::from(&dir).join(format!("{name}.png"));
+            rune::render::write_png(&path, 1180, 760, &target.read(&gpu.device)).unwrap();
+        }
+        press(&mut rt, "work-area");
+        settle(&mut rt);
     }
     press(&mut rt, "chrome-usage-pin-grok");
     assert_eq!(rt.state.surfaces.active(), Some(crate::desktop_surfaces::DesktopSurface::Usage));
