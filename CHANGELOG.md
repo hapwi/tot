@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Settings and chat share a searchable model picker with Favorites and enabled providers. Providers now puts enabled accounts first and keeps controls compact on narrow screens.
 - Open and close Work area from the top-right split-panel button, even with the sidebar hidden. The button stays in place and has a subtle shaded background while open.
 - Pinned providers show the percentage left above a slim color meter. Hover for the reset countdown. Adding or removing a pin keeps the terminal and changes buttons clear.
 - Draft pull requests stay out of To review and its badge until ready. Retry a stopped change request with the original feedback, move it back to review, or clear it while the branch is still a draft.

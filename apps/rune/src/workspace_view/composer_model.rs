@@ -23,7 +23,7 @@ struct Bound<'a> {
 fn owner(bot: Bound<'_>) -> &'static str { if bot.persona { "Persona" } else { "Project bot" } }
 
 fn project(s: &State) -> Option<Bound<'_>> {
-    if !s.catalog.project_model_picker { return None; }
+    if s.surfaces.lead_model_picker_open || !s.catalog.project_model_picker { return None; }
     match &s.page {
         Page::Project(id) => s.catalog.project_bots.iter().find(|bot| &bot.id == id)
             .map(|bot| Bound { id: &bot.id, model: &bot.model, persona: false }),
@@ -91,7 +91,7 @@ fn choose_model(s: &mut State, provider_id: String, model_id: String, label: Str
         save_project_model(s, Some(selection), !has_reasoning);
     } else if let Some(reason) = turn_lock(s) {
         s.surfaces.composer_model_error = Some(reason.to_owned());
-    } else if s.page == Page::Main {
+    } else if s.page == Page::Main || s.surfaces.lead_model_picker_open {
         s.surfaces.choose_composer_model(provider_id, model_id, label);
     }
 }
@@ -130,10 +130,13 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) 
 /// The open composer popover (model picker or saved prompts) with its light-dismiss layer,
 /// attached at the window root so no panel clips it.
 pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
-    if !s.can_chat {
+    let settings = s.surfaces.lead_model_picker_open;
+    if !settings && !s.can_chat {
         return Vec::new();
     }
-    let popover = if s.stash.open {
+    let popover = if settings {
+        model_list(s, c, window)
+    } else if s.stash.open {
         super::composer_stash::panel(s, c, window)
     } else if shows_picker(s) && s.surfaces.composer_model_open {
         model_list(s, c, window)
@@ -175,8 +178,9 @@ pub(super) fn floating(node: El, c: &Colors, radius: f32) -> El {
         .transition(Transition::none())
         .transition_motion(Anim::INSTANT, Anim::INSTANT)
         .on_escape(|s: &mut State, tx| {
+            let anchor = if s.surfaces.lead_model_picker_open { "lead-model-picker-toggle" } else { "message" };
             close_popovers(s);
-            tx.focus_when_shown("message", true);
+            tx.focus_when_shown(anchor, true);
         })
 }
 
@@ -444,7 +448,7 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
                     if let Some(mut model) = project(s).and_then(|bot| bot.model.clone()) {
                         model.options.insert(id.clone(), value.clone());
                         save_project_model(s, Some(model), true);
-                    } else if s.page != Page::Main {
+                    } else if s.page != Page::Main && !s.surfaces.lead_model_picker_open {
                         return;
                     } else if let Some(reason) = turn_lock(s) {
                         s.surfaces.composer_model_error = Some(reason.to_owned());
@@ -498,8 +502,8 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
     Some(side)
 }
 
-/// A section in the picker's rail: All, Favorites, then each ready provider by its mark.
-fn rail_button(key: String, name: &str, selected: bool, mark: El, c: &Colors, section: Option<String>) -> El {
+/// Favorites and a shortcut for each available provider.
+fn rail_button(key: String, name: &str, selected: bool, mark: El, c: &Colors, section: String) -> El {
     let node = el()
         .key(key)
         .size(32., 32.)
@@ -515,7 +519,10 @@ fn rail_button(key: String, name: &str, selected: bool, mark: El, c: &Colors, se
         .hover_fill(if selected { c.active } else { c.hover })
         .focus_fill(if selected { c.active } else { c.hover })
         .child(mark)
-        .on_press(move |s: &mut State| s.surfaces.composer_provider_filter = section.clone());
+        .on_press(move |s: &mut State| {
+            s.surfaces.composer_model_search = rune::TextEdit::new("");
+            s.surfaces.composer_provider_filter = Some(section.clone());
+        });
     if selected { selected_fill(node, c) } else { node }
 }
 
@@ -530,33 +537,41 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let wide = width >= WIDE_W;
     let raw_query = &surfaces.composer_model_search.text;
     let query_empty = raw_query.trim().is_empty();
-    let filter = surfaces.composer_provider_filter.as_deref();
-
+    let ready: Vec<_> = lm.ready_providers().into_iter().filter(|provider| {
+        !surfaces.providers_data.as_ref().is_some_and(|snapshot| snapshot.providers.iter()
+            .any(|row| row.instance_id == provider.provider_instance_id && !row.enabled))
+    }).collect();
+    let selected = project(s).and_then(|bot| bot.model.as_ref().map(|m| m.provider_id.as_str()))
+        .or_else(|| lm.selection.as_ref().map(|m| m.provider_id.as_str()));
+    let available = |id: &&str| ready.iter().any(|p| p.provider_instance_id == *id);
+    let filter = surfaces.composer_provider_filter.as_deref()
+        .filter(|id| id.is_empty() || available(id))
+        .or_else(|| selected.filter(available))
+        .or_else(|| ready.first().map(|p| p.provider_instance_id.as_str())).unwrap_or("");
+    let favorites = filter.is_empty() && query_empty;
     let mut rail = col().w(RAIL_W).items_center().gap(4.).py(8.)
         .border_sides([0., 1., 0., 0.], c.edge_soft)
-        .child(rail_button("models-section/All".into(), "All models", filter.is_none(),
-            icon(&icons::GRID, 15.).color(if filter.is_none() { c.text } else { c.secondary }), c, None))
-        .child(rail_button("models-section/Favorites".into(), "Favorites", filter == Some(""),
-            icon(&icons::STAR_FILLED, 15.).color(if filter == Some("") { c.waiting } else { c.secondary }), c, Some(String::new())));
-    for provider in lm.ready_providers() {
+        .child(rail_button("models-section/Favorites".into(), "Favorites", favorites,
+            icon(&icons::STAR_FILLED, 15.).color(if favorites { c.paused } else { c.secondary }), c, String::new()))
+        .child(el().w(22.).h(1.).my(2.).fill(c.edge_soft));
+    for provider in &ready {
         let id = provider.provider_instance_id.clone();
         rail = rail.child(rail_button(format!("models-section/{}", provider.title()), provider.title(),
-            filter == Some(id.as_str()), super::provider_mark(s, Some(&provider.driver_kind), 16., c), c, Some(id)));
+            query_empty && filter == id, super::provider_mark(s, Some(&provider.driver_kind), 16., c), c, id));
     }
 
     let mut groups = Vec::new();
     let mut match_keys: Vec<String> = Vec::new();
     let mut first_match: Option<(String, String, String)> = None;
-    for provider in lm.ready_providers() {
+    for provider in ready {
         let models: Vec<_> = provider
             .models
             .iter()
             .filter(|m| {
-                let visible = match filter {
-                    None => true,
-                    Some("") => lm.favorite(&provider.provider_instance_id, &m.id),
-                    Some(id) => id == provider.provider_instance_id,
-                };
+                // Search across enabled providers. Clearing it restores the previous section.
+                let visible = !query_empty || if favorites {
+                    lm.favorite(&provider.provider_instance_id, &m.id)
+                } else { filter == provider.provider_instance_id };
                 visible
                     && matches_model_search(
                         &m.id,
@@ -627,7 +642,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                 .hover_fill(c.hover)
                 .focus_fill(c.hover)
                 .child(icon(if favorite { &icons::STAR_FILLED } else { &icons::STAR }, 12.)
-                    .color(if favorite { c.waiting } else { c.muted }))
+                    .color(if favorite { c.paused } else { c.muted }))
                 .on_press(move |s: &mut State| s.surfaces.favorite_model(fav_id.clone(), fav_model.clone()));
             let mut option = row()
                 .key(format!("composer-model-opt/{pid}/{mid}"))
@@ -647,7 +662,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                 .hover_fill(if current { c.active } else { c.hover })
                 .focus_fill(if current { c.active } else { c.hover })
                 .cursor(Cursor::Pointer)
-                .child(super::provider_mark(s, Some(&provider.driver_kind), 15., c))
+                .children((favorites || !query_empty).then(|| super::provider_mark(s, Some(&provider.driver_kind), 15., c)))
                 .child(
                     text(super::short_model_label(&name))
                         .font(if current { ROW_SELECTED } else { ROW })
@@ -690,13 +705,14 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         }
     }
     if !any {
-        let empty = if filter == Some("") && query_empty { "Star a model to keep it here." } else { "No models found" };
+        let empty = if favorites { "Star a model to keep it here." } else { "No models found" };
         list = list.child(text(empty).font(META).color(c.muted).padding(10.).wrap());
     }
 
     let side = side_column(s, c);
     let options_pane = !wide && surfaces.composer_model_options_pane && side.is_some();
     let first_key = if options_pane { None } else { match_keys.first().cloned() };
+    let focus_return = if surfaces.lead_model_picker_open { "lead-model-picker-toggle" } else { "message" };
     let submit_match = first_match;
     let search_empty = surfaces.composer_model_search.text.is_empty();
     let mut search_field = well(
@@ -742,7 +758,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                     && let Some((pid, mid, name)) = &submit_match
                 {
                     choose_model(s, pid.clone(), mid.clone(), name.clone());
-                    if !s.surfaces.composer_model_open { tx.focus_when_shown("message", false); }
+                    if !s.surfaces.composer_model_open { tx.focus_when_shown(focus_return, false); }
                 }
             })
             .on_input_key(move |s: &mut State, ev, tx| {
@@ -758,7 +774,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                             return true;
                         }
                         s.surfaces.close_composer_model_picker();
-                        tx.focus_when_shown("message", true);
+                        tx.focus_when_shown(focus_return, true);
                         true
                     }
                     Key::Down => {
@@ -858,7 +874,10 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         row().w_full().h(body_height).shrink().min_h(0.).child(scroller(rail)).child(models)
     };
 
-    floating(card.child(body), c, 14.)
+    let popover = floating(card.child(body), c, 14.);
+    if surfaces.lead_model_picker_open {
+        popover.anchored_fit("lead-model-picker-toggle", Side::Bottom, Align::End, 6.)
+    } else { popover }
 }
 
 #[cfg(test)]
@@ -1289,7 +1308,7 @@ mod tests {
         assert!(input[3] >= 28., "search input fills the vertical hit area: {input:?}");
 
         // Moving focus to another control and clicking the icon returns focus to the search input.
-        press(&mut rt, "models-section/All");
+        press(&mut rt, "models-section/Codex");
         assert_ne!(focused_key(&rt).as_deref(), Some("composer-model-search"));
         press(&mut rt, "composer-model-search-icon");
         assert_eq!(focused_key(&rt).as_deref(), Some("composer-model-search"));
@@ -1329,7 +1348,7 @@ mod tests {
         assert!(rt.state.surfaces.composer_model_open);
         assert!(rt.state.surfaces.composer_model_search.text.is_empty());
         assert_eq!(focused_key(&rt).as_deref(), Some("composer-model-search"));
-        assert_eq!(visible_model_keys(&rt).len(), 5);
+        assert_eq!(visible_model_keys(&rt).len(), 4);
 
         // Space instead of displayed hyphen matches 6.2-Sol, and clear keeps focus.
         key(&mut rt, Key::Text("6.2 sol".into()));
@@ -1450,6 +1469,31 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1. / 60.);
         }
+    }
+
+    #[test]
+    fn settings_uses_the_shared_picker_and_targets_main_over_a_project() {
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let origin = fixture(Arc::new(Mutex::new(rich_host_state("[]", "full-access"))), posts.clone());
+        let mut rt = runtime(&origin, Page::Project("field-notes".into()), false);
+        rt.state.catalog = serde_json::from_value(serde_json::json!({
+            "projectModelPicker": true, "projectBots": [{"id":"field-notes","name":"Field Notes"}]
+        })).unwrap();
+        open_providers_settings(&mut rt);
+        press(&mut rt, "lead-model-picker-toggle");
+        pump(&mut rt, |s| !s.surfaces.lead_model_load.is_pending());
+        assert!(element(&rt, "composer-model-list").is_some());
+        assert!(element(&rt, "project-model-follow").is_none());
+        assert!(element(&rt, "models-section/All").is_none());
+        assert_eq!(visible_model_keys(&rt).len(), 4);
+        press(&mut rt, "models-section/Favorites");
+        assert!(visible_model_keys(&rt).is_empty());
+        press(&mut rt, "models-section/Claude");
+        assert_eq!(visible_model_keys(&rt), ["composer-model-opt/claude/claude-opus-5-5"]);
+        press(&mut rt, "composer-model-opt/claude/claude-opus-5-5");
+        pump(&mut rt, |s| !s.surfaces.composer_model_switching);
+        assert_eq!(selection_posts(&posts)[0]["modelId"], "claude-opus-5-5");
+        assert!(rt.state.catalog.project_bots[0].model.is_none());
     }
 
     #[test]

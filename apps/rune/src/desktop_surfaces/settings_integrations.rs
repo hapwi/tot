@@ -8,7 +8,7 @@ use super::models::{
 };
 use super::ui::{
     BODY, LABEL, META, META_ON, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar,
-    external_url_button, input_field, picker_heading, picker_row, primary_button, secondary_button,
+    external_url_button, input_field, picker_row, primary_button, secondary_button,
     segment, segment_track, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
@@ -95,7 +95,7 @@ pub fn settings_providers_body<S: 'static>(
 
     // 1. Lead model section (main conversation model + backing provider)
     body = body.child(lead_model_section(s, write, c, mutating));
-    if s.voice_settings.is_some() || s.voice_key.is_some() {
+    let voice = if s.voice_settings.is_some() || s.voice_key.is_some() {
         let mut section = col().key("voice-key-section").w_full().gap(8.)
             .child(txt("Live voice", SECTION_TITLE, c.text).role("heading").level(2));
         if let Some(settings) = &s.voice_settings {
@@ -124,8 +124,8 @@ pub fn settings_providers_body<S: 'static>(
         if let Some(status) = &s.voice_key {
             section = section.child(voice_key_card(s, status, mutating, write, c));
         }
-        body = body.child(section);
-    }
+        Some(section)
+    } else { None };
 
     let toolbar = |title: &str, count: Option<usize>, updates: usize| {
         let mut heading = row()
@@ -159,19 +159,15 @@ pub fn settings_providers_body<S: 'static>(
                 .min_w(128.),
             )
             .child(
-                secondary_button(
-                    "providers-refresh".into(),
-                    "Refresh",
-                    false,
-                    loading || mutating,
-                    c,
+                super::ui::icon_button(
+                    "providers-refresh", &crate::hugeicons::REFRESH, "Refresh providers",
+                    false, false, loading || mutating, c,
                     move |root: &mut S| {
                         let st = write(root);
                         st.request_providers_load();
                         st.request_lead_model_load();
                     },
-                )
-                .min_w(72.),
+                ),
             );
         row().w_full().flex_wrap().gap(8.).items_center().justify_between()
             .child(heading).child(controls)
@@ -182,10 +178,10 @@ pub fn settings_providers_body<S: 'static>(
         if loading || mutating {
             body = body.child(txt("Loading providers…", BODY, c.secondary));
         }
-        return body;
+        return body.children(voice);
     };
     if !snapshot.available {
-        return body
+        return body.children(voice)
             .child(toolbar("Provider instances", None, 0))
             .child(banner(
                 snapshot
@@ -243,7 +239,7 @@ pub fn settings_providers_body<S: 'static>(
         }
         enabled_section = enabled_section.child(card_box(list, c, 10.));
     }
-    body = body.child(enabled_section);
+    body = body.child(enabled_section).children(voice);
 
     // 3. Disabled providers in a quieter recessed well
     if !disabled_providers.is_empty() {
@@ -513,14 +509,9 @@ fn enabled_provider_row<S: 'static>(
     let driver_label = provider_driver_label(&provider.driver);
     let role = provider_role_badge(s, provider);
     let (tone, readiness_label, _) = enabled_provider_readiness(provider, c);
-    let readiness_bg = if tone == c.working { c.working_bg }
-        else if tone == c.paused { c.paused_bg }
-        else if tone == c.error { c.waiting_bg }
-        else { c.pill };
-
     // Line 1: name, distinct driver (if renamed), version, and role badge (only when relevant).
     let mut title = row()
-        .flex_wrap()
+        .w_full().min_w(0.)
         .gap(6.)
         .items_center()
         .child(txt(display_name, LABEL, c.text).shrink().min_w(0.).truncate().help(display_name));
@@ -539,10 +530,11 @@ fn enabled_provider_row<S: 'static>(
 
     // Line 2: readiness dot + status + optional auth account label.
     let mut status_line = row()
-        .flex_wrap()
+        .w_full().min_w(0.)
         .gap(6.)
         .items_center()
-        .child(badge_pill(readiness_label, readiness_bg, tone));
+        .child(el().size(6., 6.).radius(3.).fill(tone).a11y_hidden())
+        .child(txt(readiness_label, META, c.secondary));
     if provider.installed
         && provider.auth != "unauthenticated"
         && let Some(auth_label) = provider.auth_label.as_deref().filter(|a| !a.is_empty())
@@ -563,22 +555,18 @@ fn enabled_provider_row<S: 'static>(
     }
     if provider.installed {
         let pid_apps = pid.clone();
-        controls = controls.child(secondary_button(
-            format!("provider-open-apps-{}", provider.instance_id),
-            "Apps",
-            false,
-            false,
-            c,
+        controls = controls.child(super::ui::icon_button(
+            format!("provider-open-apps-{}", provider.instance_id), &crate::icons::GRID,
+            &format!("Apps for {display_name}"), false, false, false, c,
             move |root: &mut S| write(root).open_apps_for_provider(pid_apps.clone()),
         ));
     }
     let row_for_edit = provider.clone();
-    controls = controls.child(secondary_button(
-        format!("provider-configure-{}", provider.instance_id),
-        if editing { "Done" } else { "Configure" },
-        editing,
-        false,
-        c,
+    controls = controls.child(super::ui::icon_button(
+            format!("provider-configure-{}", provider.instance_id),
+            if editing { &crate::icons::CHECK } else { &crate::icons::SETTINGS },
+            &format!("{} {display_name}", if editing { "Done configuring" } else { "Configure" }),
+            editing, false, false, c,
         move |root: &mut S| write(root).toggle_provider_edit(row_for_edit.clone()),
     ));
     let pid_toggle = pid.clone();
@@ -779,12 +767,11 @@ fn disabled_provider_row<S: 'static>(
         .gap(6.)
         .items_center()
         .justify_end()
-        .child(secondary_button(
+        .child(super::ui::icon_button(
             format!("provider-configure-{}", provider.instance_id),
-            if editing { "Done" } else { "Configure" },
-            editing,
-            false,
-            c,
+            if editing { &crate::icons::CHECK } else { &crate::icons::SETTINGS },
+            &format!("{} {display_name}", if editing { "Done configuring" } else { "Configure" }),
+            editing, false, false, c,
             move |root: &mut S| write(root).toggle_provider_edit(row_for_edit.clone()),
         ))
         .child(toggle_pill(
@@ -1293,7 +1280,7 @@ fn lead_model_section<S: 'static>(
         let state = write(root);
         state.toggle_lead_model_picker();
         if state.lead_model_picker_open {
-            tx.focus("lead-model-search", true);
+            tx.focus_when_shown("composer-model-search", true);
         }
     })
     .max_w(300.)
@@ -1333,124 +1320,12 @@ fn lead_model_section<S: 'static>(
                 .child(model_button),
         );
 
-    if open {
-        card = card.child(lead_model_list(s, write, c, busy, &ready));
-    }
-
     if let Some((_, model)) = lm.current_model() {
         card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some() || s.pending_model.is_some(), model));
     }
 
     section = section.child(card_box(card, c, 10.));
     section
-}
-
-/// The ready models in one inset well, grouped by provider, in the composer picker's rows.
-fn lead_model_list<S: 'static>(
-    s: &DesktopSurfacesState,
-    write: fn(&mut S) -> &mut DesktopSurfacesState,
-    c: &ThemeColors,
-    busy: bool,
-    ready: &[&super::models::LeadModelProvider],
-) -> El {
-    let Some(lm) = &s.lead_model_data else { return el() };
-    let query = s.lead_model_search.text.trim().to_lowercase();
-    let mut list = col().w_full().gap(1.).padding(4.);
-    let mut any = false;
-    for provider in ready {
-        let matching: Vec<_> = provider
-            .models
-            .iter()
-            .filter(|m| {
-                query.is_empty()
-                    || m.id.to_lowercase().contains(&query)
-                    || m.display_label().to_lowercase().contains(&query)
-                    || provider.title().to_lowercase().contains(&query)
-                    || provider.driver_kind.to_lowercase().contains(&query)
-            })
-            .collect();
-        if matching.is_empty() {
-            continue;
-        }
-        list = list.child(picker_heading(provider.title(), c).pt(if any { 8. } else { 4. }));
-        any = true;
-        for model in matching {
-            let current = lm.selection.as_ref().is_some_and(|sel| {
-                sel.provider_id == provider.provider_instance_id && sel.model_id == model.id
-            });
-            let (pid, mid, label) = (
-                provider.provider_instance_id.clone(),
-                model.id.clone(),
-                model.display_label().to_owned(),
-            );
-            list = list.child(
-                picker_row(
-                    format!("lead-model-opt-{pid}-{mid}"),
-                    if current { format!("{label}, current") } else { label.clone() },
-                    &label,
-                    super::ui::provider_brand_mark(&provider.driver_kind, 14., c),
-                    current,
-                    busy,
-                    true,
-                    c,
-                )
-                .on_press(move |root: &mut S| {
-                    write(root).choose_lead_model(pid.clone(), mid.clone(), label.clone());
-                }),
-            );
-        }
-    }
-    if !any {
-        list = list.child(txt("No models found.", META, c.muted).padding(8.));
-    }
-    let search = row()
-        .key("lead-model-search-row")
-        .w_full()
-        .h(36.)
-        .px(10.)
-        .gap(8.)
-        .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(rune::icon(&crate::icons::SEARCH, 13.).color(c.muted))
-        .child(
-            super::ui::neutral_focus(text_input(&s.lead_model_search, BODY).single_line(), c)
-                .key("lead-model-search")
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .h(32.)
-                .align_y(rune::Align::Center)
-                .color(c.text)
-                .label("Find a model")
-                .placeholder("Find a model…", c.muted)
-                .on_edit(move |root: &mut S| &mut write(root).lead_model_search),
-        );
-    well_box(
-        col()
-            .key("lead-model-picker-list")
-            .w_full()
-            .on_key_preview(move |root: &mut S, event: &rune::KeyEvent, tx: &mut rune::Tx| {
-                if event.key != rune::Key::Escape {
-                    return false;
-                }
-                write(root).toggle_lead_model_picker();
-                tx.focus("lead-model-picker-toggle", true);
-                true
-            })
-            .child(search)
-            .child(
-                col()
-                    .key("lead-model-scroll")
-                    .w_full()
-                    .max_h(270.)
-                    .min_h(0.)
-                    .scroll(rune::ScrollSpec { stick_bottom: false })
-                    .child(list),
-            ),
-        c,
-        10.,
-    )
-    .clip_rounded(10.)
 }
 
 /// The selected model's reasoning for Tot's next main conversation turn: the model's own
