@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 2.14.1 - 2026-12-10
+## 2.14.1 - 2026-12-11
 
 - Replies show as soon as their text arrives. A long first chunk appears at once, and the end of a finished reply lands within a few frames instead of trickling in for up to a second.
 - Host updates restart much faster. The backend's history is cloned instead of copied page by page before the update, which took about 25 seconds on a large history.
@@ -10,6 +10,10 @@
 - Browser work no longer stops with "the saved browser is not bound to this computer". When the saved browser is offline or was replaced, or a scheduled routine has no browser of its own, Tot uses the hosting computer's browser.
 
 - A device that fell behind now offers the newest release instead of an older one. Opening Updates re-checks, and an update already started moves to the newest release instead of failing.
+
+<!--
+Verified published Stable release 477675539 (2026-12-11), source 14005e8c4cd7c7be457b7e254972544a24e137e7, 12 assets.
+-->
 
 ## 2.14.0 - 2026-12-10
 
