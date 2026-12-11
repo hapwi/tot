@@ -241,6 +241,8 @@ export type VoiceChat = {
   /** Reads live project activity, never a cached chat summary. */
   runningWork?(projectName?: string): Promise<string>;
   releaseNotes?(version: string): Promise<string | null>;
+  shippingOwner?(project: string | undefined, id: string, mayDispatch: () => boolean):
+    Promise<{ id: string } | { answer: string }> | null;
   shippedUpdate?(project?: string): Promise<VoiceToolResult>;
   recognizesReleaseProject?(name: string): boolean;
   pullRequestDetail?(project: string, number: number): Promise<VoiceToolResult>;
@@ -1271,6 +1273,18 @@ export class VoiceCall {
       return this.recordLocalAnswer(turn, answer);
     }
     if (route.kind === "shipped_update" && this.chat.shippedUpdate) {
+      // Explicit release reads stay local. For project shipping history, let the owner
+      // check deployment evidence that a GitHub release or merge alone cannot establish.
+      const owner = /\breleases?\b/i.test(turn.text) ? null
+        : this.chat.shippingOwner?.(route.projectName, turn.id, () => this.active);
+      if (owner) {
+        const result = await owner.catch(() => ({ answer: "I couldn’t confirm the project lookup." }));
+        if ("answer" in result) return this.recordLocalAnswer(turn, result.answer);
+        turn.delivery = { type: "sent", workId: result.id };
+        this.queueAdvance();
+        this.emit();
+        return;
+      }
       const outcome = await this.chat.shippedUpdate(route.projectName).catch(() => ({
         ok: false as const, error: "I couldn’t verify the latest shipped update right now.",
       }));

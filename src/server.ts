@@ -602,7 +602,8 @@ const voiceThreads = new VoiceCallThreads(
     const secret = (await readFile(chatProvider.rpc.runtime().secretFile, "utf8")).trim();
     assertGrant();
     const proof = totFactProof({ threadId: `voice-overview-request:${threadId}`, messageId: callId, text: transcript }, secret);
-    return chatProvider.rpc.request("server.generateVoiceOverview", { threadId, callId, transcript, proof });
+    // Allow the backend's 50s generation deadline to settle before the background call closes.
+    return chatProvider.rpc.request("server.generateVoiceOverview", { threadId, callId, transcript, proof }, { timeoutMs: 55_000 });
   },
   permitsVoice,
 );

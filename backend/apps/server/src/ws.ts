@@ -2207,9 +2207,15 @@ const layerWsRpc = (
             return yield* textGeneration.generateVoiceOverview({ cwd, transcript, modelSelection: thread.modelSelection });
           }).pipe(
             Effect.scoped,
-            Effect.timeoutOption(25_000),
-            Effect.flatMap(Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed })),
             Effect.catchCause(() => Effect.fail(unavailable())),
+            Effect.timeoutOption(50_000),
+            Effect.flatMap(Option.match({
+              onNone: () => Effect.fail(new TextGenerationError({
+                operation: "generateVoiceOverview",
+                detail: "The voice overview timed out.",
+              })),
+              onSome: Effect.succeed,
+            })),
           );
         },
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>

@@ -1182,6 +1182,12 @@ test("explicit Live Voice sends use the registered project bot without starting 
     { id: "tool-delegated" },
   );
   assert.equal(commands.length, 4, "tool delegation is idempotent on replay");
+  assert.match(JSON.stringify(await toolVoice.shippingOwner!("Calendar", "ambiguous-shipping", () => true)), /more than one/);
+  for (let i = 0; i < 2; i++)
+    assert.deepEqual(await toolVoice.shippingOwner!("Calendar Web", "shipping", () => true), { id: "shipping" });
+  assert.equal(commands.length, 5);
+  assert.equal(commands[4]!.threadId, botThreadId);
+  assert.match(JSON.stringify(commands[4]), /deployment evidence and recent merged pull requests/);
   assert.deepEqual(await toolVoice.searchWeb!("latest Node.js LTS"), {
     ok: true,
     text: "Verified result for latest Node.js LTS",
@@ -1959,6 +1965,28 @@ async function verifyVoiceProjectResult(
 for (const mode of ["bot reply", "worker result", "unavailable worker result", "mixed request"] as const)
   test(`a voice project result is readable before its ordered Main relay (${mode})`,
     (t) => verifyVoiceProjectResult(t, mode));
+
+test("voice overview keeps safe sections and never posts rejected lines or provider errors", async (t) => {
+  const f = fixture(t, "tot-chat:session");
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  const facts: string[] = [];
+  t.mock.method(f.chat, "recordFact", async ({ text, messageId }) => { facts.push(text); return { messageId }; });
+  const caller = "Please find the latest published build and confirm which devices can install it.";
+  for (const scenario of ["partial", "invalid", "timeout"]) {
+    const threads = voiceThreads(f.chat, async () => {
+      if (scenario === "timeout") throw new Error("timed out: private provider response");
+      return { summary: scenario === "invalid" ? caller : "Discussed build availability.",
+        decisions: [caller, "Keep staging separate."], takeaways: ["x".repeat(200)], openItems: ["password: secret"] };
+    });
+    const voice = mainVoiceChat(f.chat, threads, () => {}, () => true)!;
+    await voice.record!({ id: scenario, caller });
+    assert.equal(await voice.end!(false), scenario === "partial" ? "posted" : "failed");
+  }
+  assert.match(facts[0]!, /Discussed build availability.*Keep staging separate/s);
+  assert.match(facts[1]!, /privacy checks/);
+  assert.match(facts[2]!, /timed out/);
+  assert.doesNotMatch(facts.join(" "), /latest published build|private provider response|secret|xxx/);
+});
 
 test("voice exchanges stay local until End and only one passive overview survives a lost receipt", async (t) => {
   const f = fixture(t, "tot-chat:session");

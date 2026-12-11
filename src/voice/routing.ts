@@ -147,7 +147,7 @@ export function routeVoiceTurn(
       /^(?:what(?:'s| is| was) (?:the )?)?latest (?:tot (?:release|update)|update (?:in|on|for|of) tot)$/iu.test(request) ? [request, "Tot"] :
       /^(?:what(?:'s| is| was) (?:the )?)?latest (?:shipped update|(?:(?:shipped|published) )?release)(?: (?:in|on|for|of) (.+))?$/iu.exec(request) ??
       /^what(?:'s| is| was) (?:the )?latest (?:thing (?:that )?)?(?:(?:we |you |was )?shipped|(?:was )?released)(?: (?:in|on|for) (.+))?$/iu.exec(request) ??
-      /^what (?:actually )?(?:shipped|was shipped|got shipped)(?: (?:in|on|for) (.+))?$/iu.exec(request);
+      /^what (?:actually )?(?:shipped|was shipped|got shipped|did (?:we|you) (?:last )?ship)(?: last| most recently)?(?: (?:in|on|for|to) (.+?)(?: last)?)?$/iu.exec(request);
     if (named) return { kind: "shipped_update", projectName: named[1] };
     if (options.followingShippedUpdate) {
       const switchProject = /^(?:what about|how about) (?:(?:in|for) )?(.+)$/iu.exec(question)?.[1];
