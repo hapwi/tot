@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.15.1
+
 - When Claude reports 0% without a five-hour reset time, a Claude-only usage recheck waits briefly for confirmation without sending another model request.
 
 ## 2.15.0 - 2026-12-11
