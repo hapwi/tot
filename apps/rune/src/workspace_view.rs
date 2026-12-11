@@ -1340,17 +1340,14 @@ fn work_area_toggle(s: &State, c: &Colors) -> El {
     let open = s.work_area;
     let shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
     let verb = if open { "Close" } else { "Open" };
-    let button = el().key("work-area").size(CHROME_BUTTON_W, CHROME_BUTTON_H)
-        .center().radius(6.).continuous_corners().no_window_drag()
-        .role("button").label("Work area").expanded(open).help(format!("{verb} work area ({shortcut})"))
-        .focusable(true).press_on_return().focus_ring(2., 1.5, c.secondary)
-        .cursor(Cursor::Pointer).on_press(State::toggle_work_area)
-        .child(glyph(&icons::WORK_AREA, 16., if open { c.action.mix(c.text, 0.28) } else { c.secondary }));
-    if open {
-        button.fill(c.action.alpha(0.16)).border(1., c.action.alpha(0.26)).hover_fill(c.action.alpha(0.23))
-    } else {
-        button.hover_fill(c.well_hover).press_fill(c.well)
-    }
+    chrome_button(ChromeButton {
+        key: "work-area",
+        label: "Work area",
+        help: format!("{verb} work area ({shortcut})"),
+        glyph: &icons::WORK_AREA,
+        active: open,
+        menu: false,
+    }, c, State::toggle_work_area).expanded(open).press_on_return()
 }
 
 const PIN_H: f32 = 30.;
