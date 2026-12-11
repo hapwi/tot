@@ -18,13 +18,10 @@ final class StreamPacer {
     private static let rateFloor = 60.0
     private static let speedUp = 0.035
     private static let slowDown = 0.11
-    /// A finished reply's remaining text keeps its streaming speed, no slower than this many
-    /// UTF-16 units a second, over this long at least and at most.
-    private static let drainRateFloor = 450.0
-    private static let drainMin = 0.15
-    private static let drainMax = 1.2
+    /// How long a finished reply's held-back text takes to flow in: a few frames, never a wait.
+    private static let drain = 0.09
     private static let stall = 0.25
-    private static let firstSight = 320
+    private static let firstSight = 256
 
     private enum Phase: Equatable { case streaming, draining(start: TimeInterval, from: Int, length: TimeInterval) }
 
@@ -40,11 +37,11 @@ final class StreamPacer {
     /// When each newly shown stretch began to show, for its fade: (start offset, time).
     private(set) var reveals: [(start: Int, at: TimeInterval)] = []
 
-    /// A reply first seen with little text reveals from its start; a long one shows all but its
-    /// last stretch at once.
+    /// A reply first seen with little text reveals from its start; a long one already has a
+    /// screenful waiting and shows at once.
     init(text: String, now: TimeInterval) {
         let length = (text as NSString).length
-        let start = Self.snap(text, max(0, length - Self.firstSight))
+        let start = length <= Self.firstSight ? 0 : length
         cursor = Double(start)
         arrived = length
         lastArrival = now
@@ -83,7 +80,7 @@ final class StreamPacer {
         case (_, true): phase = .streaming
         case (.streaming, false):
             let backlog = Double(max(0, length - shown))
-            phase = .draining(start: now, from: shown, length: min(max(backlog / max(rate, Self.drainRateFloor), Self.drainMin), Self.drainMax))
+            phase = .draining(start: now, from: shown, length: backlog > 0 ? Self.drain : Self.frame)
         default: break
         }
         // A caught-up reveal sleeps between batches; it resumes one frame's step, not the pause.
