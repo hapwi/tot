@@ -4,6 +4,10 @@ import { DatabaseSync, backup } from "node:sqlite";
 
 /** A stopped, checkpointed database can be cloned; live writers or journals need SQLite backup. */
 export async function snapshotDatabase(source: string, destination: string, stopped = false) {
+  // A server that exits without closing its database leaves committed pages in the WAL. Fold
+  // them into the main file first, so a multi-gigabyte database is cloned in an instant instead
+  // of copied page by page while the update waits.
+  if (stopped) checkpoint(source);
   const db = new DatabaseSync(source, { readOnly: true });
   try {
     // Keep SQLite's read lock while copying, so a competing start cannot checkpoint
@@ -32,4 +36,17 @@ export async function snapshotDatabase(source: string, destination: string, stop
     db.close();
   }
   await chmod(destination, 0o600);
+}
+
+function checkpoint(source: string) {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(source);
+    // Busy readers leave the WAL in place, and the snapshot then falls back to SQLite backup.
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch {
+    // An unopenable or read-only database is snapshotted as it is.
+  } finally {
+    db?.close();
+  }
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -33,3 +33,24 @@ for (const wal of [false, true])
     original.close();
     assert.equal((await stat(copy)).mode & 0o777, 0o600);
   });
+
+test("a stopped database left with a WAL is folded in and cloned, keeping its data", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-snapshot-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const live = join(directory, "live.sqlite");
+  const source = join(directory, "state.sqlite");
+  const copy = join(directory, "snapshot.sqlite");
+  const db = new DatabaseSync(live);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+  db.exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('in the wal');");
+  // A server that exited without closing leaves its main file and WAL side by side.
+  await copyFile(live, source);
+  await copyFile(live + "-wal", source + "-wal");
+  db.close();
+  await snapshotDatabase(source, copy, true);
+  const walLeft = await stat(source + "-wal").then((file) => file.size, () => 0);
+  assert.equal(walLeft, 0);
+  const restored = new DatabaseSync(copy);
+  assert.equal(restored.prepare("SELECT value FROM fixture").get()?.value, "in the wal");
+  restored.close();
+});
