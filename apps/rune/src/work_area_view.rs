@@ -539,18 +539,20 @@ fn top_tab_bar<S: 'static>(
             },
         ));
     }
-    // Always available, split or expanded: the sidebar row and the shortcut also toggle it.
-    let shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
-    actions = actions.child(header_action(
-        "work-area-close",
-        "Close work area",
-        format!("Close work area ({shortcut})"),
-        &ICON_CLOSE,
-        None,
-        height,
-        c,
-        move |s: &mut S, _| get_mut(s).request_close(),
-    ));
+    // Desktop chrome supplies the persistent right-panel toggle.
+    if !chrome {
+        let shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
+        actions = actions.child(header_action(
+            "work-area-close",
+            "Close work area",
+            format!("Close work area ({shortcut})"),
+            &ICON_CLOSE,
+            None,
+            height,
+            c,
+            move |s: &mut S, _| get_mut(s).request_close(),
+        ));
+    }
     bar.child(actions)
 }
 

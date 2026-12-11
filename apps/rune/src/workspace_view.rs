@@ -776,8 +776,7 @@ fn rail_mark(icon: El) -> El {
 }
 
 /// Whether a conversation (Tot chat, a project or a worker) is what the main pane shows, so
-/// its row may read as selected. The Work area and Settings or Usage each take the
-/// pane, and only their own row is lit then.
+/// its row may read as selected. Full-panel tools cover the conversation.
 fn conversation_shown_under_work_area(s: &State) -> bool {
     !s.show_personas && !s.show_groups && !s.show_review && !s.surfaces.is_open()
 }
@@ -857,39 +856,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         home
     });
 
-    if !s.embedded {
-        let open = s.work_area;
-        let owns_pane = open && (narrow || !s.work_area_state.bench.split());
-        let work = utility("work-area", "Work area", c)
-            .on_press(|s: &mut State| {
-                // A toggle, like ⌘E. Other sidebar rows leave the Work area open beside them.
-                if s.work_area {
-                    s.sidebar = false;
-                    s.close_work_area();
-                } else {
-                    s.open_work_area();
-                }
-            })
-            .expanded(open)
-            .help(if cfg!(target_os = "macos") {
-                if open { "Close work area (⌘E)" } else { "Open work area (⌘E)" }
-            } else if open { "Close work area (Ctrl+E)" } else { "Open work area (Ctrl+E)" })
-            .min_h(row_h)
-            .hover_fill(if open { c.active } else { c.hover })
-            .child(rail_mark(glyph(
-                &icons::WORK_AREA,
-                15.,
-                if open { c.text } else { c.secondary },
-            )))
-            .child(label("Work area", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }));
-        primary = primary.child(if owns_pane {
-            rail_selected(work, c)
-        } else if open {
-            selected_fill(work, c)
-        } else {
-            work
-        });
-    }
     let foreground = if s.show_personas { c.text } else { c.secondary };
     let mut personas = utility("open-personas", "Personas", c)
         .min_h(row_h)
@@ -1368,6 +1334,23 @@ fn chrome_actions(s: &State, c: &Colors) -> El {
             menu: true,
         }, c, State::open_project_changes))
 
+}
+
+fn work_area_toggle(s: &State, c: &Colors) -> El {
+    let open = s.work_area;
+    let shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
+    let verb = if open { "Close" } else { "Open" };
+    let button = el().key("work-area").size(CHROME_BUTTON_W, CHROME_BUTTON_H)
+        .center().radius(6.).continuous_corners().no_window_drag()
+        .role("button").label("Work area").expanded(open).help(format!("{verb} work area ({shortcut})"))
+        .focusable(true).press_on_return().focus_ring(2., 1.5, c.secondary)
+        .cursor(Cursor::Pointer).on_press(State::toggle_work_area)
+        .child(glyph(&icons::WORK_AREA, 16., if open { c.action.mix(c.text, 0.28) } else { c.secondary }));
+    if open {
+        button.fill(c.action.alpha(0.16)).border(1., c.action.alpha(0.26)).hover_fill(c.action.alpha(0.23))
+    } else {
+        button.hover_fill(c.well_hover).press_fill(c.well)
+    }
 }
 
 const PIN_H: f32 = 30.;
@@ -2316,7 +2299,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_motion = if s.work_area_state.is_browser_visible() { rune::Anim::INSTANT } else { rail_motion };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
-    let chrome_end = width - chrome_right - inset;
+    // The right panel toggle stays under the pointer as tabs slide in beside it.
+    let toggle_x = width - chrome_right - inset - CHROME_BUTTON_W;
+    let chrome_end = toggle_x - CHROME_ACTION_GAP;
     let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
     let chrome_start = left + (lights + CHROME_LIGHTS_GAP).max(inset);
     let pane_width = if bench.split() { bench_width } else { content_width };
@@ -2366,7 +2351,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(rail_motion));
             // Both horizontal endpoints keep the global actions left of the Work area controls.
             // The shared spring preserves that ordering throughout opening and reversal.
-            let shown_x = if show_work_tabs { tabs_x } else { chrome_end + inset + 24. };
+            let shown_x = if show_work_tabs { tabs_x } else { width + 24. };
             let mut lane = el().key("work-area-chrome-lane")
                 .w((chrome_end - tabs_x).max(0.)).h(CHROME_TAB_H)
                 .absolute(shown_x, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
@@ -2386,8 +2371,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     actions = actions.child(pins.absolute(offset, (CHROME_BUTTON_H - PIN_H) / 2.));
                 }
             }
-            window = window.child(if show_work_tabs { lane } else { lane.inert() })
-                .child(actions.absolute(actions_x, action_y).frame_motion(work_motion));
+            // Clip sliding tabs before the stationary toggle, including mid-reversal.
+            let tabs = el().key("work-area-chrome-viewport").absolute(0., 0.)
+                .size(chrome_end.max(0.), content_y).clip_rounded(0.)
+                .child(if show_work_tabs { lane } else { lane.inert() });
+            window = window.child(tabs)
+                .child(actions.absolute(actions_x, action_y).frame_motion(work_motion))
+                .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
         }
         // Above the chrome band and sidebar toggle, so neither shows through or takes a press.
         if s.changes_menu.open {

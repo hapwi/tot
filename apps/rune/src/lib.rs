@@ -2009,6 +2009,9 @@ impl State {
             self.work_area_state.reveal.poll(open, now, tx)
         }
     }
+    fn toggle_work_area(&mut self) {
+        if self.work_area { self.close_work_area(); } else { self.open_work_area(); }
+    }
     fn open_work_area(&mut self) {
         // Opening a tool is a layout change, not navigation. Prefer a split wherever it fits.
         self.work_area_state.bench.expanded = false;
@@ -2167,11 +2170,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('b') {
         s.toggle_sidebar();
     } else if ev.is_command('e') && !s.embedded {
-        if s.work_area {
-            s.close_work_area();
-        } else {
-            s.open_work_area();
-        }
+        s.toggle_work_area();
     } else {
         return false;
     }

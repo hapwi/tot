@@ -117,7 +117,12 @@ pub const STATUS_IDLE: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
 };
 
-pub const WORK_AREA: Icon = hugeicons::LAYOUT_GRID;
+/// Mirrored counterpart to the sidebar toggle.
+pub const WORK_AREA: Icon = Icon {
+    name: "work-area-panel-right",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M15 3v18"/></g>"#,
+};
 
 /// Window with a leading pane, for the sidebar toggle, as on web.
 pub const SIDEBAR: Icon = hugeicons::PANEL_LEFT;
