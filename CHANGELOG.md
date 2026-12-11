@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.15.0
+
 - Ask Voice what shipped last in a project. Tot asks the project bot to check releases, deployments and merged pull requests. With no bot available, Tot checks releases and pull requests directly.
 - Call overviews have longer to finish and keep the summary when an optional bullet fails validation. Failures now explain what went wrong without posting call excerpts.
 - Settings and chat share a searchable model picker with Favorites and enabled providers. Providers now puts enabled accounts first and keeps controls compact on narrow screens.
