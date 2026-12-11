@@ -1017,11 +1017,9 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
     rt.frame(1. / 60.);
     click_key(&mut rt, "lead-model-picker-toggle");
     assert!(rt.state.surfaces.lead_model_picker_open);
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|el| el.key.as_deref() == Some("lead-model-opt-codex-gpt-5-mini"))
-    );
+    // The window root hosts the shared popover, outside this Settings-only harness.
+    assert!(rt.state.surfaces.composer_model_open);
+    click_key(&mut rt, "lead-model-picker-toggle");
 
     // Expanding provider Configure shows binary/home path inputs on host-local client.
     click_key(&mut rt, "provider-configure-codex_work");
@@ -1851,10 +1849,10 @@ fn settings_visual_fixture() {
         rt.update(|s, tx| {
             tx.instant();
             s.surfaces.settings_tab = SettingsTab::Providers;
-            s.surfaces.lead_model_picker_open = true;
+            s.surfaces.toggle_lead_model_picker();
         });
         inspect(&mut rt, "model-picker");
-        let model_search = rt.elements().into_iter().any(|el| el.key.as_deref() == Some("lead-model-search"));
+        let model_search = rt.state.surfaces.composer_model_open;
         assert_eq!(model_search, width != 480, "the picker remains locked on read-only connections");
         rt.update(|s, tx| {
             tx.instant();

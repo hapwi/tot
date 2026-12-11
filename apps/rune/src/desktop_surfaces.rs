@@ -185,7 +185,6 @@ pub struct DesktopSurfacesState {
     pub(crate) voice_key_input: TextEdit,
     pub(crate) lead_model_data: Option<LeadModelSnapshot>,
     pub(crate) lead_model_picker_open: bool,
-    pub(crate) lead_model_search: TextEdit,
     // The main conversation composer's picker over the same lead model state.
     pub(crate) composer_model_open: bool,
     pub(crate) composer_model_search: TextEdit,
@@ -427,7 +426,6 @@ impl DesktopSurfacesState {
             voice_key_input: TextEdit::new("").secure(),
             lead_model_data: None,
             lead_model_picker_open: false,
-            lead_model_search: TextEdit::new(""),
             composer_model_open: false,
             composer_model_search: TextEdit::new(""),
             composer_model_error: None,
@@ -604,6 +602,7 @@ impl DesktopSurfacesState {
     }
 
     pub fn open(&mut self, surface: DesktopSurface) {
+        self.close_composer_model_picker();
         self.active = Some(surface);
         match surface {
             DesktopSurface::Settings => {
@@ -648,6 +647,7 @@ impl DesktopSurfacesState {
     }
 
     pub fn close(&mut self) -> bool {
+        self.close_composer_model_picker();
         self.pending_credit_redeem = None;
         self.active_pairing = None;
         self.paired_device_label = None;
@@ -660,6 +660,7 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab) {
+        self.close_composer_model_picker();
         self.fleet.confirm = None;
         self.client_update_confirm_install = false;
         self.settings_tab = tab;
@@ -1279,7 +1280,6 @@ impl DesktopSurfacesState {
                 }
                 Ok(MutationOutcome::LeadModelSelected(msg, selection)) => {
                     self.lead_model_picker_open = false;
-                    self.lead_model_search = TextEdit::new("");
                     self.composer_model_open = false;
                     self.composer_model_search = TextEdit::new("");
                     self.composer_model_switching = false;
@@ -2481,6 +2481,12 @@ impl DesktopSurfacesState {
         }
         self.composer_model_error = None;
         self.composer_model_open = true;
+        if self.composer_provider_filter.is_none() && let Some(lm) = &self.lead_model_data {
+            let ready = lm.ready_providers();
+            let starred = ready.iter().any(|p| p.models.iter().any(|m| lm.favorite(&p.provider_instance_id, &m.id)));
+            self.composer_provider_filter = if starred { Some(String::new()) }
+                else { lm.selection.as_ref().map(|sel| sel.provider_id.clone()) };
+        }
         self.composer_model_options_pane = false;
         self.composer_model_search = TextEdit::new("");
         self.refresh_model_picker();
@@ -2609,21 +2615,17 @@ impl DesktopSurfacesState {
 
     pub(crate) fn close_composer_model_picker(&mut self) {
         self.composer_model_open = false;
+        self.lead_model_picker_open = false;
         self.composer_model_search = TextEdit::new("");
     }
 
     pub(crate) fn toggle_lead_model_picker(&mut self) {
-        if let Some(lm) = &self.lead_model_data
-            && (lm.active_work || lm.is_coordinator_managed())
-        {
-            self.lead_model_picker_open = false;
+        if self.lead_model_picker_open || self.lead_model_lock().is_some() {
+            self.close_composer_model_picker();
             return;
         }
-        self.lead_model_picker_open = !self.lead_model_picker_open;
-        if self.lead_model_picker_open {
-            self.lead_model_search = TextEdit::new("");
-            self.refresh_model_picker();
-        }
+        self.toggle_composer_model_picker();
+        self.lead_model_picker_open = self.composer_model_open;
     }
 
     pub(crate) fn choose_lead_model(&mut self, provider_id: String, model_id: String, label: String) {
