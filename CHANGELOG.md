@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.14.1 - 2026-12-10
+
 - Replies show as soon as their text arrives. A long first chunk appears at once, and the end of a finished reply lands within a few frames instead of trickling in for up to a second.
 - Host updates restart much faster. The backend's history is cloned instead of copied page by page before the update, which took about 25 seconds on a large history.
 
