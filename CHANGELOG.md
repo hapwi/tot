@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Replies show as soon as their text arrives. A long first chunk appears at once, and the end of a finished reply lands within a few frames instead of trickling in for up to a second.
 - Host updates restart much faster. The backend's history is cloned instead of copied page by page before the update, which took about 25 seconds on a large history.
 
 - Browser work no longer stops with "the saved browser is not bound to this computer". When the saved browser is offline or was replaced, or a scheduled routine has no browser of its own, Tot uses the hosting computer's browser.

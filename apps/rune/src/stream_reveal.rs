@@ -8,7 +8,7 @@
 //! interval so it stays just behind the newest text without stopping between batches. The cursor never passes text that has arrived. It stops on word
 //! boundaries and holds back a bare list, heading, quote or fence marker, or an unfinished
 //! table row, so a new block never mounts half-formed. When a reply finishes, whatever is
-//! still held back keeps flowing at the speed the reply streamed.
+//! still held back flows in over a few frames, so the reply settles as soon as it arrives.
 //!
 //! Adapted from OpenCode Rune's Adaptive Drip (`crates/session-view/src/line_reveal.rs`,
 //! MIT, Copyright (c) 2026 Anomaly). Tot's version keys reveals by message, tolerates the
@@ -31,17 +31,14 @@ const WHOLE_LAG_MAX: f64 = 0.6;
 /// How quickly the reveal speeds up and slows down toward its target speed (seconds).
 const SPEED_UP: f64 = 0.065;
 const SLOW_DOWN: f64 = 0.14;
-/// A finished reply's remaining text keeps flowing at the speed it streamed, but no slower than
-/// this many bytes per second, and over this long at least and at most.
-const DRAIN_RATE_FLOOR: f64 = 450.0;
-const DRAIN_MIN: f64 = 0.15;
-const DRAIN_MAX: f64 = 1.2;
+/// How long a finished reply's held-back text takes to flow in: a few frames, never a wait.
+const DRAIN: f64 = 0.09;
 /// After a frame gap this long (a blocked main thread, a hidden window), held text shows at once
 /// instead of racing to catch up.
 const STALL: f64 = 0.25;
-/// A reply first seen with at most this much text reveals from its start; a longer one shows
-/// all but this much at once and reveals the rest.
-const FIRST_SIGHT: usize = 320;
+/// A live reply first seen with at most this much text reveals from its start; a longer one
+/// already has a screenful waiting and shows at once.
+const FIRST_SIGHT: usize = 256;
 /// Replies remembered as already shown, so revisiting a page never replays them.
 const SEEN_CAP: usize = 1024;
 
@@ -68,8 +65,13 @@ struct Reveal {
 }
 
 impl Reveal {
-    fn new(text: &str, fresh: bool, now: f64) -> Self {
-        let start = if fresh { text.len().saturating_sub(FIRST_SIGHT) } else { text.len() };
+    fn new(text: &str, fresh: bool, whole: bool, now: f64) -> Self {
+        let start = match (fresh, whole) {
+            // A posted message reads in from near its end, as if it streamed.
+            (_, true) => text.len().saturating_sub(320),
+            (true, false) if text.len() <= FIRST_SIGHT => 0,
+            _ => text.len(),
+        };
         let start = snap(text, start);
         Self {
             phase: Phase::Streaming,
@@ -114,13 +116,9 @@ impl Reveal {
             (_, true) => Phase::Streaming,
             (Phase::Streaming, false) => {
                 let backlog = len.saturating_sub(self.shown);
-                Phase::Draining {
-                    start: now,
-                    from: self.shown,
-                    // The last batch often carries a paragraph or a whole table. Flushing it
-                    // at once reads as a jump right where the reply should settle.
-                    length: (backlog as f64 / self.rate.max(DRAIN_RATE_FLOOR)).clamp(DRAIN_MIN, DRAIN_MAX),
-                }
+                // The last batch often carries a paragraph or a whole table: it flows in over
+                // a few frames rather than jumping, without holding arrived text back.
+                Phase::Draining { start: now, from: self.shown, length: if backlog > 0 { DRAIN } else { FRAME } }
             }
             (draining, false) => draining,
         };
@@ -228,7 +226,7 @@ impl StreamReveal {
                 continue;
             }
             // A reply already on screen keeps what it shows and paces only what comes next.
-            let mut reveal = Reveal::new(part.text, whole || !self.seen.contains(part.key), now);
+            let mut reveal = Reveal::new(part.text, !self.seen.contains(part.key), whole, now);
             if whole {
                 reveal.whole = true;
                 reveal.gap = (part.text.len() as f64 / 900.0).clamp(0.2, WHOLE_LAG_MAX / 1.15);
@@ -372,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn a_large_final_batch_keeps_flowing_instead_of_popping_in() {
+    fn a_large_final_batch_flows_in_over_a_few_frames() {
         let mut reveal = StreamReveal::default();
         reveal.poll(Some("chat"), [], true, 0.0);
         let full = "word ".repeat(300);
@@ -384,13 +382,22 @@ mod tests {
         }
         let start = step(&mut reveal, &full, false, now).unwrap();
         let at = |reveal: &mut StreamReveal, t: f64| step(reveal, &full, false, t);
-        let quarter = at(&mut reveal, now + 0.25).unwrap();
-        assert!(quarter < start + 300, "1250 bytes must not flush within a quarter second: {quarter}");
-        assert!(quarter > start, "the drain starts flowing right away");
-        let mut t = now + 0.25;
+        let middle = at(&mut reveal, now + DRAIN / 2.0).unwrap();
+        assert!(middle > start && middle < full.len(), "the last batch flows rather than jumps: {middle}");
+        let mut t = now + DRAIN / 2.0;
         while at(&mut reveal, t).is_some() && t < now + 2.0 { t += FRAME; }
-        assert!(t <= now + DRAIN_MAX + 2.0 * FRAME, "it still settles promptly: {t}");
+        assert!(t <= now + DRAIN + 2.0 * FRAME, "arrived text is never held back: {t}");
         assert!(!reveal.active());
+    }
+
+    #[test]
+    fn a_long_first_chunk_shows_at_once() {
+        let mut reveal = StreamReveal::default();
+        reveal.poll(Some("chat"), [], true, 0.0);
+        let text = "word ".repeat(120);
+        assert_eq!(step(&mut reveal, &text, true, 0.0), Some(text.len()), "a screenful already waiting is not replayed");
+        let more = format!("{text}and the next words");
+        assert!(step(&mut reveal, &more, true, 0.05).unwrap() >= text.len());
     }
 
     #[test]
