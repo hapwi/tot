@@ -297,3 +297,31 @@ test("a Claude window past reset triggers a fresh scoped probe before answering"
   );
   assert.ok(view.notices.some((n) => n.message.includes("Session")));
 });
+
+test("a scoped Claude recheck waits for reset evidence even while usage stays at zero", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = structuredClone(config);
+  const account = pending.providers[0]!;
+  Object.assign(account, { instanceId: "claudeAgent", driver: "claudeAgent", auth: { status: "authenticated" } });
+  Object.assign(account.usageLimits.windows[0]!, { id: "five_hour", usedPercent: 0, resetsAt: undefined });
+  const confirmed = structuredClone(pending);
+  const reset = new Date(Date.now() + 4 * 3600_000).toISOString();
+  confirmed.providers[0]!.usageLimits.windows[0]!.resetsAt = reset;
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  for (const availableAt of [1, 2, 3, Infinity]) {
+    let attempts = 0;
+    const f = fixture(false, pending, (input) => {
+      assert.deepEqual(input, { instanceId: "claudeAgent", fresh: true });
+      return ++attempts >= availableAt ? confirmed : pending;
+    });
+    const result = readUsage(f.chat, { providers: ["claude"], refresh: true }, () => {});
+    await flush();
+    t.mock.timers.tick(4000);
+    await flush();
+    t.mock.timers.tick(8000);
+    const value = (await result).structuredContent as any;
+    assert.equal(attempts, Math.min(availableAt, 3));
+    assert.equal(value.limits[0].limits.windows[0].resetsAt, availableAt === Infinity ? undefined : reset);
+    assert.equal(Boolean(value.claudeWindowNotice), availableAt === Infinity);
+  }
+});

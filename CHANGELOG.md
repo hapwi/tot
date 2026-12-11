@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When Claude reports 0% without a five-hour reset time, a Claude-only usage recheck waits briefly for confirmation without sending another model request.
+
 ## 2.15.0 - 2026-12-11
 
 - Ask Voice what shipped last in a project. Tot asks the project bot to check releases, deployments and merged pull requests. With no bot available, Tot checks releases and pull requests directly.
