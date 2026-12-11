@@ -7,6 +7,7 @@ import {
   summarizeUsage,
   usageLimits,
   usageWindow,
+  type UsageProvider,
 } from "../shared/usage.ts";
 export const usageTool: McpTool & { annotations: { readOnlyHint: true; destructiveHint: false } } =
   {
@@ -69,6 +70,15 @@ export async function readUsageConfig(chat: T3ChatCoordinator, assertCurrent?: (
   assertCurrent?.();
   return config;
 }
+// Immediately after a short Haiku turn Claude can report 0% both before and
+// after it publishes the reset. Only the provider's timestamp establishes a window.
+function pendingClaudeReset(provider: UsageProvider) {
+  const limits = provider?.usageLimits;
+  return provider?.driver === "claudeAgent" && provider.enabled &&
+    provider.auth?.status === "authenticated" && !limits?.unavailable &&
+    limits?.windows.some((w) => w?.id === "five_hour" && w.usedPercent === 0 && !w.resetsAt);
+}
+
 export async function readUsage(
   chat: T3ChatCoordinator,
   args: Record<string, unknown>,
@@ -141,6 +151,34 @@ export async function readUsage(
         refreshError =
           "The host could not refresh all requested limits. Check the time of each reading.";
       config = await readUsageConfig(chat, assertCurrent);
+      // Only a targeted recheck waits. Never delay the usage panel, invoke the
+      // model again, or refresh other accounts while waiting for propagation.
+      if (args.refresh === true && wanted?.size === 1 && wanted.has("claudeagent") &&
+          !refreshError && targets.length === 1 && targets[0]) {
+        const instanceId = targets[0];
+        const account = () => config.providers.find((p) => p?.instanceId === instanceId);
+        const first = account();
+        if (first && pendingClaudeReset(first)) {
+          for (const delay of [4_000, 8_000]) {
+            await new Promise<void>((resolve) => setTimeout(resolve, delay));
+            assertCurrent();
+            try {
+              await chat.rpc.request("server.refreshProviders", { instanceId, fresh: true }, { timeoutMs: 5_000 });
+            } catch {
+              refreshError = "Claude’s five-hour reset could not be rechecked.";
+              break;
+            }
+            assertCurrent();
+            config = await readUsageConfig(chat, assertCurrent);
+            const next = account();
+            if (!next?.enabled || next.auth?.status !== "authenticated" || next.driver !== first.driver || next.auth?.email !== first.auth?.email ||
+                next.auth?.workspaceId !== first.auth?.workspaceId ||
+                next.usageLimits?.credentialFingerprint !== first.usageLimits?.credentialFingerprint)
+              throw new Error("The Claude account changed during the usage check. Check again.");
+            if (!pendingClaudeReset(next)) break;
+          }
+        }
+      }
     }
   }
   let usage;
@@ -187,6 +225,9 @@ export async function readUsage(
   const value = {
     limits,
     ...(refreshError ? { refreshError } : {}),
+    ...(config.providers.some((p) => p && includes(p.driver) && pendingClaudeReset(p))
+      ? { claudeWindowNotice: "Claude reported 0% without a five-hour reset time. The window is unconfirmed. Recheck usage later without sending another model request." }
+      : {}),
     ...(usage ? { usage } : {}),
     ...(wanted
       ? {
