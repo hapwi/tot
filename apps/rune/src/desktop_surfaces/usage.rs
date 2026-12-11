@@ -36,7 +36,7 @@ fn pinned_file() -> Result<std::path::PathBuf, String> {
     crate::appearance::default_device_storage_path().map(|p| p.with_file_name("usage-pinned-accounts.json")).ok_or_else(|| "Device settings folder unavailable.".to_owned())
 }
 
-/// The most accounts the top bar shows as usage rings.
+/// The most accounts the top bar shows as usage meters.
 pub(crate) const MAX_PINNED: usize = 4;
 
 pub(super) fn load_pinned() -> Vec<String> {
@@ -68,11 +68,14 @@ fn reset_label(left: i64) -> String {
     }
 }
 
-/// An account's tightest live window: the percent left and the window's label.
-pub(crate) fn tightest_window(account: &UsageAccount, now: i64) -> Option<(f32, &str)> {
+/// Keep the countdown paired with the window that actually limits this account.
+fn tightest_window(account: &UsageAccount, now: i64) -> Option<(f32, &str, Option<i64>)> {
     account.windows.iter()
-        .filter(|w| reset_in(w.resets_at.as_deref(), now).is_none_or(|left| left > 0))
-        .map(|w| ((100. - w.used_percent.clamp(0., 100.)) as f32, w.label.as_str()))
+        .filter_map(|w| {
+            let reset = reset_in(w.resets_at.as_deref(), now);
+            if reset.is_some_and(|seconds| seconds <= 0) { return None; }
+            Some((100. - w.used_percent.clamp(0., 100.) as f32, w.label.as_str(), reset))
+        })
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
@@ -129,14 +132,13 @@ impl DesktopSurfacesState {
             .collect()
     }
 
-    /// What the top bar draws for each pinned account: its name, provider driver, the percent
-    /// left in its tightest live window and that window's label.
-    pub(crate) fn pinned_usage_rings(&self) -> Vec<(String, String, f32, String)> {
+    pub(crate) fn pinned_usage_meters(&self) -> Vec<(&str, &str, f32, String, Option<String>)> {
         let now = crate::work_area_project::models::now_secs();
-        self.pinned_usage_accounts().into_iter()
-            .filter_map(|account| tightest_window(account, now).map(|(left, window)|
-                (account.label.clone(), account.provider.clone(), left, window.to_owned())))
-            .collect()
+        self.pinned_usage_accounts().into_iter().filter_map(|account| {
+            let (left, window, reset) = tightest_window(account, now)?;
+            let label = format!("{} · {window}: {left:.0}% left", account.label);
+            Some((account.id.as_str(), account.provider.as_str(), left, label, reset.map(reset_label)))
+        }).collect()
     }
 
     /// The usage account a provider's pin stands for: the one signed in as the provider's
@@ -164,7 +166,7 @@ impl DesktopSurfacesState {
         if let Some(at) = pinned.iter().position(|id| id == account_id) {
             pinned.remove(at);
         } else if self.pinned_usage_accounts().len() >= MAX_PINNED {
-            self.usage_error = Some(format!("The top bar holds {MAX_PINNED} usage rings. Unpin one first."));
+            self.usage_error = Some(format!("The top bar holds {MAX_PINNED} usage meters. Unpin one first."));
             return;
         } else {
             pinned.push(account_id.to_owned());

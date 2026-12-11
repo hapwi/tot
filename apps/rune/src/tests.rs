@@ -6826,14 +6826,19 @@ fn a_streamed_reply_flows_in_steadily_between_uneven_batches() {
 #[test]
 fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     let mut s = state("http://127.0.0.1:1", false);
+    s.surfaces.pin_usage_for_test(Vec::new());
     s.surfaces.usage = Some(serde_json::from_value(json!({"accounts": [
         {"id": "codex", "label": "Codex", "provider": "codex", "windows": [
-            {"id": "5h", "kind": "session", "label": "5 hour", "usedPercent": 49.0, "resetsAt": "2999-01-01T00:00:00Z"},
+            {"id": "5h", "kind": "session", "label": "5 hour", "usedPercent": 95.0, "resetsAt": "2999-01-01T00:00:00Z"},
             {"id": "week", "kind": "weekly", "label": "Weekly", "usedPercent": 20.0, "resetsAt": "2999-01-01T00:00:00Z"}]},
         {"id": "claudeAgent", "label": "Claude", "provider": "claudeAgent", "windows": [
-            {"id": "5h", "kind": "session", "label": "5 hour", "usedPercent": 93.0, "resetsAt": "2999-01-01T00:00:00Z"}]}
+            {"id": "5h", "kind": "session", "label": "5 hour", "usedPercent": 81.0, "resetsAt": "2999-01-01T00:00:00Z"}]},
+        {"id": "grok", "label": "Grok", "provider": "grok", "windows": [
+            {"id": "5h", "kind": "session", "label": "5 hour", "usedPercent": 1.0, "resetsAt": "2999-01-01T00:00:00Z"}]}
     ]})).unwrap());
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    for font in APP_FONTS { rt.add_font(*font); }
+    rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
     rt.frame(0.);
     assert!(find(&rt, "chrome-usage-pins").is_none(), "nothing pinned, nothing shown");
     rt.state.surfaces.pin_usage_for_test(vec!["codex".into(), "claudeAgent".into()]);
@@ -6842,9 +6847,31 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     let labels: Vec<String> = rt.elements().iter()
         .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("chrome-usage-pin-")))
         .filter_map(|e| e.label.clone()).collect();
-    assert_eq!(labels, ["Codex · 5 hour: 51% left", "Claude · 5 hour: 7% left"]);
+    assert_eq!(labels, ["Codex · 5 hour: 5% left", "Claude · 5 hour: 19% left"]);
     let [pins_x, _, pins_w, _] = find(&rt, "chrome-usage-pins").unwrap();
     assert!(pins_x + pins_w <= 1180., "the pins stay inside the window");
+    let actions = find(&rt, "chrome-actions").unwrap();
+    for count in [3, 1, 0, 1, 2, 3] {
+        rt.state.surfaces.pin_usage_for_test(["codex", "claudeAgent", "grok"][..count]
+            .iter().map(|id| id.to_string()).collect());
+        rt.invalidate();
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+            assert_eq!(find(&rt, "chrome-actions").unwrap(), actions);
+            for e in rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("chrome-usage-pin"))) {
+                assert!(e.rect[0] + e.rect[2] <= actions[0] - 8., "overlap at {count} pins: {:?}", e.rect);
+            }
+        }
+    }
+    if let Some(path) = std::env::var_os("TOT_PIN_CAPTURE") {
+        let gpu = rune::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, 1180, 760);
+        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        rune::render::write_png(std::path::Path::new(&path), 1180, 760, &target.read(&gpu.device)).unwrap();
+    }
+    press(&mut rt, "chrome-usage-pin-grok");
+    assert_eq!(rt.state.surfaces.active(), Some(crate::desktop_surfaces::DesktopSurface::Usage));
 }
 
 #[test]
