@@ -1514,8 +1514,8 @@ const server = createServer(async (req, res) => {
           platform: process.platform,
           endpoint: publicOrigin,
           networkManaged: Boolean(process.env.TOT_PUBLIC_ORIGIN),
-          builtinNetwork: hostControls ? builtinNetworkStatus() : null,
-          network: hostControls
+          builtinNetwork: deviceControls ? builtinNetworkStatus() : null,
+          network: deviceControls
             ? networkMode() === "embedded"
               ? builtinNetworkStatus()
               : await privateNetwork.status(
@@ -1527,7 +1527,7 @@ const server = createServer(async (req, res) => {
             : null,
           execution: "host",
           canManageDevices: deviceControls,
-          canManageHost: hostControls,
+          canManageHost: deviceControls,
           currentDeviceId: access.device?.deviceId ?? null,
           version: serviceVersion,
           sourceCommit: serviceIdentity.sourceCommit,
@@ -2234,8 +2234,8 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/input-client")
         return json(res, 200, nativeWeb.associateInput(req, input, access, workArea));
       if (url.pathname === "/api/machines/network") {
-        if (!hostControls)
-          return json(res, 403, { error: "Configure Tailscale from Tot on its host computer." });
+        if (!deviceControls)
+          return json(res, 403, { error: "Configuring Tailscale requires full control." });
         if (networkBusy)
           return json(res, 409, { error: "Tailscale setup is already in progress." });
         if (
@@ -2778,14 +2778,14 @@ const server = createServer(async (req, res) => {
         return json(
           res,
           200,
-          await providerPlugins.change(input as ExtensionRequest, hostControls),
+          await providerPlugins.change(input as ExtensionRequest, deviceControls),
         );
       if (url.pathname === "/api/provider-plugins/refresh-session") {
         const { instanceId, profileKey } = strings(input, ["instanceId", "profileKey"]);
         return json(
           res,
           200,
-          await providerPlugins.refreshSession(instanceId, profileKey, hostControls),
+          await providerPlugins.refreshSession(instanceId, profileKey, deviceControls),
         );
       }
       if (url.pathname.startsWith("/api/app-connections/")) {
@@ -2874,7 +2874,7 @@ const server = createServer(async (req, res) => {
               ),
               ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
             },
-            !access.device,
+            deviceControls,
           ),
         );
       if (url.pathname === "/api/providers/create")
@@ -2883,7 +2883,7 @@ const server = createServer(async (req, res) => {
           200,
           await providerMaintenance.create(
             strings(input, ["instanceId", "driver"], ["displayName"]),
-            !access.device,
+            deviceControls,
           ),
         );
       if (url.pathname === "/api/providers/remove")
@@ -2892,7 +2892,7 @@ const server = createServer(async (req, res) => {
           200,
           await providerMaintenance.remove(
             strings(input, ["instanceId"]).instanceId,
-            !access.device,
+            deviceControls,
           ),
         );
       if (url.pathname === "/api/coordinator/reconcile") {
@@ -3097,9 +3097,9 @@ const server = createServer(async (req, res) => {
         return json(res, 200, result);
       }
       if (url.pathname === "/api/releases/coverage") {
-        if (!hostControls)
+        if (!deviceControls)
           return json(res, 403, {
-            error: "Release coverage reconciliation requires the Tot host owner.",
+            error: "Release coverage reconciliation requires full control.",
           });
         return json(
           res,
@@ -3115,7 +3115,7 @@ const server = createServer(async (req, res) => {
         return json(res, 200, { ...release, settlement, cleanup });
       }
       if (url.pathname === "/api/reconcile") {
-        if (hostControls) {
+        if (deviceControls) {
           workerStream.retryExhausted();
           taskChecks.retryUnavailable();
         }

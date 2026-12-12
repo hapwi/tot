@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Full-control devices can manage the host’s providers, plugins and private network settings. Read-only devices keep their existing access.
+
 - Paired computers with full control can open and edit Project knowledge, group repositories and create workspaces.
 
 - Starting the same dev script again in a worker checkout now reuses the live terminal even when the project bot chooses another name or port.

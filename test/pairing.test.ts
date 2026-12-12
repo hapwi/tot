@@ -909,7 +909,7 @@ test("invitations expire while trusted pairings persist and revocation fails clo
   }
 });
 
-test("a full-control connected client pairs another device to the same host without local host controls", async () => {
+test("a full-control connected client manages the host and pairs another device without taking over its updater", async () => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pair-from-client-"));
   const host = await instance(directory, "Fixture host");
   try {
@@ -979,10 +979,15 @@ test("a full-control connected client pairs another device to the same host with
     );
     const machines = await (await call(host, "/api/machines", { record: owner })).json();
     assert.equal(machines.host.canManageDevices, true);
-    assert.equal(machines.host.canManageHost, false);
-    assert.equal(machines.host.network, null);
+    assert.equal(machines.host.canManageHost, true);
+    assert.ok(machines.host.network);
     const viewerMachines = await (await call(host, "/api/machines", { record: viewer })).json();
     assert.equal(viewerMachines.host.canManageDevices, false);
+    assert.equal(viewerMachines.host.canManageHost, false);
+    assert.equal(viewerMachines.host.network, null);
+    for (const path of ["/api/providers/create", "/api/providers/remove", "/api/machines/network", "/api/provider-plugins/action"]) {
+      assert.equal((await call(host, path, { record: viewer, method: "POST", body: {} })).status, 403);
+    }
     const invite = (record: PairedClient) =>
       call(host, "/api/machines/invite", {
         record,
@@ -1014,7 +1019,7 @@ test("a full-control connected client pairs another device to the same host with
           body: { enabled: true },
         })
       ).status,
-      403,
+      400,
     );
     assert.equal(
       (
