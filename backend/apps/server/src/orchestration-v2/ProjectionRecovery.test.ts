@@ -266,6 +266,11 @@ it.effect("selects unfinished recovery work without reading settled thread histo
     const outbox = yield* EffectOutbox.EffectOutboxV2;
     const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
+    const plan = yield* sql<{ detail: string }>`
+      EXPLAIN QUERY PLAN SELECT run_id FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = 'long-lived' AND status IN ('pending', 'running', 'waiting')
+    `;
+    assert.ok(plan.some(({ detail }) => detail.includes("turn_items_unfinished_idx")));
     for (let index = 0; index < 600; index += 1) {
       yield* createRun(yield* createThread(`settled-${index}`), "completed");
     }

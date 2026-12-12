@@ -92,14 +92,23 @@ export async function observeProviderSessionUpdateWait(store: Store, environment
   if (store.get("coordinator-backend") !== "tot-t3" || connection?.owner !== "tot" ||
     connection.environmentId !== environmentId || session?.environmentId !== environmentId)
     return;
-  const client = new T3ChatClient(store);
-  try {
-    if (client.authorized()) await awaitControlledUpdate(store, client, session, false);
-  } catch (error) {
-    // Read failure or another blocker is handled by the authoritative installer path.
-    if (error instanceof ProviderSessionUpdatePending) return error;
-  } finally {
-    client.close();
+  // A supervisor can already be serving host identity while its engine is
+  // recovering. Keep intake running until a read succeeds or defer the update.
+  for (let attempt = 0; ; attempt++) {
+    const client = new T3ChatClient(store);
+    try {
+      if (client.authorized()) await awaitControlledUpdate(store, client, session, false);
+      return;
+    } catch (error) {
+      if (error instanceof ProviderSessionUpdatePending) return error;
+      // Other blockers (including expired authorization) require the authoritative check.
+      if (!(error instanceof Error && error.name === "TimeoutError")) return;
+      if (attempt >= 2)
+        return new HostUpdateBusyError("Waiting for Tot Chat to finish recovering before updating.");
+    } finally {
+      client.close();
+    }
+    await delay(500);
   }
 }
 export function chatGatewayUrl(port = process.env.TOT_PORT ?? 4317) {
@@ -471,11 +480,14 @@ export class TotChatRuntime {
         installedAt: new Date().toISOString(),
       });
     await serviceStart(unit);
-    for (let attempt = 0; attempt < 30; attempt++) {
+    // Large conversation stores can still be recovering when the socket opens.
+    // Probe promptly on small installs, with a bounded wall-clock budget for slow ones.
+    const readyBy = Date.now() + 120_000;
+    while (Date.now() < readyBy) {
       try {
         const response = await fetch(endpoint + "/.well-known/t3/environment", {
           redirect: "error",
-          signal: AbortSignal.timeout(1000),
+          signal: AbortSignal.timeout(Math.max(1, Math.min(3000, readyBy - Date.now()))),
         });
         const descriptor: unknown = response.ok && (await response.json());
         if (
@@ -510,7 +522,7 @@ export class TotChatRuntime {
       } catch (error) {
         if (errorMessage(error).includes("environment identity")) throw error;
       }
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await delay(Math.max(0, Math.min(250, readyBy - Date.now())));
     }
     throw new Error(
       "Tot Chat was installed but its environment descriptor is not ready. No coordinator cutover occurred.",
