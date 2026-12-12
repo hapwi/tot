@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot recognizes spaced project names such as “Built by Pete” and keeps links to a public release feed from redirecting work away from the named project.
+
 ## 2.19.0 - 2026-12-12
 
 - Reconnect silent worker streams from the last saved event. An interrupted persona consultation can retry once with its original request ID after Tot checks that it still has permission.
