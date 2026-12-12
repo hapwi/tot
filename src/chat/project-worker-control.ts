@@ -59,7 +59,7 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit, not a completed run. Settle moves a finished or paused worker to read-only history without resuming or deleting it. A settled run is read-only. Eligible project workers automatically wait for a verified reset. Read the exact run before reporting its recovery state. Use wait-for-reset only to schedule an explicitly requested retry that is not already armed. A reset that the provider did not report is unknown. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit. After a failed run, use follow-up with the requested model to continue in one call. Settle moves a finished or paused worker to read-only history without resuming or deleting it. A settled run is read-only. Eligible project workers automatically wait for a verified reset. Read the exact run before reporting its recovery state. Use wait-for-reset only to schedule an explicitly requested retry that is not already armed. A reset that the provider did not report is unknown. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
@@ -192,7 +192,7 @@ export async function controlProjectWorker(
   botThreadId?: string,
   pauseOriginId?: string,
   clientAccess?: { deviceId: string | null },
-  authorizeChange?: (exactRun: boolean) => Promise<string | undefined>,
+  authorizeChange?: (exactRun: boolean, failedSelection?: ChatThread["modelSelection"]) => Promise<string | undefined>,
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId: requestedRunId } = input;
@@ -356,7 +356,10 @@ export async function controlProjectWorker(
       ? "This worker was cancelled and settled. It cannot be resumed. Verify what remains before starting separate work."
       : "This worker is settled and cannot be changed here.");
   if (authorizeChange && !settled) {
-    pauseOriginId = await authorizeChange(run.id === runId && (paused || run.status === "completed" || active));
+    pauseOriginId = await authorizeChange(
+      run.id === runId && (paused || run.status === "completed" || active),
+      run.id === runId && run.status === "failed" ? thread.modelSelection : undefined,
+    );
     current();
     const currentOwner = workerOwner(chat, environmentId, thread, run.id, botThreadId, false, runs);
     if (!currentOwner || currentOwner.stopped || currentOwner.dispatch !== owner.dispatch ||
@@ -604,7 +607,7 @@ export async function controlProjectWorker(
       threadId,
       modelSelection: requestedModel,
     });
-    return { ...view, modelSelection: requestedModel };
+    return { ...view, modelSelection: requestedModel, ...(run.status === "failed" ? { nextAction: "follow-up" } : {}) };
   }
   if (action === "pause") {
     if (!active && !(paused && interrupted)) throw new Error("This run already finished.");

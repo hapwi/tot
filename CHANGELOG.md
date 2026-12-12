@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots keep the requested model and effort when continuing a failed worker, even if you ask an unrelated question in the meantime.
+
 ## 2.21.0 - 2026-12-12
 
 - Codex can discover most Tot tools on demand, keeping more room for your work. Click a Context tile or row to inspect estimated sizes and counts for tool definitions, calls and other items. Incomplete history records no longer hide unrelated messages in the estimate.

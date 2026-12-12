@@ -4289,6 +4289,59 @@ test(`signed worker continuation keeps its exact same-run instruction when the w
   ]);
 });
 
+test("project bot keeps a failed worker model change across an unrelated question", async (t) => {
+  const { f, post, source, claims, steer } = contextualAssignmentFixture(t);
+  const approval = await post("model-request", "use astra 6.3 on high");
+  const threadId = "failed-worker";
+  const runId = "worker-1";
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "sender",
+      lineage: { parentThreadId: source.thread.id, rootThreadId: source.thread.id, relationshipToParent: "subagent" },
+    }),
+    runs: [nativeRun(runId, threadId, "failed")],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId, projectId: "sender", originId: "history",
+    route: "child", dispatch: "accepted",
+  });
+  const modelSelection = { instanceId: "codex", model: "gpt-6.3-astra", options: { reasoningEffort: "high" } };
+  t.mock.method(f.chat, "composerCatalog", () => ({ providers: [{ providerInstanceId: "codex", canRunChildTask: true,
+    models: [{ id: modelSelection.model, options: [{ id: "reasoningEffort", type: "select", label: "Reasoning",
+      options: [{ id: "low" }, { id: "high" }] }] }] }] }) as never);
+  const command = f.chat.command.bind(f.chat);
+  t.mock.method(f.chat, "command", async (input: ChatCommand) => {
+    if (input.type !== "thread.model-selection.set") return command(input);
+    worker.thread.modelSelection = input.modelSelection;
+    return { sequence: 2 };
+  });
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, input as never);
+    sends.push(input);
+    return { threadId, messageId: input.messageId, runId: "continued", delivery: "started" };
+  });
+  const call = async (args: Record<string, unknown>) =>
+    (await f.invoke("tot_worker_control", { threadId, runId, ...args }, claims)).result;
+  await call({ action: "read" });
+  const saved = await call({ action: "set-model", modelSelection, evidence: approval.text });
+  assert.equal(saved.structuredContent?.nextAction, "follow-up", saved.content[0].text);
+  steer();
+  const later = await post("question", "whats the tailnet link?");
+  const retry = { action: "follow-up", clientRequestId: "retry", message: "Continue the assignment.", modelSelection, evidence: approval.text };
+  assert.equal((await call({ ...retry, modelSelection: { ...modelSelection, options: { reasoningEffort: "low" } } })).isError, true);
+  const text = later.text;
+  later.text = "Wait, stop working.";
+  assert.equal((await call(retry)).isError, true);
+  later.text = text;
+  assert.equal(sends.length, 0);
+  const result = await call(retry);
+  assert.equal(result.structuredContent?.runId, "continued", result.content[0].text);
+  assert.equal(sends.length, 1);
+});
+
 test("worker delete preserves held work and retries only after a confirmed native rejection", async (t) => {
   const f = fixture(t);
   const threadId = "pending-worker";

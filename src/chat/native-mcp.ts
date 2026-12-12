@@ -1,3 +1,4 @@
+import { normalizeModelSelection } from "../model-options.ts";
 import { checkoutDevCommand } from "./project-files-tool.ts";
 import { workerProjectEvidence } from "../project-evidence.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
@@ -180,8 +181,9 @@ function earlierContinuationInstruction(
   currentMessageId: string,
   readUnderInput: (messageId: string) => boolean,
   evidence: unknown,
+  modelRetry = false,
 ) {
-  if (typeof evidence !== "string" || !explicitContinuation.test(evidence) ||
+  if (typeof evidence !== "string" || (!modelRetry && !explicitContinuation.test(evidence)) ||
       limitsContinuation.test(evidence.replace(stopWorkingNegation, "")))
     return undefined;
   const { id: threadId, projectId } = projection.thread;
@@ -203,6 +205,9 @@ function earlierContinuationInstruction(
     if (messageId !== currentMessageId && message.text.trim() === evidence.trim() && readUnderInput(messageId))
       return message.text;
     if (limitsContinuation.test(message.text) || /\b(?:resume|continue)\b/i.test(message.text)) return undefined;
+    // A second model instruction supersedes the first, even when it is also phrased as a question.
+    if (modelRetry && /\b(?:use|switch|model|effort|retry|restart|change|revert|undo|cancel|ignore|actually|instead)\b/i.test(message.text))
+      return undefined;
   }
 }
 
@@ -232,6 +237,7 @@ export class NativeMcp {
   resultReads = new Map<string, Promise<unknown>>();
   catalogs = new CatalogMemory();
   private workerControlReads = new Set<string>();
+  private failedModelChanges = new Map<string, string>();
   /** Requests whose first browser call already waited for a late device link. */
   private linkWaits = new Set<string>();
   private childStates = new Map<
@@ -1065,7 +1071,8 @@ export class NativeMcp {
         session.id, session.epoch, projection.thread.id, invokingRunId, args.threadId, args.runId, messageId,
       ]);
       const continuation = args.action === "resume" || args.action === "follow-up";
-      const authorizeChange = async (exactRun = false) => {
+      let directInput: string | undefined;
+      const authorizeChange = async (exactRun = false, failedSelection?: ChatProjection["thread"]["modelSelection"]) => {
         const current = continuation ? await this.childScope(claims, true) : projection;
         assertCurrent();
         const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, current);
@@ -1088,6 +1095,19 @@ export class NativeMcp {
             // Direct project sends exist solely in the project thread. Only this bound,
             // server-recorded human message can authorize a change.
             userText = directProjectUserInput(current, run, messageId)?.text;
+            if (userText) directInput = messageId;
+            // A model change on a failed worker saves the selection without starting a run.
+            // Keep that one continuation bound to its original human input across a steer.
+            if (failedSelection && args.action === "follow-up" && args.mode !== "restart" &&
+                userText && typeof args.evidence === "string" && !userText.includes(args.evidence.trim())) {
+              const selection = JSON.stringify(normalizeModelSelection(failedSelection, this.chat.composerCatalog()));
+              const sameModel = args.modelSelection === undefined ||
+                JSON.stringify(normalizeModelSelection(args.modelSelection, this.chat.composerCatalog())) === selection;
+              userText = sameModel ? earlierContinuationInstruction(
+                this.chat.store, environmentId, current, run, messageId,
+                (id) => this.failedModelChanges.get(readKey(id)) === selection, args.evidence, true,
+              ) : undefined;
+            }
             if (exactRun && args.modelSelection === undefined && args.mode !== "restart" && userText &&
                 typeof args.evidence === "string" && !userText.includes(args.evidence.trim()))
               userText = earlierContinuationInstruction(this.chat.store, environmentId, current, run, messageId,
@@ -1118,6 +1138,12 @@ export class NativeMcp {
         this.chat, args, assertCurrent, projection.thread.id, pauseOriginId, undefined,
         continuation ? authorizeChange : undefined,
       );
+      if (args.action === "set-model" && directInput && result.status === "failed" &&
+          "nextAction" in result && result.nextAction === "follow-up" && "modelSelection" in result) {
+        const oldest = this.failedModelChanges.keys().next().value;
+        if (this.failedModelChanges.size >= 128 && oldest !== undefined) this.failedModelChanges.delete(oldest);
+        this.failedModelChanges.set(readKey(directInput), JSON.stringify(result.modelSelection));
+      }
       if (args.action === "read" && activeRun && ["paused", "completed", "running"].includes(result.status) &&
           "supportsExactControl" in result && result.supportsExactControl && typeof args.runId === "string") {
         const binding = projectBotBinding(this.chat.store, session.environmentId, projection, activeRun.id);
