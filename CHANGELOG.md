@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.18.1
+
 - Project bots can forward read-only follow-up questions phrased as “can you also ask” while other work is running.
 - Live pages can recover a project's private preview link when a running server is missing from discovery.
 - Chromium downloads in the background after the desktop opens. Work shows download progress if you open a page before setup finishes.
