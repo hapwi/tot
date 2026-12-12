@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileHost } from "../scripts/host-program.ts";
@@ -19,5 +19,7 @@ test("packaged host starts from compiled entries with matching runtime paths", a
   assert.match(await readFile(join(output, "scripts/host-install.js"), "utf8"), /src\/server\.js/);
   for (const name of ["server.ts", "app/dist/index.cjs.map", "runtime/source.zip", ".env.local"])
     assert.throws(() => assertDistributionEntries([name]));
+  await writeFile(join(output, "scripts/host-install.ts"), "const leaked: string = 'source';");
+  await assert.rejects(assertDistributionTree(output), /legacy installer/);
   assert.throws(() => assertNoInlineSourceMap("app.js", Buffer.from("//# sourceMappingURL=data:application/json,{}")));
 });

@@ -2522,7 +2522,15 @@ fn a_background_check_downloads_a_regular_release_but_leaves_a_return_to_stable_
     assert!(surfaces.sidebar_update_capsule().is_none(), "the background download stays quiet");
 
     let mut surfaces = populated_settings();
-    surfaces.fleet.coordinates_local_host_override = Some(false);
+    surfaces.desktop_update_channel = snapshot_updates::UpdateChannel::Stable;
+    surfaces.client_update_env.manual_reason = None;
+    surfaces.client_update_phase = ClientUpdatePhase::Idle;
+    surfaces.fleet.coordinates_local_host_override = Some(true);
+    surfaces.apply_background_desktop_check(Ok(Some(offer(false))));
+    assert!(matches!(surfaces.client_update_phase, ClientUpdatePhase::Downloading { .. }));
+    assert!(surfaces.client_update_background && surfaces.fleet.run.is_none());
+    let mut surfaces = populated_settings();
+    surfaces.fleet.coordinates_local_host_override = Some(true);
     surfaces.desktop_update_channel = snapshot_updates::UpdateChannel::Stable;
     surfaces.client_update_env.manual_reason = None;
     surfaces.client_update_phase = ClientUpdatePhase::Idle;

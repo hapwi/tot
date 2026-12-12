@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hosting desktops prepare Stable updates in the background. A compact Update ready button shows the verified version and opens the restart confirmation.
+
 - Stable downloads and updates use a public release repository. Desktop packages include a compiled host and omit TypeScript sources and source maps.
 
 - Choose a default model and its options for new workers in Settings → Providers, or select Follow Tot. A task or project can override the default without changing running workers.
