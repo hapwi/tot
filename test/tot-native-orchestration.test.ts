@@ -5615,6 +5615,19 @@ test("a follow-up question during a server restart reaches only the named projec
   assert.equal(recipientCommands[0]!.context?.totProjectQuestion, true);
 });
 
+test("a project consultation can follow local work in the same verified request", async (t) => {
+  const { post, send, recipientCommands } = contextualAssignmentFixture(t, "Tot");
+  const request = "can we make it better. this entire page should be better and better describe its features and stuff. ask the tot project bot for a better idea on what it is";
+  await post("page-and-question", request);
+  const result = await send();
+  assert.equal(result.structuredContent?.kind, "question", result.content[0].text);
+  assert.equal((await send(request)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.equal(recipientCommands.length, 1);
+  assert.equal(recipientCommands[0]!.text, request);
+  assert.equal(recipientCommands[0]!.context?.totProjectQuestion, true);
+  assert.deepEqual(recipientCommands[0]!.dispatchMode, { type: "queue_after_active" });
+});
+
 test("project questions read the recipient checkout and relay one answer without granting work", async (t) => {
   const { f, post, send, source, recipient, recipientCommands, targetThread, delivery } =
     contextualAssignmentFixture(t, "Tot");
@@ -5622,6 +5635,17 @@ test("project questions read the recipient checkout and relay one answer without
   const original = await post("question", request);
   for (const invalid of [
     "We could ask the Tot project what needs to be done.",
+    "Improve the page. We could ask Tot for feedback.",
+    "Improve the page. Don’t ask Tot for feedback.",
+    "Improve the page. Ask Tot for feedback. Hold off.",
+    "Improve the page. Ask Tot for feedback. Stop.",
+    "Improve the page. Ask Tot for feedback. Ask Sender for details.",
+    "Improve the page. Example:\nAsk Tot for feedback.",
+    "We could improve the page and ask Tot for feedback.",
+    "Improve the page. Ask Tot for feedback and ask Sender for copy.",
+    "Improve the page. Ask Tot and Sender for feedback.",
+    'Improve the page. Example: "Ask Tot for feedback."',
+    "Improve the page. Ask Tot to deploy it.",
     "Ask the Tot project and Sender how the feed works.",
     "Ask the Tot project how updates work. Hold off.",
     "Can you also ask Tot project what is needed? Hold off.",

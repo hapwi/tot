@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- You can ask another project for input in the same message as local edits. The other project answers read-only, and the original project keeps the edits.
 - Browser tabs line up with the Work pane and slide with it when it opens or closes. Pinned usage stays above the conversation and hides when Work covers it.
 
 ## 2.18.1 - 2026-12-12

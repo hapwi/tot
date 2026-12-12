@@ -316,7 +316,7 @@ const preference = /^(?:(?:can|could) (?:you|we) |please )?use [\p{L}\p{N}][\p{L
 const limit = /\b(?:(?:do not|don['’]?t|never|must not|no) (?:start|resume|send|forward|share|relay|disclose|give|contact|message|publish|host|deploy|install|restart|merge)|(?:local(?:ly)?|private) only|only (?:locally|in (?:the )?(?:local|private))|keep (?:it |the .*? )?(?:private|local)|(?:until|then) we can host)\b/i;
 const stop = /(?:^|[.!?]\s+|\b(?:please|also)\s+)(?:(?:can|could) (?:we|you) )?(?:wait|stop|pause|hold|defer|cancel|forget (?:it|this|that)|put (?:it|this|that) on hold|don['’]?t (?:do|start|send|touch|work on)|do not (?:do|start|send|touch|work on))\b|\b(?:not yet|not ready|leave (?:it|this|that) alone)\b/i;
 const redirection = /\binstead\b/i;
-const handoffHold = /(?:^|[.!?;]\s+)(?:please )?(?:(?:wait|hold off)(?=[.!?]|$| (?:before|until))|(?:(?:stop|pause|hold|defer|cancel)|(?:do not|don['’]?t|never) (?:start|resume|send|forward|relay|contact|message)) (?:it|this|that|them|the (?:bot|project|request|assignment|task|work))\b)/i;
+const handoffHold = /(?:^|[.!?;]\s+)(?:please )?(?:(?:wait|hold off|stop|pause|cancel)(?=[.!?]|$| (?:before|until))|(?:(?:stop|pause|hold|defer|cancel)|(?:do not|don['’]?t|never) (?:start|resume|send|forward|relay|contact|message)) (?:it|this|that|them|the (?:bot|project|request|assignment|task|work))\b)/i;
 
 function packagingLimit(text: string) {
   const instruction = text
