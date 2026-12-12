@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.16.0
+
 - Settings now has a dedicated sidebar, clearer groups and compact controls across all twelve pages. Tot, T3 Code and T3 Chat keep distinct inset surfaces in light and dark modes. Retired palettes fall back to Tot.
 - Desktop updates show one installation progress view while the local host restarts. Ready updates keep the version visible without technical verification text.
 - Project chats group work, knowledge and pull requests in a compact toolbar. Mini chat shows its conversation title and keeps worker activity clear of the transcript.
