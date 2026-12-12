@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 2.18.0
+
 - Ask one project to check details with another. The receiving bot can read its own checkout and reply to the original project without starting implementation or publishing anything.
 - Updates wait for chat recovery before stopping the host. Restart checks use indexes for unfinished work so long conversations take less time to check.
 
