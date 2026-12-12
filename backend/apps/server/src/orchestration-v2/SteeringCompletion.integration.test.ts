@@ -12,6 +12,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
@@ -50,6 +51,7 @@ it.effect.each(
           "during delivery",
           "unknown during delivery",
           "queued promotion",
+          "during compaction",
           "before dispatch",
           "after delivery",
           "without native steering",
@@ -64,7 +66,7 @@ it.effect.each(
     )
     .filter(
       ({ mailbox, timing }) =>
-        mailbox ? timing !== "queued promotion" && timing !== "unknown during delivery" :
+        mailbox ? timing !== "during compaction" && timing !== "queued promotion" && timing !== "unknown during delivery" :
         (timing !== "without native steering" &&
           timing !== "with interrupting native steering" &&
           timing !== "settled only"),
@@ -163,7 +165,7 @@ it.effect.each(
               steerTurn: (turn) =>
                 Effect.gen(function* () {
                   steerCalls += 1;
-                  if (timing === "after delivery" || timing === "queued promotion") return;
+                  if (timing === "after delivery" || timing === "queued promotion" || timing === "during compaction") return;
                   yield* Deferred.succeed(steerEntered, undefined);
                   yield* Deferred.await(rejectSteer);
                   if (timing === "unknown during delivery") {
@@ -431,6 +433,41 @@ it.effect.each(
               }
             : {}),
         });
+        if (timing === "during compaction") {
+          const sink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const compact = (status: "running" | "completed") => sink.write({ events: [{
+            id: EventId.make("compact:" + status), type: "turn-item.updated",
+            threadId, runId: first.runId, nodeId: first.rootNodeId, occurredAt: now,
+            payload: {
+              id: TurnItemId.make("compact"), type: "compaction", driver, threadId, runId: first.runId,
+              nodeId: first.rootNodeId, providerThreadId: null, providerTurnId: null,
+              nativeItemRef: null, parentItemId: null, ordinal: 3, status, title: null,
+              startedAt: now, completedAt: status === "running" ? null : now, updatedAt: now,
+            },
+          }] });
+          yield* compact("running");
+          const ids = [messageId, MessageId.make("second")];
+          for (const id of ids) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch", threadId, commandId: CommandId.make("follow-up:" + id),
+              messageId: id, text: "follow-up", attachments: [], deliveryIntent: "auto", preserveActiveModel: true,
+              dispatchMode: { type: "start_immediately" }, createdBy: "agent", creationSource: "mcp",
+            });
+          }
+          const before = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(before.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId), ids);
+          assert.equal(steerCalls, 0);
+          yield* compact("completed");
+          for (let i = 0; i < 100 && steerCalls < ids.length; i++) {
+            yield* Effect.yieldNow;
+            yield* worker.drain();
+          }
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(steerCalls, ids.length);
+          assert.deepEqual(after.messages.filter((m) => ids.includes(m.id)).map((m) => m.runId), ids.map(() => first.runId));
+          return;
+        }
         if (timing === "queued promotion") {
           const send = (id: string, explicit: boolean) => orchestrator.dispatch({
             type: "message.dispatch", threadId, commandId: CommandId.make(id),

@@ -530,6 +530,7 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  steerAfterCompaction: Schema.optional(TurnItemId),
   restartQueueHold: Schema.optional(
     Schema.Struct({
       sourceRunId: RunId,

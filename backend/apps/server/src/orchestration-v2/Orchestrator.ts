@@ -1023,7 +1023,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           "contextTransfers",
         ],
         {
-          turnItemTypes: ["user_message", "error"],
+          turnItemTypes: ["user_message", "error", "compaction"],
           messageRoles: ["user"],
           contextTransferStatuses: ["pending"],
           omitSettledLeafNodes: true,
@@ -5162,6 +5162,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               startupTarget?.activeAttemptId !== startupSteer.attemptId))) {
         dispatchMode = { type: "queue_after_active" };
       }
+      let steerAfterCompaction: TurnItemId | undefined;
       if (dispatchMode.type === "steer_active") {
         const targetRunId = dispatchMode.targetRunId;
         const target = projection.runs.find((run) => run.id === targetRunId);
@@ -5169,6 +5170,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           projection.providerTurns.filter((candidate) => candidate.nodeId === target?.rootNodeId),
           target?.activeAttemptId,
         );
+        const compacting = projection.turnItems.find((item) =>
+          item.runId === targetRunId && item.type === "compaction" && item.status === "running");
         // The client may still show a running turn while its completion is being
         // projected. Preserve the submission as a new turn when steering is too late.
         if (
@@ -5186,13 +5189,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             turn?.status !== "running" ||
             (queuedUserInput !== undefined && command.deliveryIntent === "auto") ||
             (yield* hasPendingSteeringDecision(command, projection, targetRunId)) ||
-            projection.turnItems.some(
-              (item) =>
-                item.runId === targetRunId &&
-                item.type === "compaction" &&
-                item.status === "running",
-            ))
+            compacting !== undefined)
         ) {
+          // Only automatic follow-ups may rejoin this turn. Explicit queue entries
+          // and held work retain their normal next-turn semantics.
+          if (command.deliveryIntent === "auto" && !command.notification && !command.delegatedCompletion &&
+              !isNativeMaintenanceCommand(command) && !isGoalCommand(command)) {
+            steerAfterCompaction = compacting?.id;
+          }
           // Keep accepted work alive during provider transitions. The incoming message
           // runs at the next boundary when the current provider turn cannot take it.
           dispatchMode = { type: "queue_after_active" };
@@ -5519,6 +5523,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           rootNodeId,
           activeAttemptId: attemptId,
           status: "queued",
+          ...(steerAfterCompaction === undefined ? {} : { steerAfterCompaction }),
           ...(worktreeMissingRun !== undefined || stoppedStartupTarget !== undefined || stoppedTarget !== undefined ||
           projection.runs.some(
             (candidate) => candidate.status === "queued" && candidate.queueHeld === true,
@@ -12265,6 +12270,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.runForEach(handleTerminalRun),
       Effect.forkDetach,
     );
+
+  // Reuse the normal guarded promotion path. If the provider has moved on,
+  // the durable queue will deliver the message at the next turn instead.
+  yield* eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType: "turn-item.updated" }).pipe(
+    Stream.filter(({ event }) => event.type === "turn-item.updated" &&
+      event.payload.type === "compaction" && event.payload.status === "completed"),
+    Stream.runForEach(({ event, sequence }) => Effect.gen(function* () {
+      if (event.type !== "turn-item.updated" || event.payload.runId === null) return;
+      const { threadId, payload } = event;
+      // Wait for any dispatch that observed the running compaction to commit.
+      const { runs } = yield* threadDispatch.withLock(threadId,
+        projectionStore.getThreadRecords(threadId, ["runs"]));
+      const queue = runs.filter((run) => run.status === "queued")
+        .sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+      for (const run of queue) {
+        if (run.queueHeld || run.steerAfterCompaction !== payload.id) break;
+        yield* dispatchWithReceipt({
+          type: "queued-message.promote-to-steer", threadId,
+          commandId: CommandId.make(`command:after-compaction:${sequence}:${run.ordinal}`),
+          queuedRunId: run.id, targetRunId: event.payload.runId, expectedMessageId: run.userMessageId,
+        });
+      }
+    }).pipe(Effect.catchCause(() => Effect.logDebug("Compaction follow-up left to normal queue delivery", { sequence })))),
+    Effect.forkDetach,
+  );
 
   const recoverDelegatedTasks = Effect.gen(function* () {
     yield* projectionStore.getRecoveryThreadIds("subagent-results").pipe(
