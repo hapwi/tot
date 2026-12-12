@@ -62,12 +62,12 @@ function pickPrimaryRemote(
   for (const preferredRemoteName of ["upstream", "origin"] as const) {
     const remoteUrl = remotes.get(preferredRemoteName);
     if (remoteUrl) {
-      // Cursor can proxy origin while the checkout retains its actual GitHub
-      // remote. Only use an explicitly configured match for the same repository.
-      const proxy = /^origin\.cursor\.com\/([^/]+\/[^/]+)$/.exec(normalizeGitRemoteUrl(remoteUrl));
-      if (preferredRemoteName === "origin" && proxy) {
+      // Tot reads Cursor Origin separately. Keep the configured GitHub remote
+      // discoverable for the same owner and repo even without mirroring.
+      const cursor = /^origin\.cursor\.com\/([^/]+\/[^/]+)$/.exec(normalizeGitRemoteUrl(remoteUrl));
+      if (preferredRemoteName === "origin" && cursor) {
         for (const [name, url] of remotes) {
-          if (normalizeGitRemoteUrl(url) === `github.com/${proxy[1]}` &&
+          if (normalizeGitRemoteUrl(url) === `github.com/${cursor[1]}` &&
               detectSourceControlProviderFromGitRemoteUrl(url)?.kind === "github") {
             return { remoteName: name, remoteUrl: url };
           }

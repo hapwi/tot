@@ -1,3 +1,4 @@
+import { ORIGIN_HOST, githubMirror } from "./cursor-reviews.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { taskPullRequestLinks } from "./task-pull-requests.ts";
@@ -61,7 +62,7 @@ export type ReviewQueueHost = {
   /** Open (and recent) pull requests on Tot's registered projects. */
   list: () => Promise<{ entries: ListEntry[]; errors: { projectTitle: string; message: string }[] }>;
   detail: (ref: Ref) => Promise<Detail>;
-  action: (ref: Ref, action: string, options?: { mergeMethod?: string }) => Promise<unknown>;
+  action: (ref: Ref, action: string, options?: { mergeMethod?: string; expectedHead?: string }) => Promise<unknown>;
   comment: (ref: Ref, body: string) => Promise<unknown>;
   /** The project bot for a project, by project ID. */
   projectBot: (projectId: string) => { id: string; name: string } | undefined;
@@ -97,6 +98,10 @@ export const prKey = (ref: { host?: string; repository: string; number: number }
 function parseUrl(url: string) {
   try {
     const parsed = new URL(url);
+    if (parsed.hostname === "cursor.com" || parsed.hostname === "www.cursor.com") {
+      const origin = parsed.pathname.match(/^\/codebase\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/);
+      return origin ? { host: ORIGIN_HOST, repository: origin[1]!, number: Number(origin[2]) } : null;
+    }
     const match = parsed.pathname.match(/^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/);
     return match ? { host: parsed.host.toLowerCase(), repository: match[1]!, number: Number(match[2]) } : null;
   } catch {
@@ -279,6 +284,23 @@ export class ReviewQueue {
         }
       }
     }));
+    // The same change may be mirrored on both services. Never collapse
+    // unrelated PRs by number, or hide a decision made against either host.
+    const mirrors = new Map<string, boolean>();
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]!;
+      if (item.ref.host !== ORIGIN_HOST || !item.headSha || item.decision) continue;
+      const github = items.find(other => other.ref.host === "github.com" &&
+        other.ref.projectId === item.ref.projectId && other.ref.number === item.ref.number &&
+        other.ref.repository.toLowerCase() === item.ref.repository.toLowerCase() &&
+        other.headSha === item.headSha && other.baseBranch === item.baseBranch &&
+        other.headBranch === item.headBranch && other.state === item.state && other.title === item.title);
+      if (github) {
+        const repo = item.ref.repository;
+        if (!mirrors.has(repo)) mirrors.set(repo, await githubMirror(repo));
+        if (mirrors.get(repo)) items.splice(i, 1);
+      }
+    }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const waiting = items.filter((item) => item.status === "needs-review" || item.status === "updated").length;
     return {
@@ -319,6 +341,8 @@ export class ReviewQueue {
     const key = prKey(ref);
     if (detail.state === "merged") return { status: "merged" as const };
     if (detail.state === "closed") throw new Error("This pull request is closed. Reopen it on the forge to review it again.");
+    if (detail.viewerPermissions && !detail.viewerPermissions.actions.includes("merge"))
+      throw new Error("Open this pull request on its host to merge it.");
     if (detail.isDraft) throw new Error("This pull request is still a draft.");
     if (reviewStatus(detail, this.decisions()[key]) === "changes-requested")
       throw new Error("You sent this back for changes. Approve it after the branch updates.");
@@ -339,7 +363,7 @@ export class ReviewQueue {
       }
       armed = true;
     } else {
-      await this.host.action(ref, "merge", { mergeMethod: method });
+      await this.host.action(ref, "merge", { mergeMethod: method, expectedHead: detail.headSha });
     }
     this.details.delete(key);
     this.decide(key, { state: "approved", headSha: detail.headSha!, at: new Date().toISOString(), armed });

@@ -609,7 +609,7 @@ fn list_view(s: &State, c: &Colors, docked: bool) -> El {
             if items.is_empty() {
                 body = body.child(col().w_full().pt(40.).gap(8.).items_center()
                     .child(glyph(&icons::CHECK, 18., c.muted).a11y_hidden())
-                    .child(label(if panel.filter == Filter::ToReview { "All caught up" } else { "Nothing here" }, NAV_ITEM, c.muted)));
+                    .child(label(if !queue.errors.is_empty() { "Some projects couldn’t be checked" } else if panel.filter == Filter::ToReview { "All caught up" } else { "Nothing here" }, NAV_ITEM, c.muted)));
             }
             let mut projects: Vec<(&str, &str, Vec<&Item>)> = Vec::new();
             for item in items {
@@ -644,7 +644,13 @@ fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     let selected = s.review.selected.as_ref() == Some(&item.key);
     let tone = status_tone(&item.status, c);
     // Meta wraps onto a second line instead of clipping words; the title takes two lines.
+    let source = match item.pr.host.as_str() {
+        "origin.cursor.com" => "Cursor",
+        "github.com" => "GitHub",
+        host => host,
+    };
     let mut meta = row().w_full().gap(8.).items_center().min_w(0.).flex_wrap()
+        .child(label(source, META, c.secondary))
         .child(label(&format!("#{}", item.pr.number), CODE_META, c.muted))
         .child(row().gap(3.).items_center()
             .child(label(&format!("+{}", item.additions), CODE_META, c.working.alpha(0.85)))
@@ -823,7 +829,7 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: boo
             .child(label(item.project.title.as_deref().unwrap_or(""), LABEL, c.text).max_lines(1).shrink().min_w(0.))
             .child(label(&format!("#{}", item.pr.number), LABEL, c.muted))
             .child(label(&item.head_branch, CODE_META, c.muted).max_lines(1).shrink().min_w(0.)))
-        .child(icon_button("review-open-github", "Open on GitHub", &crate::hugeicons::EXTERNAL_LINK, c)
+        .child(icon_button("review-open-github", if item.pr.host == "origin.cursor.com" { "Open in Cursor" } else { "Open pull request" }, &crate::hugeicons::EXTERNAL_LINK, c)
             .on_press_tx(move |_: &mut State, tx: &mut Tx| { let _ = tx.open_url(&url); }));
     let actions = actions(s, detail, c);
     let actions_in_header = !narrow;
