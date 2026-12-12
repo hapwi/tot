@@ -1,3 +1,4 @@
+import { buildMacDiskImage, notarize, type MacNotaryConfig } from "./mac-disk-image.ts";
 import { updateBlocks } from "./update-blocks.ts";
 import { joinBuilds, withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
@@ -132,11 +133,7 @@ export async function collectNestedMachOFiles(directory: string): Promise<string
   return found.sort();
 }
 
-export type MacNotaryConfig = {
-  appleApiKey: string;
-  appleApiKeyId: string;
-  appleApiIssuer: string;
-};
+export type { MacNotaryConfig } from "./mac-disk-image.ts";
 
 export type PackageDesktopOptions = {
   root?: string;
@@ -158,6 +155,7 @@ export type PackageDesktopOptions = {
     notary?: MacNotaryConfig;
     artifacts: string;
   }) => Promise<void>;
+  buildDiskImage?: typeof buildMacDiskImage;
   buildMacBlockMap?: (archive: string, blockmap: string) => Promise<{ sha512: string; size?: number }>;
 };
 
@@ -225,27 +223,10 @@ async function defaultSignMacBundle({
     await rm(submission, { force: true });
     execFileSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", bundle, submission]);
     try {
-      execFileSync(
-        "/usr/bin/xcrun",
-        [
-          "notarytool",
-          "submit",
-          submission,
-          "--key",
-          notary.appleApiKey,
-          "--key-id",
-          notary.appleApiKeyId,
-          "--issuer",
-          notary.appleApiIssuer,
-          "--wait",
-        ],
-        { stdio: "inherit" },
-      );
+      notarize(submission, bundle, notary);
     } finally {
       await rm(submission, { force: true });
     }
-    execFileSync("/usr/bin/xcrun", ["stapler", "staple", bundle], { stdio: "inherit" });
-    execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundle], { stdio: "inherit" });
   }
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
     stdio: "inherit",
@@ -266,6 +247,7 @@ export async function packageDesktop({
   writeNotices = writeRuneNotices,
   hostSourceDigest = () => sourceIdentity().sourceDigest,
   signMacBundle = defaultSignMacBundle,
+  buildDiskImage = buildMacDiskImage,
   buildMacBlockMap = (archive, blockmap) => buildBlockMap(archive, "gzip", blockmap),
 }: PackageDesktopOptions = {}) {
   if (!(requested in targets))
@@ -529,6 +511,11 @@ export async function packageDesktop({
       { cwd: platform === "darwin" ? directory : resolve(directory, ".."), stdio: "inherit" },
     );
 
+    const dmg = release && platform === "darwin" ? join(artifacts, `Tot-${version}-${target}.dmg`) : undefined;
+    if (dmg) {
+      if (!macIdentity || !notary) throw new Error("Mac installers require signing and notarization.");
+      await buildDiskImage(bundle, dmg, macIdentity, notary);
+    }
     const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
     const differential = blockmap ? await buildMacBlockMap(archive, blockmap) : undefined;
     const manifest = {
@@ -544,6 +531,7 @@ export async function packageDesktop({
       executableSha256,
       archive: archiveName,
       sha256: await hash(archive),
+      ...(dmg ? { dmg: basename(dmg), dmgSha256: await hash(dmg) } : {}),
       ...(blockmap && differential
         ? {
             blockmap: basename(blockmap),

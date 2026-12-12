@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.20.0
+
+- On Apple Silicon Macs, download the signed and notarized DMG and drag Tot into Applications. Existing installs can keep updating in the app.
 
 - Attach saves the marked browser image and comment to your draft, closes the annotation tools and returns you to the composer. Failed captures keep your marks for another try.
 

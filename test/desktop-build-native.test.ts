@@ -167,6 +167,12 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
       order.push("sign");
       signedCalls.push({ bundle, identity, hasNotary: Boolean(notary) });
     },
+    buildDiskImage: async (bundle, image, identity) => {
+      assert.equal(bundle, signedCalls[0].bundle);
+      assert.equal(identity, env.TOT_MAC_SIGN_IDENTITY);
+      assert.ok(image.endsWith(`Tot-${VERSION}-darwin-arm64.dmg`));
+      await writeFile(image, "signed installer");
+    },
     buildMacBlockMap: async (archive, blockmap) => {
       const bytes = await readFile(archive);
       await writeFile(blockmap, Buffer.from("fixture-blockmap"));
@@ -230,6 +236,9 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
   });
   assert.equal(verified.version, VERSION);
   assert.equal(verified.sourceCommit, COMMIT);
+  await writeFile(join(root, "out/install/darwin-arm64", manifest.dmg), "modified");
+  await assert.rejects(verifyReleaseAssets({ root, target: "darwin-arm64", environment: env,
+    hostPlatform: "linux", skipSystemChecks: true }), /disk image does not match/);
 });
 
 test("Linux AppRun checks browser media without launching Tot or reusing the user's registry", async (t) => {

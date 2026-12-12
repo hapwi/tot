@@ -1,3 +1,4 @@
+import { verifyMacDiskImage } from "./mac-disk-image.ts";
 import { snapshotIdentity } from "./snapshot-identity.ts";
 import { assertDistributionEntries, assertDistributionTree } from "./packaged-source-maps.ts";
 import { releaseFeedName } from "../desktop/release-version.ts";
@@ -5,7 +6,7 @@ import { MAC_BUNDLE_ID, MAC_MINIMUM, SHELL } from "./desktop-build.ts";
 import { assertReleaseSource } from "./release-source.ts";
 import { access, constants as fsConstants, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -89,6 +90,11 @@ export async function verifyReleaseAssets({
         .digest("base64") !== manifest.archiveSha512)
   )
     throw new Error("Mac differential metadata does not match the archive.");
+
+  const dmgName = `Tot-${version}-darwin-arm64.dmg`;
+  const dmg = tagged && target === "darwin-arm64" ? join(dirname(artifact.archive), dmgName) : null;
+  if (dmg && (manifest.dmg !== dmgName || hash(await readFile(dmg)) !== manifest.dmgSha256))
+    throw new Error("Mac disk image does not match the release manifest.");
 
   // Linux's full unzip below already checks each entry's CRC. On Mac keep the
   // separate archive test and the updater's ditto extraction.
@@ -204,6 +210,7 @@ export async function verifyReleaseAssets({
             throw new Error("Mac releases must be Developer ID signed and notarized.");
           execFileSync("/usr/sbin/spctl", ["--assess", "--type", "execute", app], { stdio: "inherit" });
           execFileSync("/usr/bin/xcrun", ["stapler", "validate", app], { stdio: "inherit" });
+          if (dmg) await verifyMacDiskImage(dmg, app);
         }
       }
     }
