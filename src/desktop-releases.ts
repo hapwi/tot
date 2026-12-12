@@ -80,6 +80,7 @@ export function releaseAsset(release: DesktopRelease, name: string) {
     `Tot-${version}-linux-x64.manifest.json`,
     `Tot-${version}-linux-x64.sha256`,
     `Tot-${version}-darwin-arm64.zip`,
+    `Tot-${version}-darwin-arm64.dmg`,
     `Tot-${version}-darwin-arm64.manifest.json`,
     `Tot-${version}-darwin-arm64.sha256`,
     `Tot-${version}-darwin-arm64.zip.blockmap`,

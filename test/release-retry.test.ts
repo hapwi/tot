@@ -144,7 +144,7 @@ function fixture(t: test.TestContext) {
         `${base}.sha256`,
         ...(target === "linux-x64"
           ? [`${base}.AppImage`, "latest-linux.yml"]
-          : [`${base}.zip.blockmap`]),
+          : [`${base}.zip.blockmap`, `${base}.dmg`]),
       ])
         writeFileSync(join(dir, name), "package");
       writeFileSync(
@@ -161,7 +161,7 @@ function fixture(t: test.TestContext) {
           sha256: digest,
           ...(target === "linux-x64"
             ? { appImage: `${base}.AppImage`, appImageSha256: digest }
-            : { blockmap: `${base}.zip.blockmap`, blockmapSha256: digest }),
+            : { dmg: `${base}.dmg`, dmgSha256: digest, blockmap: `${base}.zip.blockmap`, blockmapSha256: digest }),
         }),
       );
     }
@@ -204,12 +204,13 @@ test("unpublished failed attempts retain their version, replace stale draft asse
   assert.equal(published.release.draft, false);
   assert.equal(published.release.prerelease, false);
   assert.equal(published.release.latest, true);
-  assert.equal(published.release.assets.length, 10);
+  assert.equal(published.release.assets.length, 11);
   const mirror = JSON.parse(readFileSync(join(f.root, "github.json.public"), "utf8"));
   assert.equal(mirror.tag.sha, "a".repeat(40));
   assert.equal(mirror.release.tag_name, "v1.2.3");
   assert.equal(mirror.release.draft, false);
-  assert.equal(mirror.release.assets.length, 9);
+  assert.equal(mirror.release.assets.length, 10);
+  assert.ok(mirror.release.assets.some((a: {name: string}) => a.name === "Tot-1.2.3-darwin-arm64.dmg"));
   assert.doesNotMatch(mirror.release.body, /Attempt:/);
   assert.deepEqual(mirror.release.assets.map((a: {digest:string}) => a.digest).sort(),
     published.release.assets.filter((a: {name:string}) => a.name !== "install.sh")

@@ -114,7 +114,7 @@ export function releaseAssetNames(version: string, target: string) {
       releaseFeedName(version),
     ];
   if (target === "darwin-arm64")
-    return [`${base}.zip`, `${base}.manifest.json`, `${base}.sha256`, `${base}.zip.blockmap`];
+    return [`${base}.zip`, `${base}.manifest.json`, `${base}.sha256`, `${base}.zip.blockmap`, `${base}.dmg`];
   throw new Error("Unsupported release platform.");
 }
 export function releaseDraft(action: string, tag: string, sha: string, target?: string) {
@@ -216,6 +216,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       m.archive !== `Tot-${version}-${platform}.zip` ||
       (stableVersion(version) && (m.hostProgram !== "javascript-v1" ||
         (platform === "linux-x64" ? m.appImage !== `Tot-${version}-linux-x64.AppImage` :
+          m.dmg !== `Tot-${version}-darwin-arm64.dmg` || !/^[a-f0-9]{64}$/.test(m.dmgSha256) ||
           m.blockmap !== m.archive + ".blockmap" || !/^Developer ID Application: /.test(m.signing) ||
           m.notarization !== "Notarized and stapled")))
     )
@@ -224,6 +225,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       [m.archive, m.sha256],
       [m.appImage, m.appImageSha256],
       [m.blockmap, m.blockmapSha256],
+      [m.dmg, m.dmgSha256],
     ])
       if (
         file &&
