@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chromium keeps the page outline when extra text, tables or viewport details take too long. Tot can recheck the same desktop tab once if the renderer misses a read.
+
 - On iPhone, open Chats and Review from Channels, inspect conversation context, and edit project instructions and documents. Full-control pairings can manage host settings, favorite models and choose the default worker model.
 
 - Host browser reloads can proceed when the document is ready. A timed-out snapshot retries once on the same tab without replaying actions.

@@ -944,6 +944,7 @@ impl Drop for Engine {
     }
 }
 async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
+    let started = tokio::time::Instant::now();
     let (kind, mut args, scope) = action.browse_input();
     {
         let mut state = tab.state.lock().unwrap();
@@ -1019,12 +1020,16 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
         let tree = text.chars().take(10000).collect::<String>();
         let mut result =
             json!({"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
-        match tokio::time::timeout(
-            Duration::from_millis(1300),
-            rendered_text(&ctx, tab.id, url),
-        )
-        .await
-        {
+        // The device drops the entire observation after seven seconds. Keep the
+        // accessibility tree even when a busy renderer stalls optional CDP reads.
+        let deadline = (started + Duration::from_millis(6400))
+            .min(tokio::time::Instant::now() + Duration::from_millis(1300));
+        let (rendered, tables, metrics) = tokio::join!(
+            tokio::time::timeout_at(deadline, rendered_text(&ctx, tab.id, url)),
+            tokio::time::timeout_at(deadline, browse_page::managed_tables(&ctx, tab.id as i64)),
+            tokio::time::timeout_at(deadline, tab.cdp.send("Page.getLayoutMetrics", json!({}), None)),
+        );
+        match rendered {
             Ok(Ok(observation)) if observation.is_object() => {
                 result["visibleText"] = observation["text"].clone();
                 result["inspectionScope"] = json!(
@@ -1038,18 +1043,14 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
                 ])
             }
         }
-        if let Ok(Ok(tables)) = tokio::time::timeout(
-            Duration::from_millis(1300),
-            browse_page::managed_tables(&ctx, tab.id as i64),
-        )
-        .await
+        if let Ok(Ok(tables)) = tables
             && tables["tables"]
                 .as_array()
                 .is_some_and(|tables| !tables.is_empty())
         {
             result["renderedTables"] = tables;
         }
-        if let Ok(metrics) = tab.cdp.send("Page.getLayoutMetrics", json!({}), None).await {
+        if let Ok(Ok(metrics)) = metrics {
             let viewport = &metrics["cssLayoutViewport"];
             result["layoutViewport"] = json!({"widthCssPx":viewport["clientWidth"],"heightCssPx":viewport["clientHeight"],"scrollXCssPx":viewport["pageX"],"scrollYCssPx":viewport["pageY"]});
         }

@@ -39,6 +39,7 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
   let tabId: string | undefined;
   let url: string | undefined;
   let pressSupported = true;
+  let failNext: string | undefined;
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
   socket.on("message", (frame) => {
     const message = JSON.parse(frame.toString());
@@ -62,7 +63,10 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
     const respond = (result: unknown) => socket.send(JSON.stringify({
       type: "managed-tabs", requestId: message.requestId, result,
     }));
-    if (message.operation === "reveal") {
+    if (failNext && message.action === failNext) {
+      failNext = undefined;
+      respond({ error: "failed" });
+    } else if (message.operation === "reveal") {
       respond({ status: "revealed" });
     } else if (message.operation === "resize") {
       respond({ status: "resized", viewport: { width: 390, height: 844 } });
@@ -106,6 +110,12 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       imageRequired: false,
       recoveryObservation: { includeImage: false },
     }, () => browsers.pin(clientId, "thread", tabId, "request"), () => {}, invoke);
+    const beforeRead = commands.length;
+    failNext = "snapshot";
+    assert.equal((await call("preview_snapshot", { tabId })).structuredContent?.tabId, tabId);
+    failNext = "click";
+    await assert.rejects(call("preview_click", { tabId, locator: "aria-ref=e5" }), /could not confirm/);
+    assert.deepEqual(commands.slice(beforeRead).map((message) => message.action), ["snapshot", "snapshot", "click"]);
     const beforePress = commands.length;
     const pressed = await press();
     assert.equal(pressed.isError, false, JSON.stringify(pressed.structuredContent));
