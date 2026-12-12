@@ -40,6 +40,7 @@ function fixture(t: test.TestContext) {
   });
   const worker = {
     connection: () => ({ environmentId: "env", endpoint: "http://t3.test" }),
+    descriptor: async () => ({ environmentId: "env" }),
   } as unknown as T3;
   const stream = new WorkerStream(store, worker, undefined, () => {});
   store.set(stream.authKey, {
@@ -150,4 +151,35 @@ test("a new read grant or stream shutdown ends the live thread list", async (t) 
   stream.close();
   assert.equal(sockets[1]!.closed, true);
   await assert.rejects(renewed, /closed before confirmation/);
+});
+
+test("a silent worker reconnects from its cursor despite another target failing", async (t) => {
+  const { stream, store } = fixture(t);
+  const targets = new Map(["broken", "silent"].map((key) =>
+    [key, { key, threadId: key, environmentId: "env", runs: [] }] as const));
+  t.mock.method(stream, "targets", () => targets);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ticket: "test" }));
+  const sockets: FakeSocket[] = [];
+  const Original = globalThis.WebSocket;
+  globalThis.WebSocket = class extends FakeSocket {
+    constructor() { super(); sockets.push(this); }
+  } as unknown as typeof WebSocket;
+  t.after(() => { globalThis.WebSocket = Original; });
+  const start = Date.now();
+  t.mock.method(Date, "now", () => start - 100_000);
+  const subscribe = stream.subscribe.bind(stream);
+  t.mock.method(stream, "subscribe", async (target, auth) => {
+    if (target.key === "broken") throw new Error("unavailable");
+    return subscribe(target, auth);
+  });
+  await stream.recover();
+  sockets[0]!.open();
+  store.set("worker-stream-cursor:silent", 28);
+  t.mock.method(Date, "now", () => start);
+  await stream.recover();
+  assert.equal(sockets[0]!.closed, true);
+  sockets[1]!.open();
+  assert.equal((sockets[1]!.sent[0] as { payload: { afterSequence: number } }).payload.afterSequence, 28);
+  await stream.recover();
+  assert.equal(sockets.length, 2);
 });

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reconnect silent worker streams from the last saved event. An interrupted persona consultation can retry once with its original request ID after Tot checks that it still has permission.
+
 - Desktop text now uses OpenMono by default. Select Inter in Settings → Appearance to change the interface font on this computer.
 - Pin Claude usage before a reading arrives. Missing readings show a dash and the saved meter fills in when usage is available.
 - The sidebar, Work area, divider and browser tabs move together when opening, closing or reversing direction.

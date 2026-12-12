@@ -1,3 +1,4 @@
+import { InterruptedRpc } from "../src/t3.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -190,6 +191,37 @@ test("concurrent/restarted retries reuse native receipts and never change a peer
   await f.call({ ...args, task: "Follow up on that recommendation." });
   assert.equal(f.calls.length, 2);
   await assert.rejects(f.call({ ...args, runId: "forged" }), /derives the request identity/);
+});
+
+test("an interrupted consultation automatically recovers once with the original receipt", async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.nativeMcp, "client", () => ({
+    rpc: async (_method: string, input: Record<string, unknown>) => {
+      f.calls.push(input);
+      if (f.calls.length === 1) throw new InterruptedRpc("disconnected");
+      return f.result;
+    },
+  }));
+  await f.call({ action: "consult", id: "calendar", task: "One bounded task." });
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls[0], f.calls[1]);
+});
+
+test("stopping a consultation during a transport interruption prevents replay", async (t) => {
+  const f = fixture(t);
+  let stopped = false;
+  t.mock.method(f.nativeMcp, "client", () => ({
+    rpc: async (_method: string, input: Record<string, unknown>) => {
+      f.calls.push(input);
+      stopped = true;
+      throw new InterruptedRpc("disconnected");
+    },
+  }));
+  const args = { action: "consult", id: "calendar", task: "One bounded task." };
+  await assert.rejects(f.collaboration.call(f.claims, args, f.projection, () => {
+    if (stopped) throw new Error("stopped");
+  }), /stopped/);
+  assert.equal(f.calls.length, 1);
 });
 
 test("uncertain native dispatch replays the persisted brief and deterministic native request key", async (t) => {

@@ -114,7 +114,8 @@ export class T3Error extends Error {
   rpcCode?: number;
   toolCode?: string;
 }
-export class TotProjectBackendUnavailable extends Error {}
+export class InterruptedRpc extends Error {}
+export class TotProjectBackendUnavailable extends InterruptedRpc {}
 
 export class T3 {
   readonly role: string;
@@ -503,7 +504,7 @@ export class T3 {
           "The connection to Tot’s project backend was interrupted. Saved work will be reconciled before retrying.",
           { cause },
         );
-      throw new Error(
+      throw new InterruptedRpc(
         "T3 connection was interrupted. Saved work will be reconciled before retrying.",
         { cause },
       );
@@ -525,6 +526,7 @@ export class T3 {
       const message = `${c.owner === "tot" ? "Tot’s project backend" : "T3 connection"} returned ${response.status}. Saved work will be reconciled before retrying.`;
       if (c.owner === "tot" && [502, 503, 504].includes(response.status))
         throw new TotProjectBackendUnavailable(message);
+      if ([502, 503, 504].includes(response.status)) throw new InterruptedRpc(message);
       throw new Error(message);
     }
     if (response.headers.get("mcp-session-id"))
