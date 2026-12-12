@@ -394,11 +394,15 @@ fn tool_track<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &Them
     let shadow = if c.dark { 0.45 } else { 0.08 };
     row().key("annotation-tools").role("radiogroup").label("Annotation tool").gap(2.).padding(2.).items_center()
         .radius(10.).continuous_corners().fill(c.well).border_gradient(1., c.well_top, c.well_rim)
-        .children([(AnnotationMode::Element, "Element"), (AnnotationMode::Region, "Region"), (AnnotationMode::Draw, "Draw")].map(|(mode, label)| {
+        .children([
+            (AnnotationMode::Element, "Element", &super::AGENT_POINTER, "Select an element"),
+            (AnnotationMode::Region, "Region", &crate::hugeicons::SQUARE, "Outline a region"),
+            (AnnotationMode::Draw, "Draw", &crate::icons::ANNOTATE, "Draw freely"),
+        ].map(|(mode, label, glyph, hint)| {
             let selected = b.annotation_mode == mode;
-            let node = row().key(&format!("annotate-{label}")).h(26.).px(11.).items_center().justify_center()
-                .radius(7.).continuous_corners().role("radio").label(label).checked(selected).focusable(true)
-                .child(text(label).font(FIELD).color(if selected { c.text } else { c.secondary }).single_line())
+            let node = row().key(&format!("annotate-{label}")).size(28., 26.).center()
+                .radius(7.).continuous_corners().role("radio").label(label).help(hint).checked(selected).focusable(true)
+                .child(icon(glyph, 15.).color(if selected { c.text } else { c.secondary }))
                 .on_press(move |s: &mut S| get(s).annotation_tool(mode));
             if selected {
                 node.fill(c.active).border_gradient(1., c.edge_top, c.edge).shadow(1., 2., c.shadow.alpha(shadow))
@@ -408,51 +412,44 @@ fn tool_track<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &Them
         }))
 }
 
-fn annotation_hint(mode: AnnotationMode) -> &'static str {
-    match mode {
-        AnnotationMode::Region => "Drag on the page to outline an area.",
-        AnnotationMode::Draw => "Draw freely on the page.",
-        _ => "",
-    }
+pub(super) fn annotation_toolbar<S: 'static>(toolbar: El, b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let attachable = b.annotation_target.is_some() && b.annotation_pending.is_none();
+    let attach_help = b.annotation_address().unwrap_or_default();
+    let return_keyboard = move |s: &mut S| {
+        #[cfg(target_os = "linux")]
+        get(s).return_embedded_keyboard();
+        #[cfg(not(target_os = "linux"))]
+        let _ = s;
+    };
+    let comment = text_input(&b.annotation_comment, FIELD).single_line().key(ANNOTATION_KEY)
+        .grow(1.).min_w(0.).color(c.text).label("Annotation comment")
+        .placeholder("Comment", c.muted)
+        .on_edit(move |s: &mut S| &mut get(s).annotation_comment)
+        .on_focus_change(move |s: &mut S, focused, _| {
+            if focused { return_keyboard(s); }
+        })
+        .on_any_press(move |s: &mut S, button, p, tx| {
+            if button == rune::PointerButton::Primary && tx.focused() == Some(ANNOTATION_KEY)
+                && p.x >= 0. && p.y >= 0. && p.x < p.w && p.y < p.h
+            {
+                return_keyboard(s);
+            }
+        })
+        .on_submit(move |s: &mut S, _| get(s).attach_annotation());
+    toolbar
+        .child(tool_track(b, get, c))
+        .child(super::tool("annotation-clear", "Clear marks", &crate::hugeicons::DELETE, true, c,
+            move |s: &mut S| get(s).annotation_tool(AnnotationMode::Clear)))
+        .child(inset_field(comment, c).min_w(0.))
+        .child(super::tool("annotation-save", "Save image", &crate::hugeicons::DOWNLOAD, true, c,
+            move |s: &mut S| get(s).on_active(|id| Cmd::Screenshot { id })))
+        .child(primary("annotation-attach", if b.annotation_pending.is_some() { "Saving…" } else { "Attach" },
+            attachable, c, move |s: &mut S, _| get(s).attach_annotation()).w(74.).help(&format!("Attach to draft · {attach_help}")))
+        .child(super::tool("annotation-dismiss", "Done annotating", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel()))
 }
 
 pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let close = super::tool("browser-panel-close", "Close", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel());
-    if b.panel == Some(Panel::Annotate) {
-        let attachable = b.annotation_target.is_some() && b.annotation_pending.is_none();
-        let attach_help = b.annotation_address().unwrap_or_default();
-        let return_keyboard = move |s: &mut S| {
-            #[cfg(target_os = "linux")]
-            get(s).return_embedded_keyboard();
-            #[cfg(not(target_os = "linux"))]
-            let _ = s;
-        };
-        return sheet("browser-annotate-sheet", c)
-            .child(sheet_row()
-                .child(tool_track(b, get, c))
-                .child(lifted_button("annotation-clear", "Clear marks", true, c, move |s: &mut S, _| get(s).annotation_tool(AnnotationMode::Clear)))
-                .child(text(annotation_hint(b.annotation_mode)).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
-                .child(lifted_icon("annotation-dismiss", "Done annotating", &CLOSE, c, move |s: &mut S| get(s).dismiss_panel())))
-            .child(sheet_row()
-                .child(inset_field(text_input(&b.annotation_comment, FIELD).single_line().key(ANNOTATION_KEY)
-                    .grow(1.).min_w(0.).color(c.text).label("Annotation comment")
-                    .placeholder("Add a comment for the draft (optional)", c.muted)
-                    .on_edit(move |s: &mut S| &mut get(s).annotation_comment)
-                    .on_focus_change(move |s: &mut S, focused, _| {
-                        if focused { return_keyboard(s); }
-                    })
-                    .on_any_press(move |s: &mut S, button, p, tx| {
-                        if button == rune::PointerButton::Primary && tx.focused() == Some(ANNOTATION_KEY)
-                            && p.x >= 0. && p.y >= 0. && p.x < p.w && p.y < p.h
-                        {
-                            return_keyboard(s);
-                        }
-                    })
-                    .on_submit(move |s: &mut S, _| get(s).attach_annotation()), c))
-                .child(lifted_button("annotation-save", "Save image", true, c, move |s: &mut S, _| get(s).on_active(|id| Cmd::Screenshot { id })))
-                .child(primary("annotation-attach", if b.annotation_pending.is_some() { "Capturing…" } else { "Attach to draft" },
-                    attachable, c, move |s: &mut S, _| get(s).attach_annotation()).w(112.).help(&attach_help)));
-    }
     if b.panel == Some(Panel::Favorite) {
         let existing = b.current_page().filter(|page| b.library.favorites.iter().any(|p| p.url == page.url));
         let host = b.current_page().map(|page| host_of(&page.url).to_owned()).unwrap_or_default();
@@ -693,6 +690,38 @@ mod tests {
 
     fn surface(browser: &Browser, _: &mut Cx<Browser>) -> El {
         super::super::view(browser, |b| b, &[], &ThemeColors::new(true))
+    }
+
+    #[test]
+    #[cfg(all(feature = "chromium", any(target_os = "linux", target_os = "macos")))]
+    fn browser_menu_preserves_the_composited_page_on_every_frame() {
+        let mut browser = Browser::new();
+        browser.new_tab("https://example.test/");
+        let id = browser.tab().unwrap().id;
+        browser.apply(Event::Committed { id });
+        browser.apply(Event::Loading { id, loading: false });
+        let mut rt = Runtime::new(browser, surface, (580., 620.), Env::new(true, 1.));
+        rt.frame(0.);
+        let page = |rt: &Runtime<Browser>| {
+            let mut pages = rt.elements().into_iter().filter(|el| el.key.as_deref() == Some("browser-viewport"));
+            let page = pages.next().unwrap();
+            assert!(pages.next().is_none() && !page.exiting);
+            assert_eq!(page.opacity, 1.);
+            (page.path, page.rect)
+        };
+        let initial = page(&rt);
+        let target = rt.state.presentation_target(true).unwrap();
+        for key in ["browser-more", "browser-menu-close"] {
+            let [x, y, w, h] = rt.elements().iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            for _ in 0..18 {
+                rt.frame(1. / 60.);
+                assert_eq!(page(&rt), initial);
+                assert_eq!(rt.state.presentation_target(true), Some(target));
+            }
+            assert_eq!(rt.state.panel == Some(Panel::Menu), key == "browser-more");
+        }
     }
 
     #[test]
