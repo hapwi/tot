@@ -32,6 +32,7 @@
     "test": "node --test test/*.test.ts",
     "check": "vp run typecheck && vp run lint && vp run format:check",
     "check:local": "node scripts/check-local.ts",
+    "release:pair": "bash scripts/release-pair.sh",
     "release:local": "node scripts/release-local.ts"
   },
   "dependencies": {

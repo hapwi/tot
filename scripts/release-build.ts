@@ -1,3 +1,4 @@
+import { updateBlocks } from "./update-blocks.ts";
 import { LINUX_DESKTOP_ID } from "../desktop/appimage-launcher.ts";
 import { releaseFeedName } from "../desktop/release-version.ts";
 import { SHELL } from "./desktop-build.ts";
@@ -223,6 +224,7 @@ export async function buildLinuxReleaseAppImage({
   manifest.appImage = name;
   manifest.appImageSha256 = sha256(bytes);
   manifest.appImageSize = bytes.length;
+  manifest.updateBlocks = updateBlocks(bytes);
   await writeFile(artifact.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   await writeFile(
     artifact.checksumPath,
