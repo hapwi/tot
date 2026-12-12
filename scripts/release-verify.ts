@@ -192,10 +192,6 @@ export async function verifyReleaseAssets({
       if (typeof manifest.executableSha256 === "string" && hash(await readFile(bin)) !== manifest.executableSha256)
         throw new Error("Extracted Mac executable digest disagrees with manifest.");
       if (!skipSystemChecks && hostPlatform === "darwin") {
-        execFileSync(resolve(artifact.appImage), ["--appimage-extract"], {
-          cwd: extracted, env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: undefined }, stdio: "ignore",
-        });
-        await assertDistributionTree(join(extracted, "squashfs-root"));
         const fileType = execFileSync("file", ["-b", bin], { encoding: "utf8" }).trim();
         if (!/^Mach-O 64-bit (executable arm64|arm64 executable)(,|$)/.test(fileType))
           throw new Error(`Extracted Mac executable is not arm64 Mach-O: ${fileType}`);
