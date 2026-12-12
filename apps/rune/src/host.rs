@@ -945,6 +945,14 @@ impl Host {
         )?;
         Self::decode_blocking_json(response, "The host returned an unreadable response.")
     }
+    pub(crate) fn context_usage(&self, thread: Option<&str>, environment: Option<&str>) -> Result<crate::work_area_context::Report, String> {
+        let path = if thread.is_some() { "/api/agent" } else { "/api/messages" };
+        let request = self.client.get(self.origin.join(path).unwrap()).query(&[
+            ("view", Some("context")), ("threadId", thread), ("environmentId", environment),
+        ]);
+        self.execute(request)
+    }
+
     pub(crate) fn changed_projects(&self) -> Result<crate::workspace_view::changes_menu::Inventory, String> {
         self.execute(self.client.get(self.origin.join("/api/workbench/changed-projects").unwrap()))
     }

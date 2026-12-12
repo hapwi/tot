@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open Context in the Work area to see the active conversation’s reported token and cache usage, explore changes across turns and export a text-free usage report. Compact panes use a two-column summary.
+
 - Hosting desktops prepare Stable updates in the background. A compact Update ready button shows the verified version and opens the restart confirmation.
 
 - Stable downloads and updates use a public release repository. Desktop packages include a compiled host and omit TypeScript sources and source maps.

@@ -16,6 +16,7 @@ use rune::{
 };
 
 mod chrome;
+mod context;
 mod launcher;
 mod simulator;
 #[cfg(test)]
@@ -209,6 +210,7 @@ pub fn view<S: 'static>(
                 WorkTabKind::Project(project) => {
                     project_view(wa, tab.id, project, c, compact_pane(wa, narrow), get_mut)
                 }
+                WorkTabKind::Context(tab) => context::view(tab, c, narrow || BODY_W.with(|w| w.get()) < 460., get_mut),
                 WorkTabKind::Record(record) => record_view(tab.id, record, wa, c, get_mut),
                 WorkTabKind::File(file) => file_viewer_pane(tab.id, file, c, false, true, get_mut),
                 WorkTabKind::Simulator(sim) => simulator_view(tab.id, sim, c, narrow, get_mut),
@@ -442,6 +444,7 @@ fn top_tab_bar<S: 'static>(
                 let glyph = match &tab.kind {
                     WorkTabKind::Project(_) => &ICON_FOLDER,
                     WorkTabKind::File(_) | WorkTabKind::Record(_) => &ICON_FILE,
+                    WorkTabKind::Context(_) => &icons::USAGE,
                     WorkTabKind::Simulator(_) => &ICON_PHONE,
                     WorkTabKind::Browser => continue,
                 };
@@ -503,7 +506,7 @@ fn top_tab_bar<S: 'static>(
         bar.min_h(44.).px(8.).py(7.).border_sides([0., 0., 1., 0.], c.edge_soft)
     };
     let mut actions = row().key("work-area-actions").gap(2.).items_center();
-    actions = actions.child(header_action("work-area-tools", "Open tools", "Open Project or Simulator".into(),
+    actions = actions.child(header_action("work-area-tools", "Open tools", "Open Context, a project or Simulator".into(),
         &ICON_TOOLS, Some(launcher_selected), height, c, move |s: &mut S, _| get_mut(s).show_launcher()));
     // Shown while the Work area fills the panel, as the web header's message toggle.
     if !narrow && wa.bench.overlay() {

@@ -31,6 +31,7 @@ mod work_area;
 mod work_area_client;
 mod work_window;
 mod work_area_project;
+mod work_area_context;
 mod work_area_record;
 mod work_area_simulator;
 mod work_area_view;
@@ -2464,6 +2465,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
+    if s.work_area && matches!(s.work_area_state.active_tab().map(|t| &t.kind), Some(work_area::WorkTabKind::Context(_))) {
+        let target = s.target();
+        let last = s.messages.last();
+        changed |= s.work_area_state.poll_context(target, last.and_then(|m| m.id.as_deref()), last.is_some_and(|m| m.streaming));
+    }
     if s.work_area_state.take_close_request() {
         s.close_work_area();
         changed = true;

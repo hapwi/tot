@@ -214,3 +214,48 @@ fn changelog_web_links_open_in_the_work_area_browser() {
     press_link(&mut rt, "javascript:alert(1)");
     assert!(rt.state.wa.take_open_url().is_none(), "unsafe schemes stay inert");
 }
+
+#[test]
+fn context_report_fits_the_work_pane() {
+    use crate::work_area_context::{Category, Report, Turn};
+    for (width, narrow) in [(620, false), (340, true)] {
+        let mut wa = state(0);
+        wa.open_context();
+        wa.open_context();
+        assert_eq!(wa.tabs.len(), 1);
+        let mut used = 0;
+        let turns = [4800, 1100, 1850, 2380, 1180, 2500, 1390, 1840, 2700, 1050, 700, 1500, 2360, 3100, 4100, 750, 820, 880]
+            .into_iter().enumerate().map(|(i, added)| {
+                used += added;
+                Turn { ordinal: i as u64 + 1, used, limit: Some(262144), input: Some(used - 100),
+                    cached: Some((used - 100) * 86 / 100), output: Some(100), reasoning: None, updated: String::new() }
+            }).collect();
+        let categories = [("Shell", 11200), ("Project context", 7700), ("Tools", 5600), ("Messages", 4600),
+            ("Unattributed", used - 32100), ("Files", 2200), ("System", 800)]
+            .into_iter().map(|(label,tokens)| Category {label: label.into(), tokens, estimated: true}).collect();
+        wa.context_mut().unwrap().report = Some(Report { used: Some(used), limit: Some(262144),
+            input: Some(used - 100), cached: Some((used - 100) * 86 / 100), turns, categories });
+        let mut rt = runtime(wa, narrow, (width as f32, 820.));
+        let els = rt.elements();
+        let cards:Vec<_>=els.iter().filter(|e|e.key.as_deref().is_some_and(|k|k.starts_with("context-tile-")) && !e.exiting).collect();
+        assert_eq!(cards.len(), if narrow{4}else{7});
+        for (i,card) in cards.iter().enumerate(){
+            assert!(cards[..i].iter().all(|other|!overlaps(card.target,other.target)));
+            if narrow { assert!(card.target[2] > 140.); }
+        }
+        let raw = rect(&els, "context-raw");
+        let save = rect(&els, "context-export");
+        assert!(!overlaps(raw,save) && save[0]+save[2] <= width as f32);
+        let tiles = rect(&els, "context-tiles");
+        let shell = rect(&els, "context-tile-Shell");
+        assert!(shell[2] > 50. && shell[0] >= tiles[0] && shell[0]+shell[2] <= tiles[0]+tiles[2]);
+        if let Some(dir) = std::env::var_os("TOT_CONTEXT_CAPTURE") {
+            let gpu = rune::Gpu::headless();
+            let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, width, 820);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            rune::render::write_png(&std::path::Path::new(&dir).join(format!("context-{width}.png")),
+                width, 820, &target.read(&gpu.device)).unwrap();
+        }
+    }
+}

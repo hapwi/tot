@@ -280,6 +280,7 @@ pub(crate) fn simulator_key(device: &SimulatorDevice) -> String {
 
 pub enum WorkTabKind {
     Browser,
+    Context(Box<crate::work_area_context::ContextTab>),
     Record(Box<crate::work_area_record::RecordTab>),
     Project(Box<ProjectTab>),
     File(Box<ProjectTab>),
@@ -295,6 +296,7 @@ impl WorkTab {
     pub fn title(&self) -> String {
         match &self.kind {
             WorkTabKind::Browser => "Browser".into(),
+            WorkTabKind::Context(_) => "Context".into(),
             WorkTabKind::Record(record) => record.data.title.clone(),
             WorkTabKind::Project(p) => p.project_title.clone(),
             WorkTabKind::File(p) => p.selected_file.as_deref()
@@ -1491,6 +1493,10 @@ impl WorkAreaState {
                     }
                     "b" => {
                         self.open_browser();
+                        return true;
+                    }
+                    "c" => {
+                        self.open_context();
                         return true;
                     }
                     "s" => {
