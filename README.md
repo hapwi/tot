@@ -121,7 +121,9 @@ The [desktop](docs/desktop-install.md), [managed runtime](docs/managed-runtime.m
 
 ## License
 
-[MIT](LICENSE) applies to Tot-owned code. Third-party code and assets keep their own terms and notices. See [licensing and packaged notices](docs/licensing.md).
+[MIT](LICENSE) applies to Tot-owned code. Third-party code and assets keep their own terms and notices. Keep required notices and attribution in every build. Redistribution rights for the Cursor and Claude Agent SDKs remain unverified.
+
+Before making Tot public, inventory dependencies in the bundles and staged packages. Verify notices in each artifact. Confirm the rights to license contributions and use product and vendor marks. Check Git history for private data. Follow the [Linux browser media distribution restrictions](docs/linux-browser-media.md#distribution).
 
 ## For developers
 
