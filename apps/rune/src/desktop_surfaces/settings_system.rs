@@ -1364,7 +1364,7 @@ fn client_self_update_section<S: 'static>(
                     !can_read || checking,
                     c,
                     move |root: &mut S| write(root).request_client_update_download(),
-                ).w(156.))
+                ).min_w(164.))
             }
         }
         ClientUpdatePhase::Ready { .. } if !s.client_update_confirm_install && s.fleet.confirm.is_none() && !s.fleet_busy() => {
@@ -1382,7 +1382,7 @@ fn client_self_update_section<S: 'static>(
                 !can_read || checking,
                 c,
                 move |root: &mut S| write(root).request_client_update_download(),
-            ).w(156.))
+            ).min_w(164.))
         }
         ClientUpdatePhase::Error {
             context: ErrorContext::Install,
@@ -1686,7 +1686,8 @@ pub(super) fn settings_updates_actions<S: 'static>(
         .children(update_all)
         .child(secondary_button("client-updates-check".into(), if checking { "Checking…" } else { "Check for updates" },
             false, busy || !s.scopes().can_read, c,
-            move |root: &mut S| write(root).refresh_update_page()).w(140.))
+            move |root: &mut S| write(root).refresh_update_page())
+            .min_w(164.).keyboard_focus_only().preserve_focus_on_press(true))
 }
 
 pub fn settings_updates_body<S: 'static>(

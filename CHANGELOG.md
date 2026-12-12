@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings uses more of the window, with room for full sidebar labels and update actions in OpenMono and Inter.
+
 ## 2.20.0 - 2026-12-12
 
 - On Apple Silicon Macs, download the signed and notarized DMG and drag Tot into Applications. Existing installs can keep updating in the app.

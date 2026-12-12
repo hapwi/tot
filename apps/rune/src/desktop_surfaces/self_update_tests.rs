@@ -1762,6 +1762,7 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
             && !s.surfaces.update_check_pending()
     });
     assert!(has_key(&rt, "client-updates-notes-scroll"));
+    settle_frames(&mut rt);
     let scroller = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("settings-scroll")).unwrap().rect;
     let card_top = |rt: &Runtime<HarnessState>| rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-card")).unwrap().rect[1];
     let unscrolled = card_top(&rt);

@@ -1769,11 +1769,11 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
 
 fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4]) -> El {
     let [top, right, bottom, left] = safe;
-    let margin = if size.0 < 700. { 8. } else { 24. };
-    let w = (size.0 - left - right - 2. * margin).clamp(0., 900.);
-    let h = (size.1 - top - bottom - 2. * margin).clamp(0., 680.);
+    let margin = if size.0 < 700. { 8. } else { 16. };
+    let w = (size.0 - left - right - 2. * margin).clamp(0., 1100.);
+    let h = (size.1 - top - bottom - 2. * margin).clamp(0., 820.);
     let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
-        c, w < 680., &s.marks, 0.);
+        c, w < 740., &s.marks, 0.);
     // Keep the anchored model picker within the focus trap but outside the rounded clip.
     let dialog = col().key("settings-dialog").role("dialog").label("Settings")
         .size(w, h).no_window_drag()

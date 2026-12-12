@@ -1128,6 +1128,34 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
 }
 
 #[test]
+fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
+    for family in [APP_FAMILIES.0, "Inter"] {
+        for (w, h) in [(1440., 960.), (1000., 750.), (780., 650.), (640., 600.), (375., 660.)] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.surfaces.select_settings_tab(desktop_surfaces::SettingsTab::Updates);
+            s.surfaces.open(desktop_surfaces::DesktopSurface::Settings);
+            let mut rt = Runtime::new(s, view, (w, h), Env::new(true, 1.));
+            for font in APP_FONTS { rt.add_font(*font); }
+            rt.set_font_families(family, APP_FAMILIES.1);
+            settle(&mut rt);
+            let [x, y, width, height] = find(&rt, "settings-dialog").unwrap();
+            assert!(x > 0. && y > 0. && x + width < w && y + height < h);
+            let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
+            assert!(bw >= 164. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
+            if w >= 780. {
+                let [_, _, tab, _] = find(&rt, "settings-tab-apps").unwrap();
+                // Reserve the icon, gap and both insets in addition to the longest label.
+                assert!(tab >= 16. + 9. + 20. + 18. * 8., "{family} at {w}: {tab}");
+                let close = find(&rt, "settings-close").unwrap();
+                assert!(bx + bw <= close[0]);
+            } else {
+                assert!(find(&rt, "settings-directory-toggle").is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.set_titlebar_inset(76.);
@@ -1167,13 +1195,17 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     press(&mut rt, "settings");
     settle(&mut rt);
     let [x, y, w, h] = find(&rt, "settings-dialog").unwrap();
-    assert!(x > 0. && y > 0. && (x * 2. + w - 1180.).abs() < 1. && h <= 680.);
+    assert!(x > 0. && y > 0. && (x * 2. + w - 1180.).abs() < 1. && w == 1100. && h > 680. && h <= 728.);
     assert_eq!(find(&rt, "conversation-pane"), Some(pane));
     assert!(find(&rt, "rail-space").is_some());
     // Pressing outside dismisses without triggering the control underneath.
     let [ux, uy, uw, uh] = find(&rt, "usage").unwrap();
-    assert!(ux + uw / 2. < x || uy + uh / 2. > y + h);
-    press(&mut rt, "usage");
+    // The wider dialog can cover the center of Usage. Press its exposed portion.
+    let outside = ux + uw.min(x - ux) / 2.;
+    assert!(outside > ux && outside < x);
+    rt.pointer_down(outside, uy + uh / 2.);
+    rt.pointer_up(outside, uy + uh / 2.);
+    rt.frame(0.);
     settle(&mut rt);
     assert!(!rt.state.surfaces.is_open() && !rt.state.rail_hidden);
     press(&mut rt, "settings");
