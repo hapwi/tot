@@ -1,13 +1,19 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.21.0
+
+## 2.21.0 - 2026-12-12
 
 - Codex can discover most Tot tools on demand, keeping more room for your work. Click a Context tile or row to inspect estimated sizes and counts for tool definitions, calls and other items. Incomplete history records no longer hide unrelated messages in the estimate.
 
 - Review and Tot’s project PR reports now check GitHub and Cursor Origin together. Review labels the source of each change and keeps feedback and approvals on the right service.
 
 - Settings uses more of the window, with room for full sidebar labels and update actions in OpenMono and Inter.
+
+<!--
+Verified published Stable release 479530948 (2026-12-12), source 415aabe263deb730d5e9f50643e761cb1dc7ba87, 13 assets.
+Verified public downloads release 479532223 (hapwi/tot-releases, v2.21.0), 10 matching assets.
+-->
 
 ## 2.20.0 - 2026-12-12
 
