@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.19.0
 
 - Reconnect silent worker streams from the last saved event. An interrupted persona consultation can retry once with its original request ID after Tot checks that it still has permission.
 
