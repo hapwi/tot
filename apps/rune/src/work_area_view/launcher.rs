@@ -153,6 +153,15 @@ pub(super) fn launcher_view<S: 'static>(
             move |s: &mut S, _: &mut Tx| get_mut(s).open_browser(),
         ))
         .child(action_row(
+            "launcher-context",
+            "Context",
+            "C",
+            &icons::USAGE,
+            narrow,
+            c,
+            move |s: &mut S, _: &mut Tx| get_mut(s).open_context(),
+        ))
+        .child(action_row(
             "launcher-simulator",
             "iOS Simulator",
             "S",

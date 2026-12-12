@@ -657,7 +657,11 @@ pub fn usage_ring(remaining: f32, size: f32, stroke: f32, number: TextStyle, c: 
 /// Just the ring of [`usage_ring`], with no number, for tight spots like the top bar.
 pub fn usage_arc(remaining: f32, size: f32, stroke: f32, c: &ThemeColors) -> El {
     let remaining = remaining.clamp(0., 100.);
-    let tone = usage_tone(remaining, c);
+    meter_arc(remaining, size, stroke, usage_tone(remaining, c), c)
+}
+
+pub(crate) fn meter_arc(percent: f32, size: f32, stroke: f32, tone: rune::Color, c: &ThemeColors) -> El {
+    let remaining = percent.clamp(0., 100.);
     let r = (size - stroke) / 2.;
     let center = size / 2.;
     let point = |turn: f32| {

@@ -87,6 +87,7 @@ import { ProviderCoordinator } from "./provider/coordinator.ts";
 import { WorkerStream } from "./provider/worker-stream.ts";
 import { OrderedFollowThrough } from "./ordered-work.ts";
 import { ProviderHandoff } from "./provider/handoff.ts";
+import { contextUsage } from "./chat/context-usage.ts";
 import { T3ChatCoordinator } from "./chat/coordinator.ts";
 import { Coordinators } from "./chat/coordinators.ts";
 import { TotChatRuntime } from "./chat/runtime.ts";
@@ -3384,6 +3385,14 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/cards/sleeper-avatars")
       return json(res, 200, await sleeperAvatars(url.searchParams.get("league") ?? ""));
     if (url.pathname === "/api/messages") {
+      if (url.searchParams.get("view") === "context") {
+        const session = chatProvider.session();
+        if (!session?.threadId) return json(res, 404, { error: "Start a chat to see context." });
+        const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
+        if (projection.thread.id !== session.threadId || chatProvider.session()?.threadId !== session.threadId)
+          return json(res, 409, { error: "The active conversation changed." });
+        return json(res, 200, contextUsage(projection));
+      }
       if (url.searchParams.get("view") === "native") void chatProvider.syncPublicFacts().catch(() => {});
       else await chatProvider.syncPublicFacts();
       const page = projector.messages(pageLimit(url.searchParams.get("limit"), 50), url.searchParams.get("before"));
@@ -3830,6 +3839,14 @@ const server = createServer(async (req, res) => {
         deviceStillAuthorized() &&
         !store.all("coordinators").some((coordinator) => coordinator.thread_id === threadId);
       const nativeOwner = client.connection()?.owner === "tot" ? actAs.threadOwner(threadId) : undefined;
+      if (!detailRequested && view === "context") {
+        if (!nativeEnvironment || !nativeStillCurrent())
+          return json(res, 403, { error: "Context is available for Tot conversations on this host." });
+        const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId });
+        if (!nativeStillCurrent() || projection.thread.id !== threadId || !canRead(projection.thread.projectId))
+          return json(res, 403, { error: "This conversation is no longer available." });
+        return json(res, 200, contextUsage(projection));
+      }
       const workerProgressRequested = detailRequested || view === "worker-progress";
       const projectConversation = nativeOwner?.projectBot === true &&
         (view === "messages" || attachmentId !== null || workerProgressRequested);
