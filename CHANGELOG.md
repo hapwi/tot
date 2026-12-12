@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Review finds GitHub pull requests when a project uses a Cursor proxy for origin and has a matching GitHub remote.
+
 - Settings uses more of the window, with room for full sidebar labels and update actions in OpenMono and Inter.
 
 ## 2.20.0 - 2026-12-12

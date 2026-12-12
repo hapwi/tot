@@ -175,6 +175,25 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(Layer.merge(TestClock.layer(), layerResolver)));
   });
 
+  it.effect("resolves a Cursor proxy only through a matching GitHub remote", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "tot-review-proxy-" });
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "origin", "https://origin.cursor.com/team/site.git"]);
+      yield* git(cwd, ["remote", "add", "other", "git@github.com:elsewhere/site.git"]);
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      expect((yield* resolver.resolve(cwd))?.locator.remoteName).toBe("origin");
+      yield* git(cwd, ["remote", "add", "github", "https://github.com/team/site.git"]);
+      const identity = yield* resolver.resolve(cwd, { refresh: true });
+      expect(identity?.canonicalKey).toBe("github.com/team/site");
+      expect(identity?.provider).toBe("github");
+      expect(identity?.locator.remoteName).toBe("github");
+      yield* git(cwd, ["remote", "add", "upstream", "git@github.com:parent/site.git"]);
+      expect((yield* resolver.resolve(cwd, { refresh: true }))?.locator.remoteName).toBe("upstream");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("normalizes equivalent GitHub remotes into a stable repository identity", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
