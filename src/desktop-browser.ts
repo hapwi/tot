@@ -17,6 +17,7 @@ import { DEVICE_PRESETS, validViewport } from "./shared/browser-viewport.ts";
 import { browserScreenshotDirectory } from "./artifacts.ts";
 
 class BrowserTabRejected extends Error {}
+class MissingObservation extends Error {}
 export class BrowserHeldByUser extends Error {}
 export class BrowserActionUnavailable extends Error {}
 
@@ -920,6 +921,8 @@ export class DesktopBrowsers {
         "load-failed": "The page could not load. Its tab stayed in the background.",
       };
       const message = errors[reply.error] ?? "The desktop rejected this tab request.";
+      if (command.operation === "action" && command.action === "snapshot" && reply.error === "failed")
+        throw new MissingObservation(message);
       if (command.operation === "action" && reply.error === "unsupported")
         throw new BrowserActionUnavailable(message);
       throw ["changed", "busy", "protected"].includes(reply.error)
@@ -1749,7 +1752,17 @@ export class DesktopBrowsers {
       throw new Error("The native browser action exceeds its input limit.");
     const deadline = Date.now() + (typeof input.timeoutMs === "number" ? input.timeoutMs : 5000);
     do {
-      const reply = await request({ operation: "action", action, localTabId, binding, input });
+      const read = () => request({ operation: "action", action, localTabId, binding, input });
+      const reply = await read().catch(async (error: unknown) => {
+        if (!(error instanceof MissingObservation) || action !== "snapshot" || save) throw error;
+        // A navigation can briefly remove the renderer. Only repeat a read on
+        // the exact same desktop, local tab and uninterrupted control lease.
+        await delay(150);
+        current();
+        if (tab.localTabId !== localTabId || tab.controlRevision !== captureRevision ||
+            tab.controlledBy !== "tot") throw error;
+        return read();
+      });
       if (reply.status !== "acted" || !isRecord(reply.data) || reply.data.tabId !== tab.tabId)
         throw new Error("The native browser action could not be confirmed.");
       if (typeof reply.data.browserError === "string")
