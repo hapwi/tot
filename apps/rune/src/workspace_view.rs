@@ -2080,13 +2080,7 @@ fn project_team(
             .child(label("Nothing running", META, c.muted)));
     }
     for (job, section_name, workers) in groups {
-        if let Some(job) = job {
-            // The request these workers serve, as a quiet one-line heading.
-            list = list.child(row().key(format!("project-job/{}", job.id)).w_full().gap(5.)
-                .px(8.).pt(14.).pb(5.).items_center().help(job.title.clone())
-                .child(label(&job.title, SECTION, c.secondary).grow(1.).min_w(0.).max_lines(1))
-                .children((workers.len() > 1).then(|| label(&workers.len().to_string(), META, c.muted))));
-        } else if section_name == "Snoozed" {
+        if section_name == "Snoozed" {
             let expanded = s.expanded_snoozed.contains(&p.id);
             let id = p.id.clone();
             let heading = team_disclosure(s, c, "Snoozed", workers.len(), expanded)
@@ -2096,7 +2090,7 @@ fn project_team(
                 });
             list = list.child(col().key("team-snoozed-heading").w_full().pt(15.).pb(5.).child(heading));
             if !expanded { continue; }
-        } else {
+        } else if job.is_none() {
             list = list.child(section(section_name));
         }
         let mut group = list_well(col(), c, 11.).w_full().gap(3.).padding(4.);
@@ -2243,7 +2237,11 @@ fn project_team(
             }
             group = group.child(item);
         }
-        list = list.child(group);
+        list = list.child(if let Some(job) = job {
+            col().key(format!("project-job/{}", job.id)).w_full().pt(8.).child(group)
+        } else {
+            group
+        });
     }
     list = list.children(settled_workers::section(s, p, c));
     if p.workers.is_empty() && p.settled_workers().is_empty()

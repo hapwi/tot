@@ -1946,13 +1946,15 @@ fn project_jobs_group_work_without_losing_pause_controls() {
         {"threadId":"worker-b","title":"Test delegation","status":"interrupted","paused":true,"runId":"b",
             "job":{"id":"review","title":"Review Live Voice"}},
         {"threadId":"worker-c","title":"Check billing","status":"waiting",
-            "job":{"id":"billing","title":"Check billing"}}
+            "job":{"id":"billing","title":"Please check billing for me"}}
     ])).unwrap();
     let mut rt = Runtime::new(s, view, (850., 760.), Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "open-team");
     settle(&mut rt);
     let y = |key| find(&rt, key).unwrap()[1];
+    assert!(rt.elements().iter().all(|el| !matches!(el.text.as_deref(),
+        Some("Review Live Voice" | "Please check billing for me"))));
     assert!(y("project-job/review") < y("team/worker-a"));
     assert!(y("team/worker-a") < y("team/worker-b"));
     assert!(y("team/worker-b") < y("project-job/billing"));
