@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Starting the same dev script again in a worker checkout now reuses the live terminal even when the project bot chooses another name or port.
+
 - Project bots keep the requested model and effort when continuing a failed worker, even if you ask an unrelated question in the meantime.
 
 ## 2.21.0 - 2026-12-12

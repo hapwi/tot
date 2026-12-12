@@ -23,6 +23,18 @@ type DiscoveredServer = DiscoveredServers["servers"][number];
 const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 const exec = promisify(execFile);
 
+// Only normalize simple foreground dev scripts. Flags for a different app, mode,
+// directory or config make a distinct service. Binding changes require restart.
+function previewScript(command: string) {
+  const normalized = command.trim().replace(/ +/g, " ");
+  const script = /^(?:npm|pnpm|bun|yarn|vp) (?:run )?(dev(?::[a-zA-Z0-9_-]+)?|preview)(?= |$)/.exec(normalized);
+  const runner = script ?? /^(vite(?: dev)?|next dev)(?= |$)/.exec(normalized);
+  if (!runner) return;
+  const flags = normalized.slice(runner[0].length);
+  if (/^(?: --)?(?: --(?:host(?:name)?(?:(?: |=)[a-zA-Z0-9.:-]+)?|port(?: |=)\d+)| -p \d+)*$/.test(flags))
+    return runner[1];
+}
+
 export function isHostPreviewAddress(url: URL) {
   if (!["http:", "https:"].includes(url.protocol)) return false;
   const host = url.hostname.replace(/^\[|\]$/g, "");
@@ -310,6 +322,7 @@ export class AgentTerminals {
     this.network = network;
   }
   private starting = new Set<string>();
+  private previews = new Map<string, string>();
   private live = new Map<string, AgentTerminalSummary>();
   private ready = false;
   private controller: AbortController | undefined;
@@ -608,6 +621,9 @@ export class AgentTerminals {
       return true;
     };
     const pruneRelays = () => {
+      const activeIds = new Set([...this.live.values()].filter((row) =>
+        row.status === "running" || row.status === "starting").map((row) => row.terminalId));
+      for (const id of this.previews.keys()) if (!activeIds.has(id)) this.previews.delete(id);
       for (const [id, relay] of this.relays) {
         if (!controller.signal.aborted && this.live.get(relay.ownerKey)?.status === "running") continue;
         relay.close();
@@ -737,6 +753,7 @@ export class AgentTerminals {
       { threadId, terminalId, deleteHistory: true },
       { mutation: true },
     );
+    this.previews.delete(terminalId);
     return { closed: true };
   }
   private async resolveTerminal(
@@ -846,6 +863,7 @@ export class AgentTerminals {
     )
       throw new Error("Provide one foreground shell command.");
     const shell = args.interactiveShell === true ? '"$SHELL" -ic' : "/bin/sh -c";
+    const preview = previewScript(command);
     const dnsName = (await this.network?.previewRoutes())?.dnsName;
     const env = dnsName && /^[a-z0-9.-]+\.ts\.net$/i.test(dnsName) ? `env __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${dnsName} ` : "";
     const data = `exec ${env}${shell} '${command.replaceAll("'", "'\"'\"'")}'\r`;
@@ -868,6 +886,8 @@ export class AgentTerminals {
         );
         guard();
         await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
+        if (preview) this.previews.set(terminalId, preview);
+        else this.previews.delete(terminalId);
         return { ...id, status: "restarted" };
       } finally {
         this.starting.delete(key);
@@ -878,13 +898,17 @@ export class AgentTerminals {
       throw new Error("Provide a short terminal name.");
     const prefix = "tot-agent:" + name + ":";
     const key = JSON.stringify([target, name]);
-    if (this.starting.has(key))
+    const previewKey = preview && JSON.stringify([target, "preview", preview]);
+    if (this.starting.has(key) || (previewKey && this.starting.has(previewKey)))
       throw new Error("This terminal is starting. List it before retrying.");
     this.starting.add(key);
+    if (previewKey) this.starting.add(previewKey);
     try {
-      const existing = (await this.metadata()).find(
-        (t) => t.threadId === target && t.terminalId.startsWith(prefix),
-      );
+      const rows = await this.metadata();
+      guard();
+      const running = rows.filter((t) => t.status === "running" || t.status === "starting");
+
+      const existing = rows.find((t) => t.threadId === target && t.terminalId.startsWith(prefix));
       if (existing && (existing.status === "starting" || existing.status === "running"))
         return {
           threadId: target,
@@ -902,6 +926,13 @@ export class AgentTerminals {
         throw new Error("Choose a full-access project thread to host this terminal.");
       const project = (await this.rpc.projectSnapshot()).find((p) => p.id === owner.projectId);
       if (!project) throw new Error("The thread’s project is unavailable.");
+      const cwd = owner.worktreePath ?? project.workspaceRoot;
+      guard();
+      if (preview) {
+        const same = running.find((row) => row.threadId === target && row.cwd === cwd &&
+          this.previews.get(row.terminalId) === preview);
+        if (same) return { threadId: target, terminalId: same.terminalId, status: same.status, reused: true };
+      }
       const id = { threadId: target, terminalId: existing?.terminalId ?? prefix + randomUUID() };
       guard();
       await this.rpc.request(
@@ -921,8 +952,10 @@ export class AgentTerminals {
         await this.stop(id.threadId, id.terminalId).catch(() => {});
         throw error;
       }
+      if (preview) this.previews.set(id.terminalId, preview);
       return { ...id, status: "started" };
     } finally {
+      if (previewKey) this.starting.delete(previewKey);
       this.starting.delete(key);
     }
   }

@@ -442,11 +442,15 @@ test("a project bot can directly start its checkout server and manage same-proje
     /full-access/,
   );
   const first = invoke(start);
+  await assert.rejects(invoke({ ...start, name: "Another title", command: "vp run dev --host 0.0.0.0" }), /starting/);
   await assert.rejects(invoke(start), /starting/);
   await first;
   await invoke(start);
   assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
   assert.equal(rows[0]?.cwd, "/checkout");
+  const renamed = await invoke({ ...start, name: "Daily Golf 3D preview", command: "vp run dev --host example.ts.net --port 5174" });
+  assert.deepEqual(renamed, { threadId: "worker", terminalId: rows[0]?.terminalId, status: "running", reused: true });
+  assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
   rows.push({ terminalId: "user-shell", status: "running" }, { ...rows[0], status: "exited" });
   assert.equal(await service.runningCount(), 1);
   rows.splice(1);
