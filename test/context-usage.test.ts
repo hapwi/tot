@@ -33,6 +33,18 @@ test("context reports preserve measured totals and omit private material and pre
   assert.ok(!JSON.stringify(report).includes("secret"));
 });
 
+test("fallback handles partial projection items and only counts retained messages once", () => {
+  const sample = { ...projection, messages: [], turnItems: [
+    ...projection.turnItems,
+    { type: "compaction", providerThreadId: "active", status: "completed", completedAt: {} },
+    ...[undefined, undefined, "id", "id"].map(messageId => ({
+      type: "user_message", providerThreadId: "active", startedAt: "2026-02-02", messageId, text: "test", context: null,
+    })),
+  ] } as unknown as ChatOutput5;
+  assert.equal(contextUsage(sample).categories.find(c => c.label === "Messages")?.tokens, 3);
+  assert.deepEqual(contextUsage(sample, true).categories, []);
+});
+
 test("unknown readings remain absent and estimates fit a small reported window", () => {
   const empty = { ...projection, providerTurns: [] };
   assert.deepEqual(contextUsage(empty), { used: null, cached: null, input: null, limit: null, turns: [], categories: [] });

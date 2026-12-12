@@ -1,3 +1,4 @@
+import { isRecord } from "../shared/json.ts";
 import { ContextSizes } from "./context-details.ts";
 import { codexContext } from "./codex-context.ts";
 import type { ChatOutput5 as Projection } from "../shared/chat-contracts.ts";
@@ -34,14 +35,19 @@ export function contextUsage(p: Projection, meterOnly = false) {
   // Estimate only the visible transcript since the latest completed compaction.
   // Never infer a provider's hidden prompts or charge a tool call twice.
   const items = p.turnItems.filter(i => i.providerThreadId === active);
-  const compaction = items.filter(i => i.type === "compaction")
-    .filter(i => i.status === "completed" && (!latest || (i.completedAt ?? i.updatedAt) <= latest.updated))
-    .sort((a,b) => (a.completedAt ?? a.updatedAt).localeCompare(b.completedAt ?? b.updatedAt)).at(-1);
-  const compact = compaction?.completedAt ?? compaction?.updatedAt;
+  let compact: string | undefined;
+  let summary: unknown;
+  for (const item of items) {
+    if (item.type !== "compaction" || item.status !== "completed") continue;
+    const end = typeof item.completedAt === "string" ? item.completedAt : item.updatedAt;
+    if (typeof end !== "string" || (latest && end > latest.updated) || (compact && compact >= end)) continue;
+    compact = end;
+    summary = item.summary;
+  }
   const retained = (at: unknown) => typeof at === "string" && (typeof compact !== "string" || at > compact) && (!latest || at <= latest.updated);
   const report = new ContextSizes();
   const count = report.add.bind(report);
-  count("Summary", "Compacted history", compaction?.summary);
+  count("Summary", "Compacted history", summary);
   const messages = new Set<string>();
   const nodes = new Set(p.providerTurns.filter(t => t.providerThreadId === active).map(t => t.nodeId));
   for (const m of p.messages) {
@@ -55,10 +61,11 @@ export function contextUsage(p: Projection, meterOnly = false) {
     switch (item.type) {
       case "user_message":
       case "assistant_message":
-        if (!messages.has(item.messageId)) {
-          messages.add(item.messageId);
+        if (typeof item.messageId !== "string" || !messages.has(item.messageId)) {
+          if (typeof item.messageId === "string") messages.add(item.messageId);
           count("Messages", item.type === "user_message" ? "User" : "Assistant", item.text);
-          if (item.type === "user_message") count("Project context", "Workspace context", item.context?.totProjectContext);
+          if (item.type === "user_message" && isRecord(item.context))
+            count("Project context", "Workspace context", item.context.totProjectContext);
         }
         break;
       case "handoff": count("Summary", "Compacted history", item.summary); break;

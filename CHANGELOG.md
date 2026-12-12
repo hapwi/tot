@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Codex can discover most Tot tools on demand, keeping more room for your work. Click a Context tile or row to inspect estimated sizes and counts for tool definitions, calls and other items.
+- Codex can discover most Tot tools on demand, keeping more room for your work. Click a Context tile or row to inspect estimated sizes and counts for tool definitions, calls and other items. Incomplete history records no longer hide unrelated messages in the estimate.
 
 - Review and Tot’s project PR reports now check GitHub and Cursor Origin together. Review labels the source of each change and keeps feedback and approvals on the right service.
 
