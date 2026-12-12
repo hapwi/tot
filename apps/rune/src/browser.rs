@@ -1326,18 +1326,19 @@ fn chromium_surface<S: 'static>(
     let appearance = browser.library.appearance;
     #[cfg(target_os = "macos")]
     let appearance = browser.tabs.iter().find(|t|t.id==id).map_or(PageAppearance::System,|t|t.appearance);
-    if let Some(engine)=&browser.engine {
-        engine.chromium_scheme(match appearance {
-            crate::browser_engine::PageAppearance::System=>c.dark,
-            crate::browser_engine::PageAppearance::Dark=>true,
-            crate::browser_engine::PageAppearance::Light=>false,
-        });
+    let dark = match appearance {
+        crate::browser_engine::PageAppearance::System => c.dark,
+        crate::browser_engine::PageAppearance::Dark => true,
+        crate::browser_engine::PageAppearance::Light => false,
+    };
+    if let Some(engine) = &browser.engine {
+        engine.chromium_scheme(dark);
     }
     if let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
         // Rune composites the browser mailbox independently of the rest of the UI.
         if browser.tabs.iter().find(|t|t.id==id).is_some_and(|tab| tab.committed && tab.error.is_none()) {
-            // Chromium's default canvas stays opaque while a new frame catches up to the bounds.
-            view = view.fill(rune::Color::WHITE);
+            // Avoid flashing a white strip in dark mode while CEF paints the wider frame.
+            view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
         }
         view = surface.draw(view).surface_unscaled(!surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
     }
