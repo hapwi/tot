@@ -23,6 +23,7 @@ mod settings_workspace;
 mod tests;
 pub(crate) mod ui;
 mod usage;
+pub(crate) use usage::usage_view;
 
 #[derive(Clone, Copy)]
 enum UsageRefresh {
@@ -96,10 +97,10 @@ pub struct DesktopSurfacesState {
     pub(crate) client: DesktopClient,
     pub(crate) appearance: AppearanceStore,
     pub(crate) active: Option<DesktopSurface>,
+    pub(crate) settings_over_usage: bool,
     pub(crate) settings_tab: SettingsTab,
     pub(crate) settings_search: TextEdit,
     pub(crate) settings_directory_open: bool,
-    pub(crate) settings_app_rail: bool,
     pub(crate) appearance_target: AppearanceTarget,
 
     // General / Appearance / Hapstack
@@ -355,10 +356,10 @@ impl DesktopSurfacesState {
             client,
             appearance,
             active: None,
+            settings_over_usage: false,
             settings_tab: SettingsTab::General,
             settings_search: TextEdit::new(""),
             settings_directory_open: false,
-            settings_app_rail: false,
             appearance_target,
             host_prefs: HostPreferences::default(),
             #[cfg(not(target_os = "ios"))]
@@ -605,12 +606,13 @@ impl DesktopSurfacesState {
 
     pub fn open(&mut self, surface: DesktopSurface) {
         self.close_composer_model_picker();
+        self.settings_over_usage = surface == DesktopSurface::Settings
+            && (self.settings_over_usage || self.active == Some(DesktopSurface::Usage));
         self.active = Some(surface);
         match surface {
             DesktopSurface::Settings => {
                 self.settings_search = TextEdit::new("");
                 self.settings_directory_open = false;
-                self.settings_app_rail = false;
                 self.settings_error = None;
                 self.settings_notice = None;
                 self.request_settings_load();
@@ -649,7 +651,16 @@ impl DesktopSurfacesState {
         self.open(DesktopSurface::Usage);
     }
 
+    pub(crate) fn dismiss_settings(&mut self) {
+        let restore_usage = self.settings_over_usage;
+        self.close();
+        if restore_usage {
+            self.active = Some(DesktopSurface::Usage);
+        }
+    }
+
     pub fn close(&mut self) -> bool {
+        self.settings_over_usage = false;
         self.close_composer_model_picker();
         self.pending_credit_redeem = None;
         self.active_pairing = None;

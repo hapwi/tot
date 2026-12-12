@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings opens in a centered dialog over your workspace. Close it with Escape, the close button or a click outside to return to your chat, draft or Usage page.
+
 - When you ask Tot to show a page its desktop browser already reached through a link, it reuses its own matching tab without reloading the page.
 
 ## 2.16.0 - 2026-12-12

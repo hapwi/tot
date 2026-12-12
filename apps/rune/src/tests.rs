@@ -1158,21 +1158,30 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     }
 
     press(&mut rt, "work-area");
+    settle(&mut rt);
+    rt.on_key = Some(on_key);
+    rt.state.editor = rune::TextEdit::new("Keep this draft");
+    rt.invalidate();
+    settle(&mut rt);
+    let pane = find(&rt, "conversation-pane").unwrap();
     press(&mut rt, "settings");
     settle(&mut rt);
-    assert!(find(&rt, "rail-space").is_none());
-    press(&mut rt, "sidebar-toggle");
-    settle(&mut rt);
+    let [x, y, w, h] = find(&rt, "settings-dialog").unwrap();
+    assert!(x > 0. && y > 0. && (x * 2. + w - 1180.).abs() < 1. && h <= 680.);
+    assert_eq!(find(&rt, "conversation-pane"), Some(pane));
     assert!(find(&rt, "rail-space").is_some());
-    press(&mut rt, "sidebar-toggle");
+    // Pressing outside dismisses without triggering the control underneath.
+    let [ux, uy, uw, uh] = find(&rt, "usage").unwrap();
+    assert!(ux + uw / 2. < x || uy + uh / 2. > y + h);
+    press(&mut rt, "usage");
     settle(&mut rt);
-    let panel = find(&rt, "desktop-surface").unwrap();
-    let toggle = find(&rt, "sidebar-toggle").unwrap();
-    assert_eq!(panel[0], 8.);
-    let back = find(&rt, "settings-close").unwrap();
-    assert!(toggle[0] > panel[0] && toggle[1] > panel[1]);
-    assert_eq!(toggle[0] + toggle[2] + 8., back[0]);
-    assert_eq!(toggle[1] + toggle[3] / 2., back[1] + back[3] / 2.);
+    assert!(!rt.state.surfaces.is_open() && !rt.state.rail_hidden);
+    press(&mut rt, "settings");
+    settle(&mut rt);
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    settle(&mut rt);
+    assert!(!rt.state.surfaces.is_open());
+    assert_eq!(rt.state.editor.text, "Keep this draft");
 }
 
 #[test]
@@ -1356,9 +1365,16 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
         press(&mut rt, "settings");
         settle(&mut rt);
         assert!(rt.state.surfaces.is_open(), "{size:?}: Settings opens");
+        press(&mut rt, "settings-close");
+        settle(&mut rt);
         press(&mut rt, "usage");
         settle(&mut rt);
-        assert!(rt.state.surfaces.is_open());
+        assert_eq!(rt.state.surfaces.active(), Some(crate::desktop_surfaces::DesktopSurface::Usage));
+        press(&mut rt, "settings");
+        settle(&mut rt);
+        press(&mut rt, "settings-close");
+        settle(&mut rt);
+        assert_eq!(rt.state.surfaces.active(), Some(crate::desktop_surfaces::DesktopSurface::Usage));
     }
     // The phone uses the same ordering with native Usage and Settings sheets.
     let mut state = state("http://127.0.0.1:1", true);
@@ -1395,6 +1411,8 @@ fn only_the_destination_that_holds_the_pane_reads_as_selected() {
     s.open_surface(crate::desktop_surfaces::DesktopSurface::Settings);
     assert!(!crate::workspace_view::conversation_shown(&s), "Tot chat must not stay lit beside Settings");
     s.surfaces.close();
+    assert!(s.work_area, "closing Settings preserves the Work area");
+    s.close_work_area();
     assert!(crate::workspace_view::conversation_shown(&s));
 }
 

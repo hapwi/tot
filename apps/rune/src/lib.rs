@@ -1890,23 +1890,11 @@ impl State {
         let activity = activity::composer_activity(self);
         activity.spinning()
     }
-    // Settings has its own directory. Revealing the project rail here should
-    // never change the sidebar preference in the conversation we return to.
-    fn app_rail_visible(&self) -> bool {
-        if self.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
-            self.surfaces.settings_app_rail
-        } else {
-            !self.rail_hidden
-        }
-    }
     /// Shows or hides navigation: the rail on desktop, the channel list on a phone.
     fn toggle_sidebar(&mut self) {
         let closing = if self.narrow.get() {
             self.sidebar = !self.sidebar;
             !self.sidebar
-        } else if self.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
-            self.surfaces.settings_app_rail = !self.surfaces.settings_app_rail;
-            !self.surfaces.settings_app_rail
         } else {
             self.rail_hidden = !self.rail_hidden;
             self.rail_hidden
@@ -1963,10 +1951,21 @@ impl State {
         self.update_decision_focus = Some(decision);
         self.decisions.refresh_if_idle();
     }
-    /// Shows Settings or Usage in place of the conversation.
+    /// Usage occupies a pane. Settings overlays the current workspace.
     fn open_surface(&mut self, surface: desktop_surfaces::DesktopSurface) {
-        self.leave_for_surface();
+        if surface == desktop_surfaces::DesktopSurface::Settings {
+            self.prepare_settings();
+        } else {
+            self.leave_for_surface();
+        }
         self.surfaces.open(surface);
+    }
+    fn prepare_settings(&mut self) {
+        self.changes_menu.open = false;
+        self.terminals_menu.open = false;
+        self.pins.close_menu();
+        self.stash.open = false;
+        self.surfaces.close_sidebar_update_popover();
     }
     fn show_companion_pane(&mut self) {
         if self.work_area && self.work_area_state.bench.wide.get() {
@@ -2058,6 +2057,7 @@ impl State {
             && !self.palette.open
             && !self.add_project.open
             && !self.show_flight_inspector
+            && self.surfaces.active() != Some(desktop_surfaces::DesktopSurface::Settings)
             && (!self.surfaces.is_open() || self.work_area_state.bench.split())
             && !self.surfaces.sidebar_update_open()
             && self.media.viewer.is_none()
@@ -2124,7 +2124,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.embedded && s.media.viewer.is_some() {
         return false;
     }
-    if s.show_flight_inspector {
+    if s.show_flight_inspector || s.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
         return false;
     }
     if ev.is_command('k') && !ev.mods.shift && !ev.mods.alt {
@@ -3046,7 +3046,7 @@ fn workspace(
         }).id("tot-settings").key_equivalent("cmd+comma".parse().expect("Settings shortcut")))
         .menu_item(rune::MenuItem::new("Check for Updates…", |s: &mut State, _| {
             if s.local_startup.is_none() {
-                s.leave_for_surface();
+                s.prepare_settings();
                 s.surfaces.open_desktop_updates();
             }
         }).id("tot-check-updates").after("tot-settings"));

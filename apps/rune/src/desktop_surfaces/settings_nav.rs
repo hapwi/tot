@@ -55,13 +55,13 @@ const GROUPS: &[SettingsGroup] = &[
     },
 ];
 
-const TITLE: TextStyle = TextStyle::new(20., 600.).lh(26.);
-const NAV_WIDTH: f32 = 212.;
+const TITLE: TextStyle = TextStyle::new(18., 600.).lh(24.);
+const NAV_WIDTH: f32 = 202.;
 const NARROW_SIDE: f32 = 16.;
 const NARROW_TOP: f32 = 14.;
-const WIDE_SIDE: f32 = 14.;
-const WIDE_TOP: f32 = 14.;
-const BACK_HEIGHT: f32 = 38.;
+const WIDE_SIDE: f32 = 12.;
+const WIDE_TOP: f32 = 18.;
+const HEADER_HEIGHT: f32 = 32.;
 
 const MEMORY: Icon = hugeicons::BRAIN;
 const APPEARANCE: Icon = hugeicons::PALETTE;
@@ -71,7 +71,6 @@ const PROVIDERS: Icon = hugeicons::CPU;
 const APPS: Icon = hugeicons::LAYOUT_GRID;
 const DEVICES: Icon = hugeicons::NETWORK;
 const UPDATES: Icon = hugeicons::DOWNLOAD;
-const BACK: Icon = hugeicons::ARROW_LEFT;
 
 fn tab_icon(tab: SettingsTab) -> &'static Icon {
     match tab {
@@ -91,13 +90,13 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
 }
 
 
-fn back_to_app<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
-    neutral_focus(row(), c).key("settings-close").h(BACK_HEIGHT).px(8.).gap(8.).items_center()
-        .radius(8.).hover_fill(c.hover).press_fill(c.active)
-        .role("button").label("Back to app").focusable(true).cursor(Cursor::Pointer)
-        .child(icon(&BACK, 15.).color(c.secondary))
-        .child(txt("Back to app", LABEL, c.secondary))
-        .on_press(move |root: &mut S| { write(root).close(); })
+fn close_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
+    neutral_focus(el(), c).key("settings-close").size(28., 28.).center()
+        .radius(7.).hover_fill(c.hover).press_fill(c.active)
+        .role("button").label("Close settings").help("Close settings (Esc)")
+        .focusable(true).press_on_return().cursor(Cursor::Pointer)
+        .child(icon(&icons::CLEAR, 15.).color(c.secondary))
+        .on_press(move |root: &mut S| { write(root).dismiss_settings(); })
 }
 
 fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
@@ -136,7 +135,7 @@ fn directory<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
 ) -> El {
-    let mut list = col().key("settings-directory").w_full().gap(16.).px(2.).pb(16.);
+    let mut list = col().key("settings-directory").w_full().gap(12.).px(2.).pb(12.);
     let mut any_match = false;
     for group in GROUPS {
         let mut entries = col().w_full().gap(2.).role("tablist").label(group.label);
@@ -145,7 +144,7 @@ fn directory<S: 'static>(
             visible = true;
             let active = s.settings_tab == tab;
             let fg = if active { c.text } else { c.secondary };
-            let mut item = row().key(tab.key()).w_full().min_h(31.).px(10.).gap(9.).items_center()
+            let mut item = row().key(tab.key()).w_full().min_h(30.).px(10.).gap(9.).items_center()
                 .radius(7.).continuous_corners()
                 .role("tab").label(tab.label()).checked(active).focusable(true).cursor(Cursor::Pointer)
                 .hover_fill(if active { c.active } else { c.hover })
@@ -179,18 +178,6 @@ fn directory<S: 'static>(
 }
 
 impl DesktopSurfacesState {
-    /// Leading edge and centerline of the Settings navigation's Back row.
-    pub(crate) fn settings_sidebar_dock(&self, _width: f32, narrow: bool, button_height: f32) -> Option<[f32; 2]> {
-        if self.active != Some(super::DesktopSurface::Settings)
-            || (self.settings_tab == SettingsTab::Projects && self.project_inspection.is_some())
-        {
-            return None;
-        }
-        let [left, top] = if narrow { [NARROW_SIDE, NARROW_TOP] }
-            else { [WIDE_SIDE, WIDE_TOP] };
-        Some([left, top + (BACK_HEIGHT - button_height) / 2.])
-    }
-
     /// The Appearance sync confirmation as a window overlay: centered on the whole window
     /// (whatever the sidebar, split or narrow layout) just below the chrome band at `top`.
     /// It drops in and lifts out; with reduced motion it only fades. Its lifetime stays the
@@ -255,10 +242,11 @@ pub fn settings_view<S: 'static>(
     let header = if narrow && updates {
         col().gap(8.).child(title).child(settings_updates_actions(s, write, c).w_full().justify_end())
     } else {
-        row().gap(10.).items_center().min_h(BACK_HEIGHT)
+        row().gap(10.).items_center().min_h(HEADER_HEIGHT)
             .child(title)
             .children((s.settings_tab == SettingsTab::Apps).then(|| badge_pill("Alpha", c.paused_bg, c.paused)))
             .children(updates.then(|| settings_updates_actions(s, write, c)))
+            .children((!narrow).then(|| close_button(write, c)))
     };
     let heading = header.key("settings-header").w_full().pb(8.)
         .border_sides([0., 0., 1., 0.], c.edge_soft);
@@ -294,7 +282,7 @@ pub fn settings_view<S: 'static>(
     if narrow {
         let show_directory = s.settings_directory_open || !s.settings_search.text.trim().is_empty();
         let label = if show_directory { "Show current page" } else { "All settings" };
-        let browse = neutral_focus(row(), c).key("settings-directory-toggle").h(BACK_HEIGHT).px(9.).gap(6.).items_center()
+        let browse = neutral_focus(row(), c).key("settings-directory-toggle").h(HEADER_HEIGHT).px(9.).gap(6.).items_center()
             .role("button").label(label).expanded(show_directory).focusable(true).cursor(Cursor::Pointer)
             .radius(8.).fill(if show_directory { c.active } else { c.card })
             .border(1., c.edge).hover_fill(c.hover).press_fill(c.active)
@@ -307,15 +295,17 @@ pub fn settings_view<S: 'static>(
                 if show_directory { state.settings_search = TextEdit::new(""); }
             });
         return col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
-            .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center().child(back_to_app(write, c)).child(el().grow(1.)).child(browse))
+            .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center().child(browse).child(el().grow(1.)).child(close_button(write, c)))
             .child(search(s, write, c))
             .child(if show_directory { directory(s, write, c) } else { page });
     }
 
     let nav = col().key("settings-nav-sidebar").w(NAV_WIDTH).h_full().min_h(0.)
-        .px(WIDE_SIDE).pt(WIDE_TOP).gap(14.).items_start()
+        .px(WIDE_SIDE).pt(WIDE_TOP).gap(12.).items_start()
         .fill(c.panel.mix(c.chrome, 0.48)).border_sides([0., 1., 0., 0.], c.edge_soft)
-        .child(row().pl(dock_room).child(back_to_app(write, c)))
+        .child(row().px(8.).h(HEADER_HEIGHT).items_center().gap(8.)
+            .child(icon(&icons::SETTINGS, 17.).color(c.secondary))
+            .child(txt("Settings", TextStyle::new(15., 600.).lh(20.), c.text)))
         .child(search(s, write, c))
         .child(directory(s, write, c));
     col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.).items_center()
@@ -350,7 +340,6 @@ mod tests {
             settle(&mut rt);
             assert_eq!(find(&rt, "settings-nav-narrow").is_some(), compact);
             assert!(find(&rt, "settings-close").is_some());
-
             for (query, dest, content) in [
                 ("automations", "settings-tab-routines", "routine-row-morning"),
                 ("create persona", "settings-tab-personas", "persona-editor-title"),

@@ -132,7 +132,7 @@ fn selected_index(s: &State, token: &Token, len: usize) -> usize {
 }
 
 pub(crate) fn open_creator(s: &mut State) {
-    s.leave_for_surface();
+    s.prepare_settings();
     s.surfaces.open_persona_creator();
 }
 

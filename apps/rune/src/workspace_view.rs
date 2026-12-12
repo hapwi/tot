@@ -1013,7 +1013,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     nav = nav.child(el().grow(1.));
 
-    if narrow || s.app_rail_visible() {
+    if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
     }
     if s.phone_host.is_some() {
@@ -1143,7 +1143,7 @@ fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
         &s.surfaces,
         |state: &mut State| &mut state.surfaces,
         |state: &mut State| {
-            state.leave_for_surface();
+            state.prepare_settings();
             state.surfaces.open_updates();
         },
         c,
@@ -1278,7 +1278,7 @@ pub(crate) const WORKER_ACTIVITY_DISCLOSURE_PREFIX: &str = "worker-details/";
 /// Keep a single keyed control across sidebar transitions so it moves with the rail and
 /// retains focus as it moves between the rail and the active pane.
 fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
-    let open = if narrow { s.sidebar } else { s.app_rail_visible() };
+    let open = if narrow { s.sidebar } else { !s.rail_hidden };
     let action = if open { "Hide sidebar" } else { "Show sidebar" };
     let shortcut = if cfg!(target_os = "macos") { "⌘B" } else { "Ctrl+B" };
     let button = el().key("sidebar-toggle")
@@ -1749,6 +1749,34 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
     col().grow(1.).shrink().min_w(0.).h_full()
         .child(header)
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
+}
+
+fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4]) -> El {
+    let [top, right, bottom, left] = safe;
+    let margin = if size.0 < 700. { 8. } else { 24. };
+    let w = (size.0 - left - right - 2. * margin).clamp(0., 900.);
+    let h = (size.1 - top - bottom - 2. * margin).clamp(0., 680.);
+    let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
+        c, w < 680., &s.marks, 0.);
+    // Keep the anchored model picker within the focus trap but outside the rounded clip.
+    let dialog = col().key("settings-dialog").role("dialog").label("Settings")
+        .size(w, h).no_window_drag()
+        .modal_tx(true, |s: &mut State, tx| {
+            if s.surfaces.composer_model_open {
+                s.surfaces.close_composer_model_picker();
+            } else if s.surfaces.project_inspection.is_some() {
+                s.surfaces.cancel_project_delete();
+            } else {
+                s.surfaces.dismiss_settings();
+            }
+            tx.instant();
+        })
+        .child(floating_surface(settings, c, 16.))
+        .children(composer_model::overlays(s, c, (w, h)));
+    el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::none())
+        .fill(Color::BLACK.alpha(if c.dark { 0.50 } else { 0.25 }))
+        .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -2237,7 +2265,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let keyboard = cx.keyboard_inset();
     let rail_width = (width * 0.205).clamp(232., 256.);
     let inset = if narrow { PHONE_INSET } else { INSET };
-    let rail = !narrow && s.app_rail_visible();
+    let rail = !narrow && !s.rail_hidden;
     let nav_only = narrow && s.sidebar;
     let docked = !s.embedded && !rail && !nav_only;
     let mut root = row()
@@ -2321,9 +2349,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.surfaces.sidebar_update_open() {
             window = window.child(sidebar_update_overlay(s, &c, window_size));
         }
-        window = window.children(composer_model::overlays(s, &c, (width, window_size.1 - keyboard - top - bottom)));
-        if s.surfaces.active() == Some(DesktopSurface::Settings) {
-            window = window.children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
+        let settings_open = s.surfaces.active() == Some(DesktopSurface::Settings);
+        if !settings_open {
+            let available = (width, window_size.1 - keyboard - top - bottom);
+            window = window.children(composer_model::overlays(s, &c, available));
         }
         if window_band {
             let [x, y] = if rail {
@@ -2407,6 +2436,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(project_palette::overlay(
                 s, &c, window_size, [top, right, bottom.max(keyboard), left], narrow,
             ));
+        }
+        if settings_open {
+            let safe = [top + chrome_top, right, bottom.max(keyboard), left];
+            window = window.child(settings_dialog(s, &c, window_size, safe))
+                .children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
     };
@@ -2521,20 +2555,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, None, dock);
     }
     let work_beside = s.work_area && (bench_split || mini);
-    if s.surfaces.is_open() || s.show_personas || s.show_groups || s.show_review {
+    let usage = s.surfaces.active() == Some(DesktopSurface::Usage) || s.surfaces.settings_over_usage;
+    if usage || s.show_personas || s.show_groups || s.show_review {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let pane_docked = docked && !full_work_area;
-        let mut panel_dock = dock;
-        let left_pane = if s.surfaces.is_open() {
+        let left_pane = if usage {
             let compact = narrow || left_width < 680.;
-            let settings_dock = s.surfaces.settings_sidebar_dock(left_width, compact, SIDEBAR_TOGGLE_H);
-            let settings = s.surfaces.active() == Some(DesktopSurface::Settings);
-            if let Some([x, y]) = settings_dock { panel_dock = [inset + x, y]; }
-            let dock_room = if !pane_docked { 0. }
-                else if settings { settings_dock.map_or(0., |_| SIDEBAR_DOCK_ROOM) }
-                else { SIDEBAR_DOCK_CLEARANCE };
-            let pane = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact, &s.marks, dock_room);
-            let pane = if pane_docked && settings && settings_dock.is_none() { pane.pt(SIDEBAR_DOCK_HEIGHT) } else { pane };
+            let dock_room = if pane_docked { SIDEBAR_DOCK_CLEARANCE } else { 0. };
+            let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, dock_room);
             panel_frame(pane.key("desktop-surface"), &c)
         } else if s.show_groups { group_chat::page(s, &c, left_width, pane_docked) }
         else if s.show_review { review::page(s, &c, left_width, pane_docked) }
@@ -2543,7 +2571,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if bench_split {
             panels = panels.child(work_space());
         }
-        return finish(panels, None, panel_dock);
+        return finish(panels, None, dock);
     }
 
     let (persona, persona_thread) = if let Page::Persona { id, thread } = &s.page {
