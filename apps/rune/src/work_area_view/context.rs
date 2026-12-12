@@ -11,6 +11,15 @@ fn count(n: u64) -> String {
         _ => format!("{:.0}k", n as f64 / 1000.),
     }
 }
+fn share_text(pct: f32) -> String {
+    if pct > 0. && pct < 0.1 {
+        "<0.1%".into()
+    } else if pct < 1. {
+        format!("{pct:.1}%")
+    } else {
+        format!("{pct:.0}%")
+    }
+}
 fn style(label: &str, c: &ThemeColors) -> (&'static Icon, Color) {
     let (glyph, [r, g, b]) = match label {
         "Thinking" => (&hugeicons::BRAIN, [185, 162, 108]),
@@ -19,7 +28,11 @@ fn style(label: &str, c: &ThemeColors) -> (&'static Icon, Color) {
         "Project context" => (&hugeicons::FOLDER, [212, 153, 183]),
         "Shell" => (&hugeicons::TERMINAL, [102, 178, 134]),
         "Files" => (&hugeicons::FILE, [150, 176, 215]),
-        "System" => (&hugeicons::SOURCE_CODE, [176, 146, 201]),
+        "Tool catalog" => (&hugeicons::LAYOUT_GRID, [146, 152, 195]),
+        "Skills" => (&hugeicons::BOOK_OPEN, [203, 149, 177]),
+        "Summary" => (&hugeicons::MESSAGE_SQUARE_TEXT, [112, 171, 179]),
+        "Code Mode" => (&hugeicons::SOURCE_CODE, [135, 164, 206]),
+        "System" => (&hugeicons::SETTINGS, [176, 146, 201]),
         _ => (&hugeicons::MORE_HORIZONTAL, [144, 148, 156]),
     };
     let tone = Color {
@@ -94,6 +107,7 @@ fn chart<S: 'static>(
     let start = turns.len().saturating_sub(if small { 40 } else { 96 });
     let values: Vec<_> = (start..turns.len())
         .map(|i| match metric {
+            Metric::Added if i == 0 && turns[i].ordinal > 1 => None,
             Metric::Added => {
                 Some(turns[i].used as i64 - if i == 0 { 0 } else { turns[i - 1].used as i64 })
             }
@@ -128,7 +142,9 @@ fn chart<S: 'static>(
                 .help(format!(
                     "#{} · {}",
                     turns[start + i].ordinal,
-                    value.map_or("Unavailable".into(), |n| format!("{n} tokens"))
+                    value.map_or("Unavailable".into(), |n| {
+                        if metric == Metric::Added { format!("{n:+} tokens") } else { format!("{n} tokens") }
+                    })
                 )),
         );
     }
@@ -158,6 +174,8 @@ fn chart<S: 'static>(
                                 .flatten()
                                 .map_or("—".into(), |n| if n < 0 {
                                     format!("−{}", count(n.unsigned_abs()))
+                                } else if metric == Metric::Added && n > 0 {
+                                    format!("+{}", count(n as u64))
                                 } else {
                                     count(n as u64)
                                 })
@@ -366,11 +384,7 @@ pub(super) fn view<S: 'static>(
                     .truncate(),
             );
         let share = txt(
-            if pct < 1. {
-                format!("{pct:.1}%")
-            } else {
-                format!("{pct:.0}%")
-            },
+            share_text(pct),
             TITLE,
             c.text,
         );
@@ -485,7 +499,7 @@ pub(super) fn view<S: 'static>(
             .iter()
             .filter(|cat| {
                 let section = match cat.label.as_str() {
-                    "Project context" | "System" => 1,
+                    "Project context" | "System" | "Tool catalog" | "Skills" => 1,
                     "Unattributed" => 2,
                     _ => 0,
                 };
@@ -539,11 +553,7 @@ pub(super) fn view<S: 'static>(
                     c.text,
                 )))
                 .child(row().w(38.).justify_end().child(txt(
-                    if pct < 1. {
-                        format!("{pct:.1}%")
-                    } else {
-                        format!("{pct:.0}%")
-                    },
+                    share_text(pct),
                     META,
                     c.secondary,
                 )));
@@ -562,5 +572,10 @@ pub(super) fn view<S: 'static>(
                 .child(list),
         );
     }
-    body.child(txt("Category sizes are estimates. Unattributed covers context the provider doesn’t identify.",META,c.muted).wrap())
+    let note = if data.categories.iter().any(|cat| cat.label == "Unattributed") {
+        "Category sizes are estimates. Unattributed is the portion missing from available records."
+    } else {
+        "Category sizes are estimates based on available records."
+    };
+    body.child(txt(note, META, c.muted).wrap())
 }

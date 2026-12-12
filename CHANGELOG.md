@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Context now estimates tool schemas, instructions, skills and earlier exchanges from the matching local Codex session. History shows positive changes with a plus sign.
+
 - Tot recognizes spaced project names such as “Built by Pete” and keeps links to a public release feed from redirecting work away from the named project.
 
 ## 2.19.0 - 2026-12-12
