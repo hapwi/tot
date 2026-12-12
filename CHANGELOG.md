@@ -1,13 +1,12 @@
 # Changelog
 
 ## Unreleased
+
+Candidate: 2.17.0
+
 - The Work area now uses embedded Chromium on Mac and Linux. Tot Browse can read below the fold, click, type and scroll in managed tabs. The engine downloads on first use. Linux password-keyring actions remain available only in WebKit builds.
-
 - Follow-ups sent while a worker compacts its conversation now wait in its own queue and automatically resume delivery when compaction finishes.
-
-
 - Settings opens in a centered dialog over your workspace. Close it with Escape, the close button or a click outside to return to your chat, draft or Usage page.
-
 - When you ask Tot to show a page its desktop browser already reached through a link, it reuses its own matching tab without reloading the page.
 
 ## 2.16.0 - 2026-12-12
