@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.20.0
+
+## 2.20.0 - 2026-12-12
 
 - On Apple Silicon Macs, download the signed and notarized DMG and drag Tot into Applications. Existing installs can keep updating in the app.
 
@@ -10,6 +11,11 @@ Candidate: 2.20.0
 - Context now estimates tool schemas, instructions, skills and earlier exchanges from the matching local Codex session. History shows positive changes with a plus sign.
 
 - Tot recognizes spaced project names such as “Built by Pete” and keeps links to a public release feed from redirecting work away from the named project.
+
+<!--
+Verified published Stable release 479483230 (2026-12-12), source fd3860882b325abe9a83baef03245085e0ce6dbd, 13 assets.
+Verified public downloads release 479484645 (hapwi/tot-releases, v2.20.0), 10 matching assets.
+-->
 
 ## 2.19.0 - 2026-12-12
 
