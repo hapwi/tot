@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Chromium downloads in the background after the desktop opens. Work shows download progress if you open a page before setup finishes.
+- The browser content filter can start when the Linux desktop launcher leaves files open.
+- Pinned usage and window controls stay in place when you open or close Work or the sidebar.
+
 ## 2.18.0 - 2026-12-12
 
 - Ask one project to check details with another. The receiving bot can read its own checkout and reply to the original project without starting implementation or publishing anything.

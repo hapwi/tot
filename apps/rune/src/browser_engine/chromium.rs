@@ -115,14 +115,30 @@ pub(super) struct Engine {
     shown: Cell<Option<TabId>>,
     floating: Cell<Option<TabId>>,
 }
+fn browser_dirs() -> Option<rune::dirs::AppDirs> {
+    if let Some(root) = crate::development_directory() {
+        Some(rune::dirs::AppDirs::rooted(root.join("chromium"), "tot.dev.browser"))
+    } else {
+        rune::dirs::AppDirs::new("com.hapwi.tot.browser")
+    }
+}
+
+pub(crate) fn prefetch() {
+    if let Some(dirs) = browser_dirs() {
+        prefetch_in(dirs);
+    }
+}
+
+fn prefetch_in(dirs: rune::dirs::AppDirs) {
+    browser_pane::installer::set_home(dirs);
+    // The installer owns a single process-wide job. The first real tab joins
+    // it at foreground priority without keeping a browser or runtime alive.
+    BrowserHost::new().fetch_in_background();
+}
+
 impl Engine {
     pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
-        let dirs = if let Some(root) = crate::development_directory() {
-            rune::dirs::AppDirs::rooted(root.join("chromium"), "tot.dev.browser")
-        } else {
-            rune::dirs::AppDirs::new("com.hapwi.tot.browser").ok_or("No browser data directory")?
-        };
-        Self::new(Some(parent.clone()), out, dirs)
+        Self::new(Some(parent.clone()), out, browser_dirs().ok_or("No browser data directory")?)
     }
     fn new(
         parent: Option<rune::WindowHandle>,
@@ -681,14 +697,21 @@ impl Engine {
                 EngineStatus::Unsupported => self.out.post(Event::Stopped(
                     "Chromium is unavailable on this platform.".into(),
                 )),
-                EngineStatus::Downloading { .. }
-                    if !matches!(s.status, EngineStatus::Downloading { .. }) =>
-                {
-                    self.out.post(Event::Notice(
-                        "Downloading Chromium for the first time…".into(),
-                    ))
-                }
                 _ => {}
+            }
+            let progress = |phase: &EngineStatus| match phase {
+                EngineStatus::Downloading { downloaded_bytes, total_bytes: Some(total) } if *total > 0 => {
+                    let percent = (downloaded_bytes.saturating_mul(100) / total).min(100);
+                    Some(format!("Downloading Chromium · {percent}%"))
+                }
+                EngineStatus::Downloading { downloaded_bytes, .. } =>
+                    Some(format!("Downloading Chromium · {} MB", downloaded_bytes / 1_000_000)),
+                EngineStatus::Verifying => Some("Verifying Chromium…".into()),
+                _ => None,
+            };
+            let next = progress(&status);
+            if next != progress(&s.status) {
+                self.out.post(Event::EngineProgress(next));
             }
             s.status = status;
         }
@@ -1079,6 +1102,7 @@ fn cef_managed_smoke() {
         }
     });
     let (send, events) = mpsc::channel();
+    prefetch_in(rune::dirs::AppDirs::rooted(root.clone(), "tot.smoke"));
     let e = Engine::new(
         None,
         Outbox {
@@ -1177,6 +1201,7 @@ fn cef_managed_smoke() {
                 true
             }
             Event::Notice(m) => {
+                assert!(!m.contains("verify its content filter"), "{m}");
                 eprintln!("{m}");
                 false
             }

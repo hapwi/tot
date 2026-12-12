@@ -258,6 +258,7 @@ pub struct Browser {
     find_query: String,
     viewport_width: TextEdit,
     viewport_height: TextEdit,
+    engine_progress: Option<String>,
     notice: Option<String>,
     /// The page a "Take control" notice is about; the notice goes once that no longer applies.
     control_notice: Option<TabId>,
@@ -378,6 +379,7 @@ impl Browser {
             find_query: String::new(),
             viewport_width: TextEdit::new(""),
             viewport_height: TextEdit::new(""),
+            engine_progress: None,
             notice: None,
             control_notice: None,
             occluder: Cell::new(None),
@@ -620,6 +622,7 @@ impl Browser {
         let (generation, window) = WINDOW.with(|w| w.borrow().clone());
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
             self.generation = generation;
+            self.engine_progress = None;
             self.engine = None;
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             {
@@ -944,6 +947,7 @@ impl Browser {
                 self.device_navigation_event(id, None);
                 changed
             }
+            Event::EngineProgress(progress) => update(&mut self.engine_progress, progress),
             Event::Notice(message) => update(&mut self.notice, Some(message)),
             Event::Stopped(error) => update(&mut self.error, Some(error)),
         }
@@ -1510,7 +1514,9 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if active.is_some_and(|tab| tab.private_sign_in) {
         shell = shell.child(controls::private_sign_in_status(c));
     }
-    if b.notice.is_some() {
+    if let Some(progress) = &b.engine_progress {
+        shell = shell.child(text(progress).font(NOTE).color(c.secondary).single_line().px(8.).py(5.));
+    } else if b.notice.is_some() {
         shell = shell.child(controls::notice(b, get, c));
     }
     if !b.active_blank() && active.is_some_and(|t| t.viewport != Viewport::Fit) {

@@ -37,7 +37,7 @@ mod mac_popup;
 mod chromium_filter;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 #[path = "browser_engine/chromium.rs"]
-mod chromium;
+pub(crate) mod chromium;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 pub(crate) use browser_pane::TabSurface;
 
@@ -204,6 +204,7 @@ pub(crate) enum Event {
     HumanInput { id: TabId, at: std::time::Instant },
     DeviceAction { request: u64, result: Option<serde_json::Value> },
     Failed { id: TabId, error: String },
+    EngineProgress(Option<String>),
     Notice(String),
     /// The engine can't run; the browser shows why.
     Stopped(String),

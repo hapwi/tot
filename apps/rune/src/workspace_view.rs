@@ -2294,6 +2294,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     bench.wide.set(!narrow && width >= crate::work_area::Bench::SPLIT_MIN_WINDOW && bench_row >= 720.);
     let bench_split = s.work_area && bench.split();
     let bench_width = bench.shown_width(bench_row);
+    let pane_width = if bench.split() { bench_width } else { content_width };
     let mini_eligible = s.work_area && !narrow && bench.overlay();
     // The conversation stays put under the panel while it slides, then moves into the mini chat.
     let mini = mini_eligible && s.work_area_state.mini_chat.open && conversation_shown_under_work_area(s)
@@ -2316,16 +2317,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_motion = if s.work_area_state.is_browser_visible() { rune::Anim::INSTANT } else { rail_motion };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
-    // The right panel toggle stays under the pointer as tabs slide in beside it.
+    // Keep global controls anchored to the right edge of the window.
     let toggle_x = width - chrome_right - inset - CHROME_BUTTON_W;
-    let chrome_end = toggle_x - CHROME_ACTION_GAP;
+    let actions_x = toggle_x - CHROME_ACTION_GAP - CHROME_ACTION_W;
     let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
     let chrome_start = left + (lights + CHROME_LIGHTS_GAP).max(inset);
-    let pane_width = if bench.split() { bench_width } else { content_width };
     const GROUP_GAP: f32 = 8.;
-    let tabs_x = (width - right - inset - pane_width + 4.)
-        .max(chrome_start + CHROME_ACTION_W + GROUP_GAP);
-    let actions_x = if show_work_tabs { tabs_x - CHROME_ACTION_W - GROUP_GAP } else { chrome_end - CHROME_ACTION_W };
     let dock = [inset + SIDEBAR_DOCK_INSET, SIDEBAR_DOCK_TOP];
     let frame = |root: El, panel_dock: [f32; 2]| {
         let mut window = col()
@@ -2367,34 +2364,30 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
                 .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(rail_motion));
-            // Both horizontal endpoints keep the global actions left of the Work area controls.
-            // The shared spring preserves that ordering throughout opening and reversal.
-            let shown_x = if show_work_tabs { tabs_x } else { width + 24. };
-            let mut lane = el().key("work-area-chrome-lane")
-                .w((chrome_end - tabs_x).max(0.)).h(CHROME_TAB_H)
-                .absolute(shown_x, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
-                .clip_rounded(0.).instant_entrances().frame_motion(work_motion);
-            if show_work_tabs || work_lingering {
-                lane = lane.child(work_area_view::chrome_tab_bar(
-                    s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
-                    |s| &s.browser, |s| &mut s.browser,
-                ));
-            }
-            // Anchor the meters to the actions. Pin count changes only extend to the left,
-            // while opening Work still moves both together on the same spring.
+            // Global controls belong to the window. Neither the Work split nor the
+            // navigation rail should change their coordinates or the tab strip's origin.
             let mut actions = chrome_actions(s, &c);
+            let mut tabs_end = actions_x - GROUP_GAP;
             if !narrow && let Some((pins, pins_w)) = pinned_usage(s, &c) {
                 let offset = -pins_w - GROUP_GAP;
-                if actions_x + offset > chrome_start + SIDEBAR_TOGGLE_W + GROUP_GAP {
+                // Always reserve room for the Work controls, including while closed.
+                if actions_x + offset - GROUP_GAP >= chrome_start + 6. * CHROME_BUTTON_W {
                     actions = actions.child(pins.absolute(offset, (CHROME_BUTTON_H - PIN_H) / 2.));
+                    tabs_end += offset;
                 }
             }
-            // Clip sliding tabs before the stationary toggle, including mid-reversal.
-            let tabs = el().key("work-area-chrome-viewport").absolute(0., 0.)
-                .size(chrome_end.max(0.), content_y).clip_rounded(0.)
-                .child(if show_work_tabs { lane } else { lane.inert() });
-            window = window.child(tabs)
-                .child(actions.absolute(actions_x, action_y).frame_motion(work_motion))
+            if show_work_tabs {
+                let lane = el().key("work-area-chrome-lane")
+                    .size((tabs_end - chrome_start).max(0.), CHROME_TAB_H)
+                    .absolute(chrome_start, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
+                    .clip_rounded(0.).instant_entrances().instant_changes()
+                    .child(work_area_view::chrome_tab_bar(
+                        s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
+                        |s| &s.browser, |s| &mut s.browser,
+                    ));
+                window = window.child(lane);
+            }
+            window = window.child(actions.absolute(actions_x, action_y))
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
         }
         // Above the chrome band and sidebar toggle, so neither shows through or takes a press.

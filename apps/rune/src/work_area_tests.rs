@@ -1174,7 +1174,7 @@ fn terminals_and_changes_leave_the_browser_route_visible_during_resize() {
 
 #[test]
 fn chrome_popovers_cover_the_sidebar_toggle() {
-    let mut rt = app(1400.);
+    let mut rt = app(360.);
     rt.key(chord('e', false));
     settle_app(&mut rt);
     rt.key(chord('b', true));
@@ -1385,23 +1385,28 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
 }
 
 #[test]
-fn thread_actions_stay_left_of_work_area_tabs_through_reversals() {
+fn window_actions_stay_fixed_through_work_and_sidebar_reversals() {
     for width in [360., 900., 1400.] {
         let mut rt = app(width);
         rt.set_titlebar_inset(76.);
         rt.poll = Some(reveal_poll);
         settle_app(&mut rt);
         let toggle = track(&rt, "work-area").unwrap();
-        let verify = |rt: &Runtime<crate::State>| {
-            assert_eq!(track(rt, "work-area").unwrap(), toggle);
-            let [x, w, _] = track(rt, "chrome-actions").unwrap();
-            let [tabs, _, _] = track(rt, "work-area-chrome-lane").unwrap();
-            assert!(x + w <= tabs + 0.5, "global actions overlap Work area chrome at {width}: {x} + {w} > {tabs}");
-        };
-        for seconds in [8, 5, 35, 35] {
-            rt.key(chord('e', false));
-            for _ in 0..seconds { rt.frame(1. / 60.); verify(&rt); }
+        let actions = track(&rt, "chrome-actions").unwrap();
+        let mut lane = None;
+        for (key, frames) in [('e', 8), ('e', 5), ('e', 35), ('b', 8), ('b', 35), ('e', 35)] {
+            rt.key(chord(key, false));
+            for _ in 0..frames {
+                rt.frame(1. / 60.);
+                assert_eq!(track(&rt, "work-area").unwrap(), toggle);
+                assert_eq!(track(&rt, "chrome-actions").unwrap(), actions);
+                if let Some([x, w, _]) = track(&rt, "work-area-chrome-lane") {
+                    assert!(x >= 76. && x + w <= actions[0] - 7.5);
+                    assert_eq!(*lane.get_or_insert([x, w]), [x, w]);
+                }
+            }
         }
+        assert!(lane.is_some());
     }
 }
 
