@@ -2,13 +2,17 @@
 
 ## Unreleased
 
-Candidate: 2.18.1
+## 2.18.1 - 2026-12-12
 
 - Project bots can forward read-only follow-up questions phrased as “can you also ask” while other work is running.
 - Live pages can recover a project's private preview link when a running server is missing from discovery.
 - Chromium downloads in the background after the desktop opens. Work shows download progress if you open a page before setup finishes.
 - The browser content filter can start when the Linux desktop launcher leaves files open.
 - Pinned usage and window controls stay in place when you open or close Work or the sidebar.
+
+<!--
+Verified published Stable release 479276201 (2026-12-12), source 0ad5fb8d880fcbaa3b403c461848850d2e016bf5, 12 assets.
+-->
 
 ## 2.18.0 - 2026-12-12
 
