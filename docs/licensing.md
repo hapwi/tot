@@ -27,7 +27,7 @@ Tot obtains both SDKs from the frozen backend pnpm graph. The T3 reference at `c
 
 The installed SDK notices reserve all rights and refer to vendor terms. [Cursor's terms](https://cursor.com/terms-of-service) grant limited use and reserve rights not granted. The [Claude Code terms and guidance](https://code.claude.com/docs/en/legal-and-compliance) describe conditional use of the unmodified Claude Code executable and distinguish direct user sign-in from third-party credential handling. Neither public source establishes that Tot may repackage the corresponding SDK for this distribution.
 
-The owner requested this review to prepare for opening Tot to the public. The hold applies to making the source public or distributing builds to a new audience. Continue development and owner-authorized releases in the existing private repository through the normal release process. Keep the packaged notices in those builds.
+The owner requested this review to prepare for opening Tot to the public. Continue development and owner-authorized releases in the existing private repository through the normal release process. Keep the packaged notices in those builds.
 
 Before public distribution, obtain written permission covering the exact packages and platforms, or design an opt-in provider path that loads vendor-installed SDKs and never copies them into Tot artifacts. Preserve the external Cursor modules and use the user-installed, unmodified Claude Code executable. Before adopting that design, confirm the permitted authentication flow and test provider availability, sessions, and permissions with and without the SDKs. Neither installing a CLI alone nor copying T3's packaging solves the SDK rights question.
 
