@@ -1,4 +1,5 @@
-import { releaseFeedName } from "../desktop/release-version.ts";
+import { publishDownloads } from "./public-release.ts";
+import { releaseFeedName, stableVersion } from "../desktop/release-version.ts";
 import { execFileSync } from "node:child_process";
 import { readFileSync, appendFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -211,7 +212,12 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       m.version !== version ||
       m.sourceCommit !== sha ||
       m.sourceTag !== tag ||
-      m.platform !== platform.split("-")[0]
+      m.platform !== platform.split("-")[0] ||
+      m.archive !== `Tot-${version}-${platform}.zip` ||
+      (stableVersion(version) && (m.hostProgram !== "javascript-v1" ||
+        (platform === "linux-x64" ? m.appImage !== `Tot-${version}-linux-x64.AppImage` :
+          m.blockmap !== m.archive + ".blockmap" || !/^Developer ID Application: /.test(m.signing) ||
+          m.notarization !== "Notarized and stapled")))
     )
       throw new Error("Uploaded manifest source differs from this release.");
     for (const [file, digest] of [
@@ -230,6 +236,11 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
   }
   readDraft(release.id, tag, sha);
   if (!releaseTag(tag, sha)) writeApi("POST", "git/refs", { ref: `refs/tags/${tag}`, sha });
+  if (stableVersion(version)) {
+    const names = ["linux-x64", "darwin-arm64"].flatMap(platform => releaseAssetNames(version, platform));
+    const assets = names.map(name => release.assets.find(asset => asset.name === name)!);
+    publishDownloads(tag, sha, release.body!, assets);
+  }
   readDraft(release.id, tag, sha);
   gh(
     "api",

@@ -282,7 +282,8 @@ export class DesktopUpdates {
         typeof release.version !== "string" ||
         !releaseVersion(release.version) ||
         !newerVersion(release.version, this.options.version) ||
-        release.releaseUrl !== `https://github.com/hapwi/tot/releases/tag/v${release.version}`
+        (release.releaseUrl !== `https://github.com/hapwi/tot/releases/tag/v${release.version}` &&
+          release.releaseUrl !== `https://github.com/hapwi/tot-releases/releases/tag/v${release.version}`)
       )
         throw new Error("The Tot host returned an invalid release identity.");
       if (release.version === this.state.version && (retained || this.state.phase === "available"))

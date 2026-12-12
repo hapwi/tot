@@ -558,6 +558,7 @@ export async function packageDesktop({
           : "No application signing performed",
       notarization: notary ? "Notarized and stapled" : "Not performed",
       execution: "Not validated on target platform by packaging",
+      hostProgram: "javascript-v1",
       hostSourceDigest: hostSourceDigest(),
       serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
       ...(platform === "darwin" ? { minimumMacOS: MAC_MINIMUM } : {}),

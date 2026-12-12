@@ -76,7 +76,7 @@ await withSmokeScratch(async (temporary, start) => {
   );
   if (!descriptor.environmentId || descriptor.orchestrationProtocolVersion !== 2)
     throw new Error("The packaged native backend is not usable.");
-  const server = start(node, [join(host, "src/server.ts")], {
+  const server = start(node, [join(host, "src/server.js")], {
     cwd: host,
     env: {
       ...environment,
@@ -167,7 +167,7 @@ await withSmokeScratch(async (temporary, start) => {
     const env = { ...environment, HOME: home, PATH: process.env.PATH };
     const cleanup = `const {serviceStop}=await import(${JSON.stringify(new URL("../src/host-service.ts", import.meta.url).href)}); await serviceStop('tot-local.service'); await serviceStop('tot-chat.service');`;
     try {
-      const first = await exec(node, [join(host, "scripts/host-install.ts")], {
+      const first = await exec(node, [join(host, "scripts/host-install.js")], {
         env,
         timeout: 180000,
         maxBuffer: 1024 * 1024,
@@ -175,7 +175,7 @@ await withSmokeScratch(async (temporary, start) => {
       const installed = JSON.parse(first.stdout.trim().split("\n").at(-1)!);
       if (installed.version !== artifact.version || !installed.instanceId || installed.reusedState)
         throw new Error("Fresh Mac host installation did not initialize its own instance.");
-      const second = await exec(node, [join(host, "scripts/host-install.ts")], {
+      const second = await exec(node, [join(host, "scripts/host-install.js")], {
         env,
         timeout: 30000,
         maxBuffer: 1024 * 1024,

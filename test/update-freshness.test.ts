@@ -92,7 +92,7 @@ test("release catalog paginates before selecting the newest version", async (t) 
     urls.push(String(input));
     return urls.length === 1
       ? Response.json([release("0.8.1")], {
-          headers: { link: '<https://api.github.com/repos/hapwi/tot/releases?page=2>; rel="next"' },
+          headers: { link: '<https://api.github.com/repos/hapwi/tot-releases/releases?page=2>; rel="next"' },
         })
       : Response.json([release("0.8.2")]);
   });
@@ -186,4 +186,14 @@ test("one install click supersedes a downloaded offer and installs only the late
   await app.applyOffer("install");
   assert.deepEqual(downloaded, ["0.8.1", "0.8.3"]);
   assert.deepEqual(installed, ["0.8.3"]);
+});
+
+test("public feed supports both pre-migration and current Rune clients", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0]) => {
+    assert.equal(String(url), "https://api.github.com/repos/hapwi/tot-releases/releases?per_page=100");
+    return Response.json([release("2.20.0")]);
+  });
+  const catalog = new DesktopReleases("unused");
+  assert.equal((await catalog.view("2.18.2")).releaseUrl, "https://github.com/hapwi/tot/releases/tag/v2.20.0");
+  assert.equal((await catalog.view("2.19.0")).releaseUrl, "https://github.com/hapwi/tot-releases/releases/tag/v2.20.0");
 });

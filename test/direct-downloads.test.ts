@@ -33,7 +33,7 @@ test("private release authorization returns a CDN ticket without downloading a b
   });
   assert.equal(requests.length, 2);
   assert(
-    requests.every((r) => r.url === "https://api.github.com/repos/hapwi/tot/releases/assets/2"),
+    requests.every((r) => r.url === "https://api.github.com/repos/hapwi/tot-releases/releases/assets/2"),
   );
   assert.equal(
     new Headers(requests[1].init?.headers).get("authorization"),

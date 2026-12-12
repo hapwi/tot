@@ -1,3 +1,5 @@
+export const distributionRepository = "hapwi/tot-releases";
+
 /** Stable releases start a new version series after Tot's historical alpha builds. */
 export function alphaVersion(value: unknown): number[] | null {
   return parse(value, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.([1-9]\d*)$/);
