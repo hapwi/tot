@@ -50,6 +50,12 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       }));
     }
     if (message.type !== "manage-tabs") return;
+    if (message.operation === "list") {
+      socket.send(JSON.stringify({ type: "managed-tabs", requestId: message.requestId, result: {
+        tabs: [{ localTabId, url, binding: { threadId: "thread", tabId } }],
+      } }));
+      return;
+    }
     commands.push(message);
     assert.equal(message.localTabId, localTabId);
     assert.deepEqual(message.binding, { threadId: "thread", tabId });
@@ -65,7 +71,7 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
     } else {
       if (message.action === "navigate") url = message.input.url;
       respond({ status: "acted", data: {
-        available: true, tabId, url, tabs: [{ tabId, url }],
+        available: true, tabId, url, navStatus: { _tag: "Success", url }, tabs: [{ tabId, url }],
         ...(message.action === "wait_for" && { matched: true }),
         ...(message.input.includeImage && { image: png }),
       } });
@@ -86,6 +92,11 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       /active device socket/);
     assert.equal((await call("preview_navigate", { tabId, url: "https://example.test/next" }))
       .structuredContent?.url, "https://example.test/next");
+    // The backend reservation still points at /first. Rune has navigated to /next.
+    const beforeReveal = commands.length;
+    const again = await call("preview_open", { url: "https://example.test/next", open: true });
+    assert.equal(again.structuredContent?.tabId, opened.structuredContent?.tabId);
+    assert.deepEqual(commands.slice(beforeReveal).map((m) => m.action ?? m.operation), ["status", "reveal"]);
     const press = (input: Record<string, unknown> = { key: "Enter" }) => runBrowserAction({
       tabId,
       operation: "preview_press",

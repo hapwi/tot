@@ -1412,12 +1412,28 @@ export class DesktopBrowsers {
           : [];
       const eligible = [...retainable, ...requestTabs, ...candidates];
       if (args.tabId === undefined && args.reuseExistingTab !== false && eligible.length) {
-        const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
-        if (this.connected(clientId).response !== channel || this.runtime !== runtime)
-          throw this.connectionChanged();
-        discovery?.assertCurrent();
-        const sessionById = new Map(sessions.map((session) => [session.tabId, session]));
-        const pages = eligible.map((item) => sessionById.get(item.tabId)).filter((page) => page !== undefined);
+        const current = () => {
+          if (this.connected(clientId).response !== channel || this.runtime !== runtime)
+            throw this.connectionChanged();
+          discovery?.assertCurrent();
+        };
+        // Rune navigates locally. Its backend reservation can still name the original URL.
+        // Match only the current page of an eligible, still-bound agent tab.
+        let pages: (PageStatus & { tabId: string })[];
+        if (initialClient.engine && channel) {
+          const rows = await this.listDeviceTabs(clientId, channel, current);
+          current();
+          pages = eligible.flatMap((item) => {
+            const row = rows.find((r) => r.localTabId === item.localTabId && isRecord(r.binding) &&
+              r.binding.threadId === threadId && r.binding.tabId === item.tabId);
+            return row && reusable(item) ? [{ tabId: item.tabId, navStatus: { url: row.url } }] : [];
+          });
+        } else {
+          const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
+          current();
+          const sessionById = new Map(sessions.map((session) => [session.tabId, session]));
+          pages = eligible.map((item) => sessionById.get(item.tabId)).filter((page) => page !== undefined);
+        }
         const page = matchingPage(pages, args.url);
         tab =
           eligible.find((item) => item.tabId === page?.tabId &&
@@ -1517,13 +1533,14 @@ export class DesktopBrowsers {
         }
       }
     }
+    let existingPage: NativeResult | undefined;
     if (reused && initialClient.engine && typeof args.url === "string") {
-      // The backend's reservation is not a WebKit navigation record.
       const status = await this.runDeviceOperation(tab, "preview_status", { tabId: tab.tabId }, invoke, discovery?.assertCurrent);
       keepPage = isRecord(status.structuredContent) && Boolean(alreadyOnPage(status.structuredContent, args.url));
+      if (keepPage) existingPage = status;
     }
     const willNavigate = reused && !keepPage && name === "preview_open" && typeof args.url === "string";
-    let value = await this.runDeviceOperation(
+    let value = existingPage ?? await this.runDeviceOperation(
       tab,
       willNavigate ? "preview_navigate" : name === "preview_open" ? "preview_status" : name,
       willNavigate ? { tabId: tab.tabId, url: args.url, readiness: "domContentLoaded" } :
