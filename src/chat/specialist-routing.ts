@@ -161,13 +161,23 @@ const namesExactly = (words: string[], project: ProjectNames) => exactName(words
 /** A question names one recipient and confers no implementation authority. */
 export function explicitlyAskedProject(request: string, projects: readonly ProjectNames[]) {
   if (!/^\p{L}/u.test(request)) return;
-  // Normalize conversational prefixes only for questions. The recipient still
-  // has to match exactly, and we forward the original verified text.
-  const lead = tokens(request).join(" ")
-    .replace(/^(?:also )?(?:(?:can|could|would) (?:you|we) )?(?:please )?(?:also )?/, "");
-  const ask = lead.match(/^(?:ask|check with|find out from) (.+?) (?:about|what|waht|which|how|when|where|why|whether|if|who|to explain|to clarify|to confirm|to describe) (.+)$/);
-  if (!ask || /\b(?:and|then|also) (?:ask|have|tell|check with|send to)\b/.test(lead)) return;
-  return assignmentProjectName(ask[1]!, projects);
+  // A direct question can follow local instructions. Keep the full verified
+  // message for context, but require one unambiguous recipient across it.
+  const clauses = request.split(/(?<=[.!?;])\s+|(?<=[\p{L}\p{N}]) *\n\s*/u);
+  let recipient: string | undefined;
+  for (const clause of clauses) {
+    if (!/^\p{L}/u.test(clause)) continue;
+    const lead = tokens(clause).join(" ")
+      .replace(/^(?:also )?(?:(?:can|could|would) (?:you|we) )?(?:please )?(?:also )?/, "");
+    if (/\b(?:and|then|also) (?:ask|have|tell|check with|find out from|send to)\b/.test(lead)) return;
+    const ask = lead.match(/^(?:ask|check with|find out from) (.+)$/);
+    if (!ask) continue;
+    const question = ask[1]!.match(/^(.+?) (?:for|about|what|waht|which|how|when|where|why|whether|if|who|to explain|to clarify|to confirm|to describe) .+$/);
+    if (!question || recipient) return;
+    recipient = assignmentProjectName(question[1]!, projects);
+    if (!recipient) return;
+  }
+  return recipient;
 }
 
 export function explicitlyAssignedProject(request: string, projects: readonly ProjectNames[]) {

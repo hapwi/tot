@@ -1271,7 +1271,7 @@ export class PersonaThreads {
       const question = assignment?.kind === "question";
       const projectContext = question
         ? [
-            `Read-only question from ${JSON.stringify(this.actAs.threadOwner(assignment.source.threadId)?.name ?? assignment.source.projectId)}. Answer from your own registered project using tot_project_files list/read. Verify currently shipped behavior at the release tag when relevant. Cite paths and revisions, distinguish verified facts from proposals, and explain what each project needs to provide, how changes propagate and what remains open. Return the answer here for automatic delivery. Do not share private chat, credentials or signing material. Do not edit, delegate, send messages, publish or install anything.`,
+            `Read-only question from ${JSON.stringify(this.actAs.threadOwner(assignment.source.threadId)?.name ?? assignment.source.projectId)}. Answer only the question addressed to your project. Other work in the same message stays with the sender. Answer from your own registered project using tot_project_files list/read. Verify currently shipped behavior at the release tag when relevant. Cite paths and revisions, distinguish verified facts from proposals, and explain what each project needs to provide, how changes propagate and what remains open. Return the answer here for automatic delivery. Do not share private chat, credentials or signing material. Do not edit, delegate, send messages, publish or install anything.`,
             workspaceContext, replyStyle,
           ].join("\n\n")
         : [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
