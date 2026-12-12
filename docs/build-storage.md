@@ -14,7 +14,7 @@ The figures show allocated KiB. Check configured output roots and release logs s
 
 ## Rune desktop
 
-Use `vp run test:rune --lib FILTER` for targeted Rune tests. It shares Cargo's checkout-local `apps/rune/target` with `vp run desktop` and direct Cargo commands when they use the default target directory. Use the same `CARGO_TARGET_DIR` for compatible development commands if the checkout is short on space. Keep it on the execution host, not in an installed app or a release checkout. Cargo manages its target/profile outputs and locking. Release packaging still uses its own `out/rune` by default.
+Use `vp run test:rune --lib FILTER` for targeted Rune tests. It shares Cargo's checkout-local `apps/rune/target` with `vp run desktop:dev`, `vp run desktop` and direct Cargo commands when they use the default target directory. Use the same `CARGO_TARGET_DIR` for compatible development commands if the checkout is short on space. Keep it on the execution host, not in an installed app or a release checkout. Cargo manages its target/profile outputs and locking. Release packaging still uses its own `out/rune` by default.
 
 ## iPhone simulator QA
 
@@ -31,3 +31,5 @@ The runner tests on that simulator. It does not create, clone, erase, delete, or
 Logs, `.xcresult` bundles, videos, and traces go under a unique `apps/native/Evidence/` directory on each attempt, including failures. They are not removed with per-run scratch. For the separate, explicitly authorized live-host procedure, `verify-ui-host.mjs` now uses this runner. Set `TOT_IOS_QA_PROJECT` to the Mac checkout's `apps/native` directory and supply the simulator UDID and evidence label.
 
 After forced termination or host failure, a QA lease may remain under the cache's `leases/` directory. Use `--report` and the lease's `owner.json` to identify the exact checkout, simulator, and scratch. Confirm the launcher and its children have stopped before releasing that lease or removing its scratch. Never remove leases based on age or remove the simulator to recover a lease. No workflow here prunes historical outputs or enforces a disk quota.
+
+Development and test builds reuse incremental Rust output and omit debug symbols by default. Set `CARGO_PROFILE_DEV_DEBUG=2` for a direct Cargo build with full debug symbols. Only the Xcode build requests a static library.

@@ -2,6 +2,7 @@ import {
   cleanupBuildCopies,
   cleanupPublishedInstallers,
   installedRelease,
+  joinBuilds,
   withBuildLock,
   type Publication,
 } from "./build-cleanup.ts";
@@ -79,14 +80,7 @@ export async function buildLocalPackages(
   };
   if (target !== "linux-x64") return packageTarget();
 
-  // Keep the release lock until both lanes exit, even if one fails first.
-  const results = await Promise.allSettled([run("scripts/check-local.ts"), packageTarget()]);
-  const failures = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length === 1) throw failures[0];
-  if (failures.length)
-    throw new AggregateError(failures, "The Linux release build and harness failed.");
+  await joinBuilds(run("scripts/check-local.ts"), packageTarget());
 }
 
 export async function localRelease(
@@ -161,15 +155,16 @@ export async function localRelease(
     TOT_LOCAL_RELEASE_COMMIT: sha,
     TOT_BUILD_CHANNEL: "release",
   };
-  const node = (script: string, ...args: string[]) =>
+  const run = (command: string, ...args: string[]) =>
     new Promise<void>((resolve, reject) => {
-      const child = spawn(process.execPath, [script, ...args], { env: environment, stdio: "inherit" });
+      const child = spawn(command, args, { env: environment, stdio: "inherit" });
       child.once("error", reject);
       child.once("close", (code, signal) => {
         if (code === 0) resolve();
-        else reject(new Error(`${script} failed (${signal ?? `exit ${code}`}).`));
+        else reject(new Error(`${args[0]} failed (${signal ?? `exit ${code}`}).`));
       });
     });
+  const node = (script: string, ...args: string[]) => run(process.execPath, script, ...args);
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
   const draft = () => {
     if (!releaseId || !/^[1-9]\d*$/.test(releaseId))
@@ -212,17 +207,18 @@ export async function localRelease(
       const native = existsSync("out/tot-chat-artifact.json")
         ? JSON.parse(readFileSync("out/tot-chat-artifact.json", "utf8"))
         : null;
-      if (
+      const needsBackend =
         !native ||
         native.sourceCommit !== sha ||
         native.sourceDirty !== false ||
         native.version !== version ||
         native.platform !== process.platform ||
         native.arch !== process.arch ||
-        !existsSync(native.entry)
-      )
-        await node("scripts/tot-chat-build.ts");
-      execFileSync("vp", ["run", "build"], { env: environment, stdio: "inherit" });
+        !existsSync(native.entry);
+      await joinBuilds(
+        run("vp", "run", "build"),
+        needsBackend ? node("scripts/tot-chat-build.ts") : Promise.resolve(),
+      );
       await buildLocalPackages(target, node);
       await node("scripts/release-verify.ts", target);
       await node("scripts/release-smoke.ts", target, "--local");
