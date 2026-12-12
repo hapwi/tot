@@ -1998,6 +1998,38 @@ test("host fallback opens fresh by default and honors an explicit owned tab", as
   assert.deepEqual(received.at(-1), { tabId: "existing", key: "Escape" });
 });
 
+test("host reloads wait for the DOM and honor explicit readiness without replaying", async (t) => {
+  const { browsers, sessions } = fixture(t);
+  sessions.push({ tabId: "game" });
+  const calls: unknown[] = [];
+  for (const options of [{}, { readiness: "load", timeoutMs: 500 }]) {
+    await browsers.callHost("worker", "preview_navigate", { reload: true, ...options }, async (_, input) => {
+      calls.push(input);
+      return { isError: true, structuredContent: { error: { _tag: "PreviewAutomationTimeoutError", operation: "navigate" } } };
+    });
+  }
+  assert.deepEqual(calls, [
+    { tabId: "game", reload: true, readiness: "domContentLoaded", timeoutMs: 30_000 },
+    { tabId: "game", reload: true, readiness: "load", timeoutMs: 500 },
+  ]);
+});
+
+test("host snapshots retry one transient timeout on the exact tab and never replay a save", async (t) => {
+  const { browsers, sessions } = fixture(t);
+  sessions.push({ tabId: "game" });
+  const calls: unknown[] = [];
+  const timeout = { isError: true, structuredContent: { error: { _tag: "PreviewAutomationTimeoutError", operation: "snapshot" } } };
+  const capture = (args = {}) => browsers.callHost("worker", "preview_snapshot", args, async (_, input) => {
+    calls.push(input.tabId);
+    if (calls.length === 1) sessions.push({ tabId: "other" });
+    return calls.length === 2 ? { structuredContent: { title: "Game" } } : timeout;
+  });
+  assert.deepEqual((await capture()).structuredContent, { title: "Game" });
+  assert.equal((await capture({ save: true })).isError, true);
+  assert.equal((await capture()).isError, true);
+  assert.deepEqual(calls, ["game", "game", "other", "other", "other"]);
+});
+
 test("host browser opens keep the request on its site and only create tabs explicitly", async (t) => {
   const { browsers, store, sessions } = fixture(t);
   const thread = "tot";

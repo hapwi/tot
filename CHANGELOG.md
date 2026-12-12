@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Host browser reloads can proceed when the document is ready. A timed-out snapshot retries once on the same tab without replaying actions.
+
 - Full-control devices can manage the host’s providers, plugins and private network settings. Read-only devices keep their existing access.
 
 - Paired computers with full control can open and edit Project knowledge, group repositories and create workspaces.

@@ -142,6 +142,23 @@ function matchingPage<T extends PageStatus>(pages: readonly T[], url: unknown) {
     pages.findLast((page) => tabSite(address(page) ?? "") === site)
   );
 }
+function snapshotTimedOut(value: NativeResult) {
+  const matches = (data: unknown) => {
+    const error = isRecord(data) && isRecord(data.error) ? data.error : data;
+    return isRecord(error) && error._tag === "PreviewAutomationTimeoutError" && error.operation === "snapshot";
+  };
+  if (matches(value.structuredContent)) return true;
+  return value.isError && value.content?.some((block) => {
+    if (block.type !== "text" || typeof block.text !== "string") return false;
+    if (/^Preview automation snapshot timed out after [0-9]+ms\./.test(block.text)) return true;
+    try {
+      return matches(JSON.parse(block.text));
+    } catch {
+      return false;
+    }
+  });
+}
+
 const unavailable = (value: NativeResult) => {
   if (value.isError) return false;
   if (isRecord(value.structuredContent)) return value.structuredContent.available === false;
@@ -1903,6 +1920,7 @@ export class DesktopBrowsers {
     ownerId?: string,
     requestOwnerId?: string,
     canResume?: ResumeBrowserOwner,
+    retrySnapshot = true,
   ): Promise<NativeResult> {
     args = await this.agentNavigation(threadId, name, args);
     const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
@@ -2014,7 +2032,18 @@ export class DesktopBrowsers {
         "No Tot host browser tab is open for this conversation. Use tot_browser_open.",
       );
     }
-    return this.filtered(await invoke(name, { ...args, tabId: tab.tabId }), owned);
+    // Vite may still be compiling a module after the document is interactive.
+    // Wait for DOM readiness on reload and preserve explicit load/timeout requests.
+    const input = name === "preview_navigate" && args.reload === true
+      ? { readiness: "domContentLoaded", timeoutMs: 30_000, ...args, tabId: tab.tabId }
+      : { ...args, tabId: tab.tabId };
+    const value = await invoke(name, input);
+    if (retrySnapshot && name === "preview_snapshot" && args.save !== true && snapshotTimedOut(value)) {
+      // Re-check ownership after the stall. Never fall through to a different tab,
+      // replay an action or retry a capture that could already have saved a file.
+      return this.callHostBrowser(threadId, name, input, invoke, ownerId, requestOwnerId, canResume, false);
+    }
+    return this.filtered(value, owned);
   }
   /** Resolve once for a compound action; a changed channel invalidates the lease, never retries it. */
   async pin(
