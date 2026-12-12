@@ -27,6 +27,7 @@ mod provider_icons;
 mod transcript;
 #[cfg(not(target_os = "ios"))]
 mod voice;
+#[cfg(not(target_os = "ios"))]
 mod echo;
 mod work_area;
 mod work_area_client;
@@ -2216,11 +2217,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         };
     }
     let mut changed = false;
-    if s.phone_host.as_ref().is_some_and(|phone| (phone.take_channels_request)()) {
-        s.sidebar = true;
-        s.pins.close_menu();
-        changed = true;
-    }
     let mut unread_inputs_changed = false;
     let sends = s.send_started.len();
     let main_pending = s.send_started.get(&Page::Main).is_some_and(|send| s.main_reply_pending(send));
@@ -3032,6 +3028,22 @@ fn workspace(
         state.work_area_state.set_client(work_area_client);
         state.decisions.can_answer = can_answer;
         state.can_operate = can_operate;
+        // Paired iPhone sheets enter the requested surface before the first frame.
+        match state.phone_host.as_ref().map(|phone| phone.initial_page) {
+            Some(1) => state.open_groups(),
+            Some(2) => state.open_review(),
+            Some(page @ 3..=6) => {
+                use desktop_surfaces::{DesktopSurface, SettingsTab};
+                state.open_surface(DesktopSurface::Settings);
+                state.surfaces.select_settings_tab(match page {
+                    3 => SettingsTab::Providers,
+                    4 => SettingsTab::Apps,
+                    5 => SettingsTab::HostDevices,
+                    _ => SettingsTab::Projects,
+                });
+            }
+            _ => {}
+        }
         state.desktop_navigation = desktop_navigation;
         state.window_actions.enabled = !embedded && can_chat;
         state.window_actions.hosting = state.surfaces.scopes().can_control_browser.then_some(hosting_here);
@@ -3482,7 +3494,7 @@ enum PhoneDestination {
 struct PhoneHost {
     visible: Box<dyn Fn() -> bool>,
     open: Box<dyn Fn(PhoneDestination)>,
-    take_channels_request: Box<dyn Fn() -> bool>,
+    initial_page: u8,
 }
 
 /// Share Rune's exact palette with the native iPhone activity drawers, without mounting
@@ -3510,7 +3522,7 @@ pub unsafe extern "C" fn tot_rune_activity_palette(
 pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
     context: *const std::ffi::c_void, is_visible: extern "C" fn(*const std::ffi::c_void) -> u8,
     open_destination: extern "C" fn(*const std::ffi::c_void, u8),
-    take_channels_request: extern "C" fn(*const std::ffi::c_void) -> u8) -> *mut std::ffi::c_void {
+    initial_page: u8) -> *mut std::ffi::c_void {
     if data.is_null() || len == 0 || len > 65536 {
         return std::ptr::null_mut();
     }
@@ -3523,7 +3535,7 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
             let phone = PhoneHost {
                 visible: Box::new(move || is_visible(context) != 0),
                 open: Box::new(move |destination| open_destination(context, destination as u8)),
-                take_channels_request: Box::new(move || take_channels_request(context) != 0),
+                initial_page,
             };
             workspace(host, client, work_area_client, can_answer, Some(phone), can_chat, can_operate, false, false, None)
         })

@@ -5,10 +5,12 @@ The iPhone app connects to the same Tot host as desktop. This inventory describe
 | Area | Native iPhone |
 | --- | --- |
 | Conversation | SwiftUI timeline, native Markdown, paginated history, live activity, multi-task references, photos and files, replies, prompt suggestions, persona selection and addressing, inline questions and approvals in their owning threads |
-| Composer | Liquid Glass controls, protected drafts and retry receipts, shared saved prompts with attachments and context, workflow preparation and model options |
+| Composer | Liquid Glass controls, protected drafts and retry receipts, shared saved prompts with attachments and context, workflow preparation, model favorites and worker defaults |
+| Channels | Open Chats and Review from the drawer. Open the project menu to manage its team or knowledge. Full-control devices can edit instructions and manage text documents. |
+| Context | On-demand context reports for the main conversation, project and persona chats and worker threads. Expand categories for details and inspect the last 20 turns. |
 | Tasks | Active, Up next and Done views, schedules, reviews, follow-through, proof links, worker threads, questions and approvals |
 | Results | Worker and project outcomes, pull requests, release cards, thread-bound previews, published HTML, images and video |
-| Management | Projects, Personas, Routines, Hapstack, Providers, Apps & connections, devices, host updates, theme selection and custom style controls use native SwiftUI pages |
+| Management | Projects, Personas, Routines, Hapstack, Providers, Apps & connections, devices, host updates, theme selection and custom style controls use SwiftUI pages with shared Rune editors for provider accounts, apps, workspaces and host networking |
 | Personal settings | Host theme colors, companion, instructions and preferences, model settings, native notifications and pairing |
 | Provider limits | The desktop chart icon in chat and the Provider limits row in Settings open account windows, reset times, provider notices, external links and confirmed reset credits with full-control access |
 | Browser | Separate on-device WebKit browser. Desktop Work area, its remote browser and host workspace editing are excluded. |
