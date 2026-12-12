@@ -1,3 +1,4 @@
+import { ContextSizes, ToolCatalog, toolGroup } from "./context-details.ts";
 import { constants } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -23,7 +24,7 @@ async function rollout(home: string, id: string) {
 
 type Item = {
   type: string; name?: string; role?: string; call_id?: string;
-  tools?: unknown[]; arguments?: string; input?: string; output?: unknown;
+  tools?: Parameters<ToolCatalog["update"]>[0]; arguments?: string; input?: string; output?: unknown;
   content?: { text?: string }[];
 };
 
@@ -39,21 +40,17 @@ export async function codexContext(id: string, reading: Reading,
   try {
     const stat = await file.stat();
     if (!stat.isFile() || !stat.size || stat.size > 64 * 1024 * 1024) return;
-    const sizes = new Map<string, number>();
-    const calls = new Map<string, string>();
+    let report = new ContextSizes();
+    const calls = new Map<string, [string, string]>();
     let base = "";
     let baseSeen = false;
-    let catalog = 0;
+    const catalog = new ToolCatalog();
     let thinking = 0;
     let previousTotal = 0;
-    function count(label: string, value: unknown) {
-      const text = typeof value === "string" ? value : JSON.stringify(value);
-      if (text) sizes.set(label, (sizes.get(label) ?? 0) + text.length);
-    }
     function add(item: Item) {
       switch (item.type) {
         case "additional_tools":
-          if (Array.isArray(item.tools)) catalog = JSON.stringify(item.tools).length;
+          if (Array.isArray(item.tools)) catalog.update(item.tools);
           break;
         case "message":
           for (const { text } of item.content ?? []) {
@@ -65,7 +62,10 @@ export async function codexContext(id: string, reading: Reading,
             }
             const label = setup && text.trimStart().startsWith("<skills_instructions>") ? "Skills"
               : setup ? "System" : text.startsWith("# AGENTS.md instructions") ? "Project context" : "Messages";
-            count(label, text);
+            const part = label === "Messages" ? (item.role === "assistant" ? "Assistant" : "User")
+              : label === "Skills" ? "Skill instructions" : label === "Project context" ? "Workspace rules"
+              : text === base ? "Base instructions" : item.role === "developer" ? "Developer instructions" : "System instructions";
+            report.add(label, part, text);
           }
           break;
         case "function_call":
@@ -73,14 +73,18 @@ export async function codexContext(id: string, reading: Reading,
           const name = item.name ?? "";
           const label = ["exec_command", "write_stdin", "shell", "shell_command"].includes(name)
             ? "Shell" : name === "apply_patch" ? "Files" : name === "exec" ? "Code Mode" : "Tools";
-          if (item.call_id) calls.set(item.call_id, label);
-          count(label, item.arguments ?? item.input);
+          const part = label === "Tools" ? toolGroup(name) : label === "Code Mode" ? "Code cells"
+            : label === "Files" ? "Patches" : name === "write_stdin" ? "Process input" : "Commands";
+          if (item.call_id) calls.set(item.call_id, [label, part]);
+          report.add(label, part, item.arguments ?? item.input ?? "{}");
           break;
         }
         case "function_call_output":
-        case "custom_tool_call_output":
-          count(calls.get(item.call_id ?? "") ?? "Tools", item.output);
+        case "custom_tool_call_output": {
+          const [label, part] = calls.get(item.call_id ?? "") ?? ["Tools", "Other results"];
+          report.add(label, part, item.output, 0);
           break;
+        }
       }
     }
     let verified = false;
@@ -92,13 +96,13 @@ export async function codexContext(id: string, reading: Reading,
         verified = true;
         base = payload.base_instructions?.text ?? "";
       } else if (type === "compacted") {
-        sizes.clear();
+        report = new ContextSizes();
         calls.clear();
         baseSeen = false;
         thinking = 0;
         if (payload.replacement_history?.length) {
           for (const item of payload.replacement_history) add(item);
-        } else count("Summary", payload.message);
+        } else report.add("Summary", "Compacted history", payload.message);
       } else if (type === "response_item") add(payload);
       else if (type === "event_msg" && payload.type === "token_count") {
         const usage = payload.info?.last_token_usage;
@@ -114,9 +118,9 @@ export async function codexContext(id: string, reading: Reading,
             usage.input_tokens !== reading.input || usage.output_tokens !== reading.output ||
             (reading.cached !== null && reading.cached !== usage.cached_input_tokens) ||
             (reading.reasoning !== null && reading.reasoning !== usage.reasoning_output_tokens)) continue;
-        if (!baseSeen) count("System", base);
-        if (catalog) sizes.set("Tool catalog", catalog);
-        if (sizes.size) return { sizes, thinking: Math.max(thinking, reading.reasoning ?? 0) };
+        if (!baseSeen) report.add("System", "Base instructions", base);
+        catalog.include(report);
+        if (report.sizes.size) return { report, thinking: Math.max(thinking, reading.reasoning ?? 0) };
         return;
       }
     }

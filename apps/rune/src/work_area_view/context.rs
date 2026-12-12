@@ -52,7 +52,7 @@ fn track(n: u64, total: u64, color: Color, c: &ThemeColors) -> El {
         .child(el().h_full().grow(f * 100.).fill(color).radius(2.))
         .child(el().grow((1. - f) * 100.))
 }
-fn select<S: 'static>(node: El, cat: &Category, get: fn(&mut S) -> &mut WorkAreaState) -> El {
+fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, get: fn(&mut S) -> &mut WorkAreaState) -> El {
     let name = cat.label.clone();
     node.role("button")
         .label(&name)
@@ -66,10 +66,44 @@ fn select<S: 'static>(node: El, cat: &Category, get: fn(&mut S) -> &mut WorkArea
         ))
         .on_press(move |s: &mut S| {
             if let Some(t) = get(s).context_mut() {
-                t.selected = (t.selected.as_ref() != Some(&name)).then(|| name.clone());
+                t.selected = (t.from_tile != from_tile || t.selected.as_ref() != Some(&name))
+                    .then(|| name.clone());
+                t.from_tile = from_tile;
             }
         })
 }
+fn details(cat: &Category, c: &ThemeColors, small: bool) -> El {
+    let (_, tone) = style(&cat.label, c);
+    let total: u64 = cat.details.iter().map(|part| part.count).sum();
+    let caption = match cat.label.as_str() {
+        "Unattributed" => "The provider reported more tokens than the available records explain.".into(),
+        "Thinking" => "Reasoning tokens reported by the provider. Private reasoning stays hidden.".into(),
+        _ if cat.details.is_empty() => "No itemized data for this reading.".into(),
+        "Tool catalog" => format!("{total} tool definitions · available to the model"),
+        "Tools" => format!("{total} direct calls · includes input and results"),
+        "Code Mode" => format!("{total} code cells · includes nested tool results"),
+        _ => format!("{} · {} tokens", cat.label, cat.tokens),
+    };
+    let mut panel = col()
+        .key(format!("context-details-{}", cat.label))
+        .w_full().gap(4.).padding(10.).fill(c.panel).radius(7.)
+        .child(txt(caption, META, c.secondary).wrap());
+    for part in &cat.details {
+        let mut line = row().w_full().items_center().gap(8.)
+            .child(txt(&part.label, BODY, c.text).w(0.).grow(1.).min_w(0.).truncate());
+        if part.count > 0 {
+            line = line.child(txt(format!("×{}", part.count), META, c.secondary));
+        }
+        if !small {
+            line = line.child(track(part.tokens, cat.tokens, tone, c).w(110.));
+        }
+        panel = panel.child(line.child(row().w(64.).justify_end().child(
+            txt(format!("≈{}", part.tokens), META, c.text),
+        )));
+    }
+    panel
+}
+
 fn chart<S: 'static>(
     report: &Report,
     metric: Metric,
@@ -407,7 +441,7 @@ pub(super) fn view<S: 'static>(
                             .child(el().grow(1.))
                             .child(tokens),
                     );
-                mobile.push(select(card, cat, get));
+                mobile.push(select(card, cat, true, get));
             }
         } else if pct < 11. && index > 0 {
             other += pct;
@@ -417,6 +451,7 @@ pub(super) fn view<S: 'static>(
                     .center()
                     .child(icon(glyph, 14.).color(tone)),
                 cat,
+                true,
                 get,
             ));
         } else {
@@ -438,6 +473,7 @@ pub(super) fn view<S: 'static>(
                     .child(el().grow(1.))
                     .child(bottom),
                 cat,
+                true,
                 get,
             ));
         }
@@ -490,6 +526,9 @@ pub(super) fn view<S: 'static>(
             .child(bar)
             .child(col().w_full().gap(6.).child(caption).child(tiles));
     }
+    if tab.from_tile && let Some(cat) = data.categories.iter().find(|cat| tab.selected.as_ref() == Some(&cat.label)) {
+        body = body.child(details(cat, c, small));
+    }
     if !data.turns.is_empty() {
         body = body.child(chart(data, tab.metric, c, small, get));
     }
@@ -522,7 +561,9 @@ pub(super) fn view<S: 'static>(
             let (glyph, tone) = style(&cat.label, c);
             let pct = 100. * cat.tokens as f32 / used.max(1) as f32;
             let active = tab.selected.as_ref() == Some(&cat.label);
+            let expanded = active && !tab.from_tile;
             let line = row()
+                .key(format!("context-row-{}", cat.label))
                 .w_full()
                 .h(34.)
                 .items_center()
@@ -542,7 +583,7 @@ pub(super) fn view<S: 'static>(
                         .min_w(0.)
                         .truncate(),
                 )
-                .child(track(cat.tokens, used, tone, c).w(if small { 40. } else { 110. }))
+                .child(track(cat.tokens, used, tone, c).w(if small { 18. } else { 110. }))
                 .child(row().w(54.).justify_end().child(txt(
                     if active {
                         cat.tokens.to_string()
@@ -556,8 +597,12 @@ pub(super) fn view<S: 'static>(
                     share_text(pct),
                     META,
                     c.secondary,
-                )));
-            list = list.child(select(line, cat, get));
+                )))
+                .child(icon(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.).color(c.muted));
+            list = list.child(select(line, cat, false, get));
+            if expanded {
+                list = list.child(details(cat, c, small));
+            }
         }
         body = body.child(
             col()

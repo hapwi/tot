@@ -1,3 +1,4 @@
+import { ContextSizes } from "./context-details.ts";
 import { codexContext } from "./codex-context.ts";
 import type { ChatOutput5 as Projection } from "../shared/chat-contracts.ts";
 
@@ -9,7 +10,7 @@ function activeProvider(p: Projection) {
   return p.providerThreads.find(t => t.id === active);
 }
 
-export function contextUsage(p: Projection) {
+export function contextUsage(p: Projection, meterOnly = false) {
   const provider = activeProvider(p);
   const active = provider?.id;
   const snapshot = provider?.contextUsage;
@@ -29,6 +30,7 @@ export function contextUsage(p: Projection) {
   const cached = latest ? latest.cached : snapshot?.cachedInputTokens ?? null;
   const thinking = latest ? latest.reasoning : snapshot?.reasoningOutputTokens ?? null;
 
+  if (meterOnly) return { used, limit, input, cached, categories: [], turns };
   // Estimate only the visible transcript since the latest completed compaction.
   // Never infer a provider's hidden prompts or charge a tool call twice.
   const items = p.turnItems.filter(i => i.providerThreadId === active);
@@ -37,19 +39,16 @@ export function contextUsage(p: Projection) {
     .sort((a,b) => (a.completedAt ?? a.updatedAt).localeCompare(b.completedAt ?? b.updatedAt)).at(-1);
   const compact = compaction?.completedAt ?? compaction?.updatedAt;
   const retained = (at: unknown) => typeof at === "string" && (typeof compact !== "string" || at > compact) && (!latest || at <= latest.updated);
-  const sizes = new Map<string, number>();
-  function count(label: string, value: unknown) {
-    const text = typeof value === "string" ? value : JSON.stringify(value);
-    if (text) sizes.set(label, (sizes.get(label) ?? 0) + text.length);
-  }
-  count("Summary", compaction?.summary);
+  const report = new ContextSizes();
+  const count = report.add.bind(report);
+  count("Summary", "Compacted history", compaction?.summary);
   const messages = new Set<string>();
   const nodes = new Set(p.providerTurns.filter(t => t.providerThreadId === active).map(t => t.nodeId));
   for (const m of p.messages) {
     if (!retained(m.createdAt) || (p.providerThreads.length > 1 && (!m.nodeId || !nodes.has(m.nodeId)))) continue;
     messages.add(m.id);
-    count(m.role === "system" ? "System" : "Messages", m.text);
-    count("Project context", m.context?.totProjectContext);
+    count(m.role === "system" ? "System" : "Messages", m.role === "assistant" ? "Assistant" : m.role === "user" ? "User" : "System instructions", m.text);
+    count("Project context", "Workspace context", m.context?.totProjectContext);
   }
   for (const item of items) {
     if (!retained(item.startedAt ?? item.updatedAt)) continue;
@@ -58,24 +57,26 @@ export function contextUsage(p: Projection) {
       case "assistant_message":
         if (!messages.has(item.messageId)) {
           messages.add(item.messageId);
-          count("Messages", item.text);
-          if (item.type === "user_message") count("Project context", item.context?.totProjectContext);
+          count("Messages", item.type === "user_message" ? "User" : "Assistant", item.text);
+          if (item.type === "user_message") count("Project context", "Workspace context", item.context?.totProjectContext);
         }
         break;
-      case "handoff": count("Summary", item.summary); break;
-      case "proposed_plan": count("Messages", item.markdown); break;
-      case "subagent": count("Tools", item.prompt); count("Tools", item.result); break;
-      case "web_search": count("Tools", item.patterns); count("Tools", item.results); break;
-      case "command_execution": count("Shell", item.input); count("Shell", item.output); break;
-      case "file_change": count("Files", item.diffStr ?? item.newStr); break;
-      case "dynamic_tool": count("Tools", item.input); count("Tools", item.output); break;
+      case "handoff": count("Summary", "Compacted history", item.summary); break;
+      case "proposed_plan": count("Messages", "Plans", item.markdown); break;
+      case "subagent": count("Tools", "Agents", item.prompt); count("Tools", "Agents", item.result, 0); break;
+      case "web_search": count("Tools", "Web searches", item.patterns); count("Tools", "Web searches", item.results, 0); break;
+      case "command_execution": count("Shell", "Commands", item.input); count("Shell", "Commands", item.output, 0); break;
+      case "file_change": count("Files", "Changes", item.diffStr ?? item.newStr); break;
+      case "dynamic_tool": count("Tools", "Tool calls", item.input); count("Tools", "Tool calls", item.output, 0); break;
     }
   }
-  return { used, limit, input, cached, categories: breakdown(used, sizes, thinking), turns };
+  return { used, limit, input, cached, categories: breakdown(used, report, thinking), turns };
 }
 
-function breakdown(used: number | null, sizes: Map<string, number>, thinking: number | null, estimated = false) {
-  const categories: { label: string; tokens: number; estimated: boolean }[] = [];
+function breakdown(used: number | null, report: ContextSizes, thinking: number | null, estimated = false) {
+  const { sizes, details } = report;
+  type Part = { label: string; tokens: number; count: number };
+  const categories: { label: string; tokens: number; estimated: boolean; details?: Part[] }[] = [];
   if (used !== null) {
     const reported = Math.min(used, thinking ?? 0);
     if (reported) categories.push({ label: "Thinking", tokens: reported, estimated });
@@ -88,7 +89,17 @@ function breakdown(used: number | null, sizes: Map<string, number>, thinking: nu
       const start = through;
       through += size;
       const tokens = Math.round(through * budget / chars) - Math.round(start * budget / chars);
-      if (tokens) categories.push({ label, tokens, estimated: true });
+      if (tokens) {
+        let offset = 0;
+        const parts = [...(details.get(label)?.values() ?? [])]
+          .sort((a, b) => b.chars - a.chars)
+          .map(part => {
+            const before = Math.round(tokens * offset / size);
+            offset += part.chars;
+            return { label: part.label, count: part.count, tokens: Math.round(tokens * offset / size) - before };
+          });
+        categories.push({ label, tokens, estimated: true, details: parts });
+      }
       left -= tokens;
     }
     if (left > 0) categories.push({ label: "Unattributed", tokens: left, estimated: true });
@@ -107,7 +118,7 @@ export async function contextReport(p: Projection, home?: string) {
   if (provider?.driver === "codex" && ref?.driver === "codex" && ref.strength === "strong" &&
       ref.nativeId && latest && latest.input !== null && latest.output !== null) {
     const native = await codexContext(ref.nativeId, latest, home);
-    if (native) report.categories = breakdown(report.used, native.sizes, native.thinking, true);
+    if (native) report.categories = breakdown(report.used, native.report, native.thinking, true);
   }
   return report;
 }
