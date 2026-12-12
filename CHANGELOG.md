@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- iPhone project and persona chats keep messages below a compact header with the title centered even when voice and team buttons are visible. Tap the title for Context and project knowledge, or open the project team directly from the toolbar.
+- In iPhone project and persona chats, messages scroll behind a transparent header. The title stays centered even when voice and team buttons are visible. Tap the title for Context and project knowledge, or open the project team directly from the toolbar.
 
 - Project work shows worker cards without repeating your original prompt above each group.
 
