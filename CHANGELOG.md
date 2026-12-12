@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser tabs line up with the Work pane and slide with it when it opens or closes. Pinned usage stays above the conversation and hides when Work covers it.
+
 ## 2.18.1 - 2026-12-12
 
 - Project bots can forward read-only follow-up questions phrased as “can you also ask” while other work is running.

@@ -2014,7 +2014,7 @@ impl State {
     }
     fn poll_work_area_reveal(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
         let open = self.work_area && !self.embedded;
-        if self.work_area_state.is_browser_visible() {
+        if self.work_area_state.is_browser_visible() && !browser_engine::chromium_requested() {
             self.work_area_state.reveal.snap(open)
         } else {
             self.work_area_state.reveal.poll(open, now, tx)

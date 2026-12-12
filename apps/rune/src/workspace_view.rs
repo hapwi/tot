@@ -2314,14 +2314,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_tabs_in_band = window_band;
     let work_lingering = s.work_area_state.reveal.lingering();
     let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
-    let work_motion = if s.work_area_state.is_browser_visible() { rune::Anim::INSTANT } else { rail_motion };
+    // Translate the composited page on open/close. Live resizes still track the divider directly.
+    let work_motion = if s.work_area_state.is_browser_visible() && !work_lingering {
+        rune::Anim::INSTANT
+    } else { rail_motion };
+    let parked_gap = inset + 24.;
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     // Keep global controls anchored to the right edge of the window.
     let toggle_x = width - chrome_right - inset - CHROME_BUTTON_W;
     let actions_x = toggle_x - CHROME_ACTION_GAP - CHROME_ACTION_W;
     let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
-    let chrome_start = left + (lights + CHROME_LIGHTS_GAP).max(inset);
+    let chrome_start = left + if lights > 0. { (lights + CHROME_LIGHTS_GAP).max(inset) } else { inset };
     const GROUP_GAP: f32 = 8.;
     let dock = [inset + SIDEBAR_DOCK_INSET, SIDEBAR_DOCK_TOP];
     let frame = |root: El, panel_dock: [f32; 2]| {
@@ -2364,30 +2368,31 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
                 .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(rail_motion));
-            // Global controls belong to the window. Neither the Work split nor the
-            // navigation rail should change their coordinates or the tab strip's origin.
-            let mut actions = chrome_actions(s, &c);
-            let mut tabs_end = actions_x - GROUP_GAP;
-            if !narrow && let Some((pins, pins_w)) = pinned_usage(s, &c) {
-                let offset = -pins_w - GROUP_GAP;
-                // Always reserve room for the Work controls, including while closed.
-                if actions_x + offset - GROUP_GAP >= chrome_start + 6. * CHROME_BUTTON_W {
-                    actions = actions.child(pins.absolute(offset, (CHROME_BUTTON_H - PIN_H) / 2.));
-                    tabs_end += offset;
-                }
+            // Usage belongs to the conversation. A full-width Work pane covers it.
+            let thread_x = (width - right - inset - content_width).max(chrome_start);
+            let tabs_x = (width - right - inset - pane_width).max(chrome_start);
+            let tabs_end = actions_x - GROUP_GAP;
+            let thread_end = if bench_split { tabs_x - inset } else { tabs_end };
+            if !narrow && (!s.work_area || bench_split)
+                && let Some((pins, pins_w)) = pinned_usage(s, &c)
+                && thread_x + pins_w <= thread_end
+            {
+                window = window.child(pins.absolute(thread_x, chrome_y + (CHROME_BAND_H - PIN_H) / 2.).frame_motion(rail_motion));
             }
-            if show_work_tabs {
-                let lane = el().key("work-area-chrome-lane")
-                    .size((tabs_end - chrome_start).max(0.), CHROME_TAB_H)
-                    .absolute(chrome_start, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
-                    .clip_rounded(0.).instant_entrances().instant_changes()
-                    .child(work_area_view::chrome_tab_bar(
-                        s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
-                        |s| &s.browser, |s| &mut s.browser,
-                    ));
-                window = window.child(lane);
-            }
-            window = window.child(actions.absolute(actions_x, action_y))
+            // Keep the strip mounted at the same offscreen origin as the pane. Clip
+            // its path before the fixed window actions, including on rapid reversals.
+            let lane = el().key("work-area-chrome-lane")
+                .size((tabs_end - tabs_x).max(0.), CHROME_TAB_H)
+                .absolute(if show_work_tabs { tabs_x } else { width + parked_gap }, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
+                .instant_entrances().frame_motion(work_motion)
+                .children((show_work_tabs || work_lingering).then(|| work_area_view::chrome_tab_bar(
+                    s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
+                    |s| &s.browser, |s| &mut s.browser,
+                )));
+            window = window.child(el().key("work-area-chrome-viewport").absolute(0., 0.)
+                .size(tabs_end.max(0.), content_y).clip_rounded(0.)
+                .child(if show_work_tabs { lane } else { lane.inert() }));
+            window = window.child(chrome_actions(s, &c).absolute(actions_x, action_y))
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
         }
         // Above the chrome band and sidebar toggle, so neither shows through or takes a press.
@@ -2493,7 +2498,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let page = col().key("work-area-page").min_w(0.).w_full().h_full().pt(work_dock_height)
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
-        let edge = if work_shown { right + inset } else { -(pane_width + inset + 24.) };
+        let edge = if work_shown { right + inset } else { -parked_gap - pane_width };
         let layer = if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible()
             && !crate::browser_engine::chromium_requested()
         {
@@ -2507,7 +2512,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let split_handle = || {
         let visible = s.work_area && bench.split();
-        let edge = if visible { right + inset + bench_width } else { -(inset + 24.) };
+        let edge = if visible { right + inset + bench_width } else { -parked_gap };
         let handle = el().key("work-area-resize")
             .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(edge), None)
             .h(36.).w(inset).center().instant_entrances().frame_motion(work_motion)

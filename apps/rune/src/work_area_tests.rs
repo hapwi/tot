@@ -905,6 +905,12 @@ fn browser_pages_share_the_single_work_area_strip() {
         assert!(!shown(&rt, "browser-viewport"));
 
         // A tool tab hides the browser; a page pill brings it back on that page.
+        // Revealing the selected page can leave the first tab partially offscreen.
+        if narrow {
+            let (x, y) = rt.find("work-area-strip").unwrap();
+            rt.wheel_xy(x, y, 160., 0.);
+            for _ in 0..20 { rt.frame(1. / 60.); }
+        }
         click(&mut rt, &project_key);
         assert!(!rt.state.wa.is_browser_visible());
         // The narrow strip scrolls; Close in the header leaves this pill's leading part on screen.
@@ -1370,6 +1376,8 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
         let strips: Vec<_> = nodes.iter().filter(|e| e.key.as_deref() == Some("work-area-tabs") && !e.exiting).collect();
         assert_eq!(strips.len(), 1);
         assert!(!on(rt, "chrome-usage"));
+        let [pane_x, _, _] = track(rt, "work-area-page").unwrap();
+        assert!((strips[0].rect[0] - pane_x).abs() <= 1.);
         for key in ["work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes", "work-area"] {
             let [x, y, _, h] = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
             assert!(x >= 76. && (y + h / 2. - 26.).abs() < 0.5, "{key} is at {x}, {y} with height {h}");
@@ -1393,20 +1401,17 @@ fn window_actions_stay_fixed_through_work_and_sidebar_reversals() {
         settle_app(&mut rt);
         let toggle = track(&rt, "work-area").unwrap();
         let actions = track(&rt, "chrome-actions").unwrap();
-        let mut lane = None;
         for (key, frames) in [('e', 8), ('e', 5), ('e', 35), ('b', 8), ('b', 35), ('e', 35)] {
             rt.key(chord(key, false));
             for _ in 0..frames {
                 rt.frame(1. / 60.);
                 assert_eq!(track(&rt, "work-area").unwrap(), toggle);
                 assert_eq!(track(&rt, "chrome-actions").unwrap(), actions);
-                if let Some([x, w, _]) = track(&rt, "work-area-chrome-lane") {
-                    assert!(x >= 76. && x + w <= actions[0] - 7.5);
-                    assert_eq!(*lane.get_or_insert([x, w]), [x, w]);
-                }
+                let [x, w, _] = track(&rt, "work-area-chrome-viewport").unwrap();
+                assert!(x + w <= actions[0] - 7.5);
+                assert!(track(&rt, "work-area-chrome-lane").unwrap()[0] >= 76.);
             }
         }
-        assert!(lane.is_some());
     }
 }
 
@@ -1598,30 +1603,32 @@ fn work_area_divider_follows_the_panel_in_both_directions() {
     assert_eq!(x(&rt), parked);
 }
 
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 #[test]
-fn browser_opens_and_parks_without_a_panel_transition() {
+fn browser_slides_with_work_tabs_and_keeps_its_viewport_size() {
     let mut rt = app(1400.);
     rt.poll = Some(reveal_poll);
     rt.state.browser.new_tab("https://example.com/");
     rt.state.work_area_state.show_browser();
     settle_app(&mut rt);
-
-    for _ in 0..2 {
+    for opening in [true, false] {
         rt.key(chord('e', false));
         let mut positions = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..20 {
             rt.frame(1. / 60.);
-            let drawn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("browser-viewport"))
-                .expect("viewport on the first frame").rect;
-            let native = rt.state.browser.native_rect();
-            assert_eq!(native, drawn);
-            assert!(drawn[0] < 1400.);
+            let drawn = crate::tests::find(&rt, "browser-viewport").expect("page stays mounted during slide");
+            let pane = track(&rt, "work-area-page").unwrap();
+            let tabs = track(&rt, "work-area-tabs").unwrap();
+            assert_eq!(rt.state.browser.native_rect(), drawn);
+            assert!((tabs[0] - pane[0]).abs() <= 1., "tabs {tabs:?}, pane {pane:?}");
+            assert!((drawn[0] - pane[0] - 1.).abs() <= 1., "page {drawn:?}, pane {pane:?}");
             positions.push(drawn);
         }
-        assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
-        rt.key(chord('e', false));
-        rt.frame(1. / 60.);
-        assert!(!on(&rt, "browser-viewport"), "closing parks the page in the first frame");
+        let travel = positions[0][0] - positions[19][0];
+        assert!(if opening { travel > 150. } else { travel < -150. }, "{positions:?}");
+        assert!(positions.iter().all(|r| (r[2] - positions[0][2]).abs() < 1.));
+        settle_app(&mut rt);
+        assert_eq!(on(&rt, "browser-viewport"), opening);
     }
 }
 
