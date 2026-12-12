@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.19.0
+
+## 2.19.0 - 2026-12-12
 
 - Reconnect silent worker streams from the last saved event. An interrupted persona consultation can retry once with its original request ID after Tot checks that it still has permission.
 
@@ -19,6 +20,11 @@ Candidate: 2.19.0
 - Stable downloads and updates use a public release repository. Desktop packages include a compiled host and omit TypeScript sources and source maps.
 
 - Choose a default model and its options for new workers in Settings → Providers, or select Follow Tot. A task or project can override the default without changing running workers.
+
+<!--
+Verified published Stable release 479457497 (2026-12-12), source 96afcc81e149f6ef539c7103cc61b5fc32d576b0, 12 assets.
+Verified public downloads release 479458435 (hapwi/tot-releases, v2.19.0), 9 matching assets.
+-->
 
 ## 2.18.2 - 2026-12-12
 
