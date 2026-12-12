@@ -534,8 +534,10 @@ fn top_tab_bar<S: 'static>(
             None,
             height,
             c,
-            move |s: &mut S, _| {
-                get_mut(s).toggle_expanded();
+            move |s: &mut S, tx| {
+                // Commit the conversation and page bounds together. Otherwise
+                // Rune keeps a fading conversation over the expanded surface.
+                if get_mut(s).toggle_expanded() { tx.instant(); }
             },
         ));
     }

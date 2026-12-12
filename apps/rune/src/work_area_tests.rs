@@ -1632,6 +1632,40 @@ fn browser_slides_with_work_tabs_and_keeps_its_viewport_size() {
     }
 }
 
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+#[test]
+fn browser_expansion_keeps_one_opaque_page_and_no_fading_conversation() {
+    let mut rt = app(1400.);
+    rt.poll = Some(reveal_poll);
+    rt.state.browser.new_tab("https://example.com/");
+    rt.state.work_area_state.show_browser();
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+    let split = rt.state.browser.native_rect();
+    for expand in [true, false] {
+        if expand {
+            let [x, y, w, h] = crate::tests::find(&rt, "work-area-size-toggle").unwrap();
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+        } else {
+            rt.key(chord('b', true));
+        }
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+            let elements = rt.elements();
+            let pages: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("browser-viewport")).collect();
+            let chat: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("conversation-pane")).collect();
+            assert_eq!(pages.len(), 1);
+            let page = pages[0];
+            assert!(!page.exiting && page.opacity * page.layer_opacity > 0.99);
+            assert_eq!(page.rect, rt.state.browser.native_rect());
+            assert_eq!(page.rect[2] > split[2] + 100., expand);
+            assert_eq!(chat.len(), usize::from(!expand));
+            assert!(chat.iter().all(|e| !e.exiting && e.opacity * e.layer_opacity > 0.99));
+        }
+    }
+}
+
 /// A disposable `/api/workbench/live-pages` that counts reads and can answer slowly or fail.
 struct LivePagesServer {
     endpoint: String,

@@ -2160,7 +2160,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.work_area && !(ev.is_command('m') && s.narrow.get())
         && work_area::on_key(&mut s.work_area_state, &mut s.browser, ev)
     {
-        if ev.is_command('m') {
+        if ev.is_command('b') && ev.mods.shift {
+            tx.instant();
+        } else if ev.is_command('m') {
             tx.focus_when_shown(if s.work_area_state.mini_chat.open { "message" } else { "work-area-mini-chat-toggle" }, false);
         } else if ev.key == Key::Tab && let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
             tx.scroll_into_view_in("work-area-strip", key);
