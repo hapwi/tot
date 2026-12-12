@@ -4718,6 +4718,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND message.role = 'assistant' AND message.streaming = 0
               AND message.created_at >= ${DateTime.formatIso(since)}
               AND message.message_id NOT GLOB 'act-as-progress:*'
+              ${threadId.startsWith("tot-project-bot:")
+                ? sql`AND message.message_id GLOB 'project-assignment-result:*'` : sql``}
               AND json_extract(message.payload_json, '$.creationSource') = 'server'
               AND json_extract(message.payload_json, '$.createdBy') = 'agent'
               AND json_extract(message.payload_json, '$.context.totVoice') IS NOT 1
@@ -8348,6 +8350,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
           messageRoles: ["assistant"], messageRunIds: [null],
         }).pipe(Effect.map(({ messages }) => messages.filter((message) =>
           message.creationSource === "server" && message.createdBy === "agent" && !message.streaming &&
+          (!scope.threadId.startsWith("tot-project-bot:") || message.id.startsWith("project-assignment-result:")) &&
           message.context?.totVoice !== true && !message.id.startsWith("act-as-progress:") && message.text.trim() &&
           DateTime.toEpochMillis(message.createdAt) >= DateTime.toEpochMillis(since) &&
           !outcomeReceipts.has(outcomeKey(scope, message.id)),

@@ -86,7 +86,7 @@ import {
   consultationToolAllowed,
 } from "./persona-collaboration.ts";
 import { PersonaTotMessages, personaTotTool } from "./persona-tot-messages.ts";
-import { projectBotAssignment, projectBotAssignmentTool } from "./project-bot-assignments.ts";
+import { isProjectQuestion, projectBotAssignment, projectBotAssignmentTool } from "./project-bot-assignments.ts";
 import { threadFindings, threadFindingsTool } from "./thread-findings.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { providerInstructions } from "../provider/instructions.ts";
@@ -4428,6 +4428,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const workerRead = (tool==="tot_project_dev_server" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
+        if (owner.run.userMessageId && isProjectQuestion(this.store, owner.run.userMessageId) &&
+            !(tool === projectFilesTool.name && (args?.action === "list" || args?.action === "read")) &&
+            !(tool === projectEvidenceTool.name && args?.action === "recall") &&
+            !isPullRequestWatchRead(tool))
+          throw new Error("This project question is read-only. Answer from your own files, evidence or pull requests.");
         if (tool === projectFilesTool.name && args?.action === "write") {
           const ref = childProjection.providerThreads.find(thread => thread.id === owner.run.providerThreadId)?.nativeThreadRef;
           if (ref?.driver === "codex" && ref.strength === "strong") nativeImageThread = ref.nativeId;

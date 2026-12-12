@@ -551,6 +551,7 @@ export const layer: Layer.Layer<
 
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
         thread: projection.thread,
+        projectQuestion: message.context?.totProjectQuestion === true,
         modelSelection: run.modelSelection,
       });
       const existingSessionProjection = projection.providerSessions.find(

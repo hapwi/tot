@@ -5519,7 +5519,7 @@ test("isolated project bots coordinate an assignment through owned work and retu
   assert.equal(commands.length, 1, "coordination and completion do not dispatch another assignment");
 });
 
-function contextualAssignmentFixture(t: test.TestContext) {
+function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Studio Services") {
   const f = fixture(t);
   const senderThread = "tot-project-bot:sender";
   const targetThread = "tot-project-bot:studio";
@@ -5527,7 +5527,7 @@ function contextualAssignmentFixture(t: test.TestContext) {
   f.store.set("chat-t3-runtime", { environmentId: "native" });
   f.store.set("discovery", { environmentId: "native", projects: [
     { id: "sender", title: "Sender", workspaceRoot: join(f.directory, "sender") },
-    { id: "studio", title: "Studio Services", workspaceRoot: join(f.directory, "studio-services") },
+    { id: "studio", title: recipientTitle, workspaceRoot: join(f.directory, "studio-services") },
   ] });
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
   const sender = actAs.recipient("project:sender");
@@ -5600,6 +5600,68 @@ function contextualAssignmentFixture(t: test.TestContext) {
   return { f, actAs, sender, target, post, send, source, recipient, recipientCommands, targetThread, claims, delivery,
     steer: () => { steerNext = true; } };
 }
+
+test("project questions read the recipient checkout and relay one answer without granting work", async (t) => {
+  const { f, post, send, source, recipient, recipientCommands, targetThread, delivery } =
+    contextualAssignmentFixture(t, "Tot");
+  const request = "can you ask the tot project what needs to be done so we can start hosting the download files for mac and linux and how it can auto update whenever there is a new release";
+  const original = await post("question", request);
+  for (const invalid of [
+    "We could ask the Tot project what needs to be done.",
+    "Ask the Tot project and Sender how the feed works.",
+    "Ask the Tot project how updates work. Hold off.",
+    "Ask the Tot project what ships and ask Sender to publish it.",
+  ]) {
+    original.text = invalid;
+    assert.equal((await send(invalid)).isError, true, invalid);
+  }
+  original.text = request;
+  const first = await send();
+  assert.equal(first.structuredContent?.kind, "question", first.content[0].text);
+  assert.equal(first.structuredContent.status, "queued");
+  assert.equal((await send(request)).structuredContent?.assignmentId, first.structuredContent.assignmentId);
+  assert.equal(recipientCommands.length, 1);
+  const command = recipientCommands[0]!;
+  assert.equal(command.text, request);
+  assert.equal(command.context?.totProjectQuestion, true);
+  assert.match(command.context?.totProjectContext ?? "", /Read-only question from .*Sender/);
+  assert.deepEqual(command.dispatchMode, { type: "queue_after_active" });
+  const run = recipient.runs[0]!;
+  run.status = "running";
+  recipient.providerThreads.push({ id: "bot-provider", providerInstanceId: "fixture-provider",
+    providerSessionId: "tot-session" } as ChatProjection["providerThreads"][number]);
+  const claims = { threadId: targetThread, runtimeProviderSessionId: "tot-session" };
+  const root = join(f.directory, "studio-services");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "release.md"), "Signed Mac and Linux downloads.");
+  const read = (await f.invoke("tot_project_files", { action: "read", path: "release.md" }, claims)).result;
+  assert.match(read.content[0].text, /Signed Mac and Linux downloads/);
+  for (const [tool, args] of [
+    ["tot_project_files", { action: "delete", path: "release.md" }],
+    ["delegate_task", { task: "Publish the release" }],
+    ["tot_project_assignment", { action: "send", id: "project:sender" }],
+  ] as const) {
+    const denied = (await f.invoke(tool, args, claims)).result;
+    assert.match(denied.content[0].text, /read-only/);
+  }
+  const answers: string[] = [];
+  t.mock.method(f.chat, "recordFact", async (
+    fact: { messageId: string; text: string }, guard?: () => void, threadId?: string,
+  ) => {
+    guard?.();
+    assert.equal(threadId, source.thread.id);
+    answers.push(fact.text);
+    return { messageId: fact.messageId };
+  });
+  run.status = "completed";
+  recipient.messages.push(nativeMessage("answer", { threadId: targetThread, runId: run.id,
+    role: "assistant", text: "See release.md for the signed artifacts." }));
+  const check = () => (delivery as unknown as { check: () => Promise<void> }).check();
+  await check();
+  await check();
+  assert.equal(answers.length, 1);
+  assert.match(answers[0]!, /Project answer from Tot[.][\s\S]*See release.md/);
+});
 
 test("Main Tot and a project bot can start the same bounded assignment", async (t) => {
   const request = "Ask Studio Services to build a local download page. Leave the App Store button disabled.";

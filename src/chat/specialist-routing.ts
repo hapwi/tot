@@ -158,6 +158,15 @@ const exactName = (words: string[], project: ProjectNames) =>
   );
 const namesExactly = (words: string[], project: ProjectNames) => exactName(words, project) > 0;
 
+/** A question names one recipient and confers no implementation authority. */
+export function explicitlyAskedProject(request: string, projects: readonly ProjectNames[]) {
+  if (!/^\p{L}/u.test(request)) return;
+  const lead = tokens(request).join(" ").replace(/^(?:(?:can|could|would) (?:you|we) )?(?:please )?/, "");
+  const ask = lead.match(/^(?:ask|check with|find out from) (.+?) (?:about|what|which|how|when|where|why|whether|if|who|to explain|to clarify|to confirm|to describe) (.+)$/);
+  if (!ask || /\b(?:and|then|also) (?:ask|have|tell|check with|send to)\b/.test(lead)) return;
+  return assignmentProjectName(ask[1]!, projects);
+}
+
 export function explicitlyAssignedProject(request: string, projects: readonly ProjectNames[]) {
   if (!/^\p{L}/u.test(request)) return;
   const lead = tokens(request).join(" ").replace(/^(?:(?:can|could) (?:you|we) |would you )?(?:please )?/, "");

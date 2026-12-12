@@ -158,6 +158,33 @@ describe("Tot conversation context", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it("carries project replies into the next user turn without a bot reply loop", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const threadId = "tot-project-bot:website" as OrchestrationV2ConversationMessage["threadId"];
+      const message = { ...fact("user", "How should the site update?"), threadId,
+        createdBy: "user" as const, context: { version: 1 as const, records: [], totProjectContext: "Site" } };
+      const answer = { ...fact("project-assignment-result:1", "Use the signed feed."), threadId };
+      const seen: string[] = [];
+      const store = {
+        getUnacknowledgedTotOutcomes: () => Effect.succeed([answer, fact("other", "Unrelated report")]),
+        acknowledgeTotOutcomes: (_scope: unknown, ids: readonly string[]) =>
+          Effect.sync(() => { seen.push(...ids); }),
+      } as Parameters<typeof prepareTotConversationOutcomes>[0] & Parameters<typeof totConversationInput>[0];
+      const provider = { id: "provider", nativeThreadRef: { nativeId: "native" } } as
+        Parameters<typeof prepareTotConversationOutcomes>[2];
+      expect(await Effect.runPromise(prepareTotConversationOutcomes(store, threadId, provider, answer))).toBeUndefined();
+      const outcome = (await Effect.runPromise(prepareTotConversationOutcomes(store, threadId, provider, message)))!;
+      const input = await Effect.runPromise(totConversationInput(store, threadId, message, undefined, outcome.prefix));
+      expect(input).toContain("Use the signed feed.");
+      expect(input).not.toContain("Unrelated report");
+      expect(input).toContain(message.text);
+      expect(seen).toEqual([]);
+      await Effect.runPromise(outcome.acknowledge);
+      expect(seen).toEqual([answer.id]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("carries the first user question into a same-turn steer and skips agent notifications", async () => {
     vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
     try {

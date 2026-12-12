@@ -7285,6 +7285,26 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 });
 
 for (const [name, layer] of [["sqlite", layerTest], ["memory", ProjectionStore.layerMemory]] as const) {
+  it.effect(`${name} retrieves project replies even after unrelated reports`, () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("site-replies", ThreadId.make("tot-project-bot:site"));
+      const scope = { threadId, providerThreadId: ProviderThreadId.make("provider:site"), nativeThreadId: "site" };
+      const since = DateTime.makeUnsafe(1800000000000);
+      const answer = MessageId.make("project-assignment-result:tot");
+      for (let index = 0; index < 26; index++) {
+        const now = DateTime.makeUnsafe(1800000000000 + index);
+        yield* store.apply({ id: EventId.make(`reply-${index}`), type: "message.updated", threadId, occurredAt: now,
+          payload: { id: index ? MessageId.make(`other-${index}`) : answer, threadId, runId: null, nodeId: null,
+            role: "assistant", createdBy: "agent", creationSource: "server", text: "Report",
+            attachments: [], streaming: false, createdAt: now, updatedAt: now },
+        });
+      }
+      assert.deepEqual((yield* store.getUnacknowledgedTotOutcomes(scope, since)).map(m => m.id), [answer]);
+      yield* store.acknowledgeTotOutcomes(scope, [answer]);
+      assert.deepEqual(yield* store.getUnacknowledgedTotOutcomes(scope, since), []);
+    }).pipe(Effect.provide(layer)),
+  );
   it.effect(`${name} bounds the newest detached assistant outcomes independently of user turns`, () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
