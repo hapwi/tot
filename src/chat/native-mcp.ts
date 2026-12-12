@@ -1364,7 +1364,7 @@ export class NativeMcp {
         });
         const { thread, runs } = worker;
         if (thread.id === args.threadId && thread.id.startsWith("tot-project-bot:"))
-          throw new Error("t3_thread_send steers your own workers. Use tot_project_assignment only if the user explicitly assigned work to that registered project bot.");
+          throw new Error("t3_thread_send steers your own workers. Use tot_project_assignment if the user explicitly asked that project a question or assigned it work.");
         if (
           thread.id !== args.threadId ||
           thread.projectId !== projection.thread.projectId ||

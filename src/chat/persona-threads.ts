@@ -1268,7 +1268,13 @@ export class PersonaThreads {
       const workspaceContext = persona.projectBot
         ? projectContextBrief(this.main.store, session.environmentId, projectId)
         : "";
-      const projectContext = [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
+      const question = assignment?.kind === "question";
+      const projectContext = question
+        ? [
+            `Read-only question from ${JSON.stringify(this.actAs.threadOwner(assignment.source.threadId)?.name ?? assignment.source.projectId)}. Answer from your own registered project using tot_project_files list/read. Verify currently shipped behavior at the release tag when relevant. Cite paths and revisions, distinguish verified facts from proposals, and explain what each project needs to provide, how changes propagate and what remains open. Return the answer here for automatic delivery. Do not share private chat, credentials or signing material. Do not edit, delegate, send messages, publish or install anything.`,
+            workspaceContext, replyStyle,
+          ].join("\n\n")
+        : [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??
@@ -1283,6 +1289,7 @@ export class PersonaThreads {
                 context: {
                   version: 1, records: options.context?.records ?? [],
                   totProjectContext: projectContext.slice(0, 64_000),
+                  ...(question ? { totProjectQuestion: true } : {}),
                   ...(options.voiceReadback ? { totVoice: true } : {}),
                   ...(options.fromTot || queue ? {
                     totProjectHandoff: options.workerBriefEvidence
@@ -1517,7 +1524,7 @@ export class PersonaThreads {
     if (!saved) store.set(resultKey, result);
     const relayed = await this.main.recordFact({
       messageId: resultId, attempt: 1,
-      text: `[[act-as:${target.botId}]]\n\nProject assignment report from ${personaName ?? "the recipient"}.\n\n${result.text}`,
+      text: `[[act-as:${target.botId}]]\n\n${assignment.kind === "question" ? "Project answer" : "Project assignment report"} from ${personaName ?? "the recipient"}.\n\n${result.text}`,
     }, () => {
       if (!belongs()) throw new Error("The project assignment changed or stopped before result delivery.");
     }, source.threadId).catch(() => null);

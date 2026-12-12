@@ -42,6 +42,7 @@ export type RuntimePolicyV2Override = typeof RuntimePolicyV2Override.Type;
 export interface RuntimePolicyV2Shape {
   readonly resolve: (input: {
     readonly thread: OrchestrationV2AppThread;
+    readonly projectQuestion?: boolean;
     readonly modelSelection: ModelSelection;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyV2Error>;
 }
@@ -129,12 +130,14 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
-        const runtimeMode = providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
+        // This restriction belongs to the queued question, never the whole project thread.
+        const question = input.projectQuestion && input.thread.id.startsWith("tot-project-bot:");
+        const runtimeMode = question ? "approval-required" : providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode,
-          interactionMode: input.thread.interactionMode,
+          interactionMode: question ? "plan" : input.thread.interactionMode,
           cwd,
-          ...(unattendedReadOnly(input.thread.id, runtimeMode) ? readOnlyWithoutPrompts : {}),
+          ...(question || unattendedReadOnly(input.thread.id, runtimeMode) ? readOnlyWithoutPrompts : {}),
         });
       }),
     });

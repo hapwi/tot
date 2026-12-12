@@ -261,6 +261,7 @@ const COMPOSER_CONTEXT_MAX_SERIALIZED_CHARS = 16_000_000;
 /** The wire fields before records are normalized or dropped. */
 export const OrchestrationMessageContextInput = Schema.Struct({
   // Tot host dispatch metadata. The transcript stores the original message text separately.
+  totProjectQuestion: Schema.optionalKey(Schema.Literal(true)),
   totProjectContext: Schema.optionalKey(BoundedString(64_000)),
   totProjectHandoff: Schema.optionalKey(Schema.Struct({
     userEvidence: Schema.optionalKey(Schema.Union([

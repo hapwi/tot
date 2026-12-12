@@ -18,7 +18,7 @@ import {
 export const personaCollaborationTool: McpTool = {
   name: "tot_personas",
   description:
-    "Find eligible personas or project bots by name and job, or consult one for bounded advice from supplied context. A persona can advise across projects without moving the run, sharing private history, or borrowing the specialist's checkout, apps or account. A consultation may ask one level deeper when materially useful. Results return to the immediate requester, who owns the answer. Identical requests reuse the native receipt. Use status with the returned taskId. For work that needs a different project's resources, ask Tot to route an explicitly authorized project assignment.",
+    "Find eligible personas or project bots by name and job, or consult one for bounded advice from supplied context. A persona can advise across projects without moving the run, sharing private history, or borrowing the specialist's checkout, apps or account. A consultation may ask one level deeper when materially useful. Results return to the immediate requester, who owns the answer. Identical requests reuse the native receipt. Use status with the returned taskId. Project bots: when the user asks a named project for facts from its repository, use tot_project_assignment send instead of consult.",
   inputSchema: {
     type: "object",
     additionalProperties: false,

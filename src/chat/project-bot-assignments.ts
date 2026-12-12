@@ -9,7 +9,7 @@ import type { ChatProjection } from "./contracts.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { projectAssignmentReply } from "./persona-tot-messages.ts";
 import { projectBotBinding, registeredProjectBotThreads } from "./project-bots.ts";
-import { assignmentProjectName, explicitlyAssignedProject, mentionsAssignmentProject, type ProjectNames } from "./specialist-routing.ts";
+import { assignmentProjectName, explicitlyAskedProject, explicitlyAssignedProject, mentionsAssignmentProject, type ProjectNames } from "./specialist-routing.ts";
 
 const maxEvidenceTurns = 12;
 const maxEvidenceLength = 4000;
@@ -18,7 +18,7 @@ const evidenceTurn = { type: "string", minLength: 1, maxLength: maxEvidenceLengt
 export const projectBotAssignmentTool: McpTool = {
   name: "tot_project_assignment",
   description:
-    "Send work the user explicitly assigned to another registered project bot. Find its ID with tot_personas list and pass that ID. Tot reads the verified user request and its limits from this conversation. A reply from Tot can retry only its linked user request. A mention, example or worker note cannot authorize a send. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result returns here.",
+    "When the user asks another project a question, use send to get a read-only answer from its own checkout. For example, ask Tot how release downloads work. Also send work the user explicitly assigns to another registered project bot. Find its ID with tot_personas list and pass that ID. Tot reads the verified user request and its limits from this conversation. A reply from Tot can retry only its linked user request. A mention, example or worker note cannot authorize a send. Use status with the returned assignmentId when asked. Queued does not mean accepted or that a worker started. The result returns here.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -42,6 +42,7 @@ type VerifiedEvidence = { origins: EvidenceOrigin[]; quotes: string[] };
 type UserTurn = { origin: EvidenceOrigin; text: string; cancelled: boolean };
 
 export type ProjectBotAssignment = {
+  kind?: "question";
   id: string;
   environmentId: string;
   source: {
@@ -62,6 +63,11 @@ const assignmentId = (environmentId: string, workId: string, targetBotId: string
   createHash("sha256").update(JSON.stringify([environmentId, workId, targetBotId])).digest("hex");
 const deliveryKey = (assignment: ProjectBotAssignment) =>
   `act-as-delivered:project-bot:${assignment.source.workId}:${assignment.target.botId}`;
+
+export function isProjectQuestion(store: Store, messageId: string) {
+  const id = store.get<string>(`project-assignment-target:${messageId}`);
+  return Boolean(id && store.get<ProjectBotAssignment>(key(id))?.kind === "question");
+}
 
 export function deliveredAssignmentSource(store: Store, target: {
   environmentId: string; threadId: string; messageId: string; botId: string; projectId: string;
@@ -211,7 +217,7 @@ function verifyEvidence(
     explicitlyAssignedProject(quotes[0]!, projects) !== target.id &&
     contextualHandoff(quotes[0]!, quotes[1]!, target.id, projects));
   if (!quotes && anchorTurn.origin.messageId === currentMessageId &&
-      explicitlyAssignedProject(anchorTurn.text, projects) === target.id)
+      (explicitlyAskedProject(anchorTurn.text, projects) ?? explicitlyAssignedProject(anchorTurn.text, projects)) === target.id)
     return verifiedTurns([anchorTurn]);
   if (anchor === current && sparse) {
     // The current run can contain several separate user steers. Use an earlier start
@@ -394,7 +400,8 @@ function resolveAssignment(
           throw missing();
         continue;
       }
-      if (explicitlyAssignedProject(text, projects) === target.id) return verifiedTurns([turn]);
+      if ((explicitlyAskedProject(text, projects) ?? explicitlyAssignedProject(text, projects)) === target.id)
+        return verifiedTurns([turn]);
       if (!startInstruction(text, target.id, projects)) throw missing();
     } else if (contact) {
       if (!contextualHandoff(text, contact.text, target.id, projects)) throw missing();
@@ -422,6 +429,8 @@ function validAssignment(
   projects: readonly ProjectNames[],
 ) {
   if (handoffHold.test(quotes[0]!)) return false;
+  const asked = explicitlyAskedProject(quotes[0]!, projects);
+  if (asked) return quotes.length === 1 && asked === target.id;
   const direct = explicitlyAssignedProject(quotes[0]!, projects) === target.id;
   if (quotes.length === 1) return direct;
   const combined = !direct && contextualHandoff(quotes[0]!, quotes[1]!, target.id, projects);
@@ -436,7 +445,8 @@ function validAssignment(
 async function assignmentStatus(chat: T3ChatCoordinator, assignment: ProjectBotAssignment) {
   const { id: assignmentId, environmentId, target } = assignment;
   const receipt = chat.store.get<{ threadId: string; messageId: string }>(deliveryKey(assignment));
-  const base = { assignmentId, projectId: target.projectId, ...receipt };
+  const base = { assignmentId, projectId: target.projectId, ...receipt,
+    ...(assignment.kind ? { kind: assignment.kind } : {}) };
   if (assignmentSourceStopped(chat.store, assignment)) return { ...base, status: "stopped" };
   if (!receipt)
     return {
@@ -487,7 +497,8 @@ async function assignmentStatus(chat: T3ChatCoordinator, assignment: ProjectBotA
       status: "queued",
       ...(run ? { runId: run.id } : {}),
       ...(run?.queueHeld ? { held: true } : {}),
-      note: "The assignment is in the recipient's queue. No acceptance or worker start is confirmed.",
+      note: assignment.kind === "question" ? "The question is queued in the recipient project. Its answer will return here."
+        : "The assignment is in the recipient's queue. No acceptance or worker start is confirmed.",
     };
   if (["cancelled", "interrupted", "rolled_back", "failed"].includes(run.status))
     return { ...base, status: run.status, runId: run.id };
@@ -495,7 +506,8 @@ async function assignmentStatus(chat: T3ChatCoordinator, assignment: ProjectBotA
     ...base,
     status: "accepted",
     runId: run.id,
-    note: "The recipient's exact run has taken the assignment. This does not confirm a worker started.",
+    note: assignment.kind === "question" ? "The recipient project is checking the question. Its answer will return here."
+      : "The recipient's exact run has taken the assignment. This does not confirm a worker started.",
   };
 }
 
@@ -571,11 +583,13 @@ export async function projectBotAssignment(
     const { origins, quotes } = verifiedEvidence;
     if (!validAssignment(quotes, names, projects))
       throw new Error(
-        "The user must explicitly assign this task to one unambiguous registered project without a stop or hold. A mention is not a handoff.",
+        "The user must explicitly assign work or ask a question of one unambiguous registered project without a stop or hold. A mention is not a handoff.",
       );
     const workId = origins[0]!.workId;
     const id = assignmentId(environmentId, workId, target.id);
+    const question = explicitlyAskedProject(quotes[0]!, projects) === target.id;
     const assignment: ProjectBotAssignment = {
+      ...(question ? { kind: "question" } : {}),
       id,
       environmentId,
       source: {
@@ -612,6 +626,7 @@ export async function projectBotAssignment(
         const liveProjects = actAs.projectBots().map((bot) => ({ ...bot, ...bot.projectIdentity }));
         const liveTarget = liveProjects.find((project) => project.id === target.id);
         if (!liveTarget || !validAssignment(quotes, liveTarget, liveProjects) ||
+            question !== (explicitlyAskedProject(quotes[0]!, liveProjects) === target.id) ||
             JSON.stringify(verifyEvidence(chat, verified, run.id, messageId, requestedQuotes, liveTarget, liveProjects)) !==
               JSON.stringify(verifiedEvidence))
           throw new Error("The sending assignment changed. No assignment was sent.");
@@ -624,7 +639,7 @@ export async function projectBotAssignment(
     const evidenceHash = createHash("sha256")
       .update(quotes.length === 1 ? evidence : JSON.stringify(quotes))
       .digest("hex");
-    if (previous && previous.source.threadId !== projection.thread.id)
+    if (previous && (previous.source.threadId !== projection.thread.id || previous.kind !== assignment.kind))
       throw new Error(
         "This request already has a different assignment for that project. Read its receipt before retrying.",
       );

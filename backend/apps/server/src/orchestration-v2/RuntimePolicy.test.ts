@@ -161,6 +161,15 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       try {
         const resolve = (id: string, runtimeMode: RuntimeMode) =>
           policy.resolve({ thread: makeThread({ now, worktreePath: null, runtimeMode, id }), modelSelection });
+        const thread = makeThread({ now, worktreePath: null, runtimeMode: "full-access", id: "tot-project-bot:tot" });
+        const question = yield* policy.resolve({ thread, modelSelection, projectQuestion: true });
+        assert.equal(question.runtimeMode, "approval-required");
+        assert.equal(question.interactionMode, "plan");
+        assert.equal(question.approvalPolicy, "never");
+        assert.deepEqual(question.sandboxPolicy, { type: "readOnly" });
+        const next = yield* policy.resolve({ thread, modelSelection });
+        assert.equal(next.runtimeMode, "full-access");
+        assert.equal(next.sandboxPolicy, undefined);
         const worker = yield* resolve("tot-worker:review", "approval-required");
         assert.equal(worker.approvalPolicy, "never");
         assert.deepEqual(worker.sandboxPolicy, { type: "readOnly" });
