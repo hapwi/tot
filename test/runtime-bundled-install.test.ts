@@ -90,15 +90,18 @@ test("installed hosts start their verified bundled engine without another depend
   );
   // No process is launched: service calls and the backend descriptor are isolated fixtures.
   store.set("chat-t3-runtime", { phase: "ready" } as never);
-  t.mock.method(globalThis, "fetch", async () =>
-    Response.json({
+  let probes = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++probes === 1) throw new DOMException("Recovering", "TimeoutError");
+    return Response.json({
       environmentId: "same-engine",
       orchestrationProtocolVersion: 2,
-    }),
-  );
+    });
+  });
   const { TotChatRuntime } = await import("../src/chat/runtime.ts");
   const runtime = new TotChatRuntime(store, directory, root);
   await runtime.install({ bundledDistribution: true });
+  assert.equal(probes, 2);
   const installed = store.get("chat-t3-runtime")!;
   assert.equal(installed.distribution, distribution);
   assert.equal(installed.manifestPath, join(root, "out/tot-chat-artifact.json"));

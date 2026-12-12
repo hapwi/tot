@@ -57,9 +57,15 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   };
   const activeRun = projection.runs[0];
   let completeAfterFirstRead = false;
+  let timedOut = 0;
   class Client {
+    authorized() { return true; }
     async provisionAuthorization() {}
     async config() {
+      if (timedOut > 0) {
+        timedOut--;
+        throw new DOMException("Recovering", "TimeoutError");
+      }
       return {
         environment: { environmentId: "owned", capabilities: { threadRestartContinuation: true } },
         settings: { continueThreadsAfterServerUpdate: true },
@@ -119,7 +125,11 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const { TotChatRuntime } = await import("../src/chat/runtime.ts");
+  const { TotChatRuntime, observeProviderSessionUpdateWait } = await import("../src/chat/runtime.ts");
+  timedOut = 3;
+  assert.match((await observeProviderSessionUpdateWait(store, "owned"))!.message, /recovering/);
+  assert.equal(timedOut, 0);
+  assert.equal(stops, 0);
   const saved = { environmentId: "owned", sourceCommit: "source" } as Record<
     string,
     string

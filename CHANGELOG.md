@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updates wait for chat recovery before stopping the host. Restart checks use indexes for unfinished work so long conversations take less time to check.
+
 ## 2.17.0 - 2026-12-12
 
 - The Work area now uses embedded Chromium on Mac and Linux. Tot Browse can read below the fold, click, type and scroll in managed tabs. The engine downloads on first use. Linux password-keyring actions remain available only in WebKit builds.

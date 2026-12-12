@@ -319,7 +319,8 @@ export async function installHost(
         const live = new Store(dataDir, { readOnly: true });
         try {
           const wait = await observeProviderSessionUpdateWait(live, session.environmentId);
-          if (wait) return providerSessionWait(wait);
+          if (wait instanceof ProviderSessionUpdatePending) return providerSessionWait(wait);
+          if (wait) return deferred(wait.message);
         } finally {
           live.close();
         }
