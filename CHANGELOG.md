@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project work shows worker cards without repeating your original prompt above each group.
+
 - Chromium keeps the page outline when extra text, tables or viewport details take too long. Tot can recheck the same desktop tab once if the renderer misses a read.
 
 - On iPhone, open Chats and Review from Channels, inspect conversation context, and edit project instructions and documents. Full-control pairings can manage host settings, favorite models and choose the default worker model.
