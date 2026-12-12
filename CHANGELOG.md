@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.21.0
 
 - Codex can discover most Tot tools on demand, keeping more room for your work. Click a Context tile or row to inspect estimated sizes and counts for tool definitions, calls and other items. Incomplete history records no longer hide unrelated messages in the estimate.
 
