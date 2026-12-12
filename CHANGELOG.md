@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Follow-ups sent while a worker compacts its conversation now wait in its own queue and automatically resume delivery when compaction finishes.
+
 
 - Settings opens in a centered dialog over your workspace. Close it with Escape, the close button or a click outside to return to your chat, draft or Usage page.
 
