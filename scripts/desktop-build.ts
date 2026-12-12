@@ -1,3 +1,4 @@
+import { updateBlocks } from "./update-blocks.ts";
 import { joinBuilds, withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
@@ -549,6 +550,7 @@ export async function packageDesktop({
             blockmapSha256: await hash(blockmap),
             archiveSha512: differential.sha512,
             archiveSize: differential.size,
+            updateBlocks: updateBlocks(await readFile(archive)),
           }
         : {}),
       webAuthn: {},

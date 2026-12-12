@@ -2,6 +2,14 @@
 
 For Stable, local builds can publish the same GitHub Release archives, manifests, checksums, Linux update feed and Mac blockmap used by the in-app updater. Stable packaging is manual. [Latest snapshots](desktop-update-channels.md) build only in GitHub Actions.
 
+## Paired local build
+
+On the Linux builder, run `vp run release:pair --check` for a read-only check of both builders, signing, notarization access and GitHub permissions. The Linux checkout is `~/tot-release-src-linux`. The Apple Silicon checkout is `~/tot-release-src` on SSH host `mac` (override with `TOT_RELEASE_MAC`). Both need rsync. Keep the signing environment in `~/.private_keys/tot-signing/signing.env` on the Mac.
+
+Only after release approval, run `vp run release:pair --publish VERSION FULL_MAIN_SHA` from clean, merged main on Linux. The command transfers the exact Git commit, builds on both computers in parallel, returns the signed Mac artifacts to Linux and runs prepare, upload and publish. The public download repository receives the packaged release assets. Private source stays in the original repository. An interrupted upload can reuse the matching build receipts, which are verified on upload. This command does not install either app.
+
+## Individual steps
+
 Reuse a dedicated clean build checkout on each machine, checked out at the exact merged release commit, rather than creating a permanent directory for every version. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 24 or newer, [Vite+](https://viteplus.dev) (`vp`), Go 1.27.3, and Git. Vite+ runs the pinned Bun for Tot and the pinned pnpm 11.10.0 for the backend. Only the publishing machine needs authenticated `gh`.
 
 Install locked root dependencies with `vp install --frozen-lockfile --ignore-scripts`. Add the pinned Go binary to the build's PATH. These commands do not install, activate or restart Tot.
