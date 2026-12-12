@@ -60,7 +60,6 @@ const environmentKeys = new Set([
   "SSL_CERT_DIR",
   "CARGO_HOME",
   "RUSTUP_HOME",
-  "TOT_RUNE_CEF_APP",
 ]);
 
 export function devEnvironment(root: string, ports: [number, number], inherited = process.env) {
@@ -69,7 +68,6 @@ export function devEnvironment(root: string, ports: [number, number], inherited 
   );
   return {
     ...environment,
-    TOT_RUNE_CEF_APP: environment.TOT_RUNE_CEF_APP,
     TOT_SUPERVISOR: join(root, "supervisor"),
     TOT_PORT: String(ports[0]),
     TOT_CHAT_PORT: String(ports[1]),
@@ -203,10 +201,6 @@ async function runDev(options: Options) {
           appTarget,
           "--bin",
           "tot-rune",
-          ...((process.platform === "darwin" || process.platform === "linux") &&
-          env.TOT_RUNE_CEF_APP
-            ? ["--features", "cef-dev"]
-            : []),
         ],
         ["inherit", "inherit", "inherit"],
       ).completion,

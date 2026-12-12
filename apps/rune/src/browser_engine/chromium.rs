@@ -1,4 +1,4 @@
-//! Experimental CEF surface for Tot Dev. The child owns Chromium and every tab;
+//! Isolated CEF surface for Tot. The child owns Chromium and every tab;
 //! Rune draws its frames and exposes only the Browse fork's managed page tools.
 use super::{Cmd, DeviceCommandGuard, Event, Outbox, TabId, safe_action::PageAction};
 use anyhow::{Result, bail};
@@ -7,24 +7,14 @@ use browse_cdp::{Cdp, CdpError, CdpTabDriver, embedded::EmbeddedCdp};
 use browse_core::{
     Arg, Browser, Content, HandoffResult, TabDriver, TabInfo, TabOptions, TabState, ToolContext,
 };
-use rune::native_surface::{ByteFrame, Format};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        Arc, Mutex, Weak,
-        mpsc::{SyncSender, sync_channel},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
-
-const MAX_WIRE: u64 = 1024 * 1024 + 128;
-
 
 struct Tab {
     id: TabId,
@@ -36,7 +26,7 @@ struct Tab {
     guard: Arc<Mutex<Option<DeviceCommandGuard>>>,
     action: tokio::sync::Mutex<()>,
     url: Mutex<String>,
-    surface: rune::NativeSurface,
+    native: u64,
 }
 
 #[async_trait]
@@ -77,89 +67,135 @@ impl Browser for Tab {
     }
 }
 
-pub(super) struct Engine {
-    parent: rune::WindowHandle,
-    out: Outbox,
-    tx: SyncSender<Value>,
-    root: PathBuf,
-    tabs: Arc<Mutex<HashMap<TabId, Arc<Tab>>>>,
-    runtime: tokio::runtime::Runtime,
-    shown: Arc<Mutex<Option<TabId>>>,
-    parked: Cell<[Option<TabId>; 2]>,
-    viewport: Cell<Option<(TabId, [i32; 2], u32)>>,
-}
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use browser_pane::{
+    BrowserHost, EngineStatus,
+    protocol::{ContextKind, PreviewSpec},
+};
+use std::{
+    cell::RefCell,
+    sync::mpsc::{self, Receiver, Sender},
+    time::Instant,
+};
 
+enum Reply {
+    Agent(TabId, Value),
+    Capture(TabId, String, Option<u64>),
+    Video(TabId),
+    Control,
+}
+enum Work {
+    Agent(TabId, Value),
+    Save(u64, u64, Option<String>),
+}
+#[derive(Default, PartialEq)]
+struct Page {
+    url: String,
+    title: String,
+    loading: bool,
+    back: bool,
+    forward: bool,
+    error: Option<String>,
+}
+struct State {
+    host: BrowserHost,
+    tabs: HashMap<TabId, Arc<Tab>>,
+    pages: HashMap<TabId, Page>,
+    pending: HashMap<u64, (Instant, Reply)>,
+    artifacts: HashMap<u64, String>,
+    rx: Receiver<Work>,
+    status: EngineStatus,
+}
+pub(super) struct Engine {
+    parent: Option<rune::WindowHandle>,
+    out: Outbox,
+    tx: Sender<Work>,
+    state: RefCell<State>,
+    runtime: tokio::runtime::Runtime,
+    shown: Cell<Option<TabId>>,
+    floating: Cell<Option<TabId>>,
+}
 impl Engine {
-    pub(super) fn start(
-        parent: &rune::WindowHandle,
-        out: Outbox,
-    ) -> std::result::Result<Self, String> {
-        let Some(root) = crate::development_directory() else {
-            return Err("Chromium is only available in Tot Dev.".into());
+    pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
+        let dirs = if let Some(root) = crate::development_directory() {
+            rune::dirs::AppDirs::rooted(root.join("chromium"), "tot.dev.browser")
+        } else {
+            rune::dirs::AppDirs::new("com.hapwi.tot.browser").ok_or("No browser data directory")?
         };
-        let app = PathBuf::from(std::env::var_os("TOT_RUNE_CEF_APP").unwrap_or_default());
-        if !app.is_absolute() {
-            return Err("Choose an absolute path to the Tot Chromium helper.".into());
-        }
-        let root = root.join("chromium");
-        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        #[cfg(target_os = "macos")]
-        let app = app.join("Contents/MacOS/Tot Chromium");
-        let mut child = Command::new(app)
-            .arg(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("Couldn’t start Tot Chromium. {error}"))?;
-        let mut stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = sync_channel::<Value>(96);
-        std::thread::spawn(move || {
-            for message in rx {
-                let shutdown = message["kind"] == "shutdown";
-                if serde_json::to_writer(&mut stdin, &message).is_err()
-                    || stdin.write_all(b"\n").is_err()
-                    || shutdown
-                {
-                    break;
-                }
-            }
-        });
-        let tabs = Arc::new(Mutex::new(HashMap::new()));
-        let weak = Arc::downgrade(&tabs);
-        let shown = Arc::new(Mutex::new(None));
-        let (pipe_root, pipe_out, pipe_shown) = (root.clone(), out.clone(), shown.clone());
-        std::thread::spawn(move || {
-            read_broker(stdout, weak, &pipe_root, &pipe_out, &pipe_shown);
-            let _ = child.wait();
-        });
+        Self::new(Some(parent.clone()), out, dirs)
+    }
+    fn new(
+        parent: Option<rune::WindowHandle>,
+        out: Outbox,
+        dirs: rune::dirs::AppDirs,
+    ) -> Result<Self, String> {
+        browser_pane::installer::set_home(dirs);
+        let mut host = BrowserHost::new();
+        host.set_waker(out.wake.clone());
+        host.set_message_waker(out.wake.clone());
+        let (tx, rx) = mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
-            .map_err(|error| error.to_string())?;
+            .map_err(|e| e.to_string())?;
         Ok(Self {
-            parent: parent.clone(),
-            root,
+            parent,
             out,
             tx,
-            tabs,
             runtime,
-            shown,
-            parked: Cell::default(),
-            viewport: Cell::new(None),
+            shown: Cell::new(None),
+            floating: Cell::new(None),
+            state: RefCell::new(State {
+                host,
+                rx,
+                tabs: Default::default(),
+                pages: Default::default(),
+                pending: Default::default(),
+                artifacts: Default::default(),
+                status: EngineStatus::Unchecked,
+            }),
         })
     }
-
-    fn queue(&self, value: Value) {
-        let _ = self.tx.try_send(value);
-    }
-
     fn tab(&self, id: TabId) -> Option<Arc<Tab>> {
-        self.tabs.lock().unwrap().get(&id).cloned()
+        self.state.borrow().tabs.get(&id).cloned()
     }
-
-    fn open(&self, id: TabId, url: String) {
+    pub(super) fn open(&self, id: TabId, url: String, private: bool, html: Option<String>) {
+        let mut s = self.state.borrow_mut();
+        if s.tabs.contains_key(&id) {
+            return;
+        }
+        let agent = super::bot_input(id);
+        let native = if let Some(html) = html {
+            let spec = PreviewSpec::Artifact {
+                artifact_id: uuid::Uuid::new_v4().to_string(),
+                path: "index.html".into(),
+            };
+            let n = s.host.open_preview_tab("index.html", spec, false);
+            s.artifacts.insert(n, html);
+            n
+        } else {
+            s.host.open_tab_with_context(
+                &url,
+                vec![],
+                if private {
+                    ContextKind::Private
+                } else {
+                    ContextKind::Default
+                },
+                !agent,
+                agent,
+            )
+        };
+        if agent
+            && let Some(old) = self
+                .shown
+                .get()
+                .and_then(|id| s.tabs.get(&id))
+                .map(|t| t.native)
+        {
+            s.host.focus_tab(old);
+        }
         let guard: Arc<Mutex<Option<DeviceCommandGuard>>> = Arc::new(Mutex::new(None));
         let command_guard = guard.clone();
         let tx = self.tx.clone();
@@ -181,8 +217,9 @@ impl Engine {
                     ])
                 })
                 .flatten();
-            tx.try_send(json!({"kind":"cdp", "tab":id, "message":message}))
+            tx.send(Work::Agent(id, message))
                 .map_err(|_| CdpError::Disconnected)?;
+            (out.wake)();
             if let Some(point) = pointer {
                 out.post(Event::ChromiumPointer {
                     id,
@@ -192,119 +229,151 @@ impl Engine {
             Ok(())
         }));
         let _enter = self.runtime.enter();
-        let driver = CdpTabDriver::new(cdp.clone());
-        let surface = rune::NativeSurface::new();
-        surface.set_waker(self.out.wake.clone());
-        self.tabs.lock().unwrap().insert(
+        let driver = CdpTabDriver::managed_document(cdp.clone());
+        s.tabs.insert(
             id,
             Arc::new(Tab {
                 id,
+                native,
                 cdp,
                 driver,
                 guard,
-                url: Mutex::new(url.clone()),
+                url: Mutex::new(url),
                 state: Default::default(),
                 action: Default::default(),
-                surface,
             }),
         );
-        self.queue(json!({"kind":"open","tab":id,"url":url}));
     }
-
-    pub(super) fn input(&self, id: TabId, mut value: Value) {
-        if super::bot_input(id) || *self.shown.lock().unwrap() != Some(id) {
+    pub(super) fn surface(&self, id: TabId) -> Option<browser_pane::TabSurface> {
+        let s = self.state.borrow();
+        Some(s.host.tab(s.tabs.get(&id)?.native)?.surface.clone())
+    }
+    pub(super) fn key(&self, id: TabId, ev: &rune::KeyEvent) -> bool {
+        if !self.visible(id) || super::bot_input(id) {
+            return false;
+        }
+        let Some(tab) = self.tab(id) else {
+            return false;
+        };
+        let mut s = self.state.borrow_mut();
+        let result = s.host.embed_key(tab.native, ev, true);
+        s.host.embed_key(tab.native, ev, false);
+        result == browser_pane::EmbedKeyOutcome::Handled
+    }
+    pub(super) fn input(&self, id: TabId, v: Value) {
+        if !self.visible(id) || super::bot_input(id) {
             return;
         }
-        value["tab"] = json!(id);
-        self.queue(value);
-    }
-
-    pub(super) fn surface(&self, id: TabId) -> Option<rune::NativeSurface> {
-        Some(self.tab(id)?.surface.clone())
-    }
-
-    fn keep_tab_frame(&self, previous: Option<TabId>, next: Option<TabId>) {
-        let parked = self.parked.get();
-        let retained = retained_tabs(previous, next, parked);
-        self.parked.set(retained);
-        for id in previous.into_iter().chain(parked.into_iter().flatten()) {
-            if Some(id) != next && !retained.contains(&Some(id))
-                && let Some(tab) = self.tab(id)
-                && tab.surface.latest().is_some()
-            {
-                tab.surface.clear();
+        let Some(tab) = self.tab(id) else { return };
+        let n = tab.native;
+        let h = &mut self.state.borrow_mut().host;
+        let f = |k: &str| v[k].as_f64().unwrap_or_default() as f32;
+        let (x, y) = (f("x"), f("y"));
+        match v["kind"].as_str() {
+            Some("mouse") if v["phase"] == "move" => {
+                h.embed_mouse_move(n, x, y, Default::default(), false)
             }
+            Some("mouse") => h.embed_mouse_button(
+                n,
+                x,
+                y,
+                rune::PointerButton::Primary,
+                v["phase"] == "up",
+                1,
+                Default::default(),
+            ),
+            Some("wheel") => h.embed_wheel(n, x, y, f("dx"), f("dy"), Default::default()),
+            Some("focus") if v["active"] == true => h.focus_embed_tab(n),
+            Some("text") => h.paste_host_clipboard(n, v["text"].as_str().unwrap_or_default()),
+            _ => {}
         }
     }
-
+    fn visible(&self, id: TabId) -> bool {
+        self.shown.get() == Some(id) || self.floating.get() == Some(id)
+    }
+    fn visibility(&self, s: &mut State) {
+        let mut ids = Vec::new();
+        for id in [self.shown.get(), self.floating.get()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(t) = s.tabs.get(&id)
+                && !ids.contains(&t.native)
+            {
+                ids.push(t.native);
+            }
+        }
+        s.host.set_visible_tabs(&ids);
+    }
+    pub(super) fn scheme(&self, dark: bool) {
+        self.state.borrow().host.set_color_scheme(dark);
+    }
+    pub(super) fn resize_float(&self, id: TabId, (w, h): (f32, f32), scale: f32) {
+        if self.floating.get() == Some(id) {
+            self.with_tab(id, |host, n| host.embed_resize(n, w, h, scale));
+        }
+    }
+    fn resize(&self, h: &mut BrowserHost, n: u64, w: i32, height: i32) {
+        let scale = self
+            .parent
+            .as_ref()
+            .and_then(|p| p.scale())
+            .unwrap_or(1.)
+            .clamp(1., 3.) as f32;
+        h.embed_resize(n, w as f32 / scale, height as f32 / scale, scale);
+    }
     pub(super) fn send(&self, cmd: Cmd) {
-        let simple = |id, kind| self.queue(json!({"kind":kind,"tab":id}));
         match cmd {
-            Cmd::Open { id, url } => self.open(id, url),
-            Cmd::OpenArtifact { id, .. } => self.out.post(Event::Failed {
-                id,
-                error: "HTML artifacts are not yet supported in the Chromium preview.".into(),
-            }),
+            Cmd::Open { id, url } => self.open(id, url, false, None),
+            Cmd::OpenArtifact { id, html } => self.open(id, String::new(), true, Some(html)),
             Cmd::Close { id } => {
-                let mut shown = self.shown.lock().unwrap();
-                if *shown == Some(id) {
-                    *shown = None;
-                    self.viewport.set(None);
+                let mut s = self.state.borrow_mut();
+                if let Some(t) = s.tabs.remove(&id) {
+                    t.cdp.close();
+                    s.pages.remove(&id);
+                    s.artifacts.remove(&t.native);
+                    s.host.close_tab(t.native);
                 }
-                self.parked.set(self.parked.get().map(|saved| saved.filter(|saved| *saved != id)));
-                if let Some(tab) = self.tabs.lock().unwrap().remove(&id) {
-                    tab.cdp.close();
-                    tab.surface.clear();
+                if self.shown.get() == Some(id) {
+                    self.shown.set(None);
                 }
-                simple(id, "close");
-            }
-            Cmd::Load { id, url } => self.queue(json!({"kind":"load","tab":id,"url":url})),
-            Cmd::Back { id } => simple(id, "back"),
-            Cmd::Forward { id } => simple(id, "forward"),
-            Cmd::Reload { id, .. } => simple(id, "reload"),
-            Cmd::Stop { id } => simple(id, "stop"),
-            Cmd::Zoom { id, factor } => {
-                self.queue(json!({"kind":"zoom","tab":id,"level":factor.log(1.2)}))
-            }
-            Cmd::Focus { id } => self.input(id, json!({"kind":"focus","active":true})),
-            Cmd::FocusParent => {
-                if let Some(id) = *self.shown.lock().unwrap() {
-                    self.queue(json!({"kind":"focus","tab":id,"active":false}));
+                if self.floating.get() == Some(id) {
+                    self.floating.set(None);
                 }
             }
             Cmd::Show {
                 id,
-                rect: [_, _, width, height],
+                rect: [_, _, w, h],
                 ..
             } => {
-                let mut shown = self.shown.lock().unwrap();
-                if *shown != id {
-                    if let Some(old) = *shown {
-                        self.queue(json!({"kind":"present","tab":old,"active":false}));
+                let mut s = self.state.borrow_mut();
+                let n = id.and_then(|id| s.tabs.get(&id).map(|t| t.native));
+                if let Some(n) = n {
+                    self.resize(&mut s.host, n, w, h);
+                }
+                if self.shown.replace(id) != id {
+                    self.visibility(&mut s);
+                    if let Some(n) = n {
+                        s.host.focus_tab(n);
                     }
-                    self.keep_tab_frame(*shown, id);
-                    self.viewport.set(None);
-                    *shown = id;
-                    if let Some(id) = id {
-                        self.resize_visible(id, [width, height]);
-                        self.queue(json!({"kind":"present","tab":id,"active":true}));
-                    }
-                } else if let Some(id) = id {
-                    self.resize_visible(id, [width, height]);
                 }
             }
-            Cmd::ParkSize { id, size } => {
-                if *self.shown.lock().unwrap() != Some(id) {
-                    self.resize(id, size);
+            Cmd::ParkSize { id, size: [w, h] } => {
+                if !self.visible(id)
+                    && let Some(t) = self.tab(id)
+                {
+                    self.resize(&mut self.state.borrow_mut().host, t.native, w, h);
                 }
             }
+            Cmd::Focus { id } => self.input(id, json!({"kind":"focus","active":true})),
+            Cmd::FocusParent => {}
             Cmd::DeviceNavigate { id, url, guard } => {
-                if guard.live() {
-                    if let Some(url) = url {
-                        self.queue(json!({"kind":"load","tab":id,"url":url}));
+                if guard.live() && super::bot_input(id) {
+                    self.send(if let Some(url) = url {
+                        Cmd::Load { id, url }
                     } else {
-                        simple(id, "reload");
-                    }
+                        Cmd::Reload { id, hard: false }
+                    });
                 }
             }
             Cmd::DeviceAction {
@@ -342,16 +411,218 @@ impl Engine {
                     out.post(Event::ChromiumPointer { id, point: None });
                 });
             }
-            Cmd::Annotate { id, mode } => {
-                self.queue(json!({"kind":"annotate","tab":id,"script":mode.script()}));
+            Cmd::Shutdown => self.state.borrow_mut().host.shutdown_sidecar(),
+            Cmd::AdBlocking {
+                enabled,
+                sites,
+                reload,
+            } => self.blocker(enabled, sites, reload),
+            Cmd::Appearance { appearance, .. } => {
+                self.state.borrow().host.set_color_scheme(match appearance {
+                    super::PageAppearance::Dark => true,
+                    super::PageAppearance::Light => false,
+                    super::PageAppearance::System => return,
+                })
             }
+            Cmd::Load { id, url } => self.with_tab(id, |h, n| h.navigate(n, &url)),
+            Cmd::Back { id } => self.with_tab(id, |h, n| h.back(n)),
+            Cmd::Forward { id } => self.with_tab(id, |h, n| h.forward(n)),
+            Cmd::Stop { id } => self.with_tab(id, |h, n| h.stop(n)),
+            Cmd::Reload { id, hard } => self.with_tab(id, |h, n| {
+                if hard {
+                    h.reload_ignore_cache(n)
+                } else {
+                    h.reload(n)
+                }
+            }),
+            Cmd::Zoom { id, factor } => self.with_tab(id, |h, n| h.set_tab_zoom(n, factor)),
+            Cmd::Find {
+                id,
+                query,
+                backwards,
+            } => self.with_tab(id, |h, n| {
+                if query.is_empty() {
+                    h.stop_find(n, true)
+                } else {
+                    h.find(n, &query, !backwards, false, true, true)
+                }
+            }),
+            Cmd::DevTools { id } => self.with_tab(id, |h, n| h.toggle_inspect(n)),
+            Cmd::ClearSiteData { id, kind, host } => {
+                if let Some(tab) = self.tab(id) {
+                    let mut s = self.state.borrow_mut();
+                    let n = tab.native;
+                    if s.host
+                        .tab(n)
+                        .and_then(|t| reqwest::Url::parse(&t.url).ok())
+                        .is_some_and(|url| url.host_str() == Some(&host))
+                    {
+                        let result = match kind {
+                            super::SiteData::Cache => s.host.clear_site_cache(n),
+                            super::SiteData::Cookies => s.host.clear_site(n),
+                        };
+                        match result {
+                            Ok(key) => {
+                                s.pending.insert(key, (Instant::now(), Reply::Control));
+                            }
+                            Err(err) => self.out.post(Event::Notice(err)),
+                        }
+                    }
+                }
+            }
+            Cmd::Annotate { id, mode } => self.script(id, &mode.script(), Reply::Control),
             Cmd::Screenshot { id } => {
-                let (out, tab, path) = (self.out.clone(), self.tab(id), frame_path(&self.root, id));
+                if let Some(t) = self.tab(id) {
+                    let url = t.url.lock().unwrap().clone();
+                    self.capture(id, url, None);
+                }
+            }
+            Cmd::AttachAnnotation { id, url, request } => self.capture(id, url, Some(request)),
+            Cmd::VideoPictureInPicture { id } => {
+                const PIP: &str = "document.pictureInPictureElement ? document.exitPictureInPicture() : Array.from(document.querySelectorAll('video')).find(v=>!v.paused)?.requestPictureInPicture()";
+                self.script(id, PIP, Reply::Control);
+            }
+            Cmd::PrepareFloatVideo { id } => {
+                self.script(id, include_str!("float_video.js"), Reply::Video(id))
+            }
+            Cmd::ClearFloatVideo { id } => {
+                self.script(id, "window.__tot_floating_video__?.()", Reply::Control)
+            }
+            Cmd::Float { id, active } => {
+                if active && self.floating.get().is_some_and(|other| other != id) {
+                    self.out.post(Event::Notice(
+                        "Return the floating page before floating another.".into(),
+                    ));
+                    self.send(Cmd::ClearFloatVideo { id });
+                    return;
+                }
+                self.floating.set(active.then_some(id));
+                self.visibility(&mut self.state.borrow_mut());
+                if !active {
+                    self.send(Cmd::ClearFloatVideo { id });
+                }
+                self.out.post(Event::Floated { id, active });
+            }
+            #[cfg(target_os = "linux")]
+            Cmd::Password { .. } => self.out.post(Event::Notice(
+                "Saved password access requires the system browser.".into(),
+            )),
+        }
+    }
+    fn with_tab(&self, id: u64, f: impl FnOnce(&mut BrowserHost, u64)) {
+        if let Some(t) = self.tab(id) {
+            f(&mut self.state.borrow_mut().host, t.native);
+        }
+    }
+
+    fn blocker(&self, enabled: bool, sites: Vec<String>, _reload: Option<u64>) {
+        let filters = if enabled {
+            let Some(root) = browser_pane::installer::try_engines_root() else {
+                return;
+            };
+            match super::chromium_filter::prepare(&root.join("filters"), &sites) {
+                Ok(spec) => vec![spec],
+                Err(e) => {
+                    self.out.post(Event::Notice(format!(
+                        "Couldn’t prepare content filters. {e}"
+                    )));
+                    return;
+                }
+            }
+        } else {
+            vec![]
+        };
+        let mut s = self.state.borrow_mut();
+        if s.host.set_startup_extensions(filters, enabled) && !s.tabs.is_empty() {
+            s.host.restart_engine_for_extensions();
+        }
+    }
+    fn script(&self, id: u64, expression: &str, reply: Reply) {
+        self.request(
+            id,
+            "Runtime.evaluate",
+            json!({"expression":expression,"returnByValue":true}),
+            reply,
+        );
+    }
+    fn capture(&self, id: u64, url: String, request: Option<u64>) {
+        let reply = Reply::Capture(id, url.clone(), request);
+        if self.tab(id).is_none_or(|t| *t.url.lock().unwrap() != url) {
+            self.complete(reply, Err("The page changed before capture.".into()));
+            return;
+        }
+        self.request(id, "Page.captureScreenshot", json!({"format":"png"}), reply);
+    }
+    fn request(&self, id: u64, method: &str, params: Value, reply: Reply) {
+        let result = {
+            let mut s = self.state.borrow_mut();
+            let r = if let Some(n) = s.tabs.get(&id).map(|t| t.native) {
+                // The typed DOM interface owns node handles. Browse's page helper objects
+                // are ordinary JS objects, scoped to the same top-level page by the
+                // engine's page-only interface. Never expose either API to model input.
+                if matches!(reply, Reply::Agent(..))
+                    && !matches!(method, "Runtime.callFunctionOn" | "Runtime.releaseObject")
+                {
+                    s.host.send_typed_cdp(n, method, params, None)
+                } else {
+                    s.host.send_cdp(n, method, params, None)
+                }
+            } else {
+                Err("Tab closed".into())
+            };
+            match r {
+                Ok(key) => {
+                    s.pending.insert(key, (Instant::now(), reply));
+                    return;
+                }
+                Err(e) => e,
+            }
+        };
+        self.complete(reply, Err(result));
+    }
+    fn complete(&self, reply: Reply, result: Result<Value, String>) {
+        match reply {
+            Reply::Agent(id, request) => {
+                if let Some(tab) = self.tab(id) {
+                    tab.cdp.receive(match result {
+                        Ok(data) => json!({"id":request,"result":data}),
+                        Err(e) => json!({"id":request,"error":{"message":e}}),
+                    });
+                }
+            }
+            Reply::Control => {
+                if let Err(e) = result {
+                    self.out.post(Event::Notice(e))
+                }
+            }
+            Reply::Video(id) => {
+                if result.is_ok_and(|v| v["result"]["value"] == "ready") {
+                    self.out.post(Event::FloatVideoReady { id })
+                } else {
+                    self.out
+                        .post(Event::Notice("Play a video on this page first.".into()))
+                }
+            }
+            Reply::Capture(id, url, request) => {
+                let result = result.and_then(|v| {
+                    if self.tab(id).is_none_or(|t| *t.url.lock().unwrap() != url) {
+                        return Err("The page changed during capture.".into());
+                    }
+                    STANDARD
+                        .decode(v["data"].as_str().ok_or("Missing screenshot")?)
+                        .map_err(|e| e.to_string())
+                });
+                if let Some(request) = request {
+                    self.out.post(Event::AnnotationImage {
+                        request,
+                        bytes: result,
+                    });
+                    return;
+                }
+                let out = self.out.clone();
                 self.runtime.spawn(async move {
                     let result = async {
-                        let tab = tab.ok_or_else(|| anyhow::anyhow!("This page is no longer open."))?;
-                        let url = tab.url.lock().unwrap().clone();
-                        let bytes = tokio::task::spawn_blocking(move || capture_page(&tab, &path, &url)).await??;
+                        let bytes = result.map_err(anyhow::Error::msg)?;
                         let options = rune::FileDialogOptions {
                             title: "Save page screenshot".into(),
                             file_name: Some("Tot screenshot.png".into()),
@@ -362,255 +633,293 @@ impl Engine {
                         };
                         let destination = tokio::task::spawn_blocking(move || {
                             fs::write(&path, bytes).map(|()| path)
-                        }).await??;
+                        })
+                        .await??;
                         Ok(Some(destination))
-                    }.await;
+                    }
+                    .await;
                     match result {
-                        Ok(Some(path)) => out.post(Event::Notice(format!("Screenshot saved to {}", path.display()))),
-                        Err(error) => out.post(Event::Notice(format!("Couldn’t save screenshot. {error}"))),
+                        Ok(Some(path)) => out.post(Event::Notice(format!(
+                            "Screenshot saved to {}",
+                            path.display()
+                        ))),
+                        Err(error) => {
+                            out.post(Event::Notice(format!("Couldn’t save screenshot. {error}")))
+                        }
                         Ok(None) => {}
                     }
                 });
             }
-            Cmd::AttachAnnotation { id, url, request } => {
-                let (out, tab, path) = (self.out.clone(), self.tab(id), frame_path(&self.root, id));
-                self.runtime.spawn_blocking(move || {
-                    let result = tab.ok_or_else(|| anyhow::anyhow!("This page is no longer open."))
-                        .and_then(|tab| capture_page(&tab, &path, &url));
-                    out.post(Event::AnnotationImage { request, bytes: result.map_err(|error| error.to_string()) });
+        }
+    }
+    pub(super) fn poll(&self) {
+        let mut s = self.state.borrow_mut();
+        s.host.poll();
+        for text in s.host.drain_copied_texts() {
+            self.out.post(Event::CopyText(text));
+        }
+        for picked in s.host.drain_picked_elements() {
+            if !picked.selector.is_empty() {
+                self.out.post(Event::CopyText(picked.selector));
+                self.out
+                    .post(Event::Notice("Copied element selector".into()));
+            }
+        }
+        s.host.tick_extensions(rune::time::Instant::now());
+        if s.host.drain_extension_integrity_failures().next().is_some() {
+            self.out.post(Event::Notice(
+                "Chromium could not verify its content filter.".into(),
+            ));
+        }
+        let status = s.host.status();
+        if status != s.status {
+            match &status {
+                EngineStatus::Failed(f) => self.out.post(Event::Stopped(format!(
+                    "Chromium could not start. {}",
+                    f.fault
+                ))),
+                EngineStatus::Unsupported => self.out.post(Event::Stopped(
+                    "Chromium is unavailable on this platform.".into(),
+                )),
+                EngineStatus::Downloading { .. }
+                    if !matches!(s.status, EngineStatus::Downloading { .. }) =>
+                {
+                    self.out.post(Event::Notice(
+                        "Downloading Chromium for the first time…".into(),
+                    ))
+                }
+                _ => {}
+            }
+            s.status = status;
+        }
+        let mut replies = Vec::new();
+        while let Some(e) = s.host.pop_cdp_event() {
+            if let Some(t) = s.tabs.values().find(|t| t.native == e.tab_id) {
+                t.cdp
+                    .receive(json!({"method":e.method,"params":e.params,"sessionId":e.session_id}));
+            }
+        }
+        for key in s.pending.keys().copied().collect::<Vec<_>>() {
+            let result = if let Some(r) = s.host.take_cdp_response(key) {
+                r.map_err(|e| {
+                    e["message"]
+                        .as_str()
+                        .unwrap_or("Chromium action failed")
+                        .to_string()
+                })
+            } else if s.pending[&key].0.elapsed().as_secs() >= 10 {
+                s.host.cancel_cdp(key);
+                Err("Chromium timed out".into())
+            } else {
+                continue;
+            };
+            if let Some((_, reply)) = s.pending.remove(&key) {
+                replies.push((reply, result));
+            }
+        }
+        let State {
+            tabs,
+            host,
+            pages,
+            artifacts,
+            ..
+        } = &mut *s;
+        for (&id, t) in tabs.iter() {
+            let n = t.native;
+            let Some(page) = host.tab(n) else { continue };
+            let agent = super::bot_input(id);
+            if page.prompts.agent_driven != agent {
+                host.set_agent_driven(n, agent);
+            }
+            let page = host.tab(n).unwrap();
+            if !page.engine_confirmed() {
+                continue;
+            }
+            let old = pages.entry(id).or_insert_with(|| Page {
+                loading: true,
+                ..Default::default()
+            });
+            let changed = old.url != page.url;
+            if changed && !artifacts.contains_key(&n) {
+                *t.url.lock().unwrap() = page.url.clone();
+                self.out.post(Event::Url {
+                    id,
+                    url: page.url.clone(),
                 });
             }
-            Cmd::Shutdown => self.queue(json!({"kind":"shutdown"})),
-            Cmd::AdBlocking { .. } => {}
-            _ => self.out.post(Event::Notice(
-                "This control isn’t available in the Chromium dev preview yet.".into(),
-            )),
+            if old.title != page.title {
+                self.out.post(Event::Title {
+                    id,
+                    title: page.title.clone(),
+                });
+            }
+            if old.back != page.can_go_back || old.forward != page.can_go_forward {
+                self.out.post(Event::History {
+                    id,
+                    back: page.can_go_back,
+                    forward: page.can_go_forward,
+                });
+            }
+            if let Some(e) = page.load_error.as_ref().or(page.refusal.as_ref()) {
+                if old.error.as_ref() != Some(e) {
+                    self.out.post(Event::Failed {
+                        id,
+                        error: e.clone(),
+                    });
+                }
+            } else if old.loading != page.loading || changed {
+                if !page.loading {
+                    self.out.post(Event::Committed { id });
+                    self.out.post(Event::Visited { id });
+                }
+                self.out.post(Event::Loading {
+                    id,
+                    loading: page.loading,
+                });
+            }
+            old.url.clone_from(&page.url);
+            old.title.clone_from(&page.title);
+            old.back = page.can_go_back;
+            old.forward = page.can_go_forward;
+            old.loading = page.loading;
+            old.error = page.load_error.clone().or_else(|| page.refusal.clone());
         }
-    }
-
-    fn resize_visible(&self, id: TabId, physical: [i32; 2]) {
-        let scale = self.parent.scale().unwrap_or(1.).clamp(1., 3.);
-        let logical = physical.map(|value| (f64::from(value) / scale).round() as i32);
-        let geometry = (id, logical, (scale * 1000.).round() as u32);
-        if self.viewport.get() != Some(geometry)
-            && self.tx.try_send(json!({"kind":"resize","tab":id,"width":logical[0],"height":logical[1],"scale":scale})).is_ok()
-        {
-            self.viewport.set(Some(geometry));
+        let mut popups = Vec::new();
+        for p in host.drain_popup_opens() {
+            if let Some(t) = tabs.values().find(|t| t.native == p.opener_tab_id)
+                && !super::bot_input(t.id)
+                && super::allowed(&p.url)
+            {
+                popups.push((t.id, p.url));
+            }
         }
-    }
-
-    fn resize(&self, id: TabId, [width, height]: [i32; 2]) {
-        let scale = self.parent.scale().unwrap_or(1.).clamp(1., 3.);
-        let logical = |value: i32| (f64::from(value) / scale).round() as i32;
-        self.queue(json!({"kind":"resize","tab":id,"width":logical(width),"height":logical(height),"scale":scale}));
-    }
-}
-
-/// A tab switch can first park every page before Rune lays out the new page. Keep
-/// both candidates through that gap. Once a tab is shown, only one hidden tab's
-/// final frame stays in memory. No frame is ever presented in another tab.
-fn retained_tabs(previous: Option<TabId>, next: Option<TabId>, parked: [Option<TabId>; 2]) -> [Option<TabId>; 2] {
-    let mut retained = [None; 2];
-    let mut count = 0;
-    let limit = if next.is_some() { 1 } else { 2 };
-    for id in previous.into_iter().chain(parked.into_iter().flatten()) {
-        if Some(id) == next || retained.contains(&Some(id)) { continue; }
-        if count == limit { break; }
-        retained[count] = Some(id);
-        count += 1;
-    }
-    retained
-}
-
-#[cfg(test)]
-mod tab_frames_tests {
-    use super::retained_tabs;
-
-    #[test]
-    fn adjacent_tab_keeps_its_frame_across_park_then_restore() {
-        let empty = [None; 2];
-        let blank = retained_tabs(Some(1), None, empty);
-        assert_eq!(blank, [Some(1), None]);
-        let returned = retained_tabs(None, Some(1), blank);
-        assert_eq!(returned, empty);
-        let switched = retained_tabs(Some(1), Some(2), returned);
-        let parked = retained_tabs(Some(2), None, switched);
-        assert_eq!(parked, [Some(2), Some(1)]);
-        assert_eq!(retained_tabs(None, Some(1), parked), [Some(2), None]);
-        assert_eq!(retained_tabs(None, Some(3), parked), [Some(2), None]);
-    }
-}
-
-/// Rune only forwards keys from the focused, human-controlled viewport. Work
-/// and app shortcuts still get first refusal outside this small input mapping.
-pub(crate) fn chromium_key(ev: &rune::KeyEvent) -> Option<Value> {
-    use rune::Key;
-    match &ev.key {
-        Key::Text(text) if !ev.is_command_chord() && !text.is_empty() =>
-            return Some(json!({"kind":"text","text":text})),
-        _ => {}
-    }
-    let (key, code, command) = match ev.key {
-        Key::Backspace => ("Backspace", 8, None),
-        Key::Tab => ("Tab", 9, None),
-        Key::Enter => ("Enter", 13, None),
-        Key::Escape => ("Escape", 27, None),
-        Key::PageUp => ("PageUp", 33, None),
-        Key::PageDown => ("PageDown", 34, None),
-        Key::End => ("End", 35, None),
-        Key::Home => ("Home", 36, None),
-        Key::Left => ("ArrowLeft", 37, None),
-        Key::Up => ("ArrowUp", 38, None),
-        Key::Right => ("ArrowRight", 39, None),
-        Key::Down => ("ArrowDown", 40, None),
-        Key::Delete => ("Delete", 46, None),
-        Key::Command('a') => ("a", 65, Some("selectAll")),
-        Key::Command('c') => ("c", 67, Some("copy")),
-        Key::Command('x') => ("x", 88, Some("cut")),
-        Key::Command('z') => ("z", 90, Some(if ev.mods.shift { "redo" } else { "undo" })),
-        _ => return None,
-    };
-    let modifiers = u8::from(ev.mods.alt) | (u8::from(ev.mods.ctrl) << 1)
-        | (u8::from(ev.mods.logo || cfg!(target_os = "macos") && ev.mods.cmd) << 2)
-        | (u8::from(ev.mods.shift) << 3);
-    Some(json!({"kind":"key","key":key,"virtualKey":code,"modifiers":modifiers,"command":command}))
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        self.queue(json!({"kind":"shutdown"}));
-    }
-}
-
-fn frame_path(root: &Path, id: TabId) -> PathBuf {
-    root.join("frames").join(format!("{id}.bgra"))
-}
-
-fn read_frame(path: &Path) -> Result<ByteFrame> {
-    let mut file = fs::File::open(path)?;
-    let mut header = [0; 12];
-    file.read_exact(&mut header)?;
-    let width = u32::from_le_bytes(header[..4].try_into()?);
-    let height = u32::from_le_bytes(header[4..8].try_into()?);
-    let scale = u32::from_le_bytes(header[8..].try_into()?) as f32 / 1000.;
-    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || !(1. ..=3.).contains(&scale)
-    {
-        bail!("Invalid Chromium frame size")
-    }
-    let mut pixels = vec![0; (width * height * 4) as usize];
-    file.read_exact(&mut pixels)?;
-    Ok(ByteFrame { width, height, format: Format::Bgra, color: Default::default(), planes: [pixels, Vec::new()] })
-}
-
-fn png_image(ByteFrame { width, height, planes: [mut pixels, _], .. }: ByteFrame) -> Result<Vec<u8>> {
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&pixels)?;
-    writer.finish()?;
-    Ok(bytes)
-}
-
-fn capture_page(tab: &Tab, path: &Path, url: &str) -> Result<Vec<u8>> {
-    if *tab.url.lock().unwrap() != url {
-        bail!("The Chromium page changed before capture.");
-    }
-    let frame = read_frame(path)?;
-    if *tab.url.lock().unwrap() != url {
-        bail!("The Chromium page changed during capture.");
-    }
-    png_image(frame)
-}
-
-fn read_broker(
-    stdout: impl Read,
-    tabs: Weak<Mutex<HashMap<TabId, Arc<Tab>>>>,
-    root: &Path,
-    out: &Outbox,
-    shown: &Mutex<Option<TabId>>,
-) {
-    let mut frame_id = 0u64;
-    let mut reader = BufReader::new(stdout);
-    loop {
-        let mut line = Vec::new();
-        if std::io::Read::by_ref(&mut reader)
-            .take(MAX_WIRE)
-            .read_until(b'\n', &mut line)
-            .unwrap_or(0)
-            == 0
-            || line.len() as u64 >= MAX_WIRE
-        {
-            break;
+        for (n, _) in host.drain_closed_tabs() {
+            if let Some(t) = tabs.values().find(|t| t.native == n) {
+                self.out.post(Event::CloseTab { id: t.id });
+            }
         }
-        let Ok(mut event) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        let Some(id) = event["tab"].as_u64() else {
-            continue;
-        };
-        let Some(tabs) = tabs.upgrade() else {
-            return;
-        };
-        let tab = tabs.lock().unwrap().get(&id).cloned();
-        let Some(tab) = tab else {
-            continue;
-        };
-        let value = event["text"].as_str().unwrap_or_default();
-        match event["kind"].as_str() {
-            Some("cdp") => tab.cdp.receive(event["message"].take()),
-            Some("frame") => {
-                if *shown.lock().unwrap() != Some(id) { continue; }
-                if let Ok(frame) = read_frame(&frame_path(root, id)) {
-                    // Closing or hiding the tab while the frame was read must not wake Rune.
-                    let shown = shown.lock().unwrap();
-                    if *shown == Some(id) {
-                        frame_id = frame_id.wrapping_add(1);
-                        let _ = tab.surface.push_bytes(frame, frame_id);
+        for req in host.drain_preview_fetches() {
+            let responder = host.preview_responder().for_generation(req.engine_gen);
+            let id = req.req_id;
+            let Some(html) = artifacts
+                .get(&req.tab_id)
+                .filter(|_| req.path.trim_start_matches('/') == "index.html")
+            else {
+                responder.send_head(id, false, 404, String::new(), None, None);
+                continue;
+            };
+            let data = html.clone();
+            self.runtime.spawn_blocking(move || {
+                if !responder.send_head(
+                    id,
+                    true,
+                    200,
+                    "text/html".into(),
+                    Some(data.len() as u64),
+                    None,
+                ) {
+                    return;
+                }
+                let alive = std::sync::atomic::AtomicBool::new(true);
+                if req.method != "HEAD" {
+                    for chunk in data.as_bytes().chunks(32768) {
+                        if !responder.send_chunk(id, chunk.len(), STANDARD.encode(chunk), &alive) {
+                            return;
+                        }
                     }
                 }
-            }
-            Some("url") => {
-                *tab.url.lock().unwrap() = value.into();
-                out.post(Event::Url {
-                    id,
-                    url: value.into(),
-                });
-            }
-            Some("title") => out.post(Event::Title {
-                id,
-                title: value.into(),
-            }),
-            Some("loading") => out.post(Event::Loading { id, loading: true }),
-            Some("loaded") => {
-                out.post(Event::Committed { id });
-                out.post(Event::Loading { id, loading: false });
-                out.post(Event::History {
-                    id,
-                    back: matches!(value, "back" | "both"),
-                    forward: matches!(value, "forward" | "both"),
-                });
-                out.post(Event::Visited { id });
-            }
-            Some("closed") => tab.cdp.close(),
-            Some("failed") => out.post(Event::Failed {
-                id,
-                error: format!("Chromium couldn’t load the page ({value})."),
-            }),
-            _ => {}
+                responder.send_end(id, true);
+            });
         }
-    }
-    if let Some(tabs) = tabs.upgrade() {
-        for tab in tabs.lock().unwrap().values() {
-            tab.cdp.close();
+        while let Some(req) = host.pop_download_save_request() {
+            if !tabs
+                .values()
+                .any(|t| t.native == req.tab_id && !super::bot_input(t.id))
+            {
+                host.answer_download_save(req.tab_id, req.id, None);
+                continue;
+            }
+            let tx = self.tx.clone();
+            let wake = self.out.wake.clone();
+            self.runtime.spawn(async move {
+                let options = rune::FileDialogOptions {
+                    title: "Save download".into(),
+                    file_name: Some(req.name),
+                    ..Default::default()
+                };
+                let path = rune::FileDialogs::native()
+                    .save(options)
+                    .await
+                    .ok()
+                    .flatten();
+                let _ = tx.send(Work::Save(
+                    req.tab_id,
+                    req.id,
+                    path.map(|p| p.to_string_lossy().into_owned()),
+                ));
+                wake();
+            });
         }
-        out.post(Event::Stopped("The Chromium helper disconnected.".into()));
+        let work = s.rx.try_iter().take(128).collect::<Vec<_>>();
+        if work.len() == 128 {
+            (self.out.wake)();
+        }
+        drop(s);
+        for (reply, result) in replies {
+            self.complete(reply, result);
+        }
+        for (opener, url) in popups {
+            let private = self
+                .tab(opener)
+                .and_then(|t| {
+                    self.state
+                        .borrow()
+                        .host
+                        .tab(t.native)
+                        .map(|p| p.context.is_isolated())
+                })
+                .unwrap_or(true);
+            let id = super::next_tab_id();
+            self.open(id, url.clone(), private, None);
+            self.out.post(Event::OpenTab { id, opener, url });
+        }
+        for msg in work {
+            match msg {
+                Work::Save(tab, request, path) => self
+                    .state
+                    .borrow_mut()
+                    .host
+                    .answer_download_save(tab, request, path),
+                Work::Agent(id, mut m) => {
+                    let reply = Reply::Agent(id, m["id"].take());
+                    if !super::bot_input(id)
+                        || !self.tab(id).is_some_and(|t| {
+                            t.guard
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .is_some_and(DeviceCommandGuard::live)
+                        })
+                    {
+                        self.complete(reply, Err("Browser control ended".into()));
+                        continue;
+                    }
+                    let params = m["params"].take();
+                    self.request(id, m["method"].as_str().unwrap_or_default(), params, reply);
+                }
+            }
+        }
     }
 }
-
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        for t in state.tabs.values() {
+            t.cdp.close();
+        }
+        state.host.shutdown_sidecar();
+    }
+}
 async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     let (kind, mut args, scope) = action.browse_input();
     {
@@ -685,14 +994,26 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
         .unwrap_or_default();
     if kind == "snapshot" {
         let tree = text.chars().take(10000).collect::<String>();
-        let mut result = json!({"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
-        match tokio::time::timeout(Duration::from_millis(1300), rendered_text(&ctx, tab.id, url)).await {
+        let mut result =
+            json!({"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
+        match tokio::time::timeout(
+            Duration::from_millis(1300),
+            rendered_text(&ctx, tab.id, url),
+        )
+        .await
+        {
             Ok(Ok(observation)) if observation.is_object() => {
                 result["visibleText"] = observation["text"].clone();
-                result["inspectionScope"] = json!("Rendered text in the current top-level document, including below the fold. Hidden content, editable values and embedded documents are not read.");
+                result["inspectionScope"] = json!(
+                    "Rendered text in the current top-level document, including below the fold. Hidden content, editable values and embedded documents are not read."
+                );
                 result["visibleTextTruncated"] = observation["truncated"].clone();
             }
-            _ => result["omitted"] = json!(["Rendered page text was unavailable. The accessibility outline is separate; scroll or inspect the same tab with includeImage=true."]),
+            _ => {
+                result["omitted"] = json!([
+                    "Rendered page text was unavailable. The accessibility outline is separate; scroll or inspect the same tab with includeImage=true."
+                ])
+            }
         }
         if let Ok(Ok(tables)) = tokio::time::timeout(
             Duration::from_millis(1300),
@@ -720,12 +1041,153 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
 }
 
 async fn rendered_text(ctx: &ToolContext, tab: TabId, url: &str) -> Result<Value> {
-    let page = browse_page::state::tab(ctx, tab as i64).await?.page(ctx).await?;
+    let page = browse_page::state::tab(ctx, tab as i64)
+        .await?
+        .page(ctx)
+        .await?;
     page.call_helpers_fn(
         &page.main_frame(),
         include_str!("rendered_text.js"),
         &[Arg::Json(json!(url))],
         false,
         false,
-    ).await
+    )
+    .await
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "downloads the verified engine and runs Chromium on a desktop"]
+fn cef_managed_smoke() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicBool;
+    let root = std::env::var_os("TOT_BROWSER_TEST_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("tot-cef-integration"));
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut b = [0; 2048];
+            if stream.read(&mut b).is_err() {
+                continue;
+            }
+            let _=stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<!doctype html><title>Tot fixture</title><button id='inspect' onclick=\"document.title='Inspected';this.textContent='Inspected'\">Box score</button><input id='name'><div style='height:1600px'></div><table><tr><th>Team</th><th>Yards</th></tr><tr><td>Seattle</td><td>234</td></tr></table>");
+        }
+    });
+    let (send, events) = mpsc::channel();
+    let e = Engine::new(
+        None,
+        Outbox {
+            send,
+            wake: Arc::new(|| {}),
+        },
+        rune::dirs::AppDirs::rooted(root, "tot.smoke"),
+    )
+    .unwrap();
+    let id = super::next_tab_id();
+    super::set_bot_input(id, true);
+    e.blocker(true, vec![], None);
+    e.open(id, url.clone(), false, None);
+    let show = |w| {
+        e.send(Cmd::Show {
+            id: Some(id),
+            rect: [0, 0, w, 600],
+            cuts: [None; 5],
+        })
+    };
+    show(800);
+    let until = |timeout: u64, condition: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !condition() {
+            e.poll();
+            assert!(
+                !matches!(
+                    e.state.borrow().status,
+                    EngineStatus::Failed(_) | EngineStatus::Unsupported
+                ),
+                "{:?}",
+                e.state.borrow().status
+            );
+            assert!(
+                start.elapsed().as_secs() < timeout,
+                "{:?} {:?}",
+                e.state.borrow().status,
+                e.state
+                    .borrow()
+                    .host
+                    .tabs()
+                    .iter()
+                    .map(|t| (&t.url, &t.title, &t.load_error, &t.refusal))
+                    .collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until(480, &|| {
+        e.state
+            .borrow()
+            .pages
+            .get(&id)
+            .is_some_and(|p| p.title == "Tot fixture" && !p.loading)
+    });
+    let action = |kind: &str, input: Value| {
+        let tab = e.tab(id).unwrap();
+        let decoded = PageAction::decode(kind, input.as_object().unwrap()).unwrap();
+        *tab.guard.lock().unwrap() = Some(DeviceCommandGuard {
+            session: Arc::new(AtomicBool::new(true)),
+            binding: Arc::new(AtomicBool::new(true)),
+        });
+        let handle = e.runtime.spawn({
+            let url = url.clone();
+            async move { browse(tab, decoded, &url).await }
+        });
+        until(14, &|| handle.is_finished());
+        let result = e.runtime.block_on(handle).unwrap().unwrap();
+        eprintln!("{kind}: {:.400}", result.to_string());
+        result
+    };
+    let snap = action("snapshot", json!({}));
+    assert_eq!(snap["automation"], "tot-browse");
+    let width = snap["layoutViewport"]["widthCssPx"].as_u64().unwrap();
+    assert!(snap.to_string().contains("Seattle"));
+    action("click", json!({"selector":"#inspect"}));
+    until(5, &|| e.state.borrow().pages[&id].title == "Inspected");
+    action("type", json!({"selector":"#name","text":"Tot"}));
+    action("scroll", json!({"deltaY":400}));
+    show(680);
+    until(5, &|| e.surface(id).unwrap().latest().is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    let snap = action("snapshot", json!({}));
+    assert_eq!(snap["layoutViewport"]["widthCssPx"], width - 120);
+    assert!(snap["layoutViewport"]["scrollYCssPx"].as_f64().unwrap() > 0.);
+    super::set_bot_input(id, false);
+    e.send(Cmd::Annotate {
+        id,
+        mode: super::AnnotationMode::Region,
+    });
+    e.capture(id, url, Some(99));
+    until(10, &|| {
+        events.try_iter().any(|ev| match ev {
+            Event::AnnotationImage { request: 99, bytes } => {
+                assert!(bytes.unwrap().starts_with(b"\x89PNG"));
+                true
+            }
+            Event::Notice(m) => {
+                eprintln!("{m}");
+                false
+            }
+            _ => false,
+        })
+    });
+    e.send(Cmd::Float { id, active: true });
+    e.resize_float(id, (640., 480.), 1.);
+    assert_eq!(e.floating.get(), Some(id));
+    e.send(Cmd::Float { id, active: false });
+    assert_eq!(e.floating.get(), None);
+    e.send(Cmd::Close { id });
+    assert!(e.tab(id).is_none());
 }

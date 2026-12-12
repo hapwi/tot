@@ -2562,6 +2562,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    s.browser.sync_auxiliary(tx);
     if browser_visible {
         changed |= s.browser.take_shortcut(tx);
         if let Some(ev) = s.browser.take_workspace_shortcut() {
@@ -2937,10 +2938,10 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
         }
     }
 }
-#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 struct ChromiumCompositor;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 impl rune::Compositor<State> for ChromiumCompositor {
     fn render(&mut self, frame: &mut rune::Frame<'_, State>) {
         frame.rt.state.browser.present_drawn_frame(frame.rt.input_scale());
@@ -3025,7 +3026,7 @@ fn workspace(
     if embedded {
         return app;
     }
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     let app = if browser_engine::chromium_requested() {
         app.compositor(ChromiumCompositor)
     } else {

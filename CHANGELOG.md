@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- The Work area now uses embedded Chromium on Mac and Linux. Tot Browse can read below the fold, click, type and scroll in managed tabs. The engine downloads on first use. Linux password-keyring actions remain available only in WebKit builds.
+
 - Follow-ups sent while a worker compacts its conversation now wait in its own queue and automatically resume delivery when compaction finishes.
 
 

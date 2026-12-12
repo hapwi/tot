@@ -118,7 +118,7 @@ pub fn capability() -> Capability {
 /// buffers for a child of an XWayland window (pages render black).
 pub fn prepare_process() -> Capability {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
+    if !crate::browser_engine::chromium_requested() && std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
         // SAFETY: documented to run first in `main`, while the process is single-threaded.
         unsafe {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -226,7 +226,9 @@ pub struct Browser {
     start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    float_window: Option<(TabId, rune::WindowHandle)>,
+    copied: Option<String>,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     chromium_pointer: Option<(TabId, [f32; 2])>,
     generation: u64,
     rect: Option<[f32; 4]>,
@@ -346,7 +348,9 @@ impl Browser {
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
-            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            float_window: None,
+            copied: None,
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             chromium_pointer: None,
             generation: 0,
             rect: None,
@@ -617,7 +621,7 @@ impl Browser {
         if generation != self.generation || DETACHED.with(|d| d.replace(false)) {
             self.generation = generation;
             self.engine = None;
-            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             {
                 self.chromium_pointer = None;
             }
@@ -666,6 +670,12 @@ impl Browser {
                 if let Some((_, html)) = &tab.artifact {
                     self.send(Cmd::OpenArtifact { id: tab.id, html: html.clone() });
                 } else {
+                    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+                    if tab.private_sign_in && crate::browser_engine::chromium_requested() {
+                        self.engine.as_ref().unwrap().private_open(tab.id,tab.url.clone());
+                        self.opened.push(tab.id);
+                        continue;
+                    }
                     self.send(Cmd::Open { id: tab.id, url: tab.url.clone() });
                 }
                 if tab.binding.is_some() {
@@ -696,7 +706,7 @@ impl Browser {
         }
     }
 
-    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "cef-dev")))]
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "chromium")))]
     pub(crate) fn present_drawn_frame(&self, scale: f32) {
         // The drawn rect belongs to this frame. A drawn-layout event is queued
         // for the next frame, which trails the window during a live resize.
@@ -782,7 +792,9 @@ impl Browser {
             true
         }
         match event {
-            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            Event::CopyText(text) => { self.copied = Some(text); true }
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::ChromiumPointer { id, point } => {
                 if active != Some(id) { return false; }
                 update(&mut self.chromium_pointer, point.map(|point| (id, point)))
@@ -1019,6 +1031,26 @@ impl Browser {
     }
 
     /// Shortcuts that arrived from inside web content (Linux), applied from `poll` with a `Tx`.
+    pub(crate) fn sync_auxiliary(&mut self,tx:&mut Tx) {
+        if let Some(text)=self.copied.take(){tx.copy(text);}
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if crate::browser_engine::chromium_requested() {
+            let target=self.tabs.iter().find(|t|t.floating).map(|t|t.id);
+            if target==self.float_window.as_ref().map(|t|t.0){return;}
+            if let Some((_,win))=self.float_window.take(){win.close();}
+            if let Some(id)=target {
+                let spec=rune::SharedWindowSpec::new("tot-browser-float","Tot Browser",(840.,560.),floating_view)
+                    .on_close_request(|s, _|{
+                        if let Some((id,_))=s.browser.float_window.take(){
+                            s.browser.send(Cmd::Float{id,active:false});
+                        }
+                        rune::CloseResponse::Close
+                    });
+                self.float_window=Some((id,tx.open_shared_window(spec)));
+            }
+        }
+    }
+
     pub fn take_shortcut(&mut self, tx: &mut Tx) -> bool {
         let changed = !self.pending_shortcuts.is_empty();
         while let Some(s) = self.pending_shortcuts.pop_front() {
@@ -1270,19 +1302,40 @@ fn dev_agent_check<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
         })))
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+fn floating_view(s:&crate::State,cx:&mut rune::Cx<crate::State>)->El {
+    let b=&s.browser;
+    let Some((id,window))=&b.float_window else{return el()};
+    if let Some(engine)=&b.engine{
+        engine.resize_float(*id,cx.window_size(),window.scale().unwrap_or(1.) as f32);
+    }
+    let c=s.surfaces.colors(s.last_system_dark.get());
+    chromium_surface(el().key("browser-viewport").w_full().h_full(),b,*id,|s:&mut crate::State|&mut s.browser,&c)
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 fn chromium_surface<S: 'static>(
     mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
 ) -> El {
     use serde_json::json;
+    #[cfg(target_os = "linux")]
+    let appearance = browser.library.appearance;
+    #[cfg(target_os = "macos")]
+    let appearance = browser.tabs.iter().find(|t|t.id==id).map_or(PageAppearance::System,|t|t.appearance);
+    if let Some(engine)=&browser.engine {
+        engine.chromium_scheme(match appearance {
+            crate::browser_engine::PageAppearance::System=>c.dark,
+            crate::browser_engine::PageAppearance::Dark=>true,
+            crate::browser_engine::PageAppearance::Light=>false,
+        });
+    }
     if let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
         // Rune composites the browser mailbox independently of the rest of the UI.
-        if browser.tab().is_some_and(|tab| tab.committed && tab.error.is_none()) {
+        if browser.tabs.iter().find(|t|t.id==id).is_some_and(|tab| tab.committed && tab.error.is_none()) {
             // Chromium's default canvas stays opaque while a new frame catches up to the bounds.
             view = view.fill(rune::Color::WHITE);
         }
-        view = view.native_surface(&surface, rune::SurfaceFit::Fill)
-            .surface_unscaled(true).surface_anchor(rune::Align::Start, rune::Align::Start);
+        view = surface.draw(view).surface_unscaled(!surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
     }
     if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
         view = view.child(el().absolute(x - 3., y - 2.).size(21., 21.)
@@ -1290,7 +1343,7 @@ fn chromium_surface<S: 'static>(
     }
     let send = move |s: &mut S, value| {
         let b = get(s);
-        if b.user_input(b.active) && let Some(engine) = &b.engine { engine.chromium_input(id, value); }
+        if b.tabs.iter().position(|t|t.id==id).is_some_and(|i|b.user_input(i)) && let Some(engine) = &b.engine { engine.chromium_input(id, value); }
     };
     view.clip_rounded(0.)
         .frame_motion(rune::Anim::INSTANT)
@@ -1300,8 +1353,8 @@ fn chromium_surface<S: 'static>(
         })
         .on_key(move |s: &mut S, ev, tx| {
             let b = get(s);
-            if b.on_key(ev, tx) { return true; }
-            if b.tab().is_none_or(|tab| tab.id != id || tab.bot_controlled()) { return false; }
+            if b.tab().is_some_and(|t|t.id==id) && b.on_key(ev, tx) { return true; }
+            if b.tabs.iter().find(|t|t.id==id).is_none_or(|tab| tab.bot_controlled()) { return false; }
             if ev.is_command('v') && !ev.mods.alt && !ev.mods.shift {
                 tx.read_clipboard(move |s: &mut S, content, tx| {
                     if tx.focused() == Some("browser-viewport") && !content.text().is_empty() {
@@ -1310,8 +1363,7 @@ fn chromium_surface<S: 'static>(
                 });
                 return true;
             }
-            let Some(input) = crate::browser_engine::chromium_key(ev) else { return false; };
-            send(s, input);
+            if !b.tabs.iter().position(|t|t.id==id).is_some_and(|i|b.user_input(i)) || !b.engine.as_ref().is_some_and(|e|e.chromium_key(id,ev)) { return false; }
             tx.live_only();
             true
         })
@@ -1433,7 +1485,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 text("Page open in Tot Browser.")
                     .font(NOTE).color(c.secondary).wrap());
         }
-        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
         if crate::browser_engine::chromium_requested() {
             viewport = chromium_surface(viewport, b, active.unwrap().id, get, c);
         }

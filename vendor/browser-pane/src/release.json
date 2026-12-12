@@ -1,0 +1,35 @@
+{
+  "release": {
+    "version": "158.0.7-58",
+    "rollout_percent": 100,
+    "targets": {
+      "macos-arm64": {
+        "url": "/release/opencode-rune/files/cbc13f1649e330351ae5e8d2e8cb4f04237c0e305ffbd32199d230fa3bafac34/OpenCode-Browser-Engine-158.0.7.58-macos-arm64.zip",
+        "size": 136934766,
+        "sha256": "cbc13f1649e330351ae5e8d2e8cb4f04237c0e305ffbd32199d230fa3bafac34"
+      },
+      "macos-x64": {
+        "url": "/release/opencode-rune/files/9adcd869051f9d3cdc5cb2a43cde4d7e3b34cfb063272e9b63a13e4c629fe1e1/OpenCode-Browser-Engine-158.0.7.58-macos-x64.zip",
+        "size": 156119303,
+        "sha256": "9adcd869051f9d3cdc5cb2a43cde4d7e3b34cfb063272e9b63a13e4c629fe1e1"
+      },
+      "linux-x64": {
+        "url": "/release/opencode-rune/files/1fe3e8ba299390b80963adb6178fd4e1ee8c9b4abbb2220400189a46662e24cf/OpenCode-Browser-Engine-158.0.7.58-linux-x64.tar.zst",
+        "size": 138854689,
+        "sha256": "1fe3e8ba299390b80963adb6178fd4e1ee8c9b4abbb2220400189a46662e24cf"
+      },
+      "linux-arm64": {
+        "url": "/release/opencode-rune/files/f05362870874f959734540b89fe73133ceac170a3f9decafbc4e15314042df3f/OpenCode-Browser-Engine-158.0.7.58-linux-arm64.tar.zst",
+        "size": 134181869,
+        "sha256": "f05362870874f959734540b89fe73133ceac170a3f9decafbc4e15314042df3f"
+      }
+    },
+    "distributions": [
+      {
+        "kind": "direct"
+      }
+    ],
+    "notes_url": "https://github.com/anomalyco/opencode-rune/commit/dff4124c2dc9ca335f91b05234a4f1c92a24dbbb",
+    "revoked_versions": []
+  }
+}

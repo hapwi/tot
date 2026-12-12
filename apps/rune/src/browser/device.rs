@@ -693,15 +693,15 @@ mod tests {
         let mut browser = Browser::new();
         browser.new_tab("https://local.example/");
         let id = browser.tabs[0].local_id;
-        let mut open = json!({"type":"open","threadId":"thread","tabId":"user","localTabId":id});
+        let mut open = json!({"type":"open","threadId":"thread","tabId":"user","localTabId":id.to_string()});
         assert!(browser.device_command(&session, &open, true));
-        let close = json!({"operation":"close","localTabId":id,"expectedUrl":"https://local.example/"});
+        let close = json!({"operation":"close","localTabId":id.to_string(),"expectedUrl":"https://local.example/"});
         assert_eq!(browser.manage_device_tabs(&session, &close, true).0["error"], "protected");
         open["type"] = json!("close");
         assert!(!browser.device_command(&session, &open, true));
         let fresh = json!({"type":"open","threadId":"thread","tabId":"agent","url":"https://agent.example/"});
         assert!(browser.device_command(&session, &fresh, true));
-        let cleanup = json!({"operation":"close","localTabId":browser.tabs[1].local_id,"expectedOwner":fresh});
+        let cleanup = json!({"operation":"close","localTabId":browser.tabs[1].local_id.to_string(),"expectedOwner":fresh});
         assert_eq!(browser.manage_device_tabs(&session, &cleanup, true).0["status"], "closed");
         assert_eq!(browser.tabs.len(), 1);
         assert_eq!(browser.tabs[0].local_id, id);

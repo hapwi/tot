@@ -70,7 +70,7 @@ impl PageAction {
         self
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     pub(super) fn browse_input(self) -> (&'static str, Value, Option<uuid::Uuid>) {
         (self.kind, self.input, self.scope)
     }
@@ -92,15 +92,15 @@ impl PageAction {
 }
 
 fn allows_named_selector(locator: &str) -> bool {
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     { super::chromium_requested() && named_selector(locator).is_some() }
-    #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev")))]
+    #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
     { let _ = locator; false }
 }
 
 /// A literal label or an exact ARIA name. No selector chaining, cross-frame
 /// traversal, arbitrary expressions, or special selector engine supplied by agents.
-#[cfg(any(test, all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev")))]
+#[cfg(any(test, all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
 pub(super) fn named_selector(locator: &str) -> Option<String> {
     let (engine, name) = if let Some(text) = locator.strip_prefix("text=") {
         ("internal:text".to_owned(), text)
