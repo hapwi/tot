@@ -1,0 +1,23 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { compileHost } from "../scripts/host-program.ts";
+import { hostBundleFiles } from "../scripts/host-bundle.ts";
+import { assertDistributionTree, assertDistributionEntries, assertNoInlineSourceMap } from "../scripts/packaged-source-maps.ts";
+
+test("packaged host starts from compiled entries with matching runtime paths", async (t) => {
+  const root = resolve(import.meta.dirname, "..");
+  const output = await mkdtemp(join(tmpdir(), "tot-compiled-"));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  await compileHost(root, output, hostBundleFiles(root));
+  await assertDistributionTree(output);
+  for (const entry of ["src/server.js", "scripts/host-install.js", "src/theme-init.js", "public/push-worker.js",
+    "src/shared-skills-cli.js", "src/chat/browser-runtime.js", "src/service-lease.js", "src/shared/browser-duplex.js",
+    "src/shared/browser-transport.js"]) await access(join(output, entry));
+  assert.match(await readFile(join(output, "scripts/host-install.js"), "utf8"), /src\/server\.js/);
+  for (const name of ["server.ts", "app/dist/index.cjs.map", "runtime/source.zip", ".env.local"])
+    assert.throws(() => assertDistributionEntries([name]));
+  assert.throws(() => assertNoInlineSourceMap("app.js", Buffer.from("//# sourceMappingURL=data:application/json,{}")));
+});

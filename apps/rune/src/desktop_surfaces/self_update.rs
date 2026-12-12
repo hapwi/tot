@@ -2037,14 +2037,16 @@ pub(super) fn select_stable_offer(
         .filter(|v| is_release_version(v) && (returning_to_stable || is_newer_version(v, current_version)))
         .cloned()
         .ok_or_else(|| "The Tot host returned an invalid release identity.".to_owned())?;
-    let expected_url = format!("https://github.com/{SOURCE_REPOSITORY}/releases/tag/v{version}");
-    if check.release_url.as_deref() != Some(expected_url.as_str()) {
+    let public_url = format!("https://github.com/hapwi/tot-releases/releases/tag/v{version}");
+    let legacy_url = format!("https://github.com/{SOURCE_REPOSITORY}/releases/tag/v{version}");
+    let expected_url = check.release_url.as_deref().unwrap_or_default();
+    if expected_url != public_url && expected_url != legacy_url {
         return Err("The Tot host returned an invalid release identity.".into());
     }
     let history = super::update_notes::stable_history(&check, current_version, returning_to_stable);
     Ok(Some(ClientUpdateOffer {
         version,
-        release_url: expected_url,
+        release_url: expected_url.to_owned(),
         history,
         stable_label_version: None,
         snapshot: None,

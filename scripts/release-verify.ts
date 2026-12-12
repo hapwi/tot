@@ -1,4 +1,5 @@
 import { snapshotIdentity } from "./snapshot-identity.ts";
+import { assertDistributionEntries, assertDistributionTree } from "./packaged-source-maps.ts";
 import { releaseFeedName } from "../desktop/release-version.ts";
 import { MAC_BUNDLE_ID, MAC_MINIMUM, SHELL } from "./desktop-build.ts";
 import { assertReleaseSource } from "./release-source.ts";
@@ -97,6 +98,7 @@ export async function verifyReleaseAssets({
     .trim()
     .split("\n")
     .filter(Boolean);
+  assertDistributionEntries(archiveEntries);
   assertNoElectronEntries(archiveEntries, `${target} archive`);
 
   const [platform, arch] = target.split("-");
@@ -150,11 +152,16 @@ export async function verifyReleaseAssets({
         throw new Error("The Linux updater feed does not match this release.");
 
       execFileSync("unzip", ["-q", artifact.archive, "-d", extracted]);
+      await assertDistributionTree(extracted);
       const bin = join(extracted, "Tot-linux-x64/tot");
       await access(bin, fsConstants.X_OK);
       if (typeof manifest.executableSha256 === "string" && hash(await readFile(bin)) !== manifest.executableSha256)
         throw new Error("Extracted Linux executable digest disagrees with manifest.");
       if (!skipSystemChecks && hostPlatform === "linux") {
+        execFileSync(resolve(artifact.appImage), ["--appimage-extract"], {
+          cwd: extracted, env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: undefined }, stdio: "ignore",
+        });
+        await assertDistributionTree(join(extracted, "squashfs-root"));
         const fileType = execFileSync("file", ["-b", bin], { encoding: "utf8" }).trim();
         if (!/^ELF 64-bit LSB .*x86-64/.test(fileType))
           throw new Error(`Extracted Linux executable is not x86-64 ELF: ${fileType}`);
@@ -170,6 +177,7 @@ export async function verifyReleaseAssets({
       } else {
         execFileSync("unzip", ["-q", artifact.archive, "-d", extracted]);
       }
+      await assertDistributionTree(extracted);
       const app = join(extracted, "Tot.app");
       const plistXml = await readFile(join(app, "Contents/Info.plist"), "utf8");
       if (
@@ -184,16 +192,20 @@ export async function verifyReleaseAssets({
       if (typeof manifest.executableSha256 === "string" && hash(await readFile(bin)) !== manifest.executableSha256)
         throw new Error("Extracted Mac executable digest disagrees with manifest.");
       if (!skipSystemChecks && hostPlatform === "darwin") {
+        execFileSync(resolve(artifact.appImage), ["--appimage-extract"], {
+          cwd: extracted, env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: undefined }, stdio: "ignore",
+        });
+        await assertDistributionTree(join(extracted, "squashfs-root"));
         const fileType = execFileSync("file", ["-b", bin], { encoding: "utf8" }).trim();
         if (!/^Mach-O 64-bit (executable arm64|arm64 executable)(,|$)/.test(fileType))
           throw new Error(`Extracted Mac executable is not arm64 Mach-O: ${fileType}`);
         execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], {
           stdio: "inherit",
         });
-        if (snapshot) {
+        if (snapshot || tagged) {
           if (!/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(manifest.signing) ||
               manifest.notarization !== "Notarized and stapled")
-            throw new Error("A Latest Mac snapshot must be Developer ID signed and notarized.");
+            throw new Error("Mac releases must be Developer ID signed and notarized.");
           execFileSync("/usr/sbin/spctl", ["--assess", "--type", "execute", app], { stdio: "inherit" });
           execFileSync("/usr/bin/xcrun", ["stapler", "validate", app], { stdio: "inherit" });
         }

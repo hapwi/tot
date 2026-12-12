@@ -17,6 +17,8 @@ import { migrationManifestFromSource } from "../src/host-update-compatibility.ts
 import { sourceIdentity } from "../src/source-identity.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
+import { compileHost } from "./host-program.ts";
+import { assertDistributionTree, sourceFile } from "./packaged-source-maps.ts";
 import { stageShellBuild } from "./desktop-client.ts";
 
 export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGuidance.ts";
@@ -40,7 +42,7 @@ export const bundledWorkspaceContracts = [
   "backend/packages/shared/src/workerActivityText.ts",
 ];
 
-/** The exact tracked source inventory copied into every released host. */
+/** Tracked inputs for the host build. Only runtime resources are copied verbatim. */
 export function hostBundleFiles(root: string) {
   return execFileSync(
     "git",
@@ -113,7 +115,9 @@ export async function stageHostBundle(root: string, output: string) {
     );
   const files = hostBundleFiles(root);
   await mkdir(output, { recursive: true });
+  await compileHost(root, output, files);
   for (const name of files) {
+    if (sourceFile.test(name) || name === "src/server.js") continue;
     await mkdir(dirname(join(output, name)), { recursive: true });
     await cp(join(root, name), join(output, name));
   }
@@ -156,6 +160,7 @@ export async function stageHostBundle(root: string, output: string) {
       2,
     ) + "\n",
   );
+  await assertDistributionTree(output);
   const migrations = migrationManifestFromSource(await readFile(
     join(root, "backend/apps/server/src/persistence/Migrations.ts"), "utf8",
   ));
@@ -253,7 +258,7 @@ export async function pruneHostModules(output: string, roots = HOST_DEPENDENCIES
   let removed = 0;
   for (const dir of keep)
     for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile() || KEPT_DOC.test(entry.name) || !UNUSED_FILE.test(entry.name)) continue;
+      if (!entry.isFile() || KEPT_DOC.test(entry.name) || (!UNUSED_FILE.test(entry.name) && !sourceFile.test(entry.name))) continue;
       if (relative(dir, entry.parentPath).split("/").includes("node_modules")) continue;
       await rm(join(entry.parentPath, entry.name));
       removed++;

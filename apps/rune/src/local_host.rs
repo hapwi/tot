@@ -282,10 +282,15 @@ pub fn bundled_host() -> Option<PathBuf> {
     }
     candidates.into_iter().find(|root| is_host_bundle(root))
 }
+fn host_installer(root: &Path) -> std::path::PathBuf {
+    let compiled = root.join("scripts/host-install.js");
+    if compiled.is_file() { compiled } else { root.join("scripts/host-install.ts") }
+}
+
 fn is_host_bundle(root: &Path) -> bool {
     root.is_absolute()
         && root.join("bin/node").is_file()
-        && root.join("scripts/host-install.ts").is_file()
+        && host_installer(root).is_file()
 }
 
 /// Installs or repairs this computer's host from the window's bundled host program files, as
@@ -338,7 +343,7 @@ pub fn quit_when_idle(instance: &str) -> Result<(), String> {
 pub(crate) fn prepare_quit(bundle: &Path, directory: &Path, instance: &str) -> Result<(), String> {
     let output = std::process::Command::new(bundle.join("bin/node"))
         .args([
-            bundle.join("scripts/host-install.ts").as_os_str(),
+            host_installer(bundle).as_os_str(),
             "--prepare-quit".as_ref(),
             instance.as_ref(),
         ])
@@ -380,7 +385,7 @@ pub(crate) fn run_installer(
     }
     let log = open_private(diagnostic)?;
     let mut command = Command::new(bundle.join("bin/node"));
-    command.arg(bundle.join("scripts/host-install.ts"));
+    command.arg(host_installer(bundle));
     if stable_return {
         command.arg("--stable-return");
     }

@@ -87,3 +87,11 @@ Build locks prevent overlapping local releases and cleanup during packaging. Nor
 errors release locks. If the machine or build process is killed, preserve its logs, confirm that
 no build is still running, and remove the stale `out/.build-*.lock` before retrying; do not delete
 another running build's lock. An interrupted staging directory can then be removed explicitly.
+
+## Public Stable downloads
+
+The final Stable publish command publishes to **both** repositories. Only run it for an authorized public release. The local GitHub login needs write access to both. For Actions, configure the private repository secret `TOT_RELEASES_TOKEN` with Contents write access scoped to `hapwi/tot-releases`. Preparing, building and uploading the private draft do not publish anything.
+
+The public tag points at the public repository's own main commit. The private tag and the manifests identify the source build. The publisher copies only the nine verified installer and updater files, checks their digests, and confirms the public release before finishing the private release for older hosts. Retry the same publish command with the same draft after an interruption. A conflicting public tag or asset stops publication. The public download repository never receives a source push, private build receipts or the private installation script. The host ships minified JavaScript, which remains inspectable.
+
+The website can fetch `https://api.github.com/repos/hapwi/tot-releases/releases/latest`, require a stable `vMAJOR.MINOR.PATCH` tag and match both `Tot-VERSION-darwin-arm64.zip` and `Tot-VERSION-linux-x64.AppImage` by exact name. Use their `browser_download_url` fields. Hide the download buttons on a missing release or incomplete asset pair. The site needs no GitHub credentials.
