@@ -327,7 +327,8 @@ struct WorkerThreadView: View {
                 ?? max(0, rows.count - TranscriptEnd.historyBatch)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: following && !userScrolling,
-                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset) {
+                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset,
+                                    showsTopScrollEdge: channel != nil) {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
@@ -1295,7 +1296,6 @@ struct PhoneChannelView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .background(theme.background, ignoresSafeAreaEdges: .top)
     }
 
     var body: some View {
@@ -1320,7 +1320,8 @@ struct PhoneChannelView: View {
             }
         }
         .toolbarVisibility(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .top, spacing: 0) { channelHeader }
+        .safeAreaBar(edge: .top, spacing: 0) { channelHeader }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .sheet(isPresented: $showContext) {
             if let reference { ContextReportSheet(worker: reference) }
         }
