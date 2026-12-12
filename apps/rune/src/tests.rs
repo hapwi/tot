@@ -4185,6 +4185,36 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
 }
 
 #[test]
+fn annotation_png_and_comment_are_sent_once_with_the_draft() {
+    let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let image = rune::clipboard::ClipboardImage::from_rgba(1, 1, &[239, 107, 0, 255]).unwrap();
+    rt.state.editor = TextEdit::new("Existing draft");
+    rt.state.browser.fixture_annotation(image.png().to_vec());
+    pump(&mut rt, "annotation upload", |s| s.attachments.entries(&Page::Main).len() == 1
+        && s.attachments.all_ready(&Page::Main));
+    settle(&mut rt);
+    assert_eq!(rt.state.editor.text, "Existing draft\n\nCheck the heading");
+    assert!(find(&rt, "draft-attachments").is_some());
+    assert!(fixture.lock().unwrap().sends.is_empty());
+    press(&mut rt, "send-button");
+    pump(&mut rt, "annotation send", |s| !s.outbox.is_sending(&Page::Main));
+    assert!(rt.state.attachments.entries(&Page::Main).is_empty());
+    let host = fixture.lock().unwrap();
+    assert_eq!(host.uploads.len(), 1);
+    let (_, name, mime, bytes) = &host.uploads[0];
+    assert_eq!((name.as_str(), mime.as_str()), ("Annotation.png", "image/png"));
+    assert_eq!(bytes, image.png());
+    assert_eq!(host.sends.len(), 1);
+    assert_eq!(host.sends[0].1["photos"], json!(["photo-1"]));
+    assert_eq!(host.sends[0].1["text"], "Existing draft\n\nCheck the heading");
+}
+
+#[test]
 fn composer_clipboard_paste_stages_image_and_preserves_plain_text() {
     let (release_upload, hold_upload) = std::sync::mpsc::channel();
     let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost {

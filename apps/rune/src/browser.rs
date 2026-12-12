@@ -210,11 +210,12 @@ pub struct LivePage {
     pub url: String,
 }
 
-struct PendingAnnotation {
+pub(crate) struct PendingAnnotation {
     request: u64,
     tab: TabId,
-    target: crate::Page,
-    context: String,
+    pub(crate) target: crate::Page,
+    pub(crate) context: String,
+    from_panel: bool,
 }
 
 type Presentation = (TabId, [i32; 4], ViewportCuts);
@@ -252,7 +253,7 @@ pub struct Browser {
     annotation_target: Option<crate::Page>,
     annotation_comment: TextEdit,
     annotation_pending: Option<PendingAnnotation>,
-    annotation_image: Option<(crate::Page, Vec<u8>, String)>,
+    annotation_image: Option<(PendingAnnotation, Vec<u8>)>,
     favorite_name: TextEdit,
     find_text: TextEdit,
     find_query: String,
@@ -481,7 +482,34 @@ impl Browser {
     pub(crate) fn set_annotation_target(&mut self, target: Option<crate::Page>) {
         self.annotation_target = target;
     }
-    pub(crate) fn take_annotation_image(&mut self) -> Option<(crate::Page, Vec<u8>, String)> { self.annotation_image.take() }
+    pub(crate) fn take_annotation_image(&mut self) -> Option<(PendingAnnotation, Vec<u8>)> {
+        self.annotation_image.take()
+    }
+
+    // Wait for the draft to accept the PNG before removing the page overlay.
+    // A later annotation session or a newly edited comment must survive.
+    pub(crate) fn finish_annotation(&mut self, capture: &PendingAnnotation) -> bool {
+        if !capture.from_panel || self.panel != Some(Panel::Annotate)
+            || self.tab().map(|t| t.id) != Some(capture.tab)
+            || self.annotation_comment.text.trim() != capture.context {
+            return false;
+        }
+        self.dismiss_panel();
+        self.annotation_comment = TextEdit::new("");
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_annotation(&mut self, bytes: Vec<u8>) {
+        self.new_tab("https://example.com");
+        self.panel = Some(Panel::Annotate);
+        self.annotation_comment = TextEdit::new("Check the heading");
+        self.set_annotation_target(Some(crate::Page::Main));
+        self.attach_annotation();
+        let request = self.annotation_pending.as_ref().unwrap().request;
+        self.apply(Event::AnnotationImage { request, bytes: Ok(bytes) });
+    }
+
     pub fn select(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
             self.park();
@@ -898,14 +926,7 @@ impl Browser {
                     let pending = self.annotation_pending.take().unwrap();
                     match bytes {
                         Ok(bytes) if bytes.len() <= 20 * 1024 * 1024 => {
-                            if active == Some(pending.tab) && self.panel == Some(Panel::Annotate) {
-                                if !crate::browser_engine::chromium_requested() {
-                                    self.dismiss_panel();
-                                } else if self.annotation_comment.text.trim() == pending.context {
-                                    self.annotation_comment = TextEdit::new("");
-                                }
-                            }
-                            self.annotation_image = Some((pending.target, bytes, pending.context));
+                            self.annotation_image = Some((pending, bytes));
                         }
                         Ok(_) => self.notice = Some("The annotated screenshot is too large to attach.".into()),
                         Err(error) => self.notice = Some(format!("Couldn’t attach the annotated screenshot. {error}")),
@@ -1867,7 +1888,9 @@ mod tests {
         assert_eq!(browser.annotation_pending.as_ref().unwrap().request, request);
         browser.set_annotation_target(Some(crate::Page::Main));
         browser.apply(Event::AnnotationImage { request, bytes: Ok(vec![1, 2]) });
-        assert_eq!(browser.take_annotation_image(), Some((target, vec![1, 2], String::new())));
+        let (capture, bytes) = browser.take_annotation_image().unwrap();
+        assert!(!browser.finish_annotation(&capture));
+        assert_eq!((capture.target, bytes, capture.context), (target, vec![1, 2], String::new()));
 
         browser.set_annotation_target(None);
         browser.shortcut(Shortcut::AttachScreenshot(Some(tab)), &mut tx);
@@ -1909,16 +1932,40 @@ mod tests {
     }
 
     #[test]
+    fn annotation_only_closes_when_the_current_capture_is_accepted() {
+        let mut browser = super::Browser::new();
+        browser.fixture_annotation(vec![1]);
+        let (capture, _) = browser.take_annotation_image().unwrap();
+        assert!(browser.panel == Some(super::Panel::Annotate));
+        assert!(browser.finish_annotation(&capture));
+        assert!(browser.panel.is_none());
+        assert!(browser.annotation_comment.text.is_empty());
+        assert!(browser.take_annotation_image().is_none());
+
+        browser.fixture_annotation(vec![2]);
+        let (capture, _) = browser.take_annotation_image().unwrap();
+        browser.annotation_comment = super::TextEdit::new("Another comment");
+        assert!(!browser.finish_annotation(&capture));
+        assert!(browser.panel == Some(super::Panel::Annotate));
+        browser.attach_annotation();
+        let request = browser.annotation_pending.as_ref().unwrap().request;
+        browser.apply(super::Event::AnnotationImage { request, bytes: Err("failed".into()) });
+        assert!(browser.panel == Some(super::Panel::Annotate));
+        assert!(browser.take_annotation_image().is_none());
+    }
+
+    #[test]
     fn an_annotation_waits_for_its_capture_and_keeps_the_original_draft() {
         use super::{Browser, Event};
         let mut browser = Browser::new();
         let original = crate::Page::Project("project-annotation".into());
-        browser.annotation_pending = Some(super::PendingAnnotation { request: 7, tab: 5, target: original.clone(), context: "Comment".into() });
+        browser.annotation_pending = Some(super::PendingAnnotation { request: 7, tab: 5, from_panel: true, target: original.clone(), context: "Comment".into() });
         browser.set_annotation_target(Some(crate::Page::Main));
         browser.apply(Event::AnnotationImage { request: 8, bytes: Ok(vec![1]) });
         assert!(browser.take_annotation_image().is_none());
         browser.apply(Event::AnnotationImage { request: 7, bytes: Ok(vec![2, 3]) });
-        assert_eq!(browser.take_annotation_image(), Some((original, vec![2, 3], "Comment".into())));
+        let (capture, bytes) = browser.take_annotation_image().unwrap();
+        assert_eq!((capture.target, bytes, capture.context), (original, vec![2, 3], "Comment".into()));
         assert!(browser.take_annotation_image().is_none());
     }
 }
