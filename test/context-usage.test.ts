@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contextUsage } from "../src/chat/context-usage.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { contextReport, contextUsage } from "../src/chat/context-usage.ts";
 import type { ChatOutput5 } from "../src/shared/chat-contracts.ts";
 
 const projection = {
@@ -45,4 +48,57 @@ test("native compaction reserves headroom and respects explicit settings and val
   for (const setting of [0, 100_000]) assert.equal(totCompactAt(200_000, setting), undefined);
   for (const value of [null, NaN, 0, 100_000, 2_000_000])
     assert.equal(totCompactAt(value, undefined, true), undefined);
+});
+
+test("Context uses only the active, matching Codex history through the measured event", async t => {
+  const home = mkdtempSync(join(tmpdir(), "tot-context-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const date = "2026-02-03T12:00:00Z";
+  const hex = Date.parse(date).toString(16).padStart(12, "0");
+  const id = hex.slice(0, 8) + "-" + hex.slice(8) + "-7000-8000-000000000001";
+  const dir = join(home, "sessions", "2026", "02", "03");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "rollout-2026-02-03T12-00-00-" + id + ".jsonl");
+  const usage = { usedTokens: 100, inputTokens: 85, outputTokens: 15, cachedInputTokens: 40,
+    reasoningOutputTokens: 5, updatedAt: date };
+  const active = { ...projection, providerThreads: [{ id: "active", driver: "codex",
+    nativeThreadRef: { driver: "codex", strength: "strong", nativeId: id } }],
+    providerTurns: [{ providerThreadId: "active", ordinal: 5264, tokenUsage: usage }] } as unknown as ChatOutput5;
+  const item = (payload: object) => ({ type: "response_item", payload });
+  const measure = { type: "event_msg", timestamp: date, payload: { type: "token_count", info: {
+    last_token_usage: { total_tokens: 100, input_tokens: 85, cached_input_tokens: 40, output_tokens: 15, reasoning_output_tokens: 5 },
+    total_token_usage: { total_tokens: 700 } } } };
+  const base = "secret rules";
+  const meta = { type: "session_meta", payload: { id, base_instructions: { text: base } } };
+  const events = [
+    meta, item({ type: "additional_tools", tools: [{ name: "secret" }] }),
+    item({ type: "function_call", name: "apply_patch", arguments: "secret".repeat(500) }),
+    { type: "compacted", payload: { replacement_history: [
+      { type: "message", role: "developer", content: [{ text: base }, { text: "<skills_instructions>secret" }] },
+      { type: "message", role: "user", content: [{ text: "secret!!" }] },
+    ] } },
+    item({ type: "function_call", name: "exec_command", arguments: "test", call_id: "id" }),
+    item({ type: "function_call_output", call_id: "id", output: "secret!!" }),
+    item({ type: "reasoning", encrypted_content: "secret".repeat(1000) }),
+    measure, item({ type: "function_call", name: "apply_patch", arguments: "secret".repeat(500) }),
+  ];
+  const write = () => writeFileSync(path, events.map(e => JSON.stringify(e)).join("\n"));
+  write();
+  const report = await contextReport(active, home);
+  const sizes = Object.fromEntries(report.categories.map(c => [c.label, c.tokens]));
+  assert.equal(sizes.System, 3);
+  assert.equal(sizes.Shell, 3);
+  assert.equal(sizes.Messages, 2);
+  assert.equal(sizes.Thinking, 5);
+  assert.ok(sizes["Tool catalog"] && sizes.Skills && sizes.Unattributed);
+  assert.ok(!sizes.Files && !JSON.stringify(report).includes("secret"));
+  assert.equal(report.categories.reduce((n, c) => n + c.tokens, 0), 100);
+  const fallback = contextUsage(active);
+  for (const change of [() => { meta.payload.id = "different"; },
+    () => { meta.payload.id = id; measure.timestamp = "2026-02-04T12:00:00Z"; },
+    () => { measure.timestamp = date; measure.payload.info.last_token_usage.input_tokens = 84; }]) {
+    change();
+    write();
+    assert.deepEqual(await contextReport(active, home), fallback);
+  }
 });
