@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Attach saves the marked browser image and comment to your draft, closes the annotation tools and returns you to the composer. Failed captures keep your marks for another try.
+
 - Context now estimates tool schemas, instructions, skills and earlier exchanges from the matching local Codex session. History shows positive changes with a plus sign.
 
 - Tot recognizes spaced project names such as “Built by Pete” and keeps links to a public release feed from redirecting work away from the named project.

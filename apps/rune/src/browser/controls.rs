@@ -93,6 +93,12 @@ impl Browser {
             self.find_query.clear();
         }
         if self.panel == Some(Panel::Annotate) {
+            if let Some(pending) = &mut self.annotation_pending {
+                pending.from_panel = false;
+            }
+            if let Some((capture, _)) = &mut self.annotation_image {
+                capture.from_panel = false;
+            }
             self.on_active(|id| Cmd::Annotate { id, mode: AnnotationMode::Off });
         }
         self.menu_rect = None;
@@ -166,7 +172,7 @@ impl Browser {
         } else {
             String::new()
         };
-        self.annotation_pending = Some(PendingAnnotation { request, tab: id, target, context });
+        self.annotation_pending = Some(PendingAnnotation { request, tab: id, target, context, from_panel: self.panel == Some(Panel::Annotate) });
         self.send(Cmd::AttachAnnotation { id, url, request });
     }
     pub(super) fn find(&mut self, backwards: bool) {

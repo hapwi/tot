@@ -1205,7 +1205,13 @@ fn cef_managed_smoke() {
     until(10, &|| {
         events.try_iter().any(|ev| match ev {
             Event::AnnotationImage { request: 99, bytes } => {
-                assert!(bytes.unwrap().starts_with(b"\x89PNG"));
+                let png = png::Decoder::new(std::io::Cursor::new(bytes.unwrap()));
+                let mut reader = png.read_info().unwrap();
+                let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                let frame = reader.next_frame(&mut pixels).unwrap();
+                let orange = pixels[..frame.buffer_size()].chunks_exact(frame.color_type.samples())
+                    .filter(|p| p[0] > 220 && (85..135).contains(&p[1]) && p[2] < 35).count();
+                assert!(orange > 100, "The PNG is missing the marked region ({orange} orange pixels)");
                 true
             }
             Event::Notice(m) => {
@@ -1216,6 +1222,9 @@ fn cef_managed_smoke() {
             _ => false,
         })
     });
+    e.send(Cmd::Annotate { id, mode: super::AnnotationMode::Off });
+    e.script(id, "if (!window.__tot_browser_annotation__) document.title = 'Unmarked'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Unmarked");
     e.send(Cmd::Float { id, active: true });
     e.resize_float(id, (640., 480.), 1.);
     assert_eq!(e.floating.get(), Some(id));

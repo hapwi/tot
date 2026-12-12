@@ -2560,8 +2560,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     browser_changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     changed |= s.browser.release_composer_focus(tx);
-    if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
+    if let Some((capture, bytes)) = s.browser.take_annotation_image() {
+        let page = capture.target.clone();
+        let context = &capture.context;
         let note = s.attachments.add_png(page.clone(), "Annotation.png", bytes, &s.host, s.wake.as_ref());
+        let finished = note.is_none() && s.browser.finish_annotation(&capture);
         if note.is_none() && !context.trim().is_empty() {
             if s.page == page {
                 let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
@@ -2570,11 +2573,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             } else {
                 let draft = s.drafts.entry(page.clone()).or_default();
                 if !draft.trim().is_empty() { draft.push_str("\n\n"); }
-                draft.push_str(&context);
+                draft.push_str(context);
             }
         }
         s.attachment_note = note.map(|note| (page.clone(), note));
-        if s.page == page && !browser_engine::chromium_requested() {
+        if s.page == page && (finished || !browser_engine::chromium_requested()) {
             if s.work_area_state.bench.overlay() && !s.narrow.get() {
                 s.work_area_state.mini_chat.open = true;
             } else if s.narrow.get() {
