@@ -93,6 +93,22 @@ test("Context uses only the active, matching Codex history through the measured 
   assert.ok(sizes["Tool catalog"] && sizes.Skills && sizes.Unattributed);
   assert.ok(!sizes.Files && !JSON.stringify(report).includes("secret"));
   assert.equal(report.categories.reduce((n, c) => n + c.tokens, 0), 100);
+  const tools = (name: string, description: string) => item({ type: "additional_tools",
+    tools: [{ name: "mcp__tot", tools: [{ name, description }] }] });
+  events.splice(events.indexOf(measure), 0,
+    tools("tot_browser_open", "secret".repeat(100)),
+    tools("tot_project_read", "secret"),
+    tools("tot_browser_open", "secret"),
+    item({ type: "function_call", name: "tot_project_read", arguments: "secret", call_id: "read" }),
+    item({ type: "function_call_output", output: "secret".repeat(2), call_id: "read" }));
+  write();
+  const updated = await contextReport(active, home);
+  const catalog = updated.categories.find(c => c.label === "Tool catalog")!;
+  assert.equal(catalog.details?.find(part => part.label === "Browser")?.count, 1);
+  assert.equal(catalog.details?.find(part => part.label === "Projects")?.count, 1);
+  assert.equal(catalog.details?.reduce((sum, part) => sum + part.tokens, 0), catalog.tokens);
+  assert.deepEqual(updated.categories.find(c => c.label === "Tools")?.details?.map(p => [p.label, p.count]), [["Projects", 1]]);
+  assert.doesNotMatch(JSON.stringify(updated), /secret|tot_project_read|tot_browser_open/);
   const fallback = contextUsage(active);
   for (const change of [() => { meta.payload.id = "different"; },
     () => { meta.payload.id = id; measure.timestamp = "2026-02-04T12:00:00Z"; },

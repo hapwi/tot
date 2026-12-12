@@ -3392,7 +3392,7 @@ const server = createServer(async (req, res) => {
         const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId, contextMeterOnly });
         if (projection.thread.id !== session.threadId || chatProvider.session()?.threadId !== session.threadId)
           return json(res, 409, { error: "The active conversation changed." });
-        const report = contextMeterOnly ? contextUsage(projection) : await contextReport(projection);
+        const report = contextMeterOnly ? contextUsage(projection, true) : await contextReport(projection);
         if (chatProvider.session()?.threadId !== session.threadId) return json(res, 409, { error: "The active conversation changed." });
         return json(res, 200, contextMeterOnly ? { used: report.used, limit: report.limit } : report);
       }
@@ -3849,7 +3849,7 @@ const server = createServer(async (req, res) => {
         const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId, contextMeterOnly });
         if (!nativeStillCurrent() || projection.thread.id !== threadId || !canRead(projection.thread.projectId))
           return json(res, 403, { error: "This conversation is no longer available." });
-        const report = contextMeterOnly ? contextUsage(projection) : await contextReport(projection);
+        const report = contextMeterOnly ? contextUsage(projection, true) : await contextReport(projection);
         if (!nativeStillCurrent() || !canRead(projection.thread.projectId)) return json(res, 403, { error: "This conversation is no longer available." });
         return json(res, 200, contextMeterOnly ? { used: report.used, limit: report.limit } : report);
       }

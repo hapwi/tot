@@ -11,6 +11,14 @@ pub struct Category {
     pub label: String,
     pub tokens: u64,
     pub estimated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<ContextPart>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct ContextPart {
+    pub label: String,
+    pub count: u64,
+    pub tokens: u64,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Turn {
@@ -51,6 +59,7 @@ pub struct ContextTab {
     pub raw: bool,
     pub refresh: bool,
     pub selected: Option<String>,
+    pub from_tile: bool,
 }
 
 impl WorkAreaState {

@@ -701,15 +701,19 @@ describe("CodexAdapterV2 process spawning", () => {
         serverName: "tot" as const,
       };
       const native = CodexAdapterV2.codexThreadRuntimeParams({ mcpSession: session });
+      const gateway = {
+        url: session.endpoint,
+        tool_timeout_sec: 3900,
+        ...(/^tot-(chat|persona|project-bot):/.test(id) ? { required: true } : {}),
+        default_tools_approval_mode: "approve",
+        http_headers: { Authorization: session.authorizationHeader },
+      };
+      const direct = [
+        "delegate_task", "tot_thread_wait", "tot_worker_thread_wait", "tot_project_assignment", "request_secret",
+      ];
       assert.deepEqual(native.config.mcp_servers, {
-        tot: {
-          url: session.endpoint,
-          tool_timeout_sec: 3900,
-          ...(/^tot-(chat|persona|project-bot):/.test(id) ? { required: true } : {}),
-          default_tools_approval_mode: "approve",
-          omit_tools_from: ["code_mode", "deferred"],
-          http_headers: { Authorization: session.authorizationHeader },
-        },
+        tot: { ...gateway, disabled_tools: direct },
+        tot_direct: { ...gateway, enabled_tools: direct, omit_tools_from: ["code_mode", "deferred"] },
       });
       // A Tot-looking thread ID or endpoint alone never changes external approval behavior.
       const { serverName: _, ...unverified } = session;

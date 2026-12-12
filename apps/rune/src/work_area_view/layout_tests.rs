@@ -232,7 +232,8 @@ fn context_report_fits_the_work_pane() {
             }).collect();
         let categories = [("Shell", 11200), ("Project context", 7700), ("Tools", 5600), ("Messages", 4600),
             ("Unattributed", used - 32100), ("Files", 2200), ("System", 800)]
-            .into_iter().map(|(label,tokens)| Category {label: label.into(), tokens, estimated: true}).collect();
+            .into_iter().map(|(label,tokens)| Category {label: label.into(), tokens, estimated: true,
+                details: vec![crate::work_area_context::ContextPart {label: "Commands".into(), tokens, count: 4}]}).collect();
         wa.context_mut().unwrap().report = Some(Report { used: Some(used), limit: Some(262144),
             input: Some(used - 100), cached: Some((used - 100) * 86 / 100), turns, categories });
         let mut rt = runtime(wa, narrow, (width as f32, 820.));
@@ -249,6 +250,20 @@ fn context_report_fits_the_work_pane() {
         let tiles = rect(&els, "context-tiles");
         let shell = rect(&els, "context-tile-Shell");
         assert!(shell[2] > 50. && shell[0] >= tiles[0] && shell[0]+shell[2] <= tiles[0]+tiles[2]);
+        for (key, visible) in [("context-tile-Shell", true), ("context-tile-Shell", false),
+                                ("context-row-Shell", true)] {
+            let [x, y, w, h] = rect(&rt.elements(), key);
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            for _ in 0..15 { rt.frame(1. / 60.); }
+            let els = rt.elements();
+            assert_eq!(els.iter().any(|e| !e.exiting && e.key.as_deref() == Some("context-details-Shell")), visible, "{key} {width}");
+            if visible {
+                let info = rect(&els, "context-details-Shell");
+                assert!(info[0] >= 0. && info[0] + info[2] <= width as f32);
+                assert!(els.iter().any(|e| e.text.as_deref() == Some("×4")));
+            }
+        }
         if let Some(dir) = std::env::var_os("TOT_CONTEXT_CAPTURE") {
             let gpu = rune::Gpu::headless();
             let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);

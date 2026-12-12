@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex can discover most Tot tools on demand, keeping more room for your work. Click a Context tile or row to inspect estimated sizes and counts for tool definitions, calls and other items.
+
 - Review finds GitHub pull requests when a project uses a Cursor proxy for origin and has a matching GitHub remote.
 
 - Settings uses more of the window, with room for full sidebar labels and update actions in OpenMono and Inter.
