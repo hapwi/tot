@@ -103,7 +103,7 @@ fn scope_checks_block_unauthorized_settings_and_usage_without_network() {
     assert!(settings_only.update_provider("codex", "1.0.0").is_err());
     assert!(settings_only.start_host_update("inst-1", "0.5.0").is_err());
 
-    // Full control grants settings:write, t3:connect, and deviceControls, but paired token is still not hostControls.
+    // An approved device has the same settings controls as the host.
     let full = DesktopClient::new(
         "https://tot.example",
         "inst-1",
@@ -115,23 +115,13 @@ fn scope_checks_block_unauthorized_settings_and_usage_without_network() {
     assert!(full.scopes().can_write_settings);
     assert!(full.scopes().can_t3_connect);
     assert!(full.scopes().can_manage_limits);
-    assert!(!full.scopes().can_host_control);
-    // Paired full-control clients still cannot edit host-local provider paths, create providers, or change host Tailscale.
-    assert!(full.create_provider("codex", "codex_work", None).is_err());
-    assert!(
-        full.configure_provider("codex", None, Some("/usr/local/bin/codex"), None, None)
-            .is_err()
-    );
-    assert!(
-        full.configure_provider("codex", None, None, Some("/tmp/codex-home"), None)
-            .is_err()
-    );
-    assert!(
-        full.configure_private_network(true, NetworkMode::System, 8443, None)
-            .is_err()
-    );
-    assert!(!full.scopes().can_host_control);
-    assert!(full.remove_provider("codex").is_err());
+    assert!(full.scopes().can_host_control);
+    assert!(!settings_only.scopes().can_host_control);
+    assert!(settings_only.create_provider("codex", "codex_work", None).is_err());
+    assert!(settings_only.configure_provider("codex", None, Some("/usr/local/bin/codex"), None, None).is_err());
+    assert!(settings_only.configure_provider("codex", None, None, Some("/tmp/codex-home"), None).is_err());
+    assert!(settings_only.configure_private_network(true, NetworkMode::System, 8443, None).is_err());
+    assert!(settings_only.remove_provider("codex").is_err());
 }
 
 #[test]

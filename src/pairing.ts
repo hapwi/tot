@@ -174,6 +174,7 @@ const writes: Record<string, string> = {
   "/api/discover": "t3:connect",
   "/api/reconcile": "work:manage",
   "/api/work/reference": "work:manage",
+  "/api/releases/coverage": "work:manage",
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([

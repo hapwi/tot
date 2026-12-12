@@ -62,7 +62,7 @@ impl AccessScopes {
                     can_manage_limits: full_control,
                     can_control_browser: full_control,
                     can_manage_work: has("work:manage"),
-                    can_host_control: !has_token,
+                    can_host_control: full_control,
                 }
             }
         }
