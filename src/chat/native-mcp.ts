@@ -49,7 +49,7 @@ import {
   requestWorkflow,
 } from "../hapstack-context.ts";
 import { projectWorkerHapMode } from "./project-worker-hapmode.ts";
-import { savedProjectModel } from "./requested-provider.ts";
+import { defaultWorkerSelection } from "./requested-provider.ts";
 import {
   projectDelegateDescription,
   projectOrchestrationTool,
@@ -427,6 +427,13 @@ export class NativeMcp {
       });
   }
   /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
+  private workerTarget(request: string, projectId?: string) {
+    const providers = this.chat.composerCatalog()?.providers.filter(p => p.canRunChildTask) ?? [];
+    const choice = defaultWorkerSelection(this.chat.store, request, providers, projectId);
+    if (!choice || !providers.length) return undefined;
+    return { providerInstanceId: choice.instanceId, model: choice.model, options: choice.options };
+  }
+
   private async operation(claims: unknown, name: string) {
     if (!nativeToolAllowed(name)) return null;
     if (projectOrchestrationTool(name) && isRecord(claims) &&
@@ -1447,14 +1454,18 @@ export class NativeMcp {
         : "";
       const environmentId = bot ? this.chat.requireSession().environmentId : "";
       const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
-      const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
-        ? savedProjectModel(this.chat.store, this.chat.composerCatalog()?.providers.filter(provider => provider.canRunChildTask) ?? [], projection.thread.projectId)
+      const workerTarget = delegate && args.target === undefined && args.predecessorTaskId === undefined
+        ? this.workerTarget(
+            (activeRun?.userMessageId && directProjectUserInput(projection, activeRun, activeRun.userMessageId)?.text)
+              || (bot?.sourceWorkId && this.chat.work(bot.sourceWorkId)?.request) || "",
+            projection.thread.projectId,
+          )
         : null;
       const forwarded =
         delegate && typeof args.task === "string"
           ? {
               ...asyncArgs,
-              ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
+              ...(workerTarget ? { target: workerTarget } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
               task: projectWorkerBrief(args.task, [
@@ -2292,6 +2303,10 @@ export class NativeMcp {
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
+    if (name === "delegate_task" && forwarded.target === undefined && forwarded.predecessorTaskId === undefined) {
+      const target = this.workerTarget(this.chat.work(binding.sourceWorkId ?? binding.workId)?.request ?? "");
+      if (target) forwarded.target = target;
+    }
     if (name === "delegate_task" && typeof forwarded.task === "string")
       forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_HANDOFF}`;
     if (name === "t3_thread_send" && typeof forwarded.message === "string") {

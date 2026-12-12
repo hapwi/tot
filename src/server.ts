@@ -78,6 +78,7 @@ import {
   objectInput,
   optionalBoolean,
 } from "./http-input.ts";
+import { workerModelPreference } from "./chat/requested-provider.ts";
 import { errorMessage, isRecord, objectJson } from "./shared/json.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
 import type { ThreadFrame } from "./shared/live-thread.ts";
@@ -2579,6 +2580,9 @@ const server = createServer(async (req, res) => {
             patch: { promptSuggestionsEnabled: promptSuggestions },
           });
         const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
+        const workerModel = input.workerModel === undefined
+          ? stored?.workerModel
+          : workerModelPreference(input.workerModel, chatProvider.composerCatalog()?.providers ?? []);
         const projectBotModel = input.projectBotModel === undefined
           ? p.projectBotModel ?? null
           : personaThreads.validateProjectModel(input.projectBotModel);
@@ -2628,12 +2632,13 @@ const server = createServer(async (req, res) => {
           promptSuggestions,
           favoriteModels: uniqueFavorites,
           projectBotModel,
+          ...(workerModel === undefined ? {} : { workerModel }),
         });
-        if (Object.keys(input).some((key) => key !== "favoriteModels") &&
+        if (Object.keys(input).some((key) => key !== "favoriteModels" && key !== "workerModel") &&
             chatProvider.active() && chatProvider.session()?.state === "idle")
           await chatProvider.refreshInstructions();
         notify();
-        return json(res, 200, { ok: true });
+        return json(res, 200, { ok: true, ...(input.workerModel === undefined ? {} : { workerModel }) });
       }
       if (url.pathname === "/api/selection") {
         if (provider.active())

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose a default model and its options for new workers in Settings → Providers, or select Follow Tot. A task or project can override the default without changing running workers.
+
 ## 2.18.2 - 2026-12-12
 
 - Expanding or restoring Work switches the browser and conversation together without a fading copy of the chat.

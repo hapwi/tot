@@ -112,7 +112,6 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_WAIT_TIMEOUT_MS = 60 * 60 * 1_000;
-const PROJECT_WORKER_MODEL = "gpt-6.2-sol";
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
   { thread: "child", eventType: "run.updated" },
@@ -2150,30 +2149,9 @@ const make = Effect.gen(function* () {
           providers,
           skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         };
-        const workerProviders =
-          input.target === undefined &&
-          !isRetryOfAcceptedDelegation &&
-          scope.thread.threadId.startsWith("tot-project-bot:")
-            ? providers.filter(
-                (provider) =>
-                  provider.driver === "codex" &&
-                  provider.models.some((model) => model.slug === PROJECT_WORKER_MODEL),
-              )
-            : [];
-        const resolved = yield* (
-          workerProviders.length
-            ? resolveTarget({
-                ...selection,
-                providers: workerProviders,
-                target: { driverKind: ProviderDriverKind.make("codex"), model: PROJECT_WORKER_MODEL },
-              }).pipe(
-                Effect.catchIf(
-                  (error) => error.code === "provider_unavailable",
-                  () => resolveTargetRechecking(selection),
-                ),
-              )
-            : resolveTargetRechecking(selection)
-        );
+        // Tot supplies the worker preference as a target. Otherwise inherit
+        // the parent selection through the normal project enablement checks.
+        const resolved = yield* resolveTargetRechecking(selection);
         const effort = scope.thread.threadId.startsWith("tot-project-bot:") && !isRetryOfAcceptedDelegation
           ? providers.find((provider) => provider.instanceId === resolved.modelSelection.instanceId)
               ?.models.find((model) => model.slug === resolved.modelSelection.model)

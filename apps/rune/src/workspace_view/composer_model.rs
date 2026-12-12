@@ -23,7 +23,7 @@ struct Bound<'a> {
 fn owner(bot: Bound<'_>) -> &'static str { if bot.persona { "Persona" } else { "Project bot" } }
 
 fn project(s: &State) -> Option<Bound<'_>> {
-    if s.surfaces.lead_model_picker_open || !s.catalog.project_model_picker { return None; }
+    if s.surfaces.lead_model_picker_open || s.surfaces.worker_model_picker_open || !s.catalog.project_model_picker { return None; }
     match &s.page {
         Page::Project(id) => s.catalog.project_bots.iter().find(|bot| &bot.id == id)
             .map(|bot| Bound { id: &bot.id, model: &bot.model, persona: false }),
@@ -79,7 +79,14 @@ pub(crate) fn project_model_poll(s: &mut State) -> bool {
 }
 
 fn choose_model(s: &mut State, provider_id: String, model_id: String, label: String) {
-    if let Some(bot) = project(s) {
+    if s.surfaces.worker_model_picker_open {
+        let selection = s.surfaces.lead_model_data.as_ref().and_then(|lm| lm.worker_model.as_ref())
+            .filter(|model| model.provider_id == provider_id && model.model_id == model_id)
+            .cloned()
+            .unwrap_or_else(|| ProjectModel { provider_id, model_id, options: Default::default() });
+        s.surfaces.composer_model_options_pane = true;
+        s.surfaces.save_worker_model(Some(selection));
+    } else if let Some(bot) = project(s) {
         let selection = bot.model.as_ref()
             .filter(|model| model.provider_id == provider_id && model.model_id == model_id)
             .cloned()
@@ -130,7 +137,7 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) 
 /// The open composer popover (model picker or saved prompts) with its light-dismiss layer,
 /// attached at the window root so no panel clips it.
 pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
-    let settings = s.surfaces.lead_model_picker_open;
+    let settings = s.surfaces.lead_model_picker_open || s.surfaces.worker_model_picker_open;
     if !settings && !s.can_chat {
         return Vec::new();
     }
@@ -178,7 +185,7 @@ pub(super) fn floating(node: El, c: &Colors, radius: f32) -> El {
         .transition(Transition::none())
         .transition_motion(Anim::INSTANT, Anim::INSTANT)
         .on_escape(|s: &mut State, tx| {
-            let anchor = if s.surfaces.lead_model_picker_open { "lead-model-picker-toggle" } else { "message" };
+            let anchor = s.surfaces.model_picker_anchor();
             close_popovers(s);
             tx.focus_when_shown(anchor, true);
         })
@@ -414,7 +421,12 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
     let lm = surfaces.lead_model_data.as_ref()?;
     let bot = project(s);
     let project_model = bot.and_then(|bot| bot.model.as_ref());
-    let (model, values, driver, locked) = if bot.is_some() {
+    let (model, values, driver, locked) = if surfaces.worker_model_picker_open {
+        let selection = lm.worker_model.as_ref()?;
+        let (provider, model) = project_catalog_model(lm, selection)?;
+        if model.options.is_empty() { return None; }
+        (model, &selection.options, Some(provider.driver_kind.as_str()), surfaces.worker_model_locked())
+    } else if bot.is_some() {
         let selection = project_model?;
         let (provider, model) = project_catalog_model(lm, selection)?;
         model.reasoning()?;
@@ -445,7 +457,9 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
             choice_row(format!("composer-option/{id}/{value}"), format!("{}, {}", option.label, choice.label),
                 &choice.label, None, selected, locked, true, c)
                 .on_press(move |s: &mut State| {
-                    if let Some(mut model) = project(s).and_then(|bot| bot.model.clone()) {
+                    if s.surfaces.worker_model_picker_open {
+                        s.surfaces.save_worker_option(&id, value.clone());
+                    } else if let Some(mut model) = project(s).and_then(|bot| bot.model.clone()) {
                         model.options.insert(id.clone(), value.clone());
                         save_project_model(s, Some(model), true);
                     } else if s.page != Page::Main && !s.surfaces.lead_model_picker_open {
@@ -460,6 +474,27 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
         side = side.child(picker_well(&option.label, rows, c));
     }
     if bot.is_some() { return Some(side); }
+    let mut more = Vec::new();
+    for option in model.options.iter().filter(|o| o.kind == "boolean") {
+        let on = option.value(values).as_ref() == Some(&serde_json::Value::Bool(true));
+        let id = option.id.clone();
+        more.push(toggle_row(&option.label,
+            crate::desktop_surfaces::ui::toggle_pill(format!("composer-option/{id}"), &option.label, on, locked, c,
+                move |s: &mut State| {
+                    if s.surfaces.worker_model_picker_open {
+                        s.surfaces.save_worker_option(&id, serde_json::Value::Bool(!on));
+                    } else if let Some(reason) = turn_lock(s) {
+                        s.surfaces.composer_model_error = Some(reason.to_owned());
+                    } else {
+                        s.surfaces.choose_composer_option(&id, serde_json::Value::Bool(!on));
+                    }
+                })
+                .label(option.label.clone()), c));
+    }
+    if surfaces.worker_model_picker_open {
+        if !more.is_empty() { side = side.child(picker_well("More", more, c)); }
+        return Some(side);
+    }
     let (selection, _) = lm.current_model()?;
     let turn_locked = turn_lock(s).is_some();
     let modes = lm.access_modes();
@@ -471,21 +506,6 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
                 .on_press(move |s: &mut State| s.surfaces.set_composer_access(id))
         }).collect();
         side = side.child(picker_well("Access", rows, c));
-    }
-    let mut more = Vec::new();
-    for option in model.options.iter().filter(|o| o.kind == "boolean") {
-        let on = option.value(&selection.options).as_ref() == Some(&serde_json::Value::Bool(true));
-        let id = option.id.clone();
-        more.push(toggle_row(&option.label,
-            crate::desktop_surfaces::ui::toggle_pill(format!("composer-option/{id}"), &option.label, on, locked, c,
-                move |s: &mut State| {
-                    if let Some(reason) = turn_lock(s) {
-                        s.surfaces.composer_model_error = Some(reason.to_owned());
-                    } else {
-                        s.surfaces.choose_composer_option(&id, serde_json::Value::Bool(!on));
-                    }
-                })
-                .label(option.label.clone()), c));
     }
     more.push(toggle_row("Hapstack workflow",
         crate::desktop_surfaces::ui::toggle_pill("composer-hapstack", "Hapstack workflow",
@@ -541,7 +561,9 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         !surfaces.providers_data.as_ref().is_some_and(|snapshot| snapshot.providers.iter()
             .any(|row| row.instance_id == provider.provider_instance_id && !row.enabled))
     }).collect();
-    let selected = project(s).and_then(|bot| bot.model.as_ref().map(|m| m.provider_id.as_str()))
+    let selected = if surfaces.worker_model_picker_open { lm.worker_model.as_ref() }
+        else { project(s).and_then(|bot| bot.model.as_ref()) }
+        .map(|m| m.provider_id.as_str())
         .or_else(|| lm.selection.as_ref().map(|m| m.provider_id.as_str()));
     let available = |id: &&str| ready.iter().any(|p| p.provider_instance_id == *id);
     let filter = surfaces.composer_provider_filter.as_deref()
@@ -608,7 +630,9 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         }
         list = list.child(picker_heading(provider.title(), c).pt(4.));
         for model in models {
-            let current = if let Some(bot) = bot {
+            let current = if surfaces.worker_model_picker_open {
+                lm.worker_model.as_ref().is_some_and(|choice| choice.provider_id == provider.provider_instance_id && choice.model_id == model.id)
+            } else if let Some(bot) = bot {
                 bot.model.as_ref().is_some_and(|choice| choice.provider_id == provider.provider_instance_id && choice.model_id == model.id)
             } else {
                 lm.selection.as_ref().is_some_and(|sel| sel.provider_id == provider.provider_instance_id && sel.model_id == model.id)
@@ -712,7 +736,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let side = side_column(s, c);
     let options_pane = !wide && surfaces.composer_model_options_pane && side.is_some();
     let first_key = if options_pane { None } else { match_keys.first().cloned() };
-    let focus_return = if surfaces.lead_model_picker_open { "lead-model-picker-toggle" } else { "message" };
+    let focus_return = surfaces.model_picker_anchor();
     let submit_match = first_match;
     let search_empty = surfaces.composer_model_search.text.is_empty();
     let mut search_field = well(
@@ -820,18 +844,27 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
 
     let scroller = |node: El| col().min_h(0.).shrink().scroll(rune::ScrollSpec { stick_bottom: false }).child(node);
     let models = scroller(list).grow(1.).min_w(0.);
-    let body_height = (window.1 - if bot.is_some() { 216. } else { 180. }).clamp(72., PICKER_H);
+    let body_height = (window.1 - if bot.is_some() || surfaces.worker_model_picker_open { 216. } else { 180. }).clamp(72., PICKER_H);
     let mut card = col()
         .key("composer-model-list")
         .label(match bot {
             Some(bot) if bot.persona => "Choose the persona model",
             Some(_) => "Choose the project bot model",
+            None if surfaces.worker_model_picker_open => "Choose the worker model",
             None => "Choose Tot’s model",
         })
         .w(width)
         .min_h(0.)
         .child(search);
-    if let Some(bot) = bot {
+    if surfaces.worker_model_picker_open {
+        let follow = choice_row("worker-model-follow".into(), "Follow Tot’s model".into(),
+            "Follow Tot", None, !lm.worker_model_automatic && lm.worker_model.is_none(), surfaces.worker_model_locked(), true, c)
+            .on_press(|s: &mut State| s.surfaces.save_worker_model(None));
+        card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));
+        if let Some(error) = &surfaces.composer_model_error {
+            card = card.child(text(error.clone()).font(META).color(c.waiting).px(8.).wrap());
+        }
+    } else if let Some(bot) = bot {
         let (label, title) = if bot.persona {
             ("Its skill’s model, or Tot’s".to_owned(), "Default".to_owned())
         } else {
@@ -875,8 +908,8 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     };
 
     let popover = floating(card.child(body), c, 14.);
-    if surfaces.lead_model_picker_open {
-        popover.anchored_fit("lead-model-picker-toggle", Side::Bottom, Align::End, 6.)
+    if surfaces.lead_model_picker_open || surfaces.worker_model_picker_open {
+        popover.anchored_fit(surfaces.model_picker_anchor(), Side::Bottom, Align::End, 6.)
     } else { popover }
 }
 
@@ -952,7 +985,9 @@ mod tests {
                         let patch: serde_json::Value = serde_json::from_str(&body).unwrap();
                         let mut stored = state.lock().unwrap();
                         let mut current: serde_json::Value = serde_json::from_str(&stored).unwrap();
-                        current["preferences"]["favoriteModels"] = patch["favoriteModels"].clone();
+                        for (key, value) in patch.as_object().unwrap() {
+                            current["preferences"][key] = value.clone();
+                        }
                         *stored = current.to_string();
                     }
                     if path == "/api/project-chat/model" {
@@ -985,7 +1020,7 @@ mod tests {
                         }
                         *state.lock().unwrap() = current.to_string();
                     }
-                    r#"{"ok":true}"#.to_owned()
+                    if path == "/api/preferences" { body } else { r#"{"ok":true}"#.to_owned() }
                 };
                 let mut stream = stream;
                 let _ = write!(
@@ -1469,6 +1504,28 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1. / 60.);
         }
+    }
+
+    #[test]
+    fn settings_worker_model_is_independent_of_an_active_lead() {
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let origin = fixture(Arc::new(Mutex::new(rich_host_state(r#"[{"status":"running"}]"#, "full-access"))), posts.clone());
+        let mut rt = runtime(&origin, Page::Main, false);
+        open_providers_settings(&mut rt);
+        press(&mut rt, "worker-model-picker-toggle");
+        pump(&mut rt, |s| !s.surfaces.lead_model_load.is_pending());
+        press(&mut rt, "composer-model-opt/codex/gpt-6.1-terra");
+        pump(&mut rt, |s| !s.surfaces.worker_model_locked());
+        assert!(element(&rt, "composer-access-full-access").is_none());
+        press(&mut rt, r#"composer-option/effort/"low""#);
+        pump(&mut rt, |s| !s.surfaces.worker_model_locked());
+        let lm = rt.state.surfaces.lead_model_data.as_ref().unwrap();
+        assert_eq!(lm.worker_model.as_ref().unwrap().options["effort"], "low");
+        assert_eq!(lm.selection.as_ref().unwrap().options["effort"], "high");
+        press(&mut rt, "worker-model-follow");
+        pump(&mut rt, |s| !s.surfaces.worker_model_picker_open);
+        assert!(rt.state.surfaces.lead_model_data.as_ref().unwrap().worker_model.is_none());
+        assert!(selection_posts(&posts).is_empty());
     }
 
     #[test]
