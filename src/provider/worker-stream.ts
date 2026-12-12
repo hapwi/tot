@@ -36,7 +36,7 @@ import type { AgentInventory } from "../agents.ts";
 type PublicRead = "server.getConfig" | "orchestration.getThreadProjection";
 type PublicOutput<K extends PublicRead> = ChatMethods[K]["output"];
 /** A quiet live thread list is re-followed: the backend pings an open subscription. */
-const INVENTORY_SILENCE_MS = 90_000;
+const STREAM_SILENCE_MS = 90_000;
 type InventoryThread = AgentInventory["threads"][number];
 export type LiveInventory = {
   socket: WebSocket | null;
@@ -150,6 +150,7 @@ export class WorkerStream {
   pendingInputs?: Pick<PendingInputConnections, "refresh" | "view">;
   followthrough?: OrderedFollowThrough;
   sockets: Map<string, WebSocket>;
+  private lastFrame = new WeakMap<WebSocket, number>();
   autonomy: AutonomousCoordination;
   closed = false;
   recovering = false;
@@ -316,7 +317,7 @@ export class WorkerStream {
       live &&
       (live.grantId !== auth?.grantId ||
         live.environmentId !== this.worker.connection()?.environmentId ||
-        (live.ready === null && Date.now() - live.lastFrameAt > INVENTORY_SILENCE_MS))
+        (live.ready === null && Date.now() - live.lastFrameAt > STREAM_SILENCE_MS))
     )
       this.stopInventory();
     else if (live) return live.ready ?? Promise.resolve(live.view());
@@ -595,18 +596,33 @@ export class WorkerStream {
     try {
       const auth = this.store.get(this.authKey);
       if (!auth || !this.view().authenticated) return;
-      for (const target of this.targets().values())
-        if (!this.closed && !this.sockets.has(target.key)) {
+      let failed = false;
+      for (const target of this.targets().values()) {
+        if (this.closed) break;
+        try {
+          const socket = this.sockets.get(target.key);
+          if (socket) {
+            // The backend pings idle subscriptions. Re-follow from the stored
+            // sequence even if the OS never notices a broken connection.
+            if (Date.now() - (this.lastFrame.get(socket) ?? Date.now()) <= STREAM_SILENCE_MS)
+              continue;
+            this.sockets.delete(target.key);
+            socket.close();
+          }
           if (this.store.get(`worker-stream-bounded:${target.key}`))
-            // eslint-disable-next-line react-doctor/async-await-in-loop -- recovery opens one worker stream at a time and rechecks closure between targets
             await this.reconcileBounded(target);
           else await this.subscribe(target, auth);
+        } catch {
+          // An unavailable target cannot strand all subsequent subscriptions.
+          failed = true;
         }
+      }
       for (const [key, socket] of this.sockets)
         if (!this.targets().has(key)) {
-          socket.close();
           this.sockets.delete(key);
+          socket.close();
         }
+      if (failed) throw new Error("One or more subscriptions could not be restored.");
     } catch {
       this.store.set(this.stateKey, {
         phase: "unverified",
@@ -702,8 +718,10 @@ export class WorkerStream {
     url.searchParams.set("orchestrationProtocol", "2");
     const socket = new WebSocket(url);
     this.sockets.set(target.key, socket);
+    this.lastFrame.set(socket, Date.now());
     let disconnectReason = "The worker stream connection closed.";
     socket.addEventListener("open", () => {
+      if (this.sockets.get(target.key) !== socket) return;
       const cursor = this.store.get(`worker-stream-cursor:${target.key}`, 0);
       socket.send(
         JSON.stringify({
@@ -722,6 +740,8 @@ export class WorkerStream {
       );
     });
     socket.addEventListener("message", (event) => {
+      if (this.sockets.get(target.key) !== socket) return;
+      this.lastFrame.set(socket, Date.now());
       try {
         if (typeof event.data !== "string") throw new Error("Worker frame is not JSON text.");
         if (Buffer.byteLength(event.data) > 4 * 1024 * 1024) {
@@ -765,7 +785,8 @@ export class WorkerStream {
       }
     });
     const disconnect = () => {
-      if (this.sockets.get(target.key) === socket) this.sockets.delete(target.key);
+      if (this.sockets.get(target.key) !== socket) return;
+      this.sockets.delete(target.key);
       this.store.set(this.stateKey, {
         phase: "disconnected",
         reason: disconnectReason,

@@ -1,3 +1,4 @@
+import { InterruptedRpc } from "../t3.ts";
 import { createHash } from "node:crypto";
 import { actingFor } from "../acting-for.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -381,6 +382,7 @@ export class PersonaCollaboration {
     }
     if (this.pending.has(key)) return this.pending.get(key)!;
     const saved = receipt;
+    let dispatching = false;
     const invoke = async () => {
       const guard = async () => {
         assertCurrent();
@@ -415,9 +417,11 @@ export class PersonaCollaboration {
       )
         throw new Error("This provider session does not advertise native delegation.");
       await guard();
+      dispatching = true;
       const result = await this.chat.nativeMcp
         .client(claims)
         .rpc("tools/call", { name: "delegate_task", arguments: saved.forwarded }, 60000);
+      dispatching = false;
       const value = result.structuredContent;
       if (
         !result.isError &&
@@ -439,7 +443,13 @@ export class PersonaCollaboration {
       await guard();
       return result;
     };
-    const promise = invoke();
+    const promise = invoke().catch(async (error) => {
+      if (!dispatching || !(error instanceof InterruptedRpc) || !saved.forwarded.clientRequestId) throw error;
+      // Recheck authority and the projected child before replaying this exact
+      // receipt once. A tool rejection or a stop is never a transport retry.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return invoke();
+    });
     this.pending.set(key, promise);
     try {
       return await promise;
