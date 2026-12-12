@@ -6902,15 +6902,40 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
             }
         }
     }
-    let pins = find(&rt, "chrome-usage-pins").unwrap();
+    rt.state.work_area_state.show_browser();
+    rt.state.browser.new_tab("https://example.com/");
+    let check_panes = |rt: &Runtime<State>| {
+        let pins = find(rt, "chrome-usage-pins");
+        if rt.state.work_area && !rt.state.work_area_state.bench.split() {
+            assert!(pins.is_none(), "full-width Work hides the thread and its meters");
+        } else {
+            let [chat, _, width, _] = find(rt, "conversation-pane").unwrap();
+            let [x, _, w, _] = pins.unwrap();
+            assert!((chat - x).abs() <= 1. && x + w <= chat + width, "pins {x} thread {chat}");
+        }
+        if rt.state.work_area {
+            let [pane, _, _, _] = find(rt, "work-area-page").unwrap();
+            let [x, _, w, _] = find(rt, "work-area-tabs").unwrap();
+            assert!((x - pane).abs() <= 1., "tabs {x} pane {pane}");
+            assert!(x + w <= find(rt, "chrome-actions").unwrap()[0] - 8.);
+        }
+    };
     for key in ["work-area", "sidebar-toggle", "sidebar-toggle", "work-area"] {
         press(&mut rt, key);
         settle(&mut rt);
-        assert_eq!(find(&rt, "chrome-usage-pins").unwrap(), pins);
-        if let Some([x, _, width, _]) = find(&rt, "work-area-chrome-lane") {
-            assert!(x + width <= pins[0] - 8.);
-        }
+        check_panes(&rt);
     }
+    for width in [940., 1024., 1900.] {
+        rt.set_viewport((width, 760.), 1.);
+        settle(&mut rt);
+        press(&mut rt, "work-area");
+        settle(&mut rt);
+        check_panes(&rt);
+        press(&mut rt, "work-area");
+        settle(&mut rt);
+    }
+    rt.set_viewport((1180., 760.), 1.);
+    settle(&mut rt);
     if let Some(path) = std::env::var_os("TOT_PIN_CAPTURE") {
         let gpu = rune::Gpu::headless();
         let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
@@ -6921,19 +6946,27 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     if let Some(dir) = std::env::var_os("TOT_WORK_TOGGLE_CAPTURE") {
         let gpu = rune::Gpu::headless();
         let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
-        let target = rune::render::Offscreen::new(&gpu.device, 1180, 760);
         rt.state.history_loaded = true;
         rt.state.catalog.project_bots[0].workers.clear();
         rt.state.catalog.project_bots[0].attention = None;
         rt.state.catalog.project_bots[0].project_id = Some("field-notes".into());
         rt.invalidate();
-        for (name, action) in [("closed", None), ("open", Some("work-area")), ("collapsed", Some("sidebar-toggle"))] {
+        for (name, width, action) in [
+            ("closed", 1180, None),
+            ("open", 1180, Some("work-area")),
+            ("tabs-940", 940, None),
+            ("tabs-1024", 1024, None),
+            ("tabs-1900", 1900, None),
+            ("collapsed", 1180, Some("sidebar-toggle")),
+        ] {
+            rt.set_viewport((width as f32, 760.), 1.);
             if let Some(key) = action { press(&mut rt, key); }
             rt.pointer_move(480., 340.);
             settle(&mut rt);
+            let target = rune::render::Offscreen::new(&gpu.device, width, 760);
             renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
             let path = std::path::PathBuf::from(&dir).join(format!("{name}.png"));
-            rune::render::write_png(&path, 1180, 760, &target.read(&gpu.device)).unwrap();
+            rune::render::write_png(&path, width, 760, &target.read(&gpu.device)).unwrap();
         }
         press(&mut rt, "work-area");
         settle(&mut rt);
