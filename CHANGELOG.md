@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone project and persona chats keep messages below a compact header. Tap the title for Context and project knowledge, or open the project team directly from the toolbar.
+
 - Project work shows worker cards without repeating your original prompt above each group.
 
 - Chromium keeps the page outline when extra text, tables or viewport details take too long. Tot can recheck the same desktop tab once if the renderer misses a read.

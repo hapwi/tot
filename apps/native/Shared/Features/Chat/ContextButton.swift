@@ -11,12 +11,19 @@ struct ContextButton: View {
                 .frame(minWidth: 44, minHeight: 44)
         }
         .buttonStyle(.plain)
-        .sheet(isPresented: $showing) {
-            NavigationStack {
-                ContextReportView(path: worker.map { "/api/agent?threadId=\(WorkerThreadCache.query($0))&view=context" }
-                                  ?? "/api/messages?view=context")
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showing = false } } }
-            }
+        .sheet(isPresented: $showing) { ContextReportSheet(worker: worker) }
+    }
+}
+
+struct ContextReportSheet: View {
+    let worker: WorkerReference?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ContextReportView(path: worker.map { "/api/agent?threadId=\(WorkerThreadCache.query($0))&view=context" }
+                              ?? "/api/messages?view=context")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }
