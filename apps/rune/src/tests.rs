@@ -6902,6 +6902,15 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
             }
         }
     }
+    let pins = find(&rt, "chrome-usage-pins").unwrap();
+    for key in ["work-area", "sidebar-toggle", "sidebar-toggle", "work-area"] {
+        press(&mut rt, key);
+        settle(&mut rt);
+        assert_eq!(find(&rt, "chrome-usage-pins").unwrap(), pins);
+        if let Some([x, _, width, _]) = find(&rt, "work-area-chrome-lane") {
+            assert!(x + width <= pins[0] - 8.);
+        }
+    }
     if let Some(path) = std::env::var_os("TOT_PIN_CAPTURE") {
         let gpu = rune::Gpu::headless();
         let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);

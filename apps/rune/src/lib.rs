@@ -3028,7 +3028,12 @@ fn workspace(
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     let app = if browser_engine::chromium_requested() {
-        app.compositor(ChromiumCompositor)
+        let mut fetch = Some(browser_engine::chromium::prefetch);
+        app.compositor(ChromiumCompositor).on_frame_drawn(move |_| {
+            if let Some(start) = fetch.take() {
+                start();
+            }
+        })
     } else {
         app
     };

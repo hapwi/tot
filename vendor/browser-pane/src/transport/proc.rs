@@ -113,6 +113,24 @@ fn engine_command(
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        // Launchers such as AppImage can leave files open on 3 and 4. Chromium
+        // reserves those slots for its private extension pipe at startup. Mark
+        // them close-on-exec in the child only, preserving the parent's files
+        // and Rust's spawn error pipe until exec succeeds.
+        // SAFETY: only async-signal-safe fcntl calls run between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                for fd in [3, 4] {
+                    if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
+                        let err = std::io::Error::last_os_error();
+                        if err.raw_os_error() != Some(libc::EBADF) {
+                            return Err(err);
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
     }
     #[cfg(any(windows, target_os = "linux"))]
     if !software_frames {

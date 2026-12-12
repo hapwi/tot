@@ -6,6 +6,7 @@
   "adaptations": [
     "Use Tot's Rune surface, input and render APIs",
     "Pin the engine index to the tested desktop release and scope profiles to Tot",
-    "Allow a packaged declarative filter and per-tab page zoom"
+    "Allow a packaged declarative filter and per-tab page zoom",
+    "Free the private extension pipe slots on exec when a launcher left them occupied"
   ]
 }
