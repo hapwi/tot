@@ -41,7 +41,38 @@ export function isolatedDevBrowserFixture(url: URL, env = process.env) {
 
 type PageOwner = { title: string; threadId: string | null; projectId: string };
 
-// Tailscale can terminate TLS for a loopback service whose certificate the normal scanner rejects.
+// A configured proxy can point at loopback even when Next listens on *.
+// Resolve missed routes in one pass. Require a single listener owner per port,
+// then apply the normal checkout and live HTML checks before sharing a link.
+async function configuredListeners(targets: URL[]): Promise<DiscoveredServer[]> {
+  if (!targets.length || (process.platform !== "linux" && process.platform !== "darwin")) return [];
+  try {
+    const { stdout } = await exec(process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof",
+      ["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpn"], { timeout: 1500, maxBuffer: 128 * 1024 });
+    const listeners = new Map<string, Map<number, Set<string>>>();
+    let pid = 0;
+    for (const line of stdout.split("\n")) {
+      if (line.startsWith("p")) pid = Number(line.slice(1));
+      const match = line.match(/^n(.+):(\d+)$/);
+      if (!pid || !match) continue;
+      const [, host, port] = match;
+      const owners = listeners.get(port!) ?? new Map<number, Set<string>>();
+      owners.set(pid, (owners.get(pid) ?? new Set<string>()).add(host!));
+      listeners.set(port!, owners);
+    }
+    return targets.flatMap((target) => {
+      const owners = listeners.get(target.port || (target.protocol === "http:" ? "80" : "443"));
+      if (owners?.size !== 1) return [];
+      const [pid, hosts] = [...owners][0]!;
+      const loopback = target.hostname === "localhost" ? ["127.0.0.1", "[::1]"] : [target.hostname];
+      if (!hosts.has("*") && !loopback.some((host) => hosts.has(host))) return [];
+      return [{ url: target.href, pid, terminal: null }];
+    });
+  } catch {
+    return [];
+  }
+}
+
 async function proxyListener(target: URL, expectedPid?: number) {
   if (process.platform !== "linux" && process.platform !== "darwin") return null;
   try {
@@ -328,15 +359,15 @@ export class AgentTerminals {
     let privateListener: ReturnType<NonNullable<typeof this.listener>> | undefined;
     const discoveredOrigins = new Set(servers.map(({ url }) => URL.parse(url)?.origin));
     const missing = new Map<string, URL>();
-    for (const { target, selfSignedUpstream } of network.routes) {
-      if (selfSignedUpstream && configuredUrls.includes(target.href) && !discoveredOrigins.has(target.origin))
+    for (const { target } of network.routes) {
+      if (configuredUrls.includes(target.href) && !discoveredOrigins.has(target.origin))
         missing.set(target.origin, target);
     }
-    const proxyListeners = await Promise.all([...missing.values()].map((target) => proxyListener(target)));
+    const proxyListeners = await configuredListeners([...missing.values()]);
     let workspace: Promise<ShellSnapshot | null> | undefined;
     const getWorkspace = () => (workspace ??= this.rpc.shellSnapshot().catch(() => null));
     const pages = await Promise.all(
-      [...servers, ...directListeners, ...proxyListeners.filter((row) => row !== null)].map(async (server) => {
+      [...servers, ...directListeners, ...proxyListeners].map(async (server) => {
         const owner =
           server.terminal && managed.test(server.terminal.terminalId) ? server.terminal : null;
         const key = owner && JSON.stringify([owner.threadId, owner.terminalId]);

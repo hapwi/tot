@@ -5601,6 +5601,20 @@ function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Stud
     steer: () => { steerNext = true; } };
 }
 
+test("a follow-up question during a server restart reaches only the named project, read-only", async (t) => {
+  const { post, steer, send, recipientCommands } = contextualAssignmentFixture(t, "Tot");
+  await post("restart", "restart the dev server please");
+  steer();
+  const text = "can you also ask tot project waht is needed to be ready";
+  await post("follow-up", text);
+  const result = await send();
+  assert.equal(result.structuredContent?.kind, "question", result.content[0].text);
+  assert.equal((await send(text)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.equal(recipientCommands.length, 1);
+  assert.equal(recipientCommands[0]!.text, text);
+  assert.equal(recipientCommands[0]!.context?.totProjectQuestion, true);
+});
+
 test("project questions read the recipient checkout and relay one answer without granting work", async (t) => {
   const { f, post, send, source, recipient, recipientCommands, targetThread, delivery } =
     contextualAssignmentFixture(t, "Tot");
@@ -5610,6 +5624,8 @@ test("project questions read the recipient checkout and relay one answer without
     "We could ask the Tot project what needs to be done.",
     "Ask the Tot project and Sender how the feed works.",
     "Ask the Tot project how updates work. Hold off.",
+    "Can you also ask Tot project what is needed? Hold off.",
+    "Can you also ask Tot and Sender what is needed?",
     "Ask the Tot project what ships and ask Sender to publish it.",
   ]) {
     original.text = invalid;
