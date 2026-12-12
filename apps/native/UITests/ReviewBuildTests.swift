@@ -249,7 +249,7 @@ final class ReviewBuildTests: XCTestCase {
             .firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         project.tap()
-        let team = app.navigationBars.buttons["tot.channel.team"]
+        let team = app.buttons["tot.channel.team"]
         XCTAssertTrue(team.waitForExistence(timeout: 8))
         let transcript = app.scrollViews["tot.channel.transcript"]
         XCTAssertTrue(transcript.waitForExistence(timeout: 8))
