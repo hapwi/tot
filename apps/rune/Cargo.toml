@@ -5,8 +5,9 @@ edition = "2024"
 publish = false
 
 [features]
+default = ["chromium"]
 bundled-desktop = []
-cef-dev = ["dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]
+chromium = ["dep:browser-pane", "dep:rustls", "dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]
 
 [lib]
 crate-type = ["rlib", "staticlib"]
@@ -30,18 +31,20 @@ tungstenite = { version = "0.29", features = ["native-tls"] }
 # WebRTC AEC3 echo cancellation for Live Voice on desktop microphones.
 aec3 = { version = "0.5", default-features = false }
 
-# Native Work area browser: system WebKit as a child view of the Rune window.
+# Work area desktop engines. WebKit is retained for compatibility builds.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 wry = { version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
 raw-window-handle = "0.6"
+browser-pane = { path = "../../vendor/browser-pane", optional = true, features = ["engine"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
 
 
-# Optional CEF broker and managed Tot Browse transport.
+# Embedded Chromium and managed Tot Browse transport.
 anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1", optional = true }
-browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
-browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
-browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "f593b94db373412f31047c5fd0d093a82c0b5122", optional = true }
+browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "da9bbb629b695f488517bc2a317be0ed3cc6e06c", optional = true }
+browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "da9bbb629b695f488517bc2a317be0ed3cc6e06c", optional = true }
+browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "da9bbb629b695f488517bc2a317be0ed3cc6e06c", optional = true }
 png = { version = "0.18", optional = true }
 
 # Enable WKWebView clipping and the browser's native Mac controls.
@@ -66,6 +69,8 @@ javascriptcore-rs = "2"
 x11-dl = "2.21"
 
 [build-dependencies]
+flate2 = "1"
+serde_json = "1"
 cc = "1"
 pkg-config = "0.3"
 

@@ -1,4 +1,4 @@
-//! System WebKit child views for the Work area browser.
+//! Work area browser. Desktop builds use Chromium. WebKit compatibility builds use child views.
 //!
 //! macOS: WKWebView subviews of the Rune window's content view, driven on the main thread.
 //! Linux: WebKitGTK in an X11 child window of the Rune window, driven by a dedicated GTK
@@ -32,14 +32,17 @@ mod mac_overlay;
 #[path = "browser_engine/mac_popup.rs"]
 mod mac_popup;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+#[path = "browser_engine/chromium_filter.rs"]
+mod chromium_filter;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 #[path = "browser_engine/chromium.rs"]
 mod chromium;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-pub(crate) use chromium::chromium_key;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+pub(crate) use browser_pane::TabSurface;
 
 pub(crate) fn chromium_requested() -> bool {
-    crate::development_directory().is_some() && std::env::var_os("TOT_RUNE_CEF_APP").is_some()
+    cfg!(all(feature="chromium",any(target_os="linux",target_os="macos")))
 }
 
 pub(crate) type TabId = u64;
@@ -180,7 +183,9 @@ pub(crate) enum Shortcut {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Event {
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    CopyText(String),
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     ChromiumPointer { id: TabId, point: Option<[f32; 2]> },
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
@@ -298,7 +303,7 @@ pub(crate) const EVENT_BATCH: usize = 64;
 pub(crate) struct Engine {
     events: Receiver<Event>,
     imp: Option<imp::Engine>,
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     chromium: Option<chromium::Engine>,
 }
 impl Engine {
@@ -306,29 +311,45 @@ impl Engine {
         let (send, events) = channel();
         let out = Outbox { send, wake };
         if chromium_requested() {
-            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             return Ok(Self { events, imp: None, chromium: Some(chromium::Engine::start(parent, out)?) });
-            #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev")))]
-            return Err("This Tot Dev build does not include Chromium.".into());
+            #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
+            return Err("This Tot build does not include Chromium.".into());
         }
         let imp = imp::Engine::start(parent, out)?;
         Ok(Self { events, imp: Some(imp),
-            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             chromium: None })
 
     }
     pub(crate) fn send(&self, cmd: Cmd) {
-        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
         if let Some(engine) = &self.chromium {
             return engine.send(cmd);
         }
         if let Some(imp) = &self.imp { imp.send(cmd); }
     }
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
-    pub(crate) fn chromium_surface(&self, id: TabId) -> Option<rune::NativeSurface> {
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn chromium_scheme(&self,dark:bool) {
+        if let Some(engine)=&self.chromium {engine.scheme(dark);}
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn resize_float(&self,id:TabId,size:(f32,f32),scale:f32){
+        if let Some(engine)=&self.chromium {engine.resize_float(id,size,scale);}
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn chromium_surface(&self, id: TabId) -> Option<TabSurface> {
         self.chromium.as_ref()?.surface(id)
     }
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "cef-dev"))]
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn chromium_key(&self,id:TabId, ev:&rune::KeyEvent)->bool {
+        self.chromium.as_ref().is_some_and(|e|e.key(id,ev))
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn private_open(&self,id:TabId,url:String){
+        if let Some(engine)=&self.chromium {engine.open(id,url,true,None);}
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     pub(crate) fn chromium_input(&self, id: TabId, input: serde_json::Value) {
         if let Some(engine) = &self.chromium { engine.input(id, input); }
     }
@@ -339,6 +360,8 @@ impl Engine {
     /// Leave time for other work in the app event loop, even if a page is busy.
     /// A full batch may have left input events queued ahead of agent commands.
     pub(crate) fn drain(&self) -> (Vec<Event>, bool) {
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if let Some(engine) = &self.chromium { engine.poll(); }
         let events: Vec<_> = self.events.try_iter().take(EVENT_BATCH).collect();
         let full = events.len() == EVENT_BATCH;
         #[cfg(target_os = "macos")]

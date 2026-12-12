@@ -560,6 +560,8 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
     let bypassed = site.as_ref().is_some_and(|site| b.library.allow_ads_on.binary_search(site).is_ok());
     let header = |title: &str| text(title).font(HEADING).color(c.secondary).px(3.);
     let page_actions = menu_group(c)
+        .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
+            b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
         .child(button("browser-annotate", "Annotate page", web && !private && !floating && b.engine.is_some(), c,
             move |s: &mut S, _| get(s).begin_annotation()))
         .child(button("browser-copy-link", "Copy page address", web, c, move |s: &mut S, tx| {
@@ -570,8 +572,8 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             get(s).dismiss_panel();
             get(s).navigate(HOME);
         }))
-        .children((!chromium).then(|| button("browser-menu-find", "Find in page", web, c,
-            move |s: &mut S, tx| get(s).open_find(tx))));
+        .child(button("browser-menu-find", "Find in page", web, c,
+            move |s: &mut S, tx| get(s).open_find(tx)));
     let preview = menu_group(c)
         .children(Viewport::ALL.into_iter().map(|size| {
             let title = if size == Viewport::Fit { "Fit work area" } else { size.label() };
@@ -601,10 +603,8 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             .child(page_actions)
             .child(header("Preview size"))
             .child(preview));
-    if !chromium {
+    {
         let options = menu_group(c)
-            .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
-                b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
             .child(button("browser-float", if floating { "Return page to tab" } else { "Float page" },
                 web && !private && b.engine.is_some(), c, move |s: &mut S, _| {
                     get(s).on_active(|id| Cmd::Float { id, active: !floating });
@@ -632,7 +632,7 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
         content = content.child(col().w_full().gap(7.).pt(7.)
             .child(header("Browser options")).child(options)
             .child(header("Privacy and site data")).child(privacy)
-            .child(button("browser-devtools", "Developer tools", web && !private, c, move |s: &mut S, _| {
+            .child(button("browser-devtools", if chromium { "Copy element selector" } else { "Developer tools" }, web && !private, c, move |s: &mut S, _| {
                 get(s).on_active(|id| Cmd::DevTools { id });
                 get(s).dismiss_panel();
             })));
@@ -708,6 +708,9 @@ mod tests {
             rt.pointer_down(x + w / 2., y + h / 2.);
             rt.pointer_up(x + w / 2., y + h / 2.);
         };
+        for id in ["browser-menu-find", "browser-float", "browser-devtools", "browser-clear-cookies"] {
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(id)), "{id}");
+        }
         click(&mut rt, "browser-zoom-in");
         rt.frame(1. / 60.);
         assert_eq!(rt.state.tab().unwrap().zoom, DEFAULT_ZOOM + 1);
@@ -771,6 +774,11 @@ mod tests {
             rt.state.begin_private_sign_in();
             rt.state.toggle_menu();
             rt.frame(1. / 60.);
+            if crate::browser_engine::chromium_requested() {
+                // Chromium cannot access the isolated WebKit password world.
+                assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| keys.contains(&k))));
+                continue;
+            }
             assert_eq!(rt.state.password_target().unwrap().0, id);
             for key in keys {
                 let [x, y, w, h] = rt.elements().iter()

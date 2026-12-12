@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/anomalyco/opencode-rune",
+  "revision": "9f6f5a5cfb01d7f0dcb0d0c52968957459e84457",
+  "crate": "browser-pane",
+  "license": "MIT",
+  "adaptations": [
+    "Use Tot's Rune surface, input and render APIs",
+    "Pin the engine index to the tested desktop release and scope profiles to Tot",
+    "Allow a packaged declarative filter and per-tab page zoom"
+  ]
+}

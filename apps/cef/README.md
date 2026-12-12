@@ -1,43 +1,29 @@
-# Tot Chromium development preview
+# Chromium in Tot
 
-This opt-in macOS and Linux preview paints CEF into Rune's existing Work browser.
-Tot controls an isolated Chromium process and its own tabs. The desktop backend
-routes snapshot, click and scroll through the pinned public Tot Browse fork over
-the helper's inherited pipe. There's no extension, personal browser discovery,
-or DevTools listener.
+The default macOS and Linux Rune build uses the embedded CEF engine. Opening a web
+page for the first time downloads the engine specified in
+`vendor/browser-pane/src/release.json`. That first launch needs network access.
+Tot checks the artifact against the pinned metadata before using it. macOS also
+checks the publisher. The engine and browser data live outside the app bundle.
+Tot Dev uses a separate data root. The previous standalone preview broker and
+its environment variable are no longer needed.
 
-## Build and launch on Apple Silicon
+Rune draws tab surfaces inside the Work area. The engine negotiates native frame
+transport where supported and can fall back to software frames. The page runs
+in a separate process. The browser does not attach to a personal Chrome profile.
+The desktop agent bridge uses the pinned hapwi/tot-browse crates via the engine's
+automation interface. Private sign-in disables agent access. The Linux WebKit
+keyring integration is unavailable in Chromium.
 
-Use the Apple Silicon minimal CEF SDK with CEF 156.0.34 and Chromium
-156.0.8078.129, from the [official CEF downloads](https://cef-builds.spotifycdn.com/index.html).
-The broker and its render, GPU and utility helpers build as a separate app bundle
-with the CEF sandbox enabled.
+## Desktop integration check
 
-```sh
-cmake -S apps/cef -B out/tot-cef -DCEF_ROOT=/absolute/path/to/cef-sdk -DPROJECT_ARCH=arm64 -DCMAKE_BUILD_TYPE=Release
-cmake --build out/tot-cef --parallel
-TOT_RUNE_CEF_APP="$PWD/out/tot-cef/Tot Chromium.app" npm run desktop:dev
-```
+From apps/rune, set TOT_BROWSER_TEST_ROOT to an isolated, writable directory
+and run `cargo test --locked --lib cef_managed_smoke -- --ignored --nocapture`.
+This starts a loopback fixture with a button, text field and below-fold table.
+It exercises the real browser engine and Tot Browse. It does not test GPU
+presentation in a window or the packaged app's installer.
 
-For a Linux dev host, append the printed `-- --connect PORT INSTANCE_ID` to
-the last command on the Mac. A host-only launch doesn’t need the SDK.
-
-## Build and launch on Linux
-
-Use the Linux x86_64 minimal SDK for the same CEF release. The helper and its
-resources stay in the build directory. The Chromium subprocess sandbox must be
-available to the desktop session.
-
-```sh
-cmake -S apps/cef -B out/tot-cef -DCEF_ROOT=/absolute/path/to/cef-sdk -DPROJECT_ARCH=x86_64 -DCMAKE_BUILD_TYPE=Release
-cmake --build out/tot-cef --parallel
-TOT_RUNE_CEF_APP="$PWD/out/tot-cef/tot-chromium" npm run desktop:dev
-```
-
-Close any open Tot Dev window before launching a different build. Tot Dev won’t
-fall back to WebKit if the requested helper is unavailable.
-Open a Work tab to see **Chromium · Tot Browse**, then use its browser test prompt
-to open and click in an agent-owned tab.
-
-The preview does not replace installed Tot. It does not include production signing
-and update packaging, popup-based sign-in, native accessibility or IME integration.
+To update the engine, review the source and trust configuration and replace
+the platform metadata together. Run the fixture on both desktop platforms
+before changing the pinned version. For a compatibility build without Chromium
+use `--no-default-features`.

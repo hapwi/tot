@@ -1,6 +1,24 @@
 use std::path::Path;
 
+#[path = "src/browser_engine/domains.rs"]
+mod lists;
+
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_CHROMIUM").is_some() {
+        use std::io::Read;
+        println!("cargo:rerun-if-changed=src/browser_engine/domains.rs");
+        println!("cargo:rerun-if-changed=../../desktop/browser-filter-lists.txt.gz");
+        let mut input = String::new();
+        flate2::read::GzDecoder::new(&include_bytes!("../../desktop/browser-filter-lists.txt.gz")[..])
+            .take(18 * 1024 * 1024).read_to_string(&mut input).unwrap();
+        let domains = lists::domains(&input).expect("invalid packaged browser filters");
+        let rule = serde_json::json!([{"id":1,"action":{"type":"block"},"condition":{
+            "domainType":"thirdParty","requestDomains":domains,
+            "resourceTypes":["script","image","stylesheet","font","xmlhttprequest","media"]
+        }}]);
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("block.json"), rule.to_string()).unwrap();
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         build_wayland_host();
     }
