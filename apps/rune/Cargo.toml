@@ -9,8 +9,9 @@ default = ["chromium"]
 bundled-desktop = []
 chromium = ["dep:browser-pane", "dep:rustls", "dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]
 
-[lib]
-crate-type = ["rlib", "staticlib"]
+# Xcode requests a static library explicitly. Desktop binaries only need the rlib.
+[profile.dev]
+debug = 0
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740", features = ["native-file-dialog"] }

@@ -129,7 +129,9 @@ async function runDev(options: Options) {
       env.XDG_STATE_HOME,
     ].map((path) => mkdir(path, { recursive: true, mode: 0o700 })),
   );
-  const appTarget = resolve(process.env.TOT_RUNE_TARGET_DIR ?? join(root, "out/rune-dev"));
+  const appTarget = resolve(
+    process.env.TOT_RUNE_TARGET_DIR ?? process.env.CARGO_TARGET_DIR ?? join(root, "apps/rune/target"),
+  );
   const app = join(appTarget, "debug/tot-rune");
   const origin = `http://127.0.0.1:${env.TOT_PORT}`;
   const children = new Set<ChildProcess>();
@@ -141,10 +143,7 @@ async function runDev(options: Options) {
   ) => {
     const child = spawn(command, args, {
       cwd: root,
-      env:
-        command === "cargo"
-          ? { ...env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0", ...overrides }
-          : { ...env, ...overrides },
+      env: { ...env, ...overrides },
       stdio,
     });
     children.add(child);

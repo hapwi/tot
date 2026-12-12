@@ -142,13 +142,20 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
     TOT_NOTARY_ISSUER: "issuer-uuid",
   };
 
+  const staged = Promise.withResolvers<void>();
   const metadata = await packageDesktop({
     root,
     target: "darwin-arm64",
     environment: env,
     git: fakeGit,
-    buildRuneBinary: async () => fakeBinary,
-    stageHost: (r, out) => stubHostStage("darwin", "arm64", r, out),
+    buildRuneBinary: async () => {
+      await staged.promise;
+      return fakeBinary;
+    },
+    stageHost: async (r, out) => {
+      staged.resolve();
+      await stubHostStage("darwin", "arm64", r, out);
+    },
     writeNotices: async (_r, rustTarget, resources) => {
       order.push(`notices:${rustTarget}`);
       await writeFile(join(resources, "Rune-NOTICES.txt"), "fixture notices\n");

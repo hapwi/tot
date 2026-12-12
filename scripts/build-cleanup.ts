@@ -34,6 +34,16 @@ export async function withBuildLock<T>(
   }
 }
 
+/** Never release a build lock or delete staging files while another build is still running. */
+export async function joinBuilds<T>(primary: Promise<T>, companion: Promise<void>): Promise<T> {
+  const [first, second] = await Promise.allSettled([primary, companion]);
+  if (first.status === "rejected" && second.status === "rejected")
+    throw new AggregateError([first.reason, second.reason], "Both build steps failed.");
+  if (first.status === "rejected") throw first.reason;
+  if (second.status === "rejected") throw second.reason;
+  return first.value;
+}
+
 export async function withBuildDirectory<T>(
   parent: string,
   prefix: string,

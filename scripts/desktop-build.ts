@@ -1,4 +1,4 @@
-import { withBuildLock } from "./build-cleanup.ts";
+import { joinBuilds, withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
 import { assertSnapshotConfig, mainSequence, snapshotIdentity } from "./snapshot-identity.ts";
@@ -10,6 +10,7 @@ import {
   mkdir,
   open,
   readdir,
+  rename,
   readFile,
   rm,
   writeFile,
@@ -17,7 +18,7 @@ import {
 } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import type { PathLike } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { writeRuneNotices } from "./rune-notices.ts";
@@ -377,44 +378,49 @@ export async function packageDesktop({
 
     const sequence = buildIdentity?.sequence;
     if (snapshot) assertSnapshotConfig(environment);
-    const runeBinary = buildRuneBinary
-      ? await buildRuneBinary({ root, target, rustTarget: rust })
-      : (() => {
-          const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ?? join(root, "out/rune"));
-          execFileSync(
-            "cargo",
-            [
-              "build",
-              "--locked",
-              "--release",
-              ...(platform === "linux" ? ["--features", "bundled-desktop"] : []),
-              "--target",
-              rust,
-              "--manifest-path",
-              join(root, "apps/rune/Cargo.toml"),
-              "--target-dir",
-              runeBuild,
-              "--bin",
-              "tot-rune",
-            ],
-            {
-              stdio: "inherit",
-              env: {
-                ...environment,
-                TOT_DESKTOP_BUILD_IDENTITY: JSON.stringify({
-                  channel: buildIdentity?.channel ?? "local",
-                  sourceCommit,
-                  sourceDirty,
-                  sequence,
-                }),
-              },
+    const compile = async () => {
+      if (buildRuneBinary) return buildRuneBinary({ root, target, rustTarget: rust });
+      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ?? join(root, "out/rune"));
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(
+          "cargo",
+          [
+            "build",
+            "--locked",
+            "--release",
+            ...(platform === "linux" ? ["--features", "bundled-desktop"] : []),
+            "--target",
+            rust,
+            "--manifest-path",
+            join(root, "apps/rune/Cargo.toml"),
+            "--target-dir",
+            runeBuild,
+            "--bin",
+            "tot-rune",
+          ],
+          {
+            stdio: "inherit",
+            env: {
+              ...environment,
+              TOT_DESKTOP_BUILD_IDENTITY: JSON.stringify({
+                channel: buildIdentity?.channel ?? "local",
+                sourceCommit,
+                sourceDirty,
+                sequence,
+              }),
             },
-          );
-          return join(runeBuild, rust, "release/tot-rune");
-        })();
+          },
+        );
+        child.once("error", reject);
+        child.once("close", (code, signal) => {
+          if (code === 0) resolve();
+          else reject(new Error(`Cargo build failed (${signal ?? `exit ${code}`}).`));
+        });
+      });
+      return join(runeBuild, rust, "release/tot-rune");
+    };
 
     const directory = join(out, platform === "darwin" ? "Tot-darwin-arm64" : "Tot-linux-x64");
-    await rm(directory, { recursive: true, force: true });
     const bundle = platform === "darwin" ? join(directory, "Tot.app") : directory;
     const resources = platform === "darwin" ? join(bundle, "Contents/Resources") : directory;
     const executable =
@@ -424,6 +430,15 @@ export async function packageDesktop({
         ? join(resources, "app/host")
         : join(directory, "resources/app/host");
 
+    // Keep the previous package intact until both independent outputs are ready.
+    const runeBinary = await withBuildDirectory(out, ".stage-", async (scratch) => {
+      const staged = join(scratch, "host");
+      const binary = await joinBuilds(compile(), stageHost(root, staged));
+      await rm(directory, { recursive: true, force: true });
+      await mkdir(join(hostDirectory, ".."), { recursive: true });
+      await rename(staged, hostDirectory);
+      return binary;
+    });
     await mkdir(join(executable, ".."), { recursive: true });
     await mkdir(resources, { recursive: true });
     await cp(runeBinary, executable);
@@ -442,8 +457,6 @@ export async function packageDesktop({
         join(directory, "resources/app/icon.png"),
       );
     }
-
-    await stageHost(root, hostDirectory);
 
     if (development)
       await writeFile(
