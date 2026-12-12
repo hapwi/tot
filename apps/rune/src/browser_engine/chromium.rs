@@ -286,8 +286,8 @@ impl Engine {
         let f = |k: &str| v[k].as_f64().unwrap_or_default() as f32;
         let (x, y) = (f("x"), f("y"));
         match v["kind"].as_str() {
-            Some("mouse") if v["phase"] == "move" => {
-                h.embed_mouse_move(n, x, y, Default::default(), false)
+            Some("mouse") if v["phase"] == "move" || v["phase"] == "leave" => {
+                h.embed_mouse_move(n, x, y, Default::default(), v["phase"] == "leave")
             }
             Some("mouse") => h.embed_mouse_button(
                 n,
@@ -1193,6 +1193,14 @@ fn cef_managed_smoke() {
         id,
         mode: super::AnnotationMode::Region,
     });
+    // Synchronize with the page before sending real CEF pointer events.
+    e.script(id, "if (window.__tot_browser_annotation__?.mode === 'region') document.title = 'Marking'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Marking");
+    for (phase, x, y) in [("down", 50, 60), ("move", 180, 140), ("up", 180, 140)] {
+        e.input(id, json!({"kind":"mouse", "phase":phase, "x":x, "y":y}));
+    }
+    e.script(id, "if (window.__tot_browser_annotation__.marks[0]?.rect[2] === 130) document.title = 'Marked'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Marked");
     e.capture(id, url, Some(99));
     until(10, &|| {
         events.try_iter().any(|ev| match ev {

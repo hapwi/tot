@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Annotate uses the browser toolbar so the page stays in place while you mark it. Opening and closing the three-dot menu keeps the same page visible.
 - You can ask another project for input in the same message as local edits. The other project answers read-only, and the original project keeps the edits.
 - Browser tabs line up with the Work pane and slide with it when it opens or closes. Pinned usage stays above the conversation and hides when Work covers it.
 

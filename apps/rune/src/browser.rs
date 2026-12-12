@@ -1384,6 +1384,13 @@ fn chromium_surface<S: 'static>(
             tx.live_only();
         })
         .drag_threshold(0.)
+        .on_hover_change(move |s: &mut S, inside, tx| {
+            // Clear the element preview when the pointer moves to Attach.
+            if !inside && let Some(engine) = &get(s).engine {
+                engine.chromium_input(id, json!({"kind":"mouse","phase":"leave"}));
+            }
+            tx.live_only();
+        })
         .on_pointer_move_local(move |s: &mut S, point, tx| {
             if !point.pressing && let Some(engine) = &get(s).engine {
                 engine.chromium_input(id, json!({"kind":"mouse","phase":"move",
@@ -1409,51 +1416,51 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     let artifact = active.and_then(|tab| tab.artifact.as_ref());
     let loading = active.is_some_and(|t| t.loading && !t.blank());
     let has = active.is_some();
-    let history = row()
-        .key("browser-history")
-        .gap(1.)
-        .padding(2.)
-        .radius(10.)
-        .continuous_corners()
-        .fill(c.well)
-        .child(tool("browser-back", "Back", &BACK, active.is_some_and(|t| t.back), c, move |s: &mut S| get(s).back()))
-        .child(tool("browser-forward", "Forward", &FORWARD, active.is_some_and(|t| t.forward), c, move |s: &mut S| get(s).forward()));
-    let toolbar = row()
-        .key("browser-toolbar")
-        .w_full()
-        .min_h(44.)
-        .px(8.)
-        .py(6.)
-        .gap(4.)
-        .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(history)
-        .child(tool(
-            "browser-reload",
-            if loading { "Stop loading" } else { "Reload page" },
-            if loading { &STOP } else { &RELOAD },
-            has && !b.active_blank(),
-            c,
-            move |s: &mut S| {
-                let browser = get(s);
-                if loading {
-                    if !browser.user_input(browser.active) { return; }
-                    browser.on_active(|id| Cmd::Stop { id });
-                } else {
-                    browser.reload();
-                }
-            },
-        ))
-        .child(address(b, get, c, false))
-        .children(controls::page_actions(b, get, c))
-        .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu())
-            .has_popup(rune::HasPopup::Dialog).expanded(b.panel == Some(Panel::Menu)).controls("browser-menu"));
-    let toolbar = if let Some((title, _)) = artifact {
-        row().w_full().min_h(44.).px(12.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
-            .child(text(title).font(HEADING).color(c.text).single_line())
-    } else if let Some(label) = b.device_control_label() {
-        toolbar.child(controls::button("browser-device-control", label, true, c, move |s: &mut S, _| get(s).toggle_device_control()))
-    } else { toolbar };
+    let toolbar = row().key("browser-toolbar").w_full().min_h(44.).px(8.).py(6.)
+        .gap(4.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft).instant_changes();
+    // Switch tools in place. Changing the viewport height reflows responsive
+    // pages underneath the marks and forces Chromium to replace its surface.
+    let toolbar = if b.panel == Some(Panel::Annotate) {
+        controls::annotation_toolbar(toolbar, b, get, c)
+    } else {
+        let history = row()
+            .key("browser-history")
+            .gap(1.)
+            .padding(2.)
+            .radius(10.)
+            .continuous_corners()
+            .fill(c.well)
+            .child(tool("browser-back", "Back", &BACK, active.is_some_and(|t| t.back), c, move |s: &mut S| get(s).back()))
+            .child(tool("browser-forward", "Forward", &FORWARD, active.is_some_and(|t| t.forward), c, move |s: &mut S| get(s).forward()));
+        let toolbar = toolbar
+            .child(history)
+            .child(tool(
+                "browser-reload",
+                if loading { "Stop loading" } else { "Reload page" },
+                if loading { &STOP } else { &RELOAD },
+                has && !b.active_blank(),
+                c,
+                move |s: &mut S| {
+                    let browser = get(s);
+                    if loading {
+                        if !browser.user_input(browser.active) { return; }
+                        browser.on_active(|id| Cmd::Stop { id });
+                    } else {
+                        browser.reload();
+                    }
+                },
+            ))
+            .child(address(b, get, c, false))
+            .children(controls::page_actions(b, get, c))
+            .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu())
+                .has_popup(rune::HasPopup::Dialog).expanded(b.panel == Some(Panel::Menu)).controls("browser-menu"));
+        if let Some((title, _)) = artifact {
+            row().w_full().min_h(44.).px(12.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
+                .child(text(title).font(HEADING).color(c.text).single_line())
+        } else if let Some(label) = b.device_control_label() {
+            toolbar.child(controls::button("browser-device-control", label, true, c, move |s: &mut S, _| get(s).toggle_device_control()))
+        } else { toolbar }
+    };
 
     let body = if active.is_none_or(Tab::blank) {
         start_page(b, get, live, c)
@@ -1508,7 +1515,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         // The local start page and Chromium viewport swap without a fade through the panel.
         shell = shell.instant_entrances();
     }
-    if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport | Panel::Annotate)) {
+    if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport)) {
         shell = shell.child(controls::inline_panel(b, get, c));
     }
     if active.is_some_and(|tab| tab.private_sign_in) {
@@ -1522,6 +1529,8 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if !b.active_blank() && active.is_some_and(|t| t.viewport != Viewport::Fit) {
         shell = shell.child(controls::viewport_bar(active.unwrap().viewport, get, c));
     }
+    // Keep the page at the same tree path when the menu opens and closes.
+    let layer = col().key("browser-page-layer").w_full().grow(1.).min_h(0.).instant_changes();
     if b.panel == Some(Panel::Menu) {
         // Keep the controls opposite floating Mini Chat when possible.
         let menu_left = b.rect.zip(b.occluder()).is_some_and(|([px, _, pw, _], [mx, _, mw, _])| mx + mw / 2. > px + pw / 2.);
@@ -1531,19 +1540,21 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 tx.instant();
             });
         if cfg!(any(target_os = "linux", target_os = "macos")) {
-            // Native views draw above Rune. Clip the popover out of the viewport without
-            // changing the page viewport, just as with Mini Chat.
+            // Only native web views need a cutout. Rune composites Chromium
+            // underneath the menu without another Show/resize command.
             let (left, right) = if menu_left { (Some(8.), None) } else { (None, Some(8.)) };
-            let menu = menu.pin(left, Some(8.), right, None).raise()
-                .on_layout(move |s: &mut S, rect| get(s).menu_rect = Some(rect));
-            shell.child(col().w_full().grow(1.).min_h(0.).child(body).child(menu))
+            let mut menu = menu.pin(left, Some(8.), right, None).raise();
+            if !crate::browser_engine::chromium_requested() {
+                menu = menu.on_layout(move |s: &mut S, rect| get(s).menu_rect = Some(rect));
+            }
+            shell.child(layer.child(body).child(menu))
         } else {
             let page = el().grow(1.).min_w(0.).h_full().child(body);
             let children = if menu_left { [menu, page] } else { [page, menu] };
             shell.child(row().w_full().grow(1.).min_h(0.).children(children))
         }
     } else {
-        shell.child(body)
+        shell.child(layer.child(body))
     }
 }
 
@@ -1860,6 +1871,40 @@ mod tests {
         browser.set_annotation_target(None);
         browser.shortcut(Shortcut::AttachScreenshot(Some(tab)), &mut tx);
         assert!(browser.annotation_pending.is_none());
+    }
+
+    #[test]
+    fn an_annotation_keeps_the_viewport_fixed_across_tool_changes_and_dismissal() {
+        use super::{Browser, Event, Panel, view, ThemeColors};
+        use rune::{Env, Runtime};
+
+        for width in [360., 430., 820.] {
+            let mut browser = Browser::new();
+            browser.new_tab("https://example.com/article");
+            let id = browser.tab().unwrap().id;
+            browser.apply(Event::Committed { id });
+            browser.apply(Event::Loading { id, loading: false });
+            browser.set_annotation_target(Some(crate::Page::Main));
+            let mut rt = Runtime::new(browser, |b, _| view(b, |b| b, &[], &ThemeColors::new(true)),
+                (width, 600.), Env::new(true, 1.));
+            let rect = |rt: &Runtime<Browser>, key: &str| rt.elements().iter()
+                .find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+            rt.frame(0.);
+            let page = rect(&rt, "browser-viewport");
+            rt.state.panel = Some(Panel::Annotate);
+            rt.invalidate();
+            for key in ["annotate-Region", "annotate-Draw", "annotate-Element", "annotation-clear", "annotation-dismiss"] {
+                rt.frame(0.);
+                assert_eq!(rect(&rt, "browser-viewport"), page, "{key} at {width}");
+                let [x, y, w, h] = rect(&rt, key);
+                assert!(x >= 0. && x + w <= width && y + h <= page[1], "{key} at {width}");
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                rt.frame(0.25);
+                assert_eq!(rect(&rt, "browser-viewport"), page);
+            }
+            assert!(rt.state.panel.is_none());
+        }
     }
 
     #[test]

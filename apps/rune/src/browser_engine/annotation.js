@@ -33,7 +33,13 @@
   let hover = null;
   let pointer = null;
   const point = e => [e.clientX + window.scrollX, e.clientY + window.scrollY];
+  // Keep every stroke point, but redraw at most once per frame during a drag.
+  // Clicks, completed marks and clear still paint synchronously for capture.
+  let frame = null;
+  const schedulePaint = () => { frame ??= requestAnimationFrame(paint); };
   const paint = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
     const scale = Math.min(3, window.devicePixelRatio || 1);
     const width = Math.ceil(window.innerWidth * scale);
     const height = Math.ceil(window.innerHeight * scale);
@@ -64,9 +70,8 @@
   };
   const cursor = () => { host.style.cursor = state.mode === "element" ? "pointer" : "crosshair"; };
   const elementAt = e => {
-    host.style.pointerEvents = "none";
-    const target = document.elementFromPoint(e.clientX, e.clientY);
-    host.style.pointerEvents = "auto";
+    // Hit test through the overlay without changing page styles on each move.
+    const target = document.elementsFromPoint(e.clientX, e.clientY).find(node => node !== host);
     // The page root and body outline the whole viewport; they are never a useful mark.
     if (!target || target === document.documentElement || target === document.body) return null;
     const r = target.getBoundingClientRect();
@@ -76,6 +81,7 @@
   const listeners = [];
   const listen = (target, type, handler, options) => { target.addEventListener(type, handler, options); listeners.push([target, type, handler, options]); };
   const dispose = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
     host.remove();
     for (const [target, type, handler, options] of listeners) target.removeEventListener(type, handler, options);
   };
@@ -113,8 +119,10 @@
   listen(host, "pointermove", e => {
     if (!e.isTrusted) return;
     if (state.mode === "element" && pointer === null) {
-      hover = elementAt(e);
-      paint();
+      const next = elementAt(e);
+      if (next === hover || (next && hover && next.rect.every((v, i) => v === hover.rect[i]))) return;
+      hover = next;
+      schedulePaint();
       return;
     }
     if (e.pointerId !== pointer || !draft) return;
@@ -125,7 +133,7 @@
       const [x,y] = draft.start;
       draft.rect = [Math.min(x,p[0]),Math.min(y,p[1]),Math.abs(x-p[0]),Math.abs(y-p[1])];
     }
-    paint();
+    schedulePaint();
   });
   listen(host, "pointerup", e => { if (e.isTrusted && e.pointerId === pointer) finish(true); });
   listen(host, "pointercancel", e => { if (e.isTrusted && e.pointerId === pointer) finish(false); });
@@ -136,7 +144,7 @@
     listen(host, type, e => { e.preventDefault(); e.stopPropagation(); });
   }
   listen(window, "resize", paint);
-  listen(window, "scroll", paint, true);
+  listen(window, "scroll", () => { hover = null; schedulePaint(); }, true);
   listen(window, "blur", () => { if (pointer !== null) finish(true); });
   paint();
 })();
