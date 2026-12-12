@@ -630,6 +630,7 @@ export const layer: Layer.Layer<
           });
           return undefined;
         });
+      const measuredContext = latestNativeContextUsage(projection, providerThread);
       let effectiveHandoffs = handoffs;
       const loadedProviderThread = yield* Effect.gen(function* () {
         if (nativeForkTransfer !== undefined) {
@@ -705,6 +706,10 @@ export const layer: Layer.Layer<
               )
             : session.resumeThread({
                 providerThread,
+                ...(measuredContext?.usage.maxTokens &&
+                  modelSelectionsEqual(measuredContext.modelSelection, run.modelSelection)
+                  ? { measuredWindow: measuredContext.usage.maxTokens }
+                  : {}),
                 threadId: projection.thread.id,
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
@@ -809,7 +814,6 @@ export const layer: Layer.Layer<
         return;
       }
       const now = yield* DateTime.now;
-      const measuredContext = latestNativeContextUsage(projection, providerThread);
       const previousSelection =
         measuredContext?.modelSelection ??
         projection.runs.findLast(

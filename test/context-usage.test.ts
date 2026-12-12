@@ -36,3 +36,13 @@ test("unknown readings remain absent and estimates fit a small reported window",
   const tiny = contextUsage({ ...projection, messages: [{ ...projection.messages[0]!, text: "a".repeat(2000) }] });
   assert.equal(tiny.categories.reduce((sum, c) => sum + c.tokens, 0), 100);
 });
+
+import { totCompactAt } from "../backend/apps/server/src/totContextBudget.ts";
+
+test("native compaction reserves headroom and respects explicit settings and valid windows", () => {
+  assert.equal(totCompactAt(200_000, undefined, true), 170_000);
+  assert.equal(totCompactAt(262_000, null), 222_700);
+  for (const setting of [0, 100_000]) assert.equal(totCompactAt(200_000, setting), undefined);
+  for (const value of [null, NaN, 0, 100_000, 2_000_000])
+    assert.equal(totCompactAt(value, undefined, true), undefined);
+});

@@ -210,6 +210,8 @@ pub struct AppearanceStore {
     host: AppearancePreference,
     device_override: Option<AppearancePreference>,
     storage_path: Option<PathBuf>,
+    inter: bool,
+    font_changed: bool,
 }
 
 impl Default for AppearanceStore {
@@ -218,7 +220,34 @@ impl Default for AppearanceStore {
     }
 }
 
+pub fn read_inter(path: &Path) -> bool {
+    fs::read_to_string(path.with_extension("font")).is_ok_and(|s| s == "Inter")
+}
+
 impl AppearanceStore {
+    pub fn uses_inter(&self) -> bool { self.inter }
+
+    pub fn take_font_change(&mut self) -> bool { std::mem::take(&mut self.font_changed) }
+
+    pub fn set_inter(&mut self, inter: bool) -> Result<(), String> {
+        if inter == self.inter { return Ok(()); }
+        if let Some(path) = &self.storage_path {
+            let path = path.with_extension("font");
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+            }
+            let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            if fs::write(&tmp, if inter { "Inter" } else { "OpenMono" })
+                .and_then(|_| fs::rename(&tmp, &path)).is_err() {
+                let _ = fs::remove_file(tmp);
+                return Err("Couldn’t save this computer’s font.".into());
+            }
+        }
+        self.inter = inter;
+        self.font_changed = true;
+        Ok(())
+    }
+
     pub fn new(storage_path: Option<PathBuf>) -> Self {
         let device_override = storage_path
             .as_deref()
@@ -226,6 +255,8 @@ impl AppearanceStore {
         Self {
             host: storage_path.as_ref().and_then(|p| load_device_override(&p.with_extension("host.json"))).unwrap_or_default(),
             device_override,
+            inter: storage_path.as_deref().is_some_and(read_inter),
+            font_changed: false,
             storage_path,
         }
     }
@@ -1032,6 +1063,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn desktop_font_is_local_and_applied_once_per_change() {
+        let path = std::env::temp_dir().join(format!("{}.json", uuid::Uuid::new_v4()));
+        let mut store = AppearanceStore::new(Some(path.clone()));
+        assert!(!store.uses_inter());
+        store.set_inter(true).unwrap();
+        assert!(store.take_font_change());
+        assert!(!store.take_font_change());
+        let mut loaded = AppearanceStore::new(Some(path.clone()));
+        assert!(loaded.uses_inter());
+        assert!(!loaded.has_device_override());
+        loaded.set_inter(false).unwrap();
+        assert!(!AppearanceStore::new(Some(path.clone())).uses_inter());
+        fs::remove_file(path.with_extension("font")).unwrap();
     }
 
     #[test]

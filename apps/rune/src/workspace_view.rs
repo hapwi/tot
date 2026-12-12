@@ -1380,12 +1380,14 @@ fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
             group = group.child(el().w(1.).h(14.).fill(c.edge_soft).a11y_hidden());
         }
         let help = reset.map_or_else(|| label.clone(), |time| format!("{label} · {time}"));
+        let percent = left.map_or_else(|| "—".to_owned(), |value| format!("{value:.0}%"));
+        let left = left.unwrap_or_default();
         let tone = crate::desktop_surfaces::ui::usage_tone(left, c);
         let meter = el().size(TRACK, 3.).radius(1.5).fill(c.text.alpha(0.14)).a11y_hidden()
             .children((left > 0.).then(|| el().size((TRACK * left / 100.).max(2.), 3.).radius(1.5).fill(tone)));
         let value = row().h(16.).gap(5.).center().a11y_hidden()
             .children(crate::desktop_surfaces::ui::provider_brand_mark(provider, 14., c))
-            .child(text(format!("{left:.0}%")).font(TextStyle::new(12., 600.).lh(16.))
+            .child(text(percent).font(TextStyle::new(12., 600.).lh(16.))
                 .color(c.text).max_lines(1));
         group = group.child(col().key(format!("chrome-usage-pin-{id}"))
             .size(PIN_W, PIN_H - 6.).gap(2.).center().radius(7.).continuous_corners()
@@ -2261,6 +2263,7 @@ fn project_team(
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::performance::view();
     s.window_actions.frame.set(s.window_actions.frame.get().wrapping_add(1));
     s.orb.begin_view(cx.system_reduced_motion());
     s.activity
@@ -2328,11 +2331,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_tabs_in_band = window_band;
     let work_lingering = s.work_area_state.reveal.lingering();
     let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
-    // Translate the composited page on open/close. Live resizes still track the divider directly.
-    let work_motion = if s.work_area_state.is_browser_visible() && !work_lingering {
-        rune::Anim::INSTANT
-    } else { rail_motion };
-    let parked_gap = inset + 24.;
+    // Move whole surfaces on the same clock. The parked origin is the far edge
+    // of the window, so the chat, resize grip, tabs and page travel equal distances.
+    let direct = bench.dragging || (s.work_area_state.is_browser_visible() && !work_lingering && !s.rail_reveal.lingering());
+    let work_motion = if direct { rune::Anim::INSTANT } else { rail_motion };
+    let work_shift = if s.work_area && !nav_only { 0. } else { pane_width + 2. * inset + right };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     // Keep global controls anchored to the right edge of the window.
@@ -2395,9 +2398,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             // Keep the strip mounted at the same offscreen origin as the pane. Clip
             // its path before the fixed window actions, including on rapid reversals.
-            let lane = el().key("work-area-chrome-lane")
+            let lane = el().key("work-area-chrome-lane").paint_contained_self()
                 .size((tabs_end - tabs_x).max(0.), CHROME_TAB_H)
-                .absolute(if show_work_tabs { tabs_x } else { width + parked_gap }, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
+                .absolute(tabs_x, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
+                .offset(work_shift, 0.).offset_motion(work_motion)
                 .instant_entrances().frame_motion(work_motion)
                 .children((show_work_tabs || work_lingering).then(|| work_area_view::chrome_tab_bar(
                     s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
@@ -2457,7 +2461,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
     };
     // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
-    let slot = |pane: El| pane.frame_motion(rail_motion);
+    let slot = |pane: El| pane.frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
     let chat_slot = |pane: El| if work_lingering { slot(pane).instant_entrances() } else { slot(pane) };
     if !narrow {
@@ -2466,8 +2470,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // spring, including mid-flight reversals, with no opacity animation.
         let nav = navigation(s, &c, rail_width, false)
             .fill(c.chrome)
-            .absolute(if rail { 0. } else { -rail_width }, 0.)
-            .frame_motion(rail_motion);
+            .absolute(0., 0.).offset(if rail { 0. } else { -rail_width }, 0.)
+            .instant_entrances().paint_contained_self().offset_motion(rail_motion);
         root = root.child(el().key("rail-clip")
             .pin(Some(left), Some(0.), None, Some(0.)).w(rail_width).clip_rounded(0.)
             .child(if rail { nav } else { nav.inert() }));
@@ -2512,7 +2516,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let page = col().key("work-area-page").min_w(0.).w_full().h_full().pt(work_dock_height)
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
-        let edge = if work_shown { right + inset } else { -parked_gap - pane_width };
+        let edge = right + inset;
         let layer = if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible()
             && !crate::browser_engine::chromium_requested()
         {
@@ -2521,15 +2525,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             panel_frame(page, &c)
         }
             .pin(None, Some(0.), Some(edge), Some(0.)).w(pane_width)
+            .offset(work_shift, 0.).offset_motion(work_motion)
             .instant_entrances().frame_motion(work_motion);
         Some(if work_shown { layer } else { layer.inert() })
     };
     let split_handle = || {
         let visible = s.work_area && bench.split();
-        let edge = if visible { right + inset + bench_width } else { -parked_gap };
+        let edge = if bench.split() { right + inset + bench_width } else { -inset };
         let handle = el().key("work-area-resize")
             .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(edge), None)
             .h(36.).w(inset).center().instant_entrances().frame_motion(work_motion)
+            .offset(work_shift, 0.).offset_motion(work_motion)
             .role("separator").label("Resize work area. Double-click to center")
             .hover_group()
             .on_double_press(|s: &mut State| s.work_area_state.bench.center())

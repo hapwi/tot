@@ -23,6 +23,23 @@ pub fn settings_appearance_body<S: 'static>(
     let can_write_host = s.client.scopes().can_write_settings;
     let effective = s.appearance.effective();
 
+    #[cfg(not(target_os = "ios"))]
+    {
+        let mut fonts = segment_track("appearance-font", c).w_full();
+        for (inter, name) in [(false, "OpenMono"), (true, "Inter")] {
+            fonts = fonts.child(segment(
+                format!("appearance-font-{name}"), name, s.appearance.uses_inter() == inter,
+                false, c, move |root: &mut S| {
+                    let state = write(root);
+                    state.settings_error = state.appearance.set_inter(inter).err();
+                },
+            ).grow(1.).h(32.));
+        }
+        body = body.child(col().w_full().gap(8.)
+            .child(txt("Interface font · This computer", SETTINGS_HEADING, c.text))
+            .child(fonts));
+    }
+
     let device = s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override();
     let mut target_row = row().w_full().flex_wrap().gap(8.).items_center().child(
         segment_track("appearance-target", c)

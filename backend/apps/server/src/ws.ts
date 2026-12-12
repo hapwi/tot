@@ -1985,6 +1985,24 @@ const layerWsRpc = (
         [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(
+              // The composer needs only the active provider's last reading. Never
+              // hydrate messages, tool output or attachments for this small indicator.
+              input.contextMeterOnly ? threadManagement.getThreadRecords(input.threadId, ["providerThreads", "providerTurns"]).pipe(
+                Effect.map(({thread,providerThreads,providerTurns}) => {
+                  const active = thread.activeProviderThreadId ?? (providerThreads.length === 1 ? providerThreads[0]?.id : null);
+                  const recent = providerTurns.filter(t => t.providerThreadId === active && t.tokenUsage)
+                    .sort((a,b) => b.ordinal - a.ordinal).slice(0,1);
+                  return projectThreadProjectionForWire({
+                    thread, providerThreads: providerThreads.filter(t => t.id === active), providerTurns: recent,
+                    runs: [], attempts: [], nodes: [], subagents: [], providerSessions: [], runtimeRequests: [],
+                    messages: [], plans: [], turnItems: [], checkpointScopes: [], checkpoints: [],
+                    contextHandoffs: [], contextTransfers: [], visibleTurnItems: [], updatedAt: thread.updatedAt,
+                  });
+                }),
+                Effect.mapError(cause => new OrchestrationV2GetThreadProjectionError({
+                  threadId: input.threadId, message: "Failed to read thread usage.", cause,
+                })),
+              ) :
               // Pre-pagination clients still call this compatibility endpoint.
               // Keep stale clients from materializing an unbounded transcript.
               threadManagement

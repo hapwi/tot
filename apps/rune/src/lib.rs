@@ -1,6 +1,7 @@
 mod activity;
 mod attachments;
 mod appearance;
+pub mod performance;
 mod browser;
 mod browser_engine;
 #[cfg(target_os = "linux")]
@@ -345,6 +346,8 @@ struct State {
     /// The native Work area (project tools, launcher, simulator & browser).
     work_area: bool,
     work_area_state: work_area::WorkAreaState,
+    rail_reveal: work_area::Reveal,
+    context_meter: work_area_context::Meter,
     browser: browser::Browser,
     window_actions: work_window::WindowActions,
     /// The Live Voice call with the main chat and the state last drawn for it.
@@ -2192,6 +2195,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.surfaces.appearance.take_font_change() {
+        let (ui, mono) = desktop_families(s.surfaces.appearance.uses_inter());
+        tx.set_font_families(ui, mono);
+    }
     if let Some(startup) = &mut s.local_startup {
         return match startup.take() {
             Some(Ok(())) => {
@@ -2465,6 +2472,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
+    if s.can_chat && s.history_loaded && s.catalog_error.is_none() {
+        let scope = s.target();
+        changed |= s.context_meter.poll(scope, s.messages.last(), &s.host, s.wake.as_ref());
+    } else {
+        changed |= s.context_meter.clear();
+    }
     if s.work_area && matches!(s.work_area_state.active_tab().map(|t| &t.kind), Some(work_area::WorkTabKind::Context(_))) {
         let target = s.target();
         let last = s.messages.last();
@@ -2475,6 +2488,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.poll_work_area_reveal(now, tx);
+    changed |= s.rail_reveal.poll(s.rail_hidden, now, tx);
     for project_id in s.work_area_state.take_project_visits() {
         changed |= s.visit_work_area_project(&project_id);
     }
@@ -2952,6 +2966,7 @@ struct ChromiumCompositor;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 impl rune::Compositor<State> for ChromiumCompositor {
     fn render(&mut self, frame: &mut rune::Frame<'_, State>) {
+        performance::draw(frame.rt.state.browser.pages().0.len());
         frame.rt.state.browser.present_drawn_frame(frame.rt.input_scale());
         frame.draw_ui();
     }
@@ -2974,7 +2989,7 @@ fn workspace(
     let embedded = phone_host.is_some();
     let spec = AppSpec {
         fonts: APP_FONTS,
-        families: APP_FAMILIES,
+        families: if embedded { ("Inter", "OpenMono") } else { device_families() },
         setup: Some(|s: &mut State, wake| {
             s.wake = Some(wake.clone());
             if let Some(startup) = &s.local_startup {
@@ -3186,6 +3201,8 @@ impl State {
             update_decision_focus: None,
             work_area: false,
             work_area_state,
+            rail_reveal: Default::default(),
+            context_meter: Default::default(),
             browser: browser::Browser::new(),
             window_actions: Default::default(),
             voice: None,
@@ -3393,7 +3410,15 @@ pub const APP_FONTS: &[&[u8]] = &[
     include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Regular.ttf"),
     include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Medium.ttf"),
 ];
-pub const APP_FAMILIES: (&str, &str) = ("Inter", "OpenMono");
+pub const APP_FAMILIES: (&str, &str) = ("OpenMono, Inter", "OpenMono");
+
+fn desktop_families(inter: bool) -> (&'static str, &'static str) {
+    if inter { ("Inter", "OpenMono") } else { APP_FAMILIES }
+}
+
+pub fn device_families() -> (&'static str, &'static str) {
+    desktop_families(appearance::default_device_storage_path().as_deref().is_some_and(appearance::read_inter))
+}
 
 pub use appearance::ThemeColors;
 

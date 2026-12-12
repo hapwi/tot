@@ -136,3 +136,58 @@ impl WorkAreaState {
         false
     }
 }
+
+/// Refresh between replies. Never request a transcript or poll on token deltas.
+#[derive(Default)]
+pub(crate) struct Meter {
+    target: Option<History>,
+    last: Option<String>,
+    job: Latest<Option<(u64, u64)>>,
+    pub reading: Option<(u64, u64)>,
+}
+impl Meter {
+    pub fn clear(&mut self) -> bool {
+        if self.target.is_none() { return false; }
+        *self = Self::default();
+        true
+    }
+
+    pub fn poll(
+        &mut self,
+        target: History,
+        message: Option<&crate::transcript::Message>,
+        host: &crate::host::Host,
+        wake: Option<&rune::Waker>,
+    ) -> bool {
+        let changed = self.target.as_ref() != Some(&target);
+        if changed {
+            *self = Self {
+                target: Some(target.clone()),
+                ..Default::default()
+            };
+        }
+        if let Some(message) = message
+            && !message.streaming
+            && message.role == "assistant"
+            && (changed || self.last != message.id)
+            && matches!(target, History::Main | History::Thread(_))
+        {
+            self.last = message.id.clone();
+            let host = host.clone();
+            if let Some(w) = wake {
+                self.job.set_waker(w.clone());
+            }
+            self.job.request((), move |_| {
+                host.context_meter(match &target {
+                    History::Thread(id) => Some(id.as_str()),
+                    _ => None,
+                })
+            });
+        }
+        if let Some(reading) = self.job.take() {
+            self.reading = reading;
+            return true;
+        }
+        changed
+    }
+}

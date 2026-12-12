@@ -3388,10 +3388,12 @@ const server = createServer(async (req, res) => {
       if (url.searchParams.get("view") === "context") {
         const session = chatProvider.session();
         if (!session?.threadId) return json(res, 404, { error: "Start a chat to see context." });
-        const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
+        const contextMeterOnly = url.searchParams.get("meter") === "1";
+        const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId, contextMeterOnly });
         if (projection.thread.id !== session.threadId || chatProvider.session()?.threadId !== session.threadId)
           return json(res, 409, { error: "The active conversation changed." });
-        return json(res, 200, contextUsage(projection));
+        const report = contextUsage(projection);
+        return json(res, 200, contextMeterOnly ? { used: report.used, limit: report.limit } : report);
       }
       if (url.searchParams.get("view") === "native") void chatProvider.syncPublicFacts().catch(() => {});
       else await chatProvider.syncPublicFacts();
@@ -3842,10 +3844,12 @@ const server = createServer(async (req, res) => {
       if (!detailRequested && view === "context") {
         if (!nativeEnvironment || !nativeStillCurrent())
           return json(res, 403, { error: "Context is available for Tot conversations on this host." });
-        const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId });
+        const contextMeterOnly = url.searchParams.get("meter") === "1";
+        const projection = await chatProvider.rpc.request("orchestration.getThreadProjection", { threadId, contextMeterOnly });
         if (!nativeStillCurrent() || projection.thread.id !== threadId || !canRead(projection.thread.projectId))
           return json(res, 403, { error: "This conversation is no longer available." });
-        return json(res, 200, contextUsage(projection));
+        const report = contextUsage(projection);
+        return json(res, 200, contextMeterOnly ? { used: report.used, limit: report.limit } : report);
       }
       const workerProgressRequested = detailRequested || view === "worker-progress";
       const projectConversation = nativeOwner?.projectBot === true &&

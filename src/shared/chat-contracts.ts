@@ -6138,6 +6138,7 @@ export type ChatInput5 = {
   projectBotMessageIds?: Array<string>;
   projectBotAssignmentRunId?: string;
   recoverProjectBotCompletions?: boolean;
+  contextMeterOnly?: boolean;
 };
 type ChatOutput5_Objects_ = ChatRecord67;
 export type ChatOutput5 = ChatRecord176 & { projectBotAssignmentThroughRunId?: string };

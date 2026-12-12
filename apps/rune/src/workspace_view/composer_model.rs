@@ -128,6 +128,21 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) 
     let model = shows_picker(s);
     let mut tools = if model { model_strip(s, c) } else { row().w_full().px(6.) };
     tools = tools.child(super::composer_stash::chip(s, c));
+    if let Some((used, limit)) = s.context_meter.reading {
+        let percent = 100. * used as f32 / limit as f32;
+        let tone = if percent >= 90. { c.error } else if percent >= 80. { c.waiting } else { c.secondary };
+        let help = format!("Context · {used} / {limit} tokens ({percent:.1}%)");
+        let mut meter = row().key("composer-context").h(26.).px(6.).gap(5.).items_center().radius(7.)
+            .role("button").label(&help).help(help).focusable(true).cursor(Cursor::Pointer).hover_fill(c.hover)
+            .on_press(|s: &mut State| {
+                if !s.work_area { s.open_work_area(); }
+                s.work_area_state.open_context();
+            }).child(crate::desktop_surfaces::ui::meter_arc(percent, 14., 2., tone, c));
+        if width >= 400. {
+            meter = meter.child(text(format!("{percent:.0}%")).font(META).color(tone));
+        }
+        tools = tools.child(el().grow(1.)).child(meter);
+    }
     if let Some(message) = super::turn_control::error(s) {
         stack = stack.child(text(message.to_owned()).font(META).color(c.waiting).wrap());
     }
