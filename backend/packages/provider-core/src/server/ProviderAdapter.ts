@@ -591,6 +591,8 @@ export interface ProviderAdapterV2SessionRuntime {
     input: ProviderAdapterV2EnsureThreadInput,
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
   readonly resumeThread: (input: {
+    /** Last native report for the same thread and model, if available. */
+    readonly measuredWindow?: number;
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly threadId?: ThreadId;
     readonly modelSelection?: ModelSelection;

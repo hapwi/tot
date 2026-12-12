@@ -1,3 +1,4 @@
+import { totCompactAt } from "../../totContextBudget.ts";
 import * as Predicate from "effect/Predicate";
 import { isTotCodexConversation, totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_PROVIDER } from "../../totCodexTransport.ts";
 import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
@@ -1941,17 +1942,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             yield* Ref.set(initialized, true);
           }),
         );
-        const totTransport = Effect.fn("CodexAdapterV2.totTransport")(function* (threadId: string | null | undefined) {
+        const totTransport = Effect.fn("CodexAdapterV2.totTransport")(function* (threadId: string | null | undefined, measuredWindow?: number) {
           if (!isTotCodexConversation(threadId)) return { config: {} } as ReturnType<typeof totCodexHttpTransport>;
           // Read effective configuration, including profiles. Custom providers and endpoints
           // keep their routing; managed token-sharing already uses HTTP.
           const response = yield* client.raw.request("config/read", { includeLayers: false });
           const config = Predicate.isObject(response) && Predicate.isObject(response.config) ? response.config : {};
           if (config.model_provider !== TOT_CODEX_HTTP_PROVIDER) return { config: {} };
-          return totCodexHttpTransport(
+          const transport = totCodexHttpTransport(
             config.model_provider,
             Boolean(config.openai_base_url || config.chatgpt_base_url || sessionEnvironment?.OPENAI_BASE_URL),
           );
+          const compactAt = totCompactAt(measuredWindow, config.model_auto_compact_token_limit);
+          if (transport.modelProvider && compactAt !== undefined)
+            transport.config.model_auto_compact_token_limit = compactAt;
+          return transport;
         });
         // Tot's coordinator reads projects through its own host tools. Hide provider-connected
         // T3 Code apps from that thread only; a failed lookup leaves the existing surface.
@@ -6871,7 +6876,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...(threadInput.modelSelection === undefined ? {} : { modelSelection: threadInput.modelSelection }),
                 ...(threadInput.runtimePolicy === undefined ? {} : { runtimePolicy: threadInput.runtimePolicy }),
               });
-              let transport = yield* totTransport(appThreadId);
+              let transport = yield* totTransport(appThreadId, threadInput.measuredWindow);
               let nativeMethod = "thread/resume";
               if (transport.modelProvider) {
                 const saved = yield* client.request("thread/read", { threadId: nativeThreadId, includeTurns: false });

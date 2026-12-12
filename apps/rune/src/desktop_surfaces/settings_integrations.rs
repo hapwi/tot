@@ -543,9 +543,9 @@ fn enabled_provider_row<S: 'static>(
     }
 
     let mut controls = row().gap(6.).items_center().justify_end();
-    if let Some(account) = s.provider_usage_account(&provider.driver, provider.auth_label.as_deref()) {
-        let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
-        let account_id = account.id.clone();
+    if enabled && s.can_pin_provider(&provider.instance_id, &provider.driver) {
+        let account_id = provider.instance_id.clone();
+        let pinned = s.usage_pinned.contains(&account_id);
         let label = if pinned { format!("Unpin {display_name} usage from the top bar") } else { format!("Pin {display_name} usage to the top bar") };
         controls = controls.child(super::ui::icon_button(
             format!("provider-pin-{}", provider.instance_id), &crate::hugeicons::PIN, &label,

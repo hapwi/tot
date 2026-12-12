@@ -122,32 +122,39 @@ fn provider_rank(driver: &str, order: &[String]) -> usize {
     order.iter().position(|d| d == driver).unwrap_or(usize::MAX)
 }
 
+fn native_meter(driver: &str) -> bool {
+    matches!(driver, "claudeAgent" | "codex" | "grok" | "antigravity")
+}
+
 impl DesktopSurfacesState {
-    /// Pinned accounts that the latest usage reading still knows, in pin order.
-    pub(crate) fn pinned_usage_accounts(&self) -> Vec<&UsageAccount> {
-        let Some(snapshot) = &self.usage else { return Vec::new() };
-        self.usage_pinned.iter()
-            .filter_map(|id| snapshot.accounts.iter().find(|a| &a.id == id))
-            .take(MAX_PINNED)
-            .collect()
+    // Native usage reports use the provider instance ID. A missing sample must
+    // never move a pin to a different account of the same provider.
+    pub(super) fn can_pin_provider(&self, instance: &str, driver: &str) -> bool {
+        native_meter(driver) || self.usage_pinned.iter().any(|id| id == instance) ||
+            self.usage.as_ref().is_some_and(|u| u.accounts.iter().any(|a| a.id == instance))
     }
 
-    pub(crate) fn pinned_usage_meters(&self) -> Vec<(&str, &str, f32, String, Option<String>)> {
+    pub(crate) fn pinned_usage_meters(&self) -> Vec<(&str, &str, Option<f32>, String, Option<String>)> {
         let now = crate::work_area_project::models::now_secs();
-        self.pinned_usage_accounts().into_iter().filter_map(|account| {
-            let (left, window, reset) = tightest_window(account, now)?;
-            let label = format!("{} · {window}: {left:.0}% left", account.label);
-            Some((account.id.as_str(), account.provider.as_str(), left, label, reset.map(reset_label)))
-        }).collect()
-    }
-
-    /// The usage account a provider's pin stands for: the one signed in as the provider's
-    /// account label when it has several, otherwise its first.
-    pub(super) fn provider_usage_account(&self, driver: &str, auth_label: Option<&str>) -> Option<&UsageAccount> {
-        let snapshot = self.usage.as_ref()?;
-        let mut accounts = snapshot.accounts.iter().filter(|a| a.provider.eq_ignore_ascii_case(driver));
-        let first = accounts.clone().next()?;
-        Some(auth_label.and_then(|label| accounts.find(|a| a.label == label || a.plan.as_deref() == Some(label))).unwrap_or(first))
+        self.usage_pinned.iter().filter_map(|id| {
+            let account = self.usage.as_ref().and_then(|u| u.accounts.iter().find(|a| &a.id == id));
+            let (driver, label) = if let Some(a) = account {
+                (a.provider.as_str(), a.label.as_str())
+            } else if let Some(p) = self.providers_data.as_ref()
+                .and_then(|data| data.providers.iter().find(|p| &p.instance_id == id)) {
+                if !p.enabled { return None; }
+                (p.driver.as_str(), p.name.as_str())
+            } else if native_meter(id) {
+                (id.as_str(), if id == "claudeAgent" { "Claude" } else { id.as_str() })
+            } else {
+                return None;
+            };
+            if let Some((left, window, reset)) = account.and_then(|a| tightest_window(a, now)) {
+                Some((id.as_str(), driver, Some(left), format!("{label} · {window}: {left:.0}% left"), reset.map(reset_label)))
+            } else {
+                Some((id.as_str(), driver, None, format!("{label} · Waiting for usage data"), None))
+            }
+        }).take(MAX_PINNED).collect()
     }
 
     /// Pins accounts without touching the device's saved pins, for gallery captures.
@@ -165,7 +172,7 @@ impl DesktopSurfacesState {
         let mut pinned = self.usage_pinned.clone();
         if let Some(at) = pinned.iter().position(|id| id == account_id) {
             pinned.remove(at);
-        } else if self.pinned_usage_accounts().len() >= MAX_PINNED {
+        } else if self.pinned_usage_meters().len() >= MAX_PINNED {
             self.usage_error = Some(format!("The top bar holds {MAX_PINNED} usage meters. Unpin one first."));
             return;
         } else {

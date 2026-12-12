@@ -1173,6 +1173,8 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
     };
     let texts: Vec<&str> = elements.iter().filter_map(|el| el.text.as_deref()).collect();
 
+    // Claude can be pinned before the first usage snapshot arrives.
+    assert!(find_rect("provider-pin-claude")[2] > 0.);
     // Confusing old "In use" badge is gone; distinct Lead model & Active worker labels appear.
     assert!(!texts.contains(&"In use"), "old 'In use' badge must not render: {texts:?}");
     assert!(texts.contains(&"Lead model"));

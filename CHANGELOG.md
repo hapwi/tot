@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Desktop text now uses OpenMono by default. Select Inter in Settings → Appearance to change the interface font on this computer.
+- Pin Claude usage before a reading arrives. Missing readings show a dash and the saved meter fills in when usage is available.
+- The sidebar, Work area, divider and browser tabs move together when opening, closing or reversing direction.
+- Open Context from the composer to see how much of the conversation window is in use. Supported Tot conversations reserve space for native compaction when the provider reports a usable window and no threshold is configured.
+
 - Desktop updates can reuse matching parts of an installed Linux package or the last verified Mac archive. Interrupted downloads retry automatically and every completed package still gets a full integrity check.
 
 - Open Context in the Work area to see the active conversation’s reported token and cache usage, explore changes across turns and export a text-free usage report. Compact panes use a two-column summary.

@@ -425,6 +425,7 @@ pub struct Bench {
     width: SplitWidth,
     /// Whether this window is wide enough to split; set by the view each frame.
     pub wide: std::cell::Cell<bool>,
+    pub(crate) dragging: bool,
     width_origin: f32,
     width_before_drag: SplitWidth,
 }
@@ -435,6 +436,7 @@ impl Default for Bench {
             expanded: false,
             width: SplitWidth::Fixed(Self::INITIAL),
             wide: std::cell::Cell::new(false),
+            dragging: false,
             width_origin: Self::INITIAL,
             width_before_drag: SplitWidth::Fixed(Self::INITIAL),
         }
@@ -491,6 +493,7 @@ impl Bench {
     }
     /// Resize from the divider on the Work area's leading edge: dragging left widens it.
     pub fn resize(&mut self, row: f32, phase: rune::Phase, dx: f32, cancelled: bool) {
+        self.dragging = !cancelled && phase != rune::Phase::Up;
         match phase {
             rune::Phase::Down => {
                 self.width_before_drag = self.width;

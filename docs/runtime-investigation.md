@@ -53,6 +53,8 @@ a short sample rather than a long-running leak guarantee.
 
 ## Performance evidence
 
+For a desktop capture, set `TOT_PERF_LOG` to an absolute, new file path before launching Tot on Linux or macOS. Tot writes private JSON lines every five seconds for up to one hour. No extra frames are requested. The samples include time to first workspace view and Chromium compositor draw (microseconds), view and draw counts since the previous sample, tab count, desktop RSS and estimated browser helper RSS and CPU from the operating system's process list. Helper totals cover recognized descendants only and can count shared memory more than once. They are useful for trends, not proof of a leak. No messages, page addresses or process command lines are recorded.
+
 On the same saved history, one ordered-instruction summary fell from 880 ms / 37,764
 store reads to 75 ms / 1,318 reads with identical output. Prepared-report candidate
 recovery found the same nine messages in 38 ms instead of 608 ms. Local state endpoint

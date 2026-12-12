@@ -6863,6 +6863,22 @@ fn a_streamed_reply_flows_in_steadily_between_uneven_batches() {
 }
 
 #[test]
+fn pinned_usage_survives_missing_claude_reading() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.surfaces.pin_usage_for_test(vec!["claudeAgent".into()]);
+    for accounts in [json!([]), json!([{"id":"other","provider":"claudeAgent","label":"Other",
+        "windows":[{"id":"5h","label":"Session","kind":"session","usedPercent":42}]}])] {
+        s.surfaces.usage = Some(serde_json::from_value(json!({"accounts":accounts})).unwrap());
+        let meters = s.surfaces.pinned_usage_meters();
+        assert_eq!(meters[0].1, "claudeAgent");
+        assert_eq!(meters[0].2, None);
+    }
+    s.surfaces.usage = Some(serde_json::from_value(json!({"accounts":[{"id":"claudeAgent",
+        "provider":"claudeAgent","label":"Claude","windows":[{"id":"5h","label":"Session","kind":"session","usedPercent":42}]}]})).unwrap());
+    assert_eq!(s.surfaces.pinned_usage_meters()[0].2, Some(58.));
+}
+
+#[test]
 fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     let mut s = state("http://127.0.0.1:1", false);
     s.surfaces.pin_usage_for_test(Vec::new());

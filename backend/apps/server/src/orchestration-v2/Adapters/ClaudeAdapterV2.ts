@@ -1,3 +1,4 @@
+import { totCompactAt } from "../../totContextBudget.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
 import { isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1133,7 +1134,11 @@ export function makeClaudeQueryOptions(input: {
           autoCompactWindow: Number(input.settings.autoCompactWindow),
         } as ClaudeSdkSettings);
   const coordinator = isTotCoordinatorRuntime(input.cwd, input.threadId) || isTotPersonaRuntime(input.cwd, input.threadId);
+  const compactAt = coordinator && process.env.TOT_CHAT_GATEWAY_URL && typeof compactedQuerySettings !== "string"
+    ? totCompactAt(claudeContextWindow(input.modelSelection), compactedQuerySettings?.autoCompactWindow, true)
+    : undefined;
   const effectiveQuerySettings = coordinator && typeof compactedQuerySettings !== "string" ? {
+    ...(compactAt === undefined ? {} : { autoCompactWindow: compactAt }),
     ...claudeNativeExtensionSettings(input.environment),
     ...(typeof compactedQuerySettings === "object" && compactedQuerySettings !== null ? compactedQuerySettings : {}),
   } : compactedQuerySettings;

@@ -945,6 +945,17 @@ impl Host {
         )?;
         Self::decode_blocking_json(response, "The host returned an unreadable response.")
     }
+    pub(crate) fn context_meter(&self, thread: Option<&str>) -> Option<(u64, u64)> {
+        #[derive(Deserialize)]
+        struct Reading { used: u64, limit: u64 }
+        let path = if thread.is_some() { "/api/agent" } else { "/api/messages" };
+        let request = self.client.get(self.origin.join(path).ok()?).query(&[
+            ("view", Some("context")), ("threadId", thread), ("meter", Some("1")),
+        ]);
+        let r: Reading = self.execute(request).ok()?;
+        (r.limit > 0).then_some((r.used, r.limit))
+    }
+
     pub(crate) fn context_usage(&self, thread: Option<&str>, environment: Option<&str>) -> Result<crate::work_area_context::Report, String> {
         let path = if thread.is_some() { "/api/agent" } else { "/api/messages" };
         let request = self.client.get(self.origin.join(path).unwrap()).query(&[
