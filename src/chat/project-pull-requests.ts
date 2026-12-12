@@ -1,3 +1,4 @@
+import { CursorReviews, ORIGIN_CURSOR } from "../cursor-reviews.ts";
 import { isRecord } from "../shared/json.ts";
 import { settingsProjects } from "../projects.ts";
 import type { T3ChatClient } from "./t3-client.ts";
@@ -42,6 +43,8 @@ export type ProjectPullRequestListPage = {
   nextCursors: Cursors;
 };
 
+const cursorLists = new CursorReviews(async () => []);
+
 // Both the work area and Tot's reports use the same live registry, never a forge-wide search.
 export async function readRegisteredProjectPullRequests(
   rpc: Pick<T3ChatClient, "projectSnapshot" | "runtime" | "request">,
@@ -51,12 +54,9 @@ export async function readRegisteredProjectPullRequests(
 ) {
   const runtime = rpc.runtime();
   const projects = await rpc.projectSnapshot();
-  const ids = new Set(
-    settingsProjects(projects, runtime)
-      .filter((project) => !project.deletedAt && Boolean(project.workspaceRoot))
-      .map(({ id }) => id),
-  );
-  return readProjectPullRequests(input, (request) => {
+  const registered = settingsProjects(projects, runtime).filter(p => !p.deletedAt && p.workspaceRoot);
+  const ids = new Set(registered.map(project => project.id));
+  return readProjectPullRequests(input, async (request) => {
     assertCurrent();
     if (rpc.runtime().environmentId !== runtime.environmentId)
       throw new Error("Tot’s project registry changed. Refresh and try again.");
@@ -65,9 +65,29 @@ export async function readRegisteredProjectPullRequests(
       throw new Error("Only projects already added to Tot can be checked for pull requests.");
     if (projectIds.length > 100)
       throw new Error("Select up to 100 projects already added to Tot per pull request lookup.");
-    return projectIds.length
-      ? rpc.request("pullRequests.list", { ...request, projectIds })
-      : Promise.resolve({ entries: [], errors: [], providers: [], truncated: false, nextCursors: {} });
+    const empty: ProjectPullRequestListPage = { entries: [], errors: [], providers: [], truncated: false, nextCursors: {} };
+    if (!projectIds.length) return empty;
+    const selected = registered.filter(p => projectIds.includes(p.id));
+    const cursors = request.cursors && Object.fromEntries(Object.entries(request.cursors)
+      .filter(([key]) => !key.startsWith(ORIGIN_CURSOR)));
+    const [native, origin] = await Promise.all([
+      cursors && !Object.keys(cursors).length ? empty :
+        rpc.request("pullRequests.list", { ...request, projectIds, cursors }).catch(() => ({
+          ...empty, errors: [{ projectId: "", projectTitle: "Review", message: "Couldn’t read host pull requests." }],
+        })),
+      !request.cursors || Object.keys(request.cursors).some(key => key.startsWith(ORIGIN_CURSOR))
+        ? cursorLists.list(selected, request) : empty,
+    ]);
+    assertCurrent();
+    if (rpc.runtime().environmentId !== runtime.environmentId)
+      throw new Error("Tot’s project registry changed. Refresh and try again.");
+    return {
+      entries: [...native.entries, ...origin.entries],
+      errors: [...native.errors, ...origin.errors],
+      providers: [...native.providers, ...origin.providers],
+      truncated: native.truncated || origin.truncated,
+      nextCursors: { ...native.nextCursors, ...origin.nextCursors },
+    };
   }, options);
 }
 

@@ -101,6 +101,7 @@ import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
 import { editProjectContext, projectContext } from "./project-context.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
+import { CursorReviews, ORIGIN_HOST } from "./cursor-reviews.ts";
 import { ReviewQueue, type Detail as ReviewDetail } from "./review-queue.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
@@ -557,6 +558,9 @@ const groupRooms = new GroupRooms({
   changed: () => actAs.changed(),
 });
 nativeProvider.groupRooms = chatProvider.groupRooms = groupRooms;
+const cursorReviews = new CursorReviews(async () =>
+  settingsProjects(await chatProvider.rpc.projectSnapshot(), chatProvider.rpc.runtime())
+    .filter(project => !project.deletedAt && project.workspaceRoot));
 const reviewQueue = new ReviewQueue({
   store,
   async list() {
@@ -564,10 +568,13 @@ const reviewQueue = new ReviewQueue({
       { maxBytes: Number.POSITIVE_INFINITY });
     return { entries: page.pullRequests, errors: page.errors };
   },
-  detail: (ref) => chatProvider.rpc.request("pullRequests.detail", { host: "github.com", ...ref }) as unknown as Promise<ReviewDetail>,
-  action: (ref, action, options) => chatProvider.rpc.request("pullRequests.runAction",
-    { host: "github.com", ...ref, action: action as "merge", ...(options?.mergeMethod ? { mergeMethod: options.mergeMethod as "squash" } : {}) }, { mutation: true }),
-  comment: (ref, body) => chatProvider.rpc.request("pullRequests.comment", { host: "github.com", ...ref, body }, { mutation: true }),
+  detail: (ref) => ref.host === ORIGIN_HOST ? cursorReviews.detail(ref) :
+    chatProvider.rpc.request("pullRequests.detail", { host: "github.com", ...ref }) as unknown as Promise<ReviewDetail>,
+  action: (ref, action, options) => ref.host === ORIGIN_HOST ? cursorReviews.action(ref, action, options?.expectedHead) :
+    chatProvider.rpc.request("pullRequests.runAction",
+      { host: "github.com", ...ref, action: action as "merge", ...(options?.mergeMethod ? { mergeMethod: options.mergeMethod as "squash" } : {}) }, { mutation: true }),
+  comment: (ref, body) => ref.host === ORIGIN_HOST ? cursorReviews.comment(ref, body) :
+    chatProvider.rpc.request("pullRequests.comment", { host: "github.com", ...ref, body }, { mutation: true }),
   projectBot: (projectId) => actAs.projectBots().find((bot) => bot.projectId === projectId),
   send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true }),
   proofDirectories: [join(dataDir, "proof"), join(dataDir, "provider", "workspace", "proof")],
