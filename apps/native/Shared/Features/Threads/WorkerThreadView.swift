@@ -1161,6 +1161,7 @@ struct PhoneChannelView: View {
     let callDock: AnyView
     @AppStorage private var text: String
     @State private var showKnowledge = false
+    @State private var showContext = false
     @State private var sentThreadId: String?
     @State private var sentMessageRevision = 0
     @State private var pendingFiles: [Photo] = []
@@ -1218,6 +1219,30 @@ struct PhoneChannelView: View {
     private var canWrite: Bool { store.connection?.instanceId == hostID && store.connection?.canChat == true }
     private var hasMessage: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingFiles.isEmpty }
 
+    private var canManageKnowledge: Bool {
+        channel.projectId != nil && store.connection?.fullControl == true
+    }
+
+    private var channelTitle: some View {
+        HStack(spacing: 6) {
+            ChannelAvatar(channel: channel, size: 24)
+            Text(channel.title)
+                .font(.tot(.subheadline, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+            if reference != nil || canManageKnowledge {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(theme.foreground)
+        .frame(minHeight: 36)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(channel.title)
+        .accessibilityAddTraits(.isHeader)
+    }
+
     var body: some View {
         Group {
             if let reference {
@@ -1240,40 +1265,37 @@ struct PhoneChannelView: View {
             }
         }
         .navigationTitle("").inlineNavigationTitle()
+        .toolbarBackground(theme.background, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(action: openChannels) { Label("Channels", totIcon: .sidebar) }
                     .accessibilityIdentifier("tot.channels")
             }
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 3) {
-                    ChannelAvatar(channel: channel, size: 48)
-                    Text(channel.title)
-                        .font(.tot(.caption, weight: .semibold))
-                        .lineLimit(1).truncationMode(.middle)
-                        .padding(.horizontal, 9).padding(.vertical, 3)
-                        .glassEffect(.regular, in: .capsule)
+                Group {
+                    if reference != nil || canManageKnowledge {
+                        Menu {
+                            if reference != nil {
+                                Button("Context", systemImage: "chart.pie") { showContext = true }
+                            }
+                            if canManageKnowledge {
+                                Button("Project knowledge", systemImage: "book") { showKnowledge = true }
+                            }
+                        } label: { channelTitle }
+                        .buttonStyle(.plain)
+                    } else {
+                        channelTitle
+                    }
                 }
-                .frame(maxWidth: 142).frame(height: 66)
-                .offset(y: 19)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
-            if let reference {
-                ToolbarItem(placement: .topBarTrailing) { ContextButton(worker: reference) }
-            }
             if channel.projectId != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Project team", systemImage: "person.2") { openTeam(channel) }
-                        if store.connection?.fullControl == true {
-                            Button("Project knowledge", systemImage: "book") { showKnowledge = true }
-                        }
-                    } label: {
-                        Label("Project", systemImage: "ellipsis.circle")
+                    Button { openTeam(channel) } label: {
+                        Label("Project team", systemImage: "person.2").labelStyle(.iconOnly)
                     }
-                    .accessibilityIdentifier("tot.channel.project")
+                    .accessibilityIdentifier("tot.channel.team")
                 }
             }
             if canWrite && !voice.active {
@@ -1281,6 +1303,9 @@ struct PhoneChannelView: View {
                     LiveVoiceButton(start: openVoice)
                 }.sharedBackgroundVisibility(.hidden)
             }
+        }
+        .sheet(isPresented: $showContext) {
+            if let reference { ContextReportSheet(worker: reference) }
         }
         .sheet(isPresented: $showKnowledge) {
             if let projectID = channel.projectId {
