@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
-import { Pairing, pairingCommand } from "../src/pairing.ts";
+import { PAIRING_SCOPES, Pairing, pairingCommand } from "../src/pairing.ts";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { connectBrowserDuplex } from "../src/shared/browser-duplex.ts";
@@ -766,6 +766,14 @@ test("paired Settings and task reads use existing approval for bearer and cookie
         pairing.guard(req, res, new URL("/api/work/task-id", endpoint)),
         (error: unknown) => isRecord(error) && error.status === 403,
       );
+      const devices = pairing.devices();
+      for (const path of ["/api/projects/context", "/api/projects/create-workspace", "/api/projects/group"]) {
+        const url = new URL(path, endpoint);
+        await assert.rejects(pairing.guard(req, res, url), (e: unknown) => isRecord(e) && e.status === 403);
+        store.set("pairing:devices", devices.map(device => ({ ...device, scopes: [...PAIRING_SCOPES] })));
+        assert.equal((await pairing.guard(req, res, url))?.device?.deviceId, "reader");
+        store.set("pairing:devices", devices);
+      }
       req.method = "GET";
       req.headers.origin = "https://foreign.example";
       await assert.rejects(pairing.guard(req, res, new URL("/api/projects", endpoint)));

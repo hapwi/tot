@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Paired computers with full control can open and edit Project knowledge, group repositories and create workspaces.
+
 - Starting the same dev script again in a worker checkout now reuses the live terminal even when the project bot chooses another name or port.
 
 - Project bots keep the requested model and effort when continuing a failed worker, even if you ask an unrelated question in the meantime.

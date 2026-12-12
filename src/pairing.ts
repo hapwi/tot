@@ -63,6 +63,9 @@ const writes: Record<string, string> = {
   // Adding projects from another device: the server's full-control check still applies.
   "/api/projects/add": "settings:write",
   "/api/projects/browse": "settings:write",
+  "/api/projects/context": "settings:write",
+  "/api/projects/create-workspace": "settings:write",
+  "/api/projects/group": "settings:write",
   "/api/projects/import": "settings:write",
   "/api/projects/import/connect": "settings:write",
   "/api/projects/import/disconnect": "settings:write",
