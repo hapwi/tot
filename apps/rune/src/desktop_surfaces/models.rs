@@ -1041,6 +1041,8 @@ pub struct LeadModelSelection {
 
 #[derive(Clone, Debug, Default)]
 pub struct LeadModelSnapshot {
+    pub worker_model: Option<crate::host::ProjectModel>,
+    pub worker_model_automatic: bool,
     pub favorite_models: Vec<FavoriteModel>,
     pub access_ceiling: Option<String>,
     pub coordinator_backend: Option<String>,
@@ -1178,6 +1180,8 @@ impl LeadModelSnapshot {
         Self {
             coordinator_backend,
             coordinator_selection_label,
+            worker_model_automatic: value.pointer("/preferences/workerModel").is_none(),
+            worker_model: value.pointer("/preferences/workerModel").and_then(|v| serde_json::from_value(v.clone()).ok()),
             favorite_models: value.pointer("/preferences/favoriteModels").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             access_ceiling: value.pointer("/discovery/runtimeMode").and_then(Value::as_str).map(str::to_owned),
             active_work,

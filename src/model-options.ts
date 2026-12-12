@@ -5,7 +5,7 @@ type AvailableModel = Omit<Model, "options"> & {
   options?: Model["options"] | null;
   available?: boolean;
 };
-type ModelCatalog = {
+export type ModelCatalog = {
   providers: { providerInstanceId: string; enabled?: boolean; models: AvailableModel[] }[];
 };
 

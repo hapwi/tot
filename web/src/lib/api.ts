@@ -99,6 +99,7 @@ export type Preferences = {
   promptSuggestions: boolean;
   favoriteModels: { providerId: string; modelId: string }[];
   projectBotModel?: ProjectBotModel | null;
+  workerModel?: Pick<Selection, "providerId" | "modelId" | "options"> | null;
   /** Shared custom style from the host. */
   themeCss?: string;
   themeCssCanUndo?: boolean;

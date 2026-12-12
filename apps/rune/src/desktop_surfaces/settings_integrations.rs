@@ -1184,7 +1184,7 @@ fn lead_model_section<S: 'static>(
     let mut section = col()
         .w_full()
         .gap(8.)
-        .child(txt("Lead model", SETTINGS_HEADING, c.text));
+        .child(txt("Models", SETTINGS_HEADING, c.text));
 
     let Some(lm) = &s.lead_model_data else {
         return section.child(settings_group(
@@ -1243,49 +1243,51 @@ fn lead_model_section<S: 'static>(
         8.,
     );
 
-    let open = s.lead_model_picker_open && !picker_disabled;
-    let model_button = super::ui::inset_control(
-        row()
-            .key("lead-model-picker-toggle")
-            .min_h(36.)
-            .pl(10.)
-            .pr(9.)
-            .gap(7.)
-            .items_center()
-            .radius(8.)
-            .continuous_corners(),
-        open,
-        picker_disabled,
-        c,
-    )
-    .role("button")
-    .expanded(open)
-    .label(format!("Lead model: {current_label}"))
-    .help(if picker_disabled { "The lead model can’t be changed right now." } else { "Choose Tot’s lead model" })
-    .focusable(true)
-    .disabled(picker_disabled)
-    .cursor(if picker_disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
-    .children(super::ui::provider_brand_mark(active_driver, 14., c))
-    .child(
-        txt(&current_label, META_ON, if picker_disabled { c.muted } else { c.text })
-            .max_lines(1)
-            .shrink()
-            .min_w(0.),
-    )
-    .child(
-        rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 11.)
-            .color(c.muted),
-    )
-    .on_press_tx(move |root: &mut S, tx| {
-        let state = write(root);
-        state.toggle_lead_model_picker();
-        if state.lead_model_picker_open {
-            tx.focus_when_shown("composer-model-search", true);
-        }
-    })
-    .max_w(300.)
-    .shrink()
-    .min_w(0.);
+    let model_button = |worker: bool, current_label: &str, active_driver: &str, picker_disabled: bool| {
+        let open = if worker { s.worker_model_picker_open } else { s.lead_model_picker_open } && !picker_disabled;
+        super::ui::inset_control(
+            row()
+                .key(if worker { "worker-model-picker-toggle" } else { "lead-model-picker-toggle" })
+                .min_h(36.)
+                .pl(10.)
+                .pr(9.)
+                .gap(7.)
+                .items_center()
+                .radius(8.)
+                .continuous_corners(),
+            open,
+            picker_disabled,
+            c,
+        )
+        .role("button")
+        .expanded(open)
+        .label(format!("{}: {current_label}", if worker { "Worker model" } else { "Lead model" }))
+        .help(if worker { "Choose the default model for new workers" } else if picker_disabled { "The lead model can’t be changed right now." } else { "Choose Tot’s lead model" })
+        .focusable(true)
+        .disabled(picker_disabled)
+        .cursor(if picker_disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
+        .children(super::ui::provider_brand_mark(active_driver, 14., c))
+        .child(
+            txt(current_label, META_ON, if picker_disabled { c.muted } else { c.text })
+                .max_lines(1)
+                .shrink()
+                .min_w(0.),
+        )
+        .child(
+            rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 11.)
+                .color(c.muted),
+        )
+        .on_press_tx(move |root: &mut S, tx| {
+            let state = write(root);
+            if worker { state.toggle_worker_model_picker(); } else { state.toggle_lead_model_picker(); }
+            if state.lead_model_picker_open || state.worker_model_picker_open {
+                tx.focus_when_shown("composer-model-search", true);
+            }
+        })
+        .max_w(300.)
+        .shrink()
+        .min_w(0.)
+    };
 
     let mut card = col()
         .key("lead-model-card")
@@ -1317,13 +1319,30 @@ fn lead_model_section<S: 'static>(
                                 .child(txt(&subtitle, META, c.secondary).w_full().wrap()),
                         ),
                 )
-                .child(model_button),
+                .child(model_button(false, &current_label, active_driver, picker_disabled)),
         );
 
     if let Some((setting, value)) = lm.current_reasoning() {
         card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some() || s.pending_model.is_some(), setting, value));
     }
 
+    let worker = lm.worker_model.as_ref();
+    let provider = worker.and_then(|m| ready.iter().find(|p| p.provider_instance_id == m.provider_id));
+    let label = match worker {
+        None if lm.worker_model_automatic => "Automatic".to_owned(),
+        None => "Follow Tot".to_owned(),
+        Some(m) => provider.and_then(|p| p.models.iter().find(|item| item.id == m.model_id))
+            .map(|item| item.display_label().to_owned())
+            .unwrap_or_else(|| format!("{} (unavailable)", m.model_id)),
+    };
+    card = card.child(
+        row().w_full().pt(10.).gap(10.).items_center().flex_wrap()
+            .border_sides([1., 0., 0., 0.], c.edge_soft)
+            .child(col().grow(1.).shrink().min_w(160.).gap(2.)
+                .child(txt("Worker model", LABEL, c.text))
+                .child(txt("Default for new workers. Task and project choices take priority.", META, c.secondary).w_full().wrap()))
+            .child(model_button(true, &label, provider.map_or("", |p| &p.driver_kind), s.worker_model_locked())),
+    );
     section = section.child(settings_group(card, c, 10.));
     section
 }

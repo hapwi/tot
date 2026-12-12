@@ -69,6 +69,7 @@ pub(crate) enum MutationOutcome {
     VoiceKey(VoiceKeyStatus, String),
     VoiceSettings(VoiceSettings),
     LeadModelSelected(String, Option<LeadModelSelection>),
+    WorkerModelSelected(Option<crate::host::ProjectModel>),
     ModelPreferencesUpdated,
     PairingCreated(ActivePairingCode),
     PairingCancelled,
@@ -187,6 +188,7 @@ pub struct DesktopSurfacesState {
     pub(crate) voice_key_input: TextEdit,
     pub(crate) lead_model_data: Option<LeadModelSnapshot>,
     pub(crate) lead_model_picker_open: bool,
+    pub(crate) worker_model_picker_open: bool,
     // The main conversation composer's picker over the same lead model state.
     pub(crate) composer_model_open: bool,
     pub(crate) composer_model_search: TextEdit,
@@ -429,6 +431,7 @@ impl DesktopSurfacesState {
             voice_key_input: TextEdit::new("").secure(),
             lead_model_data: None,
             lead_model_picker_open: false,
+            worker_model_picker_open: false,
             composer_model_open: false,
             composer_model_search: TextEdit::new(""),
             composer_model_error: None,
@@ -1292,6 +1295,20 @@ impl DesktopSurfacesState {
                     self.composer_model_error = None;
                     self.request_lead_model_load();
                 }
+                Ok(MutationOutcome::WorkerModelSelected(model)) => {
+                    self.settings_error = None;
+                    self.settings_notice = None;
+                    if self.worker_model_picker_open && model.is_none() {
+                        self.close_composer_model_picker();
+                    }
+                    if let Some(lm) = self.lead_model_data.as_mut() {
+                        self.lead_model_load.cancel();
+                        lm.worker_model = model;
+                        lm.worker_model_automatic = false;
+                    } else {
+                        self.request_lead_model_load();
+                    }
+                }
                 Ok(MutationOutcome::LeadModelSelected(msg, selection)) => {
                     self.lead_model_picker_open = false;
                     self.composer_model_open = false;
@@ -1355,7 +1372,7 @@ impl DesktopSurfacesState {
                 }
                 Err(error) => {
                     self.pending_model = None;
-                    if self.composer_model_switching {
+                    if self.composer_model_switching || self.worker_model_picker_open {
                         self.composer_model_switching = false;
                         self.composer_model_error = Some(error.clone());
                     }
@@ -2490,7 +2507,7 @@ impl DesktopSurfacesState {
     /// Show cached choices immediately and refresh the host state in the background.
     pub(crate) fn toggle_composer_model_picker(&mut self) {
         if self.composer_model_open {
-            self.composer_model_open = false;
+            self.close_composer_model_picker();
             return;
         }
         self.composer_model_error = None;
@@ -2630,7 +2647,46 @@ impl DesktopSurfacesState {
     pub(crate) fn close_composer_model_picker(&mut self) {
         self.composer_model_open = false;
         self.lead_model_picker_open = false;
+        self.worker_model_picker_open = false;
         self.composer_model_search = TextEdit::new("");
+    }
+
+    pub(crate) fn model_picker_anchor(&self) -> &'static str {
+        if self.worker_model_picker_open { "worker-model-picker-toggle" }
+        else if self.lead_model_picker_open { "lead-model-picker-toggle" }
+        else { "message" }
+    }
+
+    pub(crate) fn worker_model_locked(&self) -> bool {
+        self.mutation.is_pending() || !self.client.scopes().can_write_settings
+    }
+
+    pub(crate) fn toggle_worker_model_picker(&mut self) {
+        if self.worker_model_picker_open || self.worker_model_locked() {
+            self.close_composer_model_picker();
+            return;
+        }
+        self.close_composer_model_picker();
+        self.toggle_composer_model_picker();
+        self.worker_model_picker_open = true;
+    }
+
+    pub(crate) fn save_worker_model(&mut self, model: Option<crate::host::ProjectModel>) {
+        if self.worker_model_locked() || !self.worker_model_picker_open { return; }
+        self.composer_model_error = None;
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let reply: serde_json::Value = client.post_json("/api/preferences", &serde_json::json!({"workerModel": model}))?;
+            let saved = reply.get("workerModel").ok_or("Update the Tot host to save a worker model.")?;
+            Ok(MutationOutcome::WorkerModelSelected(serde_json::from_value(saved.clone()).map_err(|e| e.to_string())?))
+        });
+    }
+
+    pub(crate) fn save_worker_option(&mut self, key: &str, value: serde_json::Value) {
+        if let Some(mut model) = self.lead_model_data.as_ref().and_then(|lm| lm.worker_model.clone()) {
+            model.options.insert(key.to_owned(), value);
+            self.save_worker_model(Some(model));
+        }
     }
 
     pub(crate) fn toggle_lead_model_picker(&mut self) {

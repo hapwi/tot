@@ -84,7 +84,7 @@ impl Channel {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectModel {
     pub provider_id: String,

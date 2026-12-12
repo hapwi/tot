@@ -2630,6 +2630,12 @@ test("a project bot delegates in its project and keeps authority when the native
     assert.deepEqual(f.nativeCalls.at(-1)?.arguments, args);
     assert.equal(f.nativeCalls.at(-1)?.name, name);
   }
+  const catalogMock = t.mock.method(f.chat, "composerCatalog", () => ({ providers: [
+    { providerInstanceId: "codex", canRunChildTask: true, models: [{ id: "terra" }] },
+  ] }) as never);
+  f.store.set("preferences", { ...f.store.get("preferences"), workerModel: {
+    providerId: "codex", modelId: "terra", options: {},
+  } });
   const jobs = [
     { task: "Add styles locally.", clientRequestId: "local-style", target: {model:"neon"} },
     { task: "Add assets locally.", clientRequestId: "local-assets", target: {model:"opus"} },
@@ -2664,12 +2670,14 @@ test("a project bot delegates in its project and keeps authority when the native
       const receipt = response.result.structuredContent;
       assert.equal(receipt.taskId, jobs[index]!.clientRequestId);
       assert.equal(receipt.isolation, jobs[index]!.isolation);
-      if (jobs[index]!.target) assert.deepEqual(receipt.target, jobs[index]!.target);
+      assert.deepEqual(receipt.target, jobs[index]!.target ?? { providerInstanceId: "codex", model: "terra", options: [] });
       assert.equal(receipt.mode, "async");
       assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
     }
   } finally {
     nativeClient.mock.restore();
+    catalogMock.mock.restore();
+    f.store.set("preferences", { ...f.store.get("preferences"), workerModel: null });
   }
   const usage = () => new HapstackUpdates(f.store, f.directory).view().usage;
   const delivered = usage();

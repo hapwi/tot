@@ -4,6 +4,7 @@ import {
   defaultWorkerSelection,
   requestedModelSelection,
   savedProjectModel,
+  workerModelPreference,
 } from "../src/chat/requested-provider.ts";
 
 const catalog = {
@@ -116,24 +117,36 @@ test("project launches resolve the saved default against the worker catalog", ()
   assert.equal(savedProjectModel(saved, providers), null);
 });
 
-test("new project workers prefer available Sol while keeping explicit choices and the unavailable fallback", () => {
-  const saved = {
-    get: (key: string) =>
-      key === "chat-catalog" ? catalog : { providerId: "codex", modelId: "gpt-6.1-terra" },
-    statement: () => ({ get: () => undefined }),
-  } as unknown as Parameters<typeof defaultWorkerSelection>[0];
-  const codex = {
+test("worker defaults preserve options, respect one-off and project choices, and reset to the lead", () => {
+  const providers = [{
     providerInstanceId: "codex",
-    driverKind: "codex",
     canRunChildTask: true,
-    models: [{ id: "gpt-6.2-sol" }, { id: "gpt-6.1-terra" }],
-  };
-  const providers = [codex] as Parameters<typeof defaultWorkerSelection>[2];
-  assert.equal(defaultWorkerSelection(saved, "Fix the dialog.", providers)?.model, "gpt-6.2-sol");
-  assert.equal(
-    defaultWorkerSelection(saved, "Use GPT-6.1 Terra for this.", providers)?.model,
-    "gpt-6.1-terra",
-  );
-  providers[0] = { ...providers[0], canRunChildTask: false };
-  assert.equal(defaultWorkerSelection(saved, "Fix the dialog.", providers)?.model, "gpt-6.1-terra");
+    models: [
+      { id: "gpt-6.2-sol" },
+      { id: "gpt-6.1-terra", options: [{ id: "fast", type: "boolean", label: "Fast" }] },
+    ],
+  }] as Parameters<typeof defaultWorkerSelection>[2];
+  const preferences = { workerModel: workerModelPreference({
+    providerId: "codex", modelId: "gpt-6.1-terra", options: { fast: true },
+  }, providers) };
+  let fact: { scope: string; value: string } | undefined;
+  const saved = {
+    get: (key: string) => key === "preferences" ? preferences :
+      key === "chat-catalog" ? catalog : { providerId: "codex", modelId: "gpt-6.2-sol" },
+    statement: () => ({ get: () => fact }),
+  } as unknown as Parameters<typeof defaultWorkerSelection>[0];
+  const choose = (request = "Fix the dialog.") => defaultWorkerSelection(saved, request, providers, "project");
+  assert.deepEqual(choose(), {
+    instanceId: "codex", model: "gpt-6.1-terra", options: [{ id: "fast", value: true }],
+  });
+  assert.equal(choose("Use GPT-6.2 Sol for this.")?.model, "gpt-6.2-sol");
+  assert.throws(() => defaultWorkerSelection(saved, "", []), /saved worker model/);
+  fact = { scope: "project", value: "Use GPT-6.2 Sol" };
+  assert.equal(choose()?.model, "gpt-6.2-sol");
+  fact.scope = "__workspace__";
+  assert.equal(choose()?.model, "gpt-6.1-terra");
+  fact.value = "Use GPT-6.1 Terra";
+  preferences.workerModel = workerModelPreference(null, providers);
+  assert.equal(choose()?.model, "gpt-6.2-sol");
+  assert.throws(() => workerModelPreference({ providerId: "codex", modelId: "missing" }, providers), /available/);
 });
