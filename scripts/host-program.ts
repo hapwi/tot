@@ -1,3 +1,4 @@
+import { legacyInstaller } from "./packaged-source-maps.ts";
 import { build } from "vite/rolldown";
 import { join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -33,6 +34,7 @@ export async function compileHost(root: string, output: string, files: string[])
       preserveModules: true, preserveModulesRoot: root, entryFileNames: "[name].js",
     },
   });
+  await writeFile(join(output, "scripts/host-install.ts"), legacyInstaller);
   for (const file of ["src/theme-init.ts", "public/push-worker.ts", "public/app.ts"]) {
     await build({
       cwd: root, input: "./" + file, platform: "browser",

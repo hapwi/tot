@@ -1060,7 +1060,20 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     }
     let popover_open = s.surfaces.sidebar_update_open();
     let visual = s.surfaces.sidebar_update_visual();
-    let update = s.surfaces.sidebar_update_visible().then(|| {
+    let ready = s.surfaces.sidebar_ready_version().map(|version| {
+        let title = format!("Update to Tot {version}");
+        utility("sidebar-update", &title, c)
+            .w_full().min_h(hit).gap(7.).px(10.)
+            .fill(if popover_open { c.hover } else { c.working_bg })
+            .hover_fill(c.working_bg.mix(c.hover, 0.45))
+            .help("Review the verified update and restart Tot")
+            .on_press(|s: &mut State| s.surfaces.toggle_sidebar_update_popover())
+            .child(glyph(&icons::UPDATE, 15., c.working))
+            .child(label("Update ready", NAV, c.text).max_lines(1).min_w(0.).shrink().grow(1.))
+            .child(label(&format!("v{version}"), META, c.secondary).max_lines(1))
+            .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary))
+    });
+    let update = (ready.is_none() && s.surfaces.sidebar_update_visible()).then(|| {
         let tooltip = s.surfaces.sidebar_update_tooltip();
         let glyph_node = match visual {
             SidebarUpdateVisual::Progress(pct) => {
@@ -1135,6 +1148,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .gap(6.)
         .mt(8.)
         .mb(4.)
+        .children(ready)
         .child(footer_bar)
 }
 

@@ -798,7 +798,6 @@ impl DesktopSurfacesState {
             if self.fleet.run.is_none() && !self.update_check_pending() {
                 // Opening the updates re-checks, so a device that fell behind offers the newest.
                 self.discover_updates();
-                self.read_peers();
             }
         }
     }
@@ -813,6 +812,17 @@ impl DesktopSurfacesState {
             clear_saved_run(&self.client_update_env.work_dir);
         }
         true
+    }
+
+    pub(crate) fn sidebar_ready_version(&self) -> Option<&str> {
+        if self.fleet.run.is_some() || self.host_reconnecting() || self.delegated_to_local_host() {
+            return None;
+        }
+        match &self.client_update_phase {
+            ClientUpdatePhase::Ready { offer, .. } if !offer.returning_to_stable && offer.snapshot.is_none()
+                && self.update_plan().count() == 1 => Some(&offer.version),
+            _ => None,
+        }
     }
 
     pub(crate) fn sidebar_update_tooltip(&self) -> String {
@@ -1272,12 +1282,14 @@ impl DesktopSurfacesState {
         match result {
             Ok(Some(offer)) if settled => {
                 // A regular release downloads and verifies in the background, so the user only
-                // sees Restart to update. Snapshots, returns to stable and host-coupled
-                // updates still wait for the user to review them.
+                // sees Restart to update. The local owner may unpack the bundled
+                // host here, but only explicit confirmation starts the handoff.
                 let background = offer.snapshot.is_none() && !offer.returning_to_stable
                     && self.client_update_env.manual_reason.is_none()
                     && self.desktop_update_channel != super::snapshot_updates::UpdateChannel::Latest
-                    && !self.delegated_to_local_host() && !self.coordinates_local_host()
+                    && !self.delegated_to_local_host()
+                    && !self.updates_data.as_ref().and_then(|d| d.host_update.as_ref())
+                        .is_some_and(|host| host.updating() || host.preparation().is_some())
                     && !self.update_controls_locked();
                 if background {
                     self.begin_client_update_download(offer);

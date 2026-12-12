@@ -2127,6 +2127,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         );
         surfaces.fleet.coordinates_local_host_override = Some(true);
         surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
+        assert_eq!(surfaces.sidebar_ready_version(), Some("1.14.1"));
         if let ClientUpdatePhase::Ready { staged, .. } = &mut surfaces.client_update_phase {
             staged.verified_summary = "Verified package signature, integrity, and version.".into();
         }
