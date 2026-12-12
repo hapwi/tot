@@ -68,6 +68,8 @@ struct RootView: View {
                         main: { navigateFromChannels { phoneChannel = nil } },
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
+                        chats: { navigateFromChannels { section = .chats } },
+                        review: { navigateFromChannels { section = .review } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
                         settings: { navigateFromChannels { section = .settings } },
                         openChannel: { channel in navigateFromChannels { selectPhoneChannel(channel) } },
@@ -555,6 +557,15 @@ struct RootView: View {
     @ContentBuilder
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
+        case .chats, .review:
+            if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
+                RuneWorkspaceView(connection: connection, visible: scenePhase == .active,
+                                  page: selected == .chats ? .chats : .review,
+                                  openSection: { section = $0 }, openMain: { phoneChannel = nil; section = nil })
+                    .id(connection.instanceId + connection.deviceId + selected.rawValue)
+            } else {
+                ContentUnavailableView("Reconnect to Tot", systemImage: "network.slash")
+            }
         case .settings: SettingsView()
         case .threads:
             ThreadsView()

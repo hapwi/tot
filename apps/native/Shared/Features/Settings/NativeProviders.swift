@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The host's provider instances, matching desktop Settings › Providers. A paired phone can enable,
-/// rename and update providers; paths, additions and removals stay with Tot on the host computer.
+/// rename and update providers. Full-control devices also have the shared host editor.
 struct NativeProviders: View {
     @Environment(TotStore.self) private var store
     @Environment(\.conversationTheme) private var theme
@@ -19,6 +19,12 @@ struct NativeProviders: View {
                             Text(store.modelLabel).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                }
+                NavigationLink { ComposerSettingsView(showsDone: false, worker: true) } label: {
+                    let worker = store.state?.preferences.workerModel
+                    let provider = store.composerProviders.first { $0.id == worker?.providerId }
+                    let model = provider?.models.first { $0.id == worker?.modelId }
+                    LabeledContent("Worker model", value: model?.label ?? worker?.modelId ?? "Follow Tot")
                 }
                 if let reason = store.modelSettingsBlocker { Text(reason).font(.footnote).foregroundStyle(.secondary) }
             }.listRowBackground(theme.card)
@@ -126,9 +132,8 @@ struct NativeProviders: View {
                  + (view.lastCheckedAt.map { " Last checked \(relative($0))." } ?? ""))
         }.listRowBackground(theme.card)
         Section {
-            Text("Add another provider instance, such as a second account home, from Tot on the host computer.")
-                .font(.footnote).foregroundStyle(.secondary)
-        } header: { Text("Add a provider") }.listRowBackground(theme.card)
+            FleetSettingsLink(title: "Manage provider accounts and paths", page: .providers)
+        }.listRowBackground(theme.card)
     }
 }
 
@@ -291,7 +296,6 @@ private struct NativeProviderDetail: View {
                 LabeledContent("Launch arguments", value: nonEmpty(row.config?.launchArgs) ?? "None")
             } header: { Text("Settings") } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Paths change only from Tot on the host computer.")
                     if row.managedBy != nil { Text("This host runs an older Tot that still syncs this provider from T3 Code. Update the host’s Tot if a change is not saved.") }
                     if row.config == nil { Text("Built in. Saving creates this provider’s settings on the host.") }
                     if let config = row.config, config.customModels > 0 || !config.environment.isEmpty {
@@ -299,7 +303,6 @@ private struct NativeProviderDetail: View {
                               config.environment.isEmpty ? nil : "environment \(config.environment.joined(separator: ", "))"]
                             .compactMap { $0 }.joined(separator: " · ") + " stay unchanged.")
                     }
-                    if row.instanceId != row.driver && row.config != nil { Text("Remove this provider from Tot on the host computer.") }
                 }
             }.listRowBackground(theme.card)
         }

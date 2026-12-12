@@ -29,11 +29,11 @@ sha2 = "0.11"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std"] }
 uuid = { version = "1", features = ["v4"] }
 tungstenite = { version = "0.29", features = ["native-tls"] }
+# Work area desktop engines. WebKit is retained for compatibility builds.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # WebRTC AEC3 echo cancellation for Live Voice on desktop microphones.
 aec3 = { version = "0.5", default-features = false }
 
-# Work area desktop engines. WebKit is retained for compatibility builds.
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 wry = { version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
 raw-window-handle = "0.6"
 browser-pane = { path = "../../vendor/browser-pane", optional = true, features = ["engine"] }

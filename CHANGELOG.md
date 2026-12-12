@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, open Chats and Review from Channels, inspect conversation context, and edit project instructions and documents. Full-control pairings can manage host settings, favorite models and choose the default worker model.
+
 - Host browser reloads can proceed when the document is ready. A timed-out snapshot retries once on the same tab without replaying actions.
 
 - Full-control devices can manage the host’s providers, plugins and private network settings. Read-only devices keep their existing access.

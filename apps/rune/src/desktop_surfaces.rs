@@ -36,7 +36,6 @@ pub use models::DesktopSurface;
 pub(crate) use models::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
 pub(crate) use models::HostUpdateDecision;
 pub(crate) use models::{MemoryEntry, MemoryViewTab};
-#[cfg(test)]
 pub(crate) use models::SettingsTab;
 
 use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};

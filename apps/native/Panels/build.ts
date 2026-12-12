@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { rolldown } from "rolldown";
+import { rolldown } from "vite/rolldown";
 import { brandIcons } from "../../../web/src/lib/brand-icons.ts";
 import { nativeThemes } from "./theme-colors.ts";
 

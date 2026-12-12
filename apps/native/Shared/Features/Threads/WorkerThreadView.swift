@@ -430,6 +430,7 @@ struct WorkerThreadView: View {
             .accessibilityValue(workerIsWorking ? "Working" : "")
             .accessibilityIdentifier("tot.worker-thread.header")
         }
+        ToolbarItem(placement: .topBarTrailing) { ContextButton(worker: worker) }
         if let lifecycle, lifecycle.supportsExactControl == true,
            lifecycle.status == "paused" || lifecycle.status == "running" || lifecycle.canSettle == true {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1159,6 +1160,7 @@ struct PhoneChannelView: View {
     let openVoice: () -> Void
     let callDock: AnyView
     @AppStorage private var text: String
+    @State private var showKnowledge = false
     @State private var sentThreadId: String?
     @State private var sentMessageRevision = 0
     @State private var pendingFiles: [Photo] = []
@@ -1258,23 +1260,31 @@ struct PhoneChannelView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("tot.channel.title")
             }.sharedBackgroundVisibility(.hidden)
+            if let reference {
+                ToolbarItem(placement: .topBarTrailing) { ContextButton(worker: reference) }
+            }
             if channel.projectId != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { openTeam(channel) } label: {
-                        Label {
-                            Text("Project team")
-                        } icon: {
-                            TotIcon.threads.image(20).foregroundStyle(theme.foreground)
+                    Menu {
+                        Button("Project team", systemImage: "person.2") { openTeam(channel) }
+                        if store.connection?.fullControl == true {
+                            Button("Project knowledge", systemImage: "book") { showKnowledge = true }
                         }
-                        .labelStyle(.iconOnly)
+                    } label: {
+                        Label("Project", systemImage: "ellipsis.circle")
                     }
-                    .accessibilityIdentifier("tot.channel.team")
+                    .accessibilityIdentifier("tot.channel.project")
                 }
             }
             if canWrite && !voice.active {
                 ToolbarItem(placement: .topBarTrailing) {
                     LiveVoiceButton(start: openVoice)
                 }.sharedBackgroundVisibility(.hidden)
+            }
+        }
+        .sheet(isPresented: $showKnowledge) {
+            if let projectID = channel.projectId {
+                ProjectKnowledgeView(hostID: hostID, projectID: projectID)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {

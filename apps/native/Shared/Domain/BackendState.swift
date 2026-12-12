@@ -73,6 +73,8 @@ struct BackendState: Decodable, Sendable {
     struct History: Decodable, Sendable { let hasOlder: Bool; let cursor: String? }
 
     struct Preferences: Decodable, Sendable {
+        let workerModel: ComposerConfiguration.Selection?
+        let favoriteModels: [ComposerConfiguration.Selection]?
         let nickname: String?
         let theme: String?
         let palette, lightPalette, darkPalette: String?

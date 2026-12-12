@@ -13,6 +13,8 @@ struct ChannelsDrawer: View {
     let main: () -> Void
     let usage: () -> Void
     let terminals: () -> Void
+    let chats: () -> Void
+    let review: () -> Void
     let personas: () -> Void
     let settings: () -> Void
     let openChannel: (TotStore.PhoneChannel) -> Void
@@ -56,6 +58,16 @@ struct ChannelsDrawer: View {
                     }
                 }
                 drawerRow("Personas", icon: .threads, id: "tot.channels.personas", action: personas)
+                if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
+                    HStack(spacing: 4) {
+                        drawerRow(id: "tot.channels.chats", action: chats) {
+                            Label("Chats", systemImage: "bubble.left.and.bubble.right")
+                        }
+                        drawerRow(id: "tot.channels.review", action: review) {
+                            Label("Review", systemImage: "checklist")
+                        }
+                    }
+                }
             }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

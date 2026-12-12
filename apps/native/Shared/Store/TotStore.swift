@@ -1057,15 +1057,37 @@ final class TotStore {
         guard phase == "Connected" else { return "Reconnect to the host before changing model settings." }
         return nil
     }
-    func selectModel(providerID: String, modelID: String, option: (String, ComposerConfiguration.Value)? = nil) async throws {
-        if let reason = modelSettingsBlocker { throw TotError.message(reason) }
-        guard let api, let model = composerProviders.first(where: { $0.id == providerID })?.models.first(where: { $0.id == modelID }) else {
+    var workerSettingsBlocker: String? {
+        guard connection?.fullControl == true else { return "This device needs full control to change worker settings." }
+        return phase == "Connected" ? nil : "Reconnect to the host to change worker settings."
+    }
+
+    func saveWorkerModel(_ selection: [String: Any]?) async throws {
+        if let reason = workerSettingsBlocker { throw TotError.message(reason) }
+        guard let api else { throw TotError.message("Reconnect to Tot.") }
+        struct Receipt: Decodable, Sendable {
+            let workerModel: ComposerConfiguration.Selection?
+            enum CodingKeys: CodingKey { case workerModel }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                guard container.contains(.workerModel) else { throw TotError.message("Update the host to change the worker model.") }
+                workerModel = try container.decodeIfPresent(ComposerConfiguration.Selection.self, forKey: .workerModel)
+            }
+        }
+        let value: Any = selection.map { $0 as Any } ?? NSNull()
+        let _: Receipt = try await api.postResult("/api/preferences", ["workerModel": value])
+        try await refresh()
+    }
+    func selectModel(providerID: String, modelID: String, worker: Bool = false, option: (String, ComposerConfiguration.Value)? = nil) async throws {
+        if let reason = worker ? workerSettingsBlocker : modelSettingsBlocker { throw TotError.message(reason) }
+        guard let api, let model = composerProviders.first(where: { $0.id == providerID && (!worker || $0.canRunChildTask != false) })?.models.first(where: { $0.id == modelID }) else {
             throw TotError.message("This model is no longer advertised by the host. Refresh its catalog.")
         }
+        let selected = worker ? state?.preferences.workerModel : state?.selection
         var values: [String: Any] = [:]
         for descriptor in model.options ?? [] {
-            let saved = state?.selection?.providerId == providerID && state?.selection?.modelId == modelID
-                ? state?.selection?.options?[descriptor.id] : nil
+            let saved = selected?.providerId == providerID && selected?.modelId == modelID
+                ? selected?.options?[descriptor.id] : nil
             if let value = saved ?? descriptor.currentValue ?? descriptor.options?.first(where: { $0.isDefault == true }).map({ .text($0.id) }) {
                 values[descriptor.id] = value.json
             }
@@ -1079,7 +1101,11 @@ final class TotStore {
             values[id] = value.json
         }
         var body: [String: Any] = ["providerId": providerID, "modelId": modelID, "options": values]
-        if let mode = state?.selection?.runtimeMode { body["runtimeMode"] = mode }
+        if worker {
+            try await saveWorkerModel(body)
+            return
+        }
+        if let mode = selected?.runtimeMode { body["runtimeMode"] = mode }
         try await api.post(state?.coordinator?.backend == "tot-t3" ? "/api/chat/selection" : "/api/selection", body)
         try await refresh()
     }

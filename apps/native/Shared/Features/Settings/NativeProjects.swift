@@ -98,6 +98,7 @@ struct NativeProjects: View {
 
     @ViewBuilder private func list(_ projects: [ProjectFolder], details: ProjectsPayload?) -> some View {
         List {
+            FleetSettingsLink(title: "Manage project workspaces", page: .projects)
             Section {
                 if let error = details?.error ?? loadError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(theme.waiting).font(.callout)
