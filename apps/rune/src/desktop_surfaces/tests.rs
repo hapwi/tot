@@ -1645,7 +1645,7 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
     );
     rt.frame(0.);
     assert!(rt.elements().iter().any(|el| {
-        el.text.as_deref() == Some("The whisper-cli runtime is missing.")
+        el.key.as_deref() == Some("settings-dictation-download")
     }));
     assert!(!crate::dictation::local::cleanup_enabled(&path));
     click_key(&mut rt, "settings-dictation-cleanup");

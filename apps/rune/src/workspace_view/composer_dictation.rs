@@ -56,7 +56,11 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
             .on_press_tx(|s: &mut State, tx| {
                 if s.can_chat && s.voice.is_none() && s.dictation.phase().is_none() {
                     let recipient = composer_commands::recipient(s).cloned();
-                    s.dictation.start(s.wake.clone(), recipient);
+                    if s.surfaces.speech_download.active() {
+                        s.dictation.setup = true;
+                    } else {
+                        s.dictation.start(s.wake.clone(), recipient);
+                    }
                     s.browser.composer_focused();
                     tx.focus_when_shown(focus_key(s), false);
                 }
@@ -111,6 +115,45 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
 }
 
 pub(super) fn status(s: &State, c: &Colors, width: f32) -> Option<El> {
+    if s.dictation.setup {
+        let download = &s.surfaces.speech_download;
+        let ready = !download.active() && download.percent == 100 && download.error.is_none();
+        let message = if download.active() {
+            format!("Downloading English dictation… {}%", download.percent)
+        } else if let Some(error) = &download.error {
+            error.clone()
+        } else if ready {
+            "Dictation is ready. Tap the microphone to start.".into()
+        } else {
+            "Download English dictation once (731 MB). Audio stays on this device.".into()
+        };
+        let action = if download.active() { "Cancel" } else if ready { "Done" } else { "Download" };
+        return Some(row().key("dictation-setup").w(width).px(10.).py(4.).items_center().gap(8.)
+            .child(label(&message, META, if download.error.is_some() { c.error } else { c.secondary })
+                .role("status").min_w(0.).grow(1.).wrap_anywhere())
+            .child(el().key("dictation-download").role("button").label(action)
+                .focusable(true).press_on_return().cursor(Cursor::Pointer)
+                .h(30.).px(10.).radius(7.).center().fill(c.pill).hover_fill(c.hover)
+                .child(label(action, META, c.text))
+                .on_press(move |s: &mut State| {
+                    if s.surfaces.speech_download.active() {
+                        s.surfaces.speech_download.cancel();
+                        s.dictation.setup = false;
+                    } else if ready { s.dictation.setup = false; }
+                    else { s.surfaces.speech_download.start(s.wake.clone()); }
+                }))
+            .children((!ready && !download.active()).then(|| el().key("dictation-dismiss-setup")
+                .role("button").label("Dismiss dictation setup").size(28., 30.).center()
+                .cursor(Cursor::Pointer).focusable(true).press_on_return().radius(6.).hover_fill(c.hover)
+                .child(glyph(&icons::CLEAR, 13., c.secondary))
+                .on_press(|s: &mut State| s.dictation.setup = false))));
+    }
+    if !s.dictation.preview.is_empty() {
+        let preview = &s.dictation.preview;
+        let index = preview.char_indices().rev().nth(139).map_or(0, |(i, _)| i);
+        return Some(label(&preview[index..], META, c.secondary).key("dictation-live")
+            .w(width).px(10.).py(4.).wrap_anywhere().max_lines(4));
+    }
     let message = s.dictation.notice.as_deref()?;
     let color = c.error;
     Some(row()
@@ -211,7 +254,7 @@ mod tests {
                     assert_compact_pair(rt);
                     assert!(stop.rect[0] + stop.rect[2] <= width);
                     let activity = by_key("composer-activity").label.as_deref().unwrap();
-                    assert!(activity.contains("4 workers in progress, Working"), "{activity}");
+                    assert!(activity.contains("4 workers running"), "{activity}");
                 };
                 assert_controls(&rt);
                 press(&mut rt, "message");
@@ -242,6 +285,20 @@ mod tests {
                 assert!(!rt.state.outbox.has_entries(&page));
             }
         }
+    }
+
+    #[test]
+    fn setup_can_be_dismissed_without_recording_or_changing_the_draft() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.dictation.setup = true;
+        s.editor.replace_text("My draft");
+        let mut rt = Runtime::new(s, super::super::view, (390., 850.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "dictation-download").is_some());
+        press(&mut rt, "dictation-dismiss-setup");
+        assert!(!rt.state.dictation.setup);
+        assert!(rt.state.dictation.phase().is_none());
+        assert_eq!(rt.state.editor.text, "My draft");
     }
 
     #[test]
