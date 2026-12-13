@@ -6779,7 +6779,7 @@ test(
       );
     }
     const list = async (scope = {}) => {
-      const value = (await f.invoke("tot_browser_list", {}, scope)).result;
+      const value = (await f.invoke("tot_browser_list", { userAuthorized: true }, scope)).result;
       assert.notEqual(value.isError, true, JSON.stringify(value));
       assert.doesNotMatch(JSON.stringify(value), /Private account|private-|<input|data:text/);
       return value.structuredContent.tabs as { tabRef: string; site: string; owner: string }[];

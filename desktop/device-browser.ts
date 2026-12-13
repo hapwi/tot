@@ -289,6 +289,7 @@ export class DeviceBrowser {
     this.pending.set(page.id, request);
     return request;
   }
+  private readonly humanPages = new WeakSet<WebContents>();
   private readonly privateContents = new WeakSet<WebContents>();
   makePrivate(page: Page) {
     this.privateContents.add(page.wc);
@@ -356,6 +357,7 @@ export class DeviceBrowser {
     const human = () => tab.dispatchingInput === 0 && Date.now() - tab.agentAt > 100;
     const input = () => {
       if (!human() || tab.controller === "tot") return;
+      this.humanPages.add(tab.wc);
       tab.humanAt = Date.now();
       tab.humanRevision++;
       wc.send("tot:browser-agent-pointer", null);
@@ -429,6 +431,7 @@ export class DeviceBrowser {
   takeOver(pageId: string) {
     const tab = this.attached.get(pageId);
     if (!tab || tab.wc.isDestroyed()) return false;
+    this.humanPages.add(tab.wc);
     tab.humanAt = Date.now();
     tab.humanRevision++;
     tab.focus.reset();
@@ -775,6 +778,7 @@ export class DeviceBrowser {
         if (!tab || desktopBrowserKey(command.expectedOwner) !== desktopBrowserKey(tab.key))
           return { error: "changed" };
         if (tab.controller === "you" || tab.pendingCommands > 0) return { error: "busy" };
+        if (this.humanPages.has(page.wc) || this.privateContents.has(page.wc)) return { error: "protected" };
       }
       if (tab) tab.closing = true;
       try {

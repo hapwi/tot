@@ -185,7 +185,7 @@ function fixture(t: test.TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   const requests: { name: string; input: Record<string, unknown> }[] = [];
-  const sessions: { tabId: string; navStatus?: { _tag: "Success" | "LoadFailed"; url: string } }[] = [];
+  const sessions: { tabId: string; automationOwner?: string; navStatus?: { _tag: "Success" | "LoadFailed"; url: string } }[] = [];
   const chat = {
     terminals: {
       browserPreviewUrl: async (value: string) => {
@@ -592,7 +592,7 @@ test("tab management references require the same device, connection, request and
       mac.clientId,
       "tot",
       "preview_list",
-      {},
+      { userAuthorized: true },
       () => {},
       "request-one",
     );
@@ -1131,7 +1131,7 @@ test("authorized close uses the fresh exact Mac tab across persona owners withou
     mac.clientId,
     "tot",
     "preview_list",
-    {},
+    { userAuthorized: true },
     () => {},
     "request",
   );
@@ -1227,7 +1227,7 @@ test("workers claim and release individual local tabs without navigating, creati
     return true;
   });
   const list = async (thread: string) => {
-    const result = await browsers.manage(mac.clientId, thread, "preview_list", {}, () => {}, "run");
+    const result = await browsers.manage(mac.clientId, thread, "preview_list", { userAuthorized: true }, () => {}, "run");
     return (result.structuredContent as { tabs: { tabRef: string; owner: string }[] }).tabs[0]!;
   };
   const discovery = { scopeId: "run", assertCurrent() {} };
@@ -1242,8 +1242,12 @@ test("workers claim and release individual local tabs without navigating, creati
     undefined,
     discovery,
   );
-  const { existingTabs } = status.structuredContent as {
-    existingTabs: { tabRef: string; site: string; selected?: boolean; owner: string }[];
+  assert.deepEqual((status.structuredContent as { existingTabs: unknown[] }).existingTabs, [],
+    "ordinary discovery never lists personal tabs");
+  const inventory = await browsers.manage(mac.clientId, "worker-one", "preview_list",
+    { userAuthorized: true }, () => {}, "run");
+  const { tabs: existingTabs } = inventory.structuredContent as {
+    tabs: { tabRef: string; site: string; selected?: boolean; owner: string }[];
   };
   assert.equal(existingTabs.length, 2);
   assert.ok(existingTabs.every((tab) => tab.site === "https://example.com"));
@@ -1277,6 +1281,15 @@ test("workers claim and release individual local tabs without navigating, creati
     linux.frames.some((frame) => frame.type === "manage-tabs"),
     false,
   );
+  const inspection = await browsers.pin(mac.clientId, "worker-one", tabId, undefined, undefined, "run");
+  await inspection.run("preview_snapshot", {}, async () => ({ structuredContent: { tabId } }));
+  await assert.rejects(inspection.run("preview_click", {}, async () => assert.fail()), /read-only/);
+  await assert.rejects(browsers.pin(mac.clientId, "worker-one", tabId, undefined, undefined, "next"), /No matching/);
+  await assert.rejects(browsers.call(mac.clientId, "worker-one", "preview_navigate", { tabId, url: "https://example.com" },
+    async () => assert.fail(), undefined, discovery), /read-only/);
+  const control = await list("worker-one");
+  await browsers.manage(mac.clientId, "worker-one", "preview_claim",
+    { tabRef: control.tabRef, userAuthorized: true, control: true }, () => {}, "run");
   const resize = (mode: "preset" | "fill") =>
     browsers.call(
       mac.clientId,
@@ -1300,6 +1313,7 @@ test("workers claim and release individual local tabs without navigating, creati
           },
         };
       },
+      undefined, discovery,
     );
   const resized = await resize("preset");
   assert.deepEqual((resized.structuredContent as { viewport: object }).viewport, {
@@ -1315,7 +1329,7 @@ test("workers claim and release individual local tabs without navigating, creati
   await assert.rejects(resize("fill"), /fresh snapshot/);
   await browsers.call(mac.clientId, "worker-one", "preview_snapshot", { tabId }, async () => ({
     structuredContent: { tabId },
-  }));
+  }), undefined, discovery);
   await resize("fill");
   assert.deepEqual(viewports, [{ width: 390, height: 844, presetId: "iphone-12-pro" }, null]);
   await assert.rejects(
@@ -1443,7 +1457,15 @@ test("workers claim and release individual local tabs without navigating, creati
     openings,
     "inventory recovers ownership without replaying the claim",
   );
+  t.mock.method(browsers.chat.rpc, "request", async () => ({
+    thread: { id: "worker-three", projectId: "project" }, runs: [{ status: "completed" }], runtimeRequests: [],
+  }));
+  browsers.workerActivity("worker-three", "project", true);
+  t.mock.timers.tick(12000);
+  await new Promise(resolve => setImmediate(resolve));
   await events;
+  assert.equal(device.controlOf("local"), null, "finished run gives a shared tab back");
+  assert.equal(device.attached.has("local"), true);
 });
 
 test("routine cleanup closes only an agent-created page still owned by this exact thread", async (t) => {
@@ -1508,7 +1530,7 @@ test("routine cleanup closes only an agent-created page still owned by this exac
     device.clientId,
     "persona",
     "preview_list",
-    {},
+    { userAuthorized: true },
     () => {},
     "request",
     "later-turn",
@@ -1537,6 +1559,41 @@ test("routine cleanup closes only an agent-created page still owned by this exac
   assert.equal(command.expectedUrl, "https://example.com");
   assert.deepEqual(store.get("desktop-browser-tabs"), []);
   assert.equal(browsers.tabs.size, 0);
+});
+
+test("persona cleanup waits for idle and rechecks live runs before closing", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const device = connect("desktop");
+  t.after(() => browsers.close());
+  const tab = await browsers.open(device.clientId, "persona", { url: "https://example.com" }, true);
+  await browsers.event(device.clientId, device.auth, {
+    type: "attached", threadId: "persona", tabId: tab.tabId, localTabId: "page",
+  });
+  let status = "running";
+  const rpc = t.mock.method(browsers.chat.rpc, "request", async () => ({
+    thread: { id: "persona", projectId: "p" }, runs: [{ status }], runtimeRequests: [],
+  }));
+  const manage = t.mock.method(browsers, "manage", async () => ({}));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const finish = () => browsers.workerActivity("persona", "p", true);
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  finish();
+  await tick(11999);
+  browsers.workerActivity("persona", "p", false);
+  await tick(1);
+  assert.equal(rpc.mock.callCount(), 0);
+  finish();
+  await tick(12000);
+  assert.equal(manage.mock.callCount(), 0);
+  status = "completed";
+  finish();
+  await tick(12000);
+  assert.equal(manage.mock.callCount(), 1);
+  assert.deepEqual(manage.mock.calls[0]!.arguments.slice(0, 4),
+    [device.clientId, "persona", "preview_close", { tabId: tab.tabId }]);
 });
 
 test("idle project workers keep their own development tabs across turns", async (t) => {
@@ -2037,7 +2094,10 @@ test("parallel host opens record only the returned tab for each task and preserv
 
 test("host fallback opens fresh by default and honors an explicit owned tab", async (t) => {
   const { browsers } = fixture(t);
-  t.mock.method(browsers.chat.rpc, "request", async () => ({ sessions: [{ tabId: "existing" }] }));
+  t.mock.method(browsers.chat.rpc, "request", async () => ({ sessions: [
+    { tabId: "personal" }, { tabId: "existing", automationOwner: "run" },
+  ] }));
+  await assert.rejects(browsers.pin(null, "persona", "personal"), /No matching/);
   const received: Record<string, unknown>[] = [];
   const invoke = async (_name: string, args: Record<string, unknown>) => {
     received.push(args);
@@ -2058,7 +2118,7 @@ test("host fallback opens fresh by default and honors an explicit owned tab", as
 
 test("host reloads wait for the DOM and honor explicit readiness without replaying", async (t) => {
   const { browsers, sessions } = fixture(t);
-  sessions.push({ tabId: "game" });
+  sessions.push({ tabId: "game", automationOwner: "run" });
   const calls: unknown[] = [];
   for (const options of [{}, { readiness: "load", timeoutMs: 500 }]) {
     await browsers.callHost("worker", "preview_navigate", { reload: true, ...options }, async (_, input) => {
@@ -2074,12 +2134,12 @@ test("host reloads wait for the DOM and honor explicit readiness without replayi
 
 test("host snapshots retry one transient timeout on the exact tab and never replay a save", async (t) => {
   const { browsers, sessions } = fixture(t);
-  sessions.push({ tabId: "game" });
+  sessions.push({ tabId: "game", automationOwner: "run" });
   const calls: unknown[] = [];
   const timeout = { isError: true, structuredContent: { error: { _tag: "PreviewAutomationTimeoutError", operation: "snapshot" } } };
   const capture = (args = {}) => browsers.callHost("worker", "preview_snapshot", args, async (_, input) => {
     calls.push(input.tabId);
-    if (calls.length === 1) sessions.push({ tabId: "other" });
+    if (calls.length === 1) sessions.push({ tabId: "other", automationOwner: "run" });
     return calls.length === 2 ? { structuredContent: { title: "Game" } } : timeout;
   });
   assert.deepEqual((await capture()).structuredContent, { title: "Game" });
@@ -2108,6 +2168,35 @@ test("host browser opens keep the request on its site and only create tabs expli
   assert.equal((await open({ url: usage }, "focused-step")).structuredContent?.tabId, "usage");
   assert.equal((await open({ url: "https://new.example/" })).structuredContent?.tabId, "other");
   assert.equal((await open({ url: usage, reuseExistingTab: false })).structuredContent?.tabId, undefined);
+});
+
+test("host run cleanup only closes its temporary agent page, preserving personal and revealed pages", async (t) => {
+  const { browsers } = fixture(t);
+  t.after(() => browsers.close());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const threadId = "persona";
+  const pages = [{ threadId, tabId: "personal", runtime: "server", automationOwner: "" }];
+  const closed: string[] = [];
+  t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: { tabId: string }) => {
+    if (name === "preview.list") return { sessions: [...pages] };
+    if (name === "orchestration.getThreadProjection")
+      return { thread: { id: threadId, projectId: "p" }, runs: [{ status: "completed" }], runtimeRequests: [] };
+    assert.equal(name, "preview.close");
+    closed.push(input.tabId);
+  }) as never);
+  for (const open of [true, false]) {
+    await browsers.callHost(threadId, "preview_open", { open, reuseExistingTab: false }, async () => {
+      const tabId = open ? "shown" : "temporary";
+      pages.push({ threadId, tabId, runtime: "server", automationOwner: "run" });
+      return { structuredContent: { tabId } };
+    });
+  }
+  assert.ok(browsers.cleanupThreads().has(threadId));
+  browsers.workerActivity(threadId, "p", true);
+  t.mock.timers.tick(12000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(closed, ["temporary"]);
+  assert.equal(browsers.cleanupThreads().size, 0);
 });
 
 test("standalone host closes an agent tab on a later turn and an explicitly requested tab across threads", async (t) => {

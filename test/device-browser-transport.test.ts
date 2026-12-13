@@ -329,6 +329,11 @@ test("an authorized close targets the same local page through navigation, takeov
   await close({ threadId: "different-owner", tabId: "tab" });
   assert.equal(replies.at(-1)!.result.error, "changed");
   assert.equal(closePage.mock.callCount(), 0);
+  bridge.attached.get(page.id)!.pendingCommands--;
+  bridge.handBack(page.id);
+  await close({ threadId: "persona", tabId: "tab" });
+  assert.equal(replies.at(-1)!.result.error, "protected");
+  assert.equal(closePage.mock.callCount(), 0);
   await close();
   assert.equal(replies.at(-1)!.result.status, "closed");
   assert.deepEqual(closePage.mock.calls[0]!.arguments, [page.id]);
