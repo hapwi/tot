@@ -6567,7 +6567,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (
               settled !== undefined &&
               !isClaudeProviderContinuationTurn(settled.input) &&
-              text.length > 0 &&
+              ProviderAdapter.usefulPromptSuggestion(settled.input, text) &&
               (yield* Ref.get(activeTurn)) === null
             ) {
               yield* emitProviderEvent({

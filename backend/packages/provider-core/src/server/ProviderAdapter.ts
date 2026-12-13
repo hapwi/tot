@@ -409,6 +409,18 @@ export const wantsPromptSuggestion = (input: {
   (input.message.creationSource === "web" || input.message.creationSource === "mobile" ||
     (input.message.creationSource === "server" && input.message.totDirectChat === true));
 
+// A text-only suggestion cannot replay a file, and internal completion notices are never replies.
+export function usefulPromptSuggestion(
+  input: { readonly message: { readonly text: string; readonly attachments: readonly unknown[] };
+    readonly attachmentPrompt?: string },
+  text: string,
+): boolean {
+  const candidate = text.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!candidate || candidate.startsWith("delegated task")) return false;
+  return !input.message.attachments.length ||
+    candidate !== (input.attachmentPrompt ?? input.message.text).trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
@@ -435,6 +447,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly runOrdinal: number;
+  /** Original caption before project instructions or inline context were added. */
+  readonly attachmentPrompt?: string;
   readonly nativeThreadHasTurns?: boolean;
   readonly providerTurnOrdinal: number;
   readonly restartContinuationOfRunId?: RunId;

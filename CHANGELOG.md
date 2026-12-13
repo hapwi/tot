@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Improved
+
+- Suggested replies skip internal task notices and repeated attachment prompts that would leave the files behind.
+
 ### New
 
 - After a reply in Tot, project chats, or personas, the desktop composer can suggest your next message. Press Tab or click the hint to edit it, or press Escape to dismiss it. You choose when to send.
