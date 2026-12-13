@@ -1,11 +1,21 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.23.0
 
-- Independent workers refresh the project’s default branch before starting. If the network drops, they can use the last verified local copy. A new request after a merged project assignment starts a fresh worker.
-- Tot keeps checkouts while linked pull requests or stack layers are open. Interrupted worker links and verified checkout cleanup resume when the host reconnects.
-- Tot clears old temporary render caches automatically and keeps browser profiles and chat history.
-- Private sign-in offers your default browser for passkeys and saved passwords. If Google blocks sign-in, Tot can reopen the previous HTTPS site without forwarding the Google sign-in link. Your session stays in the browser you use.
+### New
+
+- Private sign-in can open your default browser for passkeys and saved passwords. If Google blocks sign-in, Tot can reopen the previous HTTPS site there. Your session stays in that browser.
+
+### Improved
+
+- Independent workers refresh the project’s default branch before starting. When offline, they can use the last verified local copy.
+- Tot keeps worktrees while a linked pull request or a dependent pull request is open. Interrupted worker links and cleanup retry when the host reconnects.
+- Tot clears old temporary render caches automatically while keeping browser profiles and chat history.
+
+### Fixed
+
+- After a project worker’s changes merge and its assignment settles, a new direct request starts a fresh worker instead of trying to reuse the retired checkout.
 
 ## 2.22.0 - 2026-12-13
 
