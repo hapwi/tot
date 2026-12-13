@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Single-member chats send messages directly to their member. Unread replies now light up the Chats sidebar dot and the corresponding room.
 - Project chats can now verify direct requests to clean up other local worktrees and branches while keeping main.
 
 ## 2.25.1 - 2026-12-13

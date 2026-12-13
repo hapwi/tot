@@ -202,9 +202,11 @@ export class GroupRooms {
     const routing = new Set(this.routes().map(item => item.roomId));
     const pending = this.pending();
     return this.rooms().map((room) => {
-      const last = this.messages(room.id).at(-1);
+      const messages = this.messages(room.id);
+      const last = messages.at(-1);
       return {
         ...room,
+        latestReplyId: messages.findLast(message => message.author.kind === "bot")?.id,
         routing: routing.has(room.id),
         members: room.memberIds.map((id) => ({ id, name: this.member(id)?.name ?? "Removed member" })),
         project: room.projectBotId ? { id: room.projectBotId, name: this.member(room.projectBotId)?.name ?? "Removed project" } : null,
@@ -348,14 +350,15 @@ export class GroupRooms {
     const rest = named && start.startsWith(named.name.toLowerCase()) ? start.slice(named.name.length) : "";
     const plainAddress = /^(?:[,:!?—]|\s+(?:can|could|would|will|do|are) you\b|\s+please\b)/u.test(rest) &&
       !body.includes("@") && !members.some(m => rest.includes(m.name.toLowerCase()));
-    const direct = !this.host.classify || /^(?:thanks|thank you|ok|okay|got it|noted)[.! ]*$/iu.test(body) ||
+    const solo = room.memberIds.length === 1;
+    const direct = solo || !this.host.classify || /^(?:thanks|thank you|ok|okay|got it|noted)[.! ]*$/iu.test(body) ||
       (!qualified && !NO_REPLY.test(body) && (
         (body.startsWith("@") && (everyone || ids.length > 0) && !body.slice(1).includes("@")) ||
         plainAddress || /^(?:hey|hi|hello)[, ]+(?:everyone|team|guys)[.!? ]*$/iu.test(body) ||
         (FOLLOW_UP.test(body) && !!previous && !this.routing.has(roomId))
       ));
     const message = this.append(roomId, { kind: "user" }, body, { hop: 0 }, messageId);
-    if (!stop) this.route(room, message, direct || (!qualified && !ids.length && !everyone) ? targets : [], direct);
+    if (!stop && !(solo && NO_REPLY.test(body))) this.route(room, message, direct || (!qualified && !ids.length && !everyone) ? targets : [], direct);
     this.host.changed();
     return message;
   }

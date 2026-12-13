@@ -54,6 +54,29 @@ test("mentions match the longest member name and ignore code", () => {
   assert.equal(mentionedMembers("@everyone thoughts?", members).everyone, true);
 });
 
+test("a solo project chat sends greetings directly and tracks replies independently of user posts", async t => {
+  let calls = 0;
+  const { groups, sent, replies } = rooms(t, async () => {
+    calls++;
+    return { intent: "quiet", recipients: [] };
+  });
+  const room = groups.create("Cleanup", [], "project-bot-pickem");
+  groups.post(room.id, "yo!", "msg-0000000000000101");
+  assert.equal(groups.list()[0]?.latestReplyId, undefined);
+  await settle();
+  assert.deepEqual(sent.map(m => m.id), ["project-bot-pickem"]);
+  replies.set("m-1", "Hey!");
+  await groups.check();
+  const reply = groups.messages(room.id).at(-1)!;
+  assert.equal(reply.text, "Hey!");
+  groups.post(room.id, "No reply needed", "msg-0000000000000102");
+  groups.post(room.id, "stop", "msg-0000000000000103");
+  await settle();
+  assert.equal(groups.list()[0]?.latestReplyId, reply.id);
+  assert.equal(sent.length, 1);
+  assert.equal(calls, 0);
+});
+
 test("a user post wakes only the mentioned members, or everyone on @everyone", async (t) => {
   const fixture = rooms(t);
   const { groups, sent } = fixture;

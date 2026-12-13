@@ -781,6 +781,7 @@ impl State {
         }
         for (id, reply) in self.catalog.project_bots.iter().map(|p| (&p.id, &p.latest_reply_id))
             .chain(self.catalog.personas.iter().map(|p| (&p.id, &p.latest_reply_id)))
+            .chain(self.catalog.groups.iter().map(|g| (&g.id, &g.latest_reply_id)))
         {
             if let Some(reply) = reply {
                 baseline.entry(id.clone()).or_insert_with(|| reply.clone());
@@ -1102,6 +1103,10 @@ impl State {
         }
         let (key, last) = (key.into_owned(), last.to_owned());
         self.post_persona_read(&last);
+        self.record_reply_read(key, last)
+    }
+
+    fn record_reply_read(&mut self, key: String, last: String) -> bool {
         if let Some(store) = &self.read_receipt_store
             && let Ok(Some(receipts)) = store.record_if_current(&key, self.read_receipts.get(&key).map(String::as_str), &last)
         {
