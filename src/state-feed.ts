@@ -15,7 +15,10 @@ import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/
 import { workerEnvironmentIds } from "./shipment-closeout.ts";
 import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
 
-type ProjectionRead = ReadStore & { selections: ReturnType<typeof acceptedSelections> | null };
+type ProjectionRead = ReadStore & {
+  selections: ReturnType<typeof acceptedSelections> | null;
+  preloadMessages: (page: MessageRow[]) => void;
+};
 type ProjectorOptions = {
   store: Store;
   t3: T3;
@@ -160,14 +163,34 @@ export function pageLimit(value: string | null, fallback = MESSAGE_WINDOW) {
     fail("Choose a message limit from 1 to 500.");
   return limit;
 }
-function reader(store: ReadStore): ProjectionRead {
+function reader(store: Store): ProjectionRead {
   const settings = new Map<string, unknown>();
   // One read's memo; `selections` is filled on first use.
   const get = ((key: string, fallback: unknown = null) => {
     if (!settings.has(key)) settings.set(key, store.get(key));
     return settings.get(key) ?? fallback;
   }) as Store["get"];
-  return { selections: null, db: store.db, all: store.all.bind(store), get };
+  // Resolve missing keys too. Otherwise one chat page makes over a thousand
+  // separate SQLite reads, mostly to find out that optional metadata is absent.
+  const preloadMessages = (page: MessageRow[]) => {
+    if (!page.length) return;
+    const keys: string[] = [];
+    for (const { id, role, work_id } of page) {
+      keys.push(`message-source:${id}`, `message-reply:${id}`, `message-reply-target:${id}`,
+        `message-final:${id}`, `message-photos:${id}`);
+      if (role === "assistant") {
+        keys.push(`message-thread-images:${id}`);
+        if (work_id) keys.push(`message-artifacts:${id}`);
+      } else if (role === "user" && work_id) {
+        keys.push(`work-source:${work_id}`, `send-intent:${work_id}`);
+      }
+    }
+    for (const key of keys) settings.set(key, null);
+    const rows = store.statement(`SELECT s.key, s.value FROM json_each(?) k
+      CROSS JOIN settings s ON s.key = k.value`).all(JSON.stringify(keys));
+    for (const row of rows) settings.set(String(row.key), JSON.parse(String(row.value)));
+  };
+  return { selections: null, db: store.db, all: store.all.bind(store), get, preloadMessages };
 }
 const FEED_WORK_COLUMNS =
   "id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at";
@@ -229,7 +252,8 @@ export class StateProjector {
   }
   nativeBootstrap(session: ChatProviderSession) {
     const connection = this.t3.connection(),
-      selection = this.store.get("chat-selection");
+      selection = this.store.get("chat-selection"),
+      suggestion = this.store.get("chat-prompt-suggestion");
     return {
       preferences: this.preferences(),
       instanceId: this.pairing.instanceId,
@@ -260,10 +284,7 @@ export class StateProjector {
           activeRunId: session.activeRunId,
         },
         error: this.store.get("chat-connection-error"),
-        promptSuggestion:
-          this.store.get("chat-prompt-suggestion")?.threadId === session.threadId
-            ? this.store.get("chat-prompt-suggestion")
-            : null,
+        promptSuggestion: suggestion?.threadId === session.threadId ? suggestion : null,
       },
     };
   }
@@ -365,8 +386,8 @@ export class StateProjector {
         fail("Invalid history cursor.");
       }
     }
-    const rows = this.store.db
-      .prepare(
+    const rows = this.store
+      .statement(
         `SELECT m.rowid AS position,m.* FROM messages m WHERE ${visibleTranscriptRow} ${boundary ? "AND (created_at < ? OR (created_at = ? AND rowid < ?))" : ""} ORDER BY created_at DESC,rowid DESC LIMIT ?`,
       )
       .all(
@@ -380,6 +401,7 @@ export class StateProjector {
       hasOlder && first
         ? Buffer.from(JSON.stringify([first.created_at, first.position])).toString("base64url")
         : null;
+    store.preloadMessages(page);
     const messages = page.map(({ position, ...row }) => ({
       ...this.message(row, store),
       position: position as number | null,

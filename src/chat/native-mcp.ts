@@ -1957,12 +1957,11 @@ export class NativeMcp {
         ? { ...args, includeImage: true }
         : args;
     const thread = projection.thread;
-    const workerProject =
-      thread.id.startsWith("tot-project-bot:") ||
-      (thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.parentThreadId?.startsWith("tot-project-bot:"))
-        ? thread.projectId
-        : undefined;
+    const projectLead = thread.id.startsWith("tot-project-bot:") ? thread.id :
+      thread.lineage.relationshipToParent === "subagent" &&
+        thread.lineage.parentThreadId?.startsWith("tot-project-bot:")
+        ? thread.lineage.parentThreadId : undefined;
+    const workerProject = projectLead ? thread.projectId : undefined;
     const capture = async (tool: string, input: Record<string, unknown>) =>
       totBrowserResult(
         clientId
@@ -1973,7 +1972,7 @@ export class NativeMcp {
               input,
               invoke,
               undefined,
-              route.binding === "device" || workerProject ? { scopeId, assertCurrent, workerProject } : undefined,
+              route.binding === "device" || workerProject ? { scopeId, assertCurrent, workerProject, projectLead } : undefined,
             )
           : await browsers.callHost(projection.thread.id, tool, input, invoke),
       );

@@ -1202,3 +1202,26 @@ test("persona review retains its exact native question request", () => {
   assert.equal(setup.phase, "review");
   assert.equal(setup.requestId, "setup-request");
 });
+
+test("unchanged activity polls preserve chat snapshots and only replace changed rows", async () => {
+  let running = false;
+  const catalog = createPersonaCatalog(async () => [{ id: "main" }, { id: "project", running }]);
+  await catalog.refresh();
+  const first = catalog.getSnapshot();
+  await catalog.refresh();
+  assert.equal(catalog.getSnapshot(), first);
+  running = true;
+  await catalog.refresh();
+  assert.equal(catalog.getSnapshot()[0], first[0]);
+  assert.notEqual(catalog.getSnapshot()[1], first[1]);
+  assert.equal(catalog.getSnapshot()[1]?.running, true);
+});
+
+test("a refresh queued immediately after a read is not lost during cleanup", async () => {
+  let reads = 0;
+  const catalog = createPersonaCatalog(async () => [++reads]);
+  const first = catalog.refresh();
+  await Promise.resolve();
+  await Promise.all([first, catalog.refresh()]);
+  assert.deepEqual(catalog.getSnapshot(), [2]);
+});

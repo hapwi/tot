@@ -41,7 +41,7 @@ type Tab = DesktopBrowserKey & {
   observationRequired?: boolean;
 };
 type ResumeBrowserOwner = (ownerId: string) => boolean;
-type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string };
+type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string; projectLead?: string };
 type Client = { id: string; device: string; response?: BrowserSink; label: string; engine?: "rune-webkit" | "rune-chromium"; hosting?: true };
 const NATIVE_ACTIONS: Readonly<Record<string, NativeBrowserAction | undefined>> = Object.freeze({
   preview_status: "status", preview_navigate: "navigate", preview_snapshot: "snapshot",
@@ -296,9 +296,10 @@ export class DesktopBrowsers {
     if (!snapshot) return owned;
     const children = new Map<string, string[]>();
     const main = this.chat.session?.()?.threadId === threadId;
+    const ownerOf = main ? this.chat.actAs?.threadOwnerLookup() : undefined;
     for (const thread of snapshot.threads) {
       if (thread.deletedAt || thread.id === threadId) continue;
-      const parent = main && this.chat.actAs?.ownsThread(thread.id)
+      const parent = ownerOf?.(thread.id)
         ? threadId
         : thread.lineage?.relationshipToParent === "subagent" && thread.lineage.parentThreadId;
       if (!parent) continue;
@@ -1004,6 +1005,97 @@ export class DesktopBrowsers {
     ));
     return rows;
   }
+  private async transferPage(
+    old: Tab, threadId: string, ref: { localTabId: string; url: string },
+    channel: BrowserSink, current: () => void, inherit: boolean, ownerId?: string,
+  ) {
+    const clientId = old.clientId;
+    const tab = await this.open(
+      clientId,
+      threadId,
+      { localTabId: ref.localTabId },
+      true,
+      true,
+      ownerId,
+    );
+    // Preserve the original protections across verified project handoffs.
+    // The device still rejects pending actions, recent input and user takeovers.
+    if (inherit) {
+      tab.agentCreated = true;
+      tab.keepOpen = old.keepOpen;
+    }
+    tab.claimPending = true;
+    let attempted = false;
+    try {
+      current();
+      attempted = true;
+      const reply = await this.requestTab(clientId, channel, current, {
+        operation: "claim",
+        localTabId: ref.localTabId,
+        expectedUrl: ref.url,
+        previous: { threadId: old.threadId, tabId: old.tabId },
+        target: { threadId, tabId: tab.tabId },
+      });
+      if (reply.status !== "claimed")
+        throw new Error("The desktop did not confirm the tab claim. List again before acting.");
+      if (!tab.attached)
+        throw new Error("The tab claim has not attached yet. List again before acting.");
+      return tab;
+    } catch (error) {
+      // A lost reply is uncertain: retain an attached claim rather than opening or navigating again.
+      if (!tab.attached && (!attempted || error instanceof BrowserTabRejected)) {
+        tab.closed = true;
+        this.tabs.delete(desktopBrowserKey(tab));
+        this.save();
+        await this.chat.rpc.request("preview.close", { threadId, tabId: tab.tabId });
+      }
+      throw error;
+    }
+  }
+
+  /** Rebind the exact live page only after the previous sibling has finished.
+   * A matching project, title or URL alone conveys no authority. */
+  private async finishedProjectPage(
+    clientId: string, threadId: string, url: string, discovery: BrowserDiscovery,
+    channel: BrowserSink, current: () => void,
+  ) {
+    const eligible = (tab: Tab) => tab.clientId === clientId && tab.threadId !== threadId &&
+      tab.workerProject === discovery.workerProject && tab.agentCreated && !tab.ownerId &&
+      tab.claimed && tab.attached && !tab.closed && !tab.claimPending && !tab.pendingRelease &&
+      tab.controlledBy !== "you" && !tab.observationRequired && tab.localTabId;
+    const candidates = [...this.tabs.values()].filter(eligible);
+    if (!candidates.length || tabSite(url) === "local or blank page") return;
+    const rows = await this.listDeviceTabs(clientId, channel, current);
+    current();
+    const match = rows.flatMap(row => {
+      const binding = row.binding;
+      if (!isRecord(binding) || !sameAddress({ navStatus: row }, url)) return [];
+      const old = candidates.find(tab => tab.localTabId === row.localTabId &&
+        tab.threadId === binding.threadId && tab.tabId === binding.tabId);
+      return old && eligible(old) ? [{ old, row }] : [];
+    }).at(-1);
+    if (!match) return;
+    const { old, row } = match;
+    const key = JSON.stringify([clientId, row.localTabId]);
+    if (this.claims.has(key)) return;
+    this.claims.add(key);
+    try {
+      const previous = await this.chat.rpc.request("orchestration.getThreadProjection", {
+        threadId: old.threadId,
+      });
+      current();
+      const { thread, runs, runtimeRequests } = previous;
+      if (thread.id !== old.threadId || thread.projectId !== discovery.workerProject ||
+        thread.lineage?.relationshipToParent !== "subagent" ||
+        thread.lineage.parentThreadId !== discovery.projectLead ||
+        !runs.length || !runs.every(run => ["completed", "failed", "cancelled", "interrupted"].includes(run.status)) ||
+        runtimeRequests.some(request => request.status === "pending") || !eligible(old)) return;
+      return await this.transferPage(old, threadId, row, channel, current, true);
+    } finally {
+      this.claims.delete(key);
+    }
+  }
+
   async manage(
     clientId: string | null,
     threadId: string,
@@ -1227,47 +1319,8 @@ export class DesktopBrowsers {
           this.save();
           return result({ status: "claimed", tabId: old.tabId, device: client.label });
         }
-        const tab = await this.open(
-          clientId,
-          threadId,
-          { localTabId: ref.localTabId },
-          true,
-          true,
-          ownerId,
-        );
-        // Only a verified supervisor inherits management of a worker-created page.
-        // The device still rejects pending actions, recent input and user takeovers.
-        if (supervised) {
-          tab.agentCreated = true;
-          tab.keepOpen = old.keepOpen;
-        }
-        tab.claimPending = true;
-        let attempted = false;
-        try {
-          current();
-          attempted = true;
-          const reply = await request({
-            operation: "claim",
-            localTabId: ref.localTabId,
-            expectedUrl: ref.url,
-            previous: { threadId: old.threadId, tabId: old.tabId },
-            target: { threadId, tabId: tab.tabId },
-          });
-          if (reply.status !== "claimed")
-            throw new Error("The desktop did not confirm the tab claim. List again before acting.");
-          if (!tab.attached)
-            throw new Error("The tab claim has not attached yet. List again before acting.");
-          return result({ status: "claimed", tabId: tab.tabId, device: client.label });
-        } catch (error) {
-          // A lost reply is uncertain: retain an attached claim rather than opening or navigating again.
-          if (!tab.attached && (!attempted || error instanceof BrowserTabRejected)) {
-            tab.closed = true;
-            this.tabs.delete(desktopBrowserKey(tab));
-            this.save();
-            await this.chat.rpc.request("preview.close", { threadId, tabId: tab.tabId });
-          }
-          throw error;
-        }
+        const tab = await this.transferPage(old, threadId, ref, channel, current, !!supervised, ownerId);
+        return result({ status: "claimed", tabId: tab.tabId, device: client.label });
       } finally {
         this.claims.delete(claimKey);
       }
@@ -1488,7 +1541,7 @@ export class DesktopBrowsers {
         // Rune navigates locally. Its backend reservation can still name the original URL.
         // Match only the current page of an eligible, still-bound agent tab.
         let pages: (PageStatus & { tabId: string })[];
-        if (initialClient.engine && channel) {
+        if (channel && (initialClient.engine || (discovery?.projectLead && eligible.every(item => item.localTabId)))) {
           const rows = await this.listDeviceTabs(clientId, channel, current);
           current();
           pages = eligible.flatMap((item) => {
@@ -1505,7 +1558,8 @@ export class DesktopBrowsers {
         const page = matchingPage(pages, args.url);
         tab =
           eligible.find((item) => item.tabId === page?.tabId &&
-            (args.open !== true || alreadyOnPage(page, args.url))) ??
+            (args.open !== true || alreadyOnPage(page, args.url) ||
+              (discovery?.projectLead && candidates.includes(item)))) ??
           (args.open !== true
             ? candidates.findLast((item) => item.attached) ?? candidates.at(-1) ??
               retainable.findLast((item) => item.attached) ?? retainable.at(-1)
@@ -1513,6 +1567,18 @@ export class DesktopBrowsers {
         if (tab && retainable.includes(tab)) resume(tab);
         keepPage = tab?.tabId === page?.tabId && Boolean(alreadyOnPage(page, args.url));
         if (tab && !owned.includes(tab)) owned = [...owned, tab];
+      }
+      if (!tab && !ownerId && channel && discovery?.workerProject && discovery.projectLead &&
+          args.tabId === undefined && args.reuseExistingTab !== false && typeof args.url === "string") {
+        tab = await this.finishedProjectPage(clientId, threadId, args.url, discovery, channel, () => {
+          discovery.assertCurrent();
+          if (this.connected(clientId).response !== channel || this.runtime !== runtime)
+            throw this.connectionChanged();
+        });
+        if (tab) {
+          keepPage = true;
+          owned.push(tab);
+        }
       }
       reused = Boolean(tab);
       if (!tab) {

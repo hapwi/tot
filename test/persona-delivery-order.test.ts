@@ -1329,6 +1329,7 @@ test("project chat worker status processes a large shell without rereading perso
     lineage: { relationshipToParent: "subagent", parentThreadId },
   });
   const snapshot = { kind: "snapshot", snapshot: { projects: [], threads: [
+    { ...nativeThread(root), projectId: "calendar", title: "Live calendar" },
     ...Array.from({ length: 900 }, (_, i) => ({ ...nativeThread(`other-${i}`), projectId: "calendar" })),
     ...Array.from({ length: 300 }, (_, i) => ({
       ...child(`settled-${i}`, root, "completed", null),
@@ -1350,6 +1351,9 @@ test("project chat worker status processes a large shell without rereading perso
     assert.equal(settled?.length, 300);
     assert.deepEqual(workers, [["running", root], ["nested", root], ["persona-worker", "persona-thread-0"]]);
   }
+  const activity = f.threads.activity(bot.id, bot.projectId, f.threads.activitySnapshot());
+  assert.equal(activity.threads.find(thread => thread.threadId === root)?.title, "Live calendar");
+  assert.equal(activity.workers.find(worker => worker.threadId === "running")?.activeSubagentCount, 1);
   if (process.env.TOT_PROJECT_CHAT_BENCHMARK) {
     const print = (times: number[]) => times.map((ms) => ms.toFixed(1)).join(", ");
     t.diagnostic(`shell snapshot → exact worker status, ms: ${print(elapsed)}`);

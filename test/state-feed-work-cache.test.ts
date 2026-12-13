@@ -128,3 +128,37 @@ test("the latest reply is read once per store change", (t) => {
   store.set("message-source:second", { streaming: true });
   assert.equal(projector.latestAssistantReplyId(), "first");
 });
+
+test("each message page matches individual reads after metadata changes and rollback", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-page-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const projector = new StateProjector({ store } as never);
+  const messages = [
+    { id: "question", role: "user", created_at: "1" },
+    { id: "answer", role: "assistant", created_at: "2" },
+  ].map(row => ({ ...row, text: "test", work_id: "work", project_id: "__workspace__" }));
+  for (const row of messages) store.put("messages", row);
+  const check = () => {
+    const page = projector.messages();
+    const expected = store.all("messages").map(row => projector.message(row));
+    assert.deepEqual(page.messages.map(({ position, ...row }) => row), expected);
+  };
+  check();
+  store.set("message-reply:answer", "question");
+  store.set("message-artifacts:answer", ["shown"]);
+  store.set("artifacts:work", [{ id: "hidden" }, { id: "shown" }]);
+  store.set("message-thread-images:answer", { images: [{ id: "image", name: "test.png" }] });
+  store.set("send-intent:work", { phase: "queued" });
+  check();
+  assert.throws(() => store.transaction(() => {
+    store.set("message-source:answer", { runId: "run", streaming: true });
+    store.set("message-reply:answer", null);
+    check();
+    throw new Error("roll back");
+  }), /roll back/);
+  check();
+});

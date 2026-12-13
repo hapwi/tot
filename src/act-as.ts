@@ -271,7 +271,7 @@ export class ActAs {
     // react-doctor-disable-next-line react-doctor/js-set-map-lookups
     return this.list().find((persona) => this.threadIdsOf(persona.id).includes(threadId));
   }
-  threadOwnerLookup(): (threadId: string) => Persona | undefined {
+  threadOwnerLookup(catalog?: { bots: Persona[]; personas: Persona[] }): (threadId: string) => Persona | undefined {
     const owners = new Map<string, Persona | undefined>();
     let bots: Map<string, Persona> | undefined;
     let personas: Map<string, Persona> | undefined;
@@ -280,12 +280,12 @@ export class ActAs {
       const botId = this.store.get<string>(`project-bot-thread:${threadId}`);
       let owner: Persona | undefined;
       if (botId) {
-        bots ??= new Map(this.projectBots().map((bot) => [bot.id, bot]));
+        bots ??= new Map((catalog?.bots ?? this.projectBots()).map((bot) => [bot.id, bot]));
         owner = bots.get(botId);
       } else {
         if (!personas) {
           personas = new Map();
-          for (const persona of this.list())
+          for (const persona of catalog?.personas ?? this.list())
             for (const id of this.threadIdsOf(persona.id))
               if (!personas.has(id)) personas.set(id, persona);
         }

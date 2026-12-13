@@ -1520,6 +1520,9 @@ test("routine cleanup closes only an agent-created page still owned by this exac
     [[tab.tabId, "this conversation"]],
   );
   await assert.rejects(close("another-persona"), /created and still owned/);
+  await assert.rejects(close(), /created and still owned/, "a listing alone cannot transfer ownership");
+  assert.equal(browsers.resumeTab(device.clientId, "persona", tab.tabId, "later-turn",
+    owner => owner === "opening-turn"), true);
   tab.agentCreated = false; // User-created or legacy pages remain protected, even when claimed.
   await assert.rejects(close(), /created and still owned/);
   tab.agentCreated = true;
@@ -1541,12 +1544,16 @@ test("idle project workers keep their own development tabs across turns", async 
   const device = connect("desktop");
   t.after(() => browsers.close());
   const projectId = "calendar";
+  const projectLead = "tot-project-bot:calendar";
+  let pendingDecision = false;
   const url = "http://tot-host.example.ts.net:3413/admin";
   const pages = new Map<string, { localTabId: string; url: string; binding: { threadId: string; tabId: string } }>();
   const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
   t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: Record<string, unknown>) =>
     name === "orchestration.getThreadProjection"
-      ? { thread: { id: input.threadId, projectId }, runs: input.threadId === "worker-one" ? [{status:"running"}] : [], runtimeRequests: [] }
+      ? { thread: { id: input.threadId, projectId, lineage: { relationshipToParent: "subagent", parentThreadId: projectLead } },
+          runs: [{ status: input.threadId === "worker-one" ? "running" : "completed" }],
+          runtimeRequests: pendingDecision && input.threadId === "worker-two" ? [{ status: "pending" }] : [] }
       : rpc(name as never, input as never)) as typeof browsers.chat.rpc.request);
   const open = browsers.open.bind(browsers);
   t.mock.method(browsers, "open", async (...args: Parameters<typeof open>) => {
@@ -1596,7 +1603,7 @@ test("idle project workers keep their own development tabs across turns", async 
       calls.push(name);
       return { structuredContent: { tabId: input.tabId } };
     },
-    undefined, { workerProject: projectId, scopeId: threadId, assertCurrent() {} },
+    undefined, { workerProject: projectId, projectLead, scopeId: threadId, assertCurrent() {} },
   );
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const first = (await browse("worker-one")).structuredContent?.tabId;
@@ -1634,6 +1641,23 @@ test("idle project workers keep their own development tabs across turns", async 
     else await claim;
   }
   assert.equal(pages.get(samePage)?.binding.threadId, "lead");
+  assert.equal(pages.size, 2);
+  const shown = revealed[0]!;
+  pendingDecision = true;
+  await browse("worker-waiting");
+  assert.equal(pages.get(shown)?.binding.threadId, "worker-two", "a pending decision keeps its tab");
+  browsers.workerActivity("worker-waiting", projectId, true);
+  t.mock.timers.tick(12000);
+  await new Promise((resolve) => setImmediate(resolve));
+  pendingDecision = false;
+  const next = await browse("worker-three", { url, open: true });
+  assert.equal(pages.size, 2, "follow-up worker should inherit the completed worker's page");
+  assert.equal(pages.get(shown)?.binding.threadId, "worker-three");
+  assert.equal(pages.get(shown)?.binding.tabId, (next.structuredContent as { tabId: string }).tabId);
+  assert.equal(revealed.at(-1), shown);
+  const route = await browse("worker-three", { url: url + "/details", open: true });
+  assert.equal((route.structuredContent as { tabId: string }).tabId, (next.structuredContent as { tabId: string }).tabId);
+  assert.equal(calls.at(-1), "preview_navigate");
   assert.equal(pages.size, 2);
 });
 

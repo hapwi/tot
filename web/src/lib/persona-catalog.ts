@@ -47,25 +47,29 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
           try {
             const result = await read();
             if (generation !== started) return;
-            items = result;
+            // This is JSON from the host. Preserve row identities during status
+            // polls so an unchanged catalog does not rerender every chat consumer.
+            const rows = result.map((row, i) =>
+              i < items.length && JSON.stringify(row) === JSON.stringify(items[i]) ? items[i]! : row);
+            if (rows.length !== items.length || rows.some((row, i) => row !== items[i])) items = rows;
             status = { items, loaded: true, loading: true, error: null };
-            emit();
           } catch (error) {
             if (generation !== started) return;
             status = {
               ...status,
               error: error instanceof Error ? error.message : "Personas could not be loaded.",
             };
-            emit();
           }
+          if (request.again) emit();
         } while (generation === started && request.again);
-      })().finally(() => {
+        // Clear the flight in the same continuation as the last read. A save
+        // in the following microtask must start a new request.
         if (flight === request) {
           flight = null;
           status = { ...status, loading: false };
           emit();
         }
-      });
+      })();
       emit();
       return request.promise;
     },
