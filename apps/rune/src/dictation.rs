@@ -1,4 +1,5 @@
 pub(crate) mod local;
+pub(crate) mod model;
 
 use crate::voice::{Resampler, microphone_error, open_microphone};
 use cpal::traits::StreamTrait;
@@ -24,6 +25,7 @@ pub(crate) enum Phase {
 }
 
 enum Event {
+    Transcript(String),
     Recording,
     Recorded,
     Finished(Result<String, String>),
@@ -42,6 +44,8 @@ struct Session {
 pub(crate) struct Dictation {
     session: Option<Session>,
     pub(crate) notice: Option<String>,
+    pub(crate) setup: bool,
+    pub(crate) preview: String,
 }
 
 impl Dictation {
@@ -58,6 +62,13 @@ impl Dictation {
             return;
         }
         self.notice = None;
+        self.setup = false;
+        self.preview.clear();
+        if let Ok(dir) = local::directory()
+            && !model::installed(&dir) && local::asset_status(&dir).is_err() {
+            self.setup = true;
+            return;
+        }
         let (finish, commands) = channel();
         let (events, reply) = channel();
         let worker = std::thread::Builder::new()
@@ -99,6 +110,8 @@ impl Dictation {
     pub(crate) fn cancel(&mut self) {
         self.session = None;
         self.notice = None;
+        self.setup = false;
+        self.preview.clear();
     }
 
     pub(crate) fn poll(
@@ -116,6 +129,7 @@ impl Dictation {
         let mut changed = false;
         loop {
             match session.events.try_recv() {
+                Ok(Event::Transcript(text)) => self.preview = text,
                 Ok(Event::Recording) => session.phase = Phase::Recording,
                 Ok(Event::Recorded) if session.phase != Phase::Transcribing => {
                     session.phase = Phase::Recorded
@@ -123,6 +137,7 @@ impl Dictation {
                 Ok(Event::Recorded) => {}
                 Ok(Event::Finished(result)) => {
                     self.session = None;
+                    self.preview.clear();
                     self.notice = match result {
                         Ok(text) if append(editor, &text) => None,
                         Ok(_) => Some(NO_SPEECH.into()),
@@ -133,6 +148,7 @@ impl Dictation {
                 Err(TryRecvError::Empty) => return changed,
                 Err(TryRecvError::Disconnected) => {
                     self.session = None;
+                    self.preview.clear();
                     self.notice = Some("Dictation stopped unexpectedly. Try again.".into());
                     return true;
                 }
@@ -167,9 +183,13 @@ fn record(
     post: &impl Fn(Event),
 ) -> Result<Option<String>, String> {
     let cancelled = || matches!(commands.try_recv(), Err(TryRecvError::Disconnected));
-    let Some(recognizer) = local::Recognizer::prepare(&local::directory()?, &cancelled)? else {
-        return Ok(None);
-    };
+    let dir = local::directory()?;
+    let mut session = model::installed(&dir).then(|| model::load(&dir)).transpose()?;
+    let mut stream = session.as_mut().map(|engine| engine.stream(&Default::default(), &Default::default()))
+        .transpose().map_err(|_| "Couldn’t start live transcription. Try again.")?;
+    // Keep existing manual Whisper installations usable offline.
+    let legacy = if stream.is_none() { local::Recognizer::prepare(&dir, &cancelled)? } else { None };
+    let mut processed = 0;
     if cancelled() {
         return Ok(None);
     }
@@ -236,6 +256,18 @@ fn record(
         if command.is_ok() {
             break true;
         }
+        if let Some(stream) = &mut stream {
+            let chunk = {
+                let state = recording.lock().map_err(|_| "The microphone stopped recording.")?;
+                if state.pcm.len() >= processed + CHUNK {
+                    Some(state.pcm[processed..processed + CHUNK].to_vec())
+                } else { None }
+            };
+            if let Some(chunk) = chunk {
+                if feed(stream, &chunk)? { post(Event::Transcript(stream.text().display())); }
+                processed += CHUNK;
+            }
+        }
         if start.elapsed() >= LIMIT {
             break false;
         }
@@ -259,7 +291,28 @@ fn record(
     if cancelled() {
         return Ok(None);
     }
-    recognizer.transcribe(&pcm, &cancelled)
+    if let Some(stream) = &mut stream {
+        for chunk in pcm[processed..].chunks(CHUNK) {
+            if cancelled() { return Ok(None); }
+            feed(stream, chunk)?;
+        }
+        stream.finalize().map_err(|_| "Couldn’t finish transcription. Please try again.")?;
+        let text = stream.text().full;
+        return Ok(Some(if local::cleanup_enabled(&dir) {
+            local::remove_leading_hesitations(text.trim()).to_owned()
+        } else { text }));
+    }
+    match legacy {
+        Some(recognizer) => recognizer.transcribe(&pcm, &cancelled),
+        None => Ok(None),
+    }
+}
+
+const CHUNK: usize = RATE as usize / 5;
+fn feed(stream: &mut transcribe_cpp::Stream<'_>, pcm: &[i16]) -> Result<bool, String> {
+    let samples: Vec<_> = pcm.iter().map(|&n| f32::from(n) / 32768.).collect();
+    stream.feed(&samples).map(|update| update.result_changed)
+        .map_err(|_| "Local transcription stopped. Please try again.".into())
 }
 
 #[cfg(test)]
@@ -277,7 +330,7 @@ pub(crate) mod tests {
                     events: reply,
                     recipient: None,
                 }),
-                notice: None,
+                ..Default::default()
             },
             move |result| {
                 let _ = events.send(Event::Finished(result));

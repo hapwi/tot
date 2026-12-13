@@ -165,7 +165,7 @@ impl Recognizer {
     }
 }
 
-fn remove_leading_hesitations(mut text: &str) -> &str {
+pub(super) fn remove_leading_hesitations(mut text: &str) -> &str {
     while let Some((word, rest)) = text.split_once(", ")
         && matches!(word, "Um" | "um" | "Uh" | "uh")
         && rest.starts_with(|ch: char| ch.is_ascii_lowercase())

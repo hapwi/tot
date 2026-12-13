@@ -21,7 +21,7 @@ type Resolution = {
   };
 };
 
-const noticeName = /^(?:licen[sc]e|copying|copyright|notice|third[_-]party[_-]notices?)(?:[._-]|$)/i;
+const noticeName = /^(?:licen[sc]e|copying|copyright|notice|third[_-]party[_-](?:notices?|licenses?))(?:[._-]|$)/i;
 
 async function noticeFiles(dir: string) {
   const entries = await readdir(dir, { withFileTypes: true });

@@ -4,12 +4,11 @@ The composer microphone records a draft. **Finish dictation** transcribes it on 
 
 ## Set up on macOS or Linux
 
-Tot does not bundle or download the desktop speech runtime or its model. Until both are available, **Dictate** reports what is missing before it requests microphone access.
+1. Click the microphone in the composer and choose **Download**, or open **Settings › General › Dictation** and choose **Download model**.
+2. Tot downloads the English speech model once (731 MB) and checks its size and SHA-256 before installing it. You can cancel and retry. Setup leaves the microphone off.
+3. Click the microphone again to dictate. Words appear as you speak. Finish to append them to the draft, or cancel to keep the draft unchanged.
 
-1. Open **Settings › General › Dictation** on the device where you will record. Note the folder shown there.
-2. Obtain [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6) for this computer's operating system and architecture. If your platform has no matching binary, follow [the upstream build instructions](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6#quick-start). Place the executable named `whisper-cli` in the dictation folder, with its runtime libraries available as required by your build. The executable needs permission to run. Only use a runtime you trust. Tot executes it locally without launching a shell.
-3. Download [the English Whisper base model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.en.bin), about 142 MiB. Put it in the same folder with the exact filename `ggml-base.en.bin`. Its published SHA-256 is `a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002`.
-4. Choose **Check files**. Tot checks for the executable and the model file. It verifies the executable version before opening the microphone. If it cannot run the model or decode the recording, it reports an error and leaves the existing draft intact.
+The desktop app includes [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) and downloads [Parakeet Unified English 0.6B Q8_0 from Handy Computer](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf), a conversion of NVIDIA’s model under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Existing local whisper.cpp 1.9.6 installations with `ggml-base.en.bin` still work without the download. Whisper transcribes at Finish and has no live preview.
 
 On macOS, allow Tot to use the microphone under **System Settings › Privacy & Security › Microphone**. On Linux, Tot uses your default PipeWire or PulseAudio input, with ALSA as a fallback. The workspace keeps the existing chat and microphone permissions. Transcription itself does not require an internet connection after setup.
 
@@ -21,6 +20,4 @@ Dictation uses Apple's on-device Speech framework. If the model for your preferr
 
 ## What to expect
 
-The desktop app keeps the recording in memory and passes it to whisper.cpp over a local pipe. It starts the model when you finish, so the wait includes loading the model and recognizing the full clip. The upstream estimate for the base model is about 388 MB of memory. CPU, GPU support in your runtime build, recording length and background work affect latency. Expect transcription mistakes with names, code, background noise or speech outside the selected English model. Review the draft before sending it.
-
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/LICENSE) and the [Whisper weights](https://github.com/openai/whisper#license) use the MIT license. Tot's installer does not redistribute either component. Apple's iPhone assets are managed by the system and are not redistributed by Tot.
+The desktop app processes audio in memory. Recognition speed varies with your device and other running workloads. Review names and code before sending.

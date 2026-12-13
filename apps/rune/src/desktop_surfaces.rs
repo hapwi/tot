@@ -107,6 +107,8 @@ pub struct DesktopSurfacesState {
     pub(crate) host_prefs: HostPreferences,
     #[cfg(not(target_os = "ios"))]
     dictation_settings: Option<settings_personal::DictationSettings>,
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) speech_download: crate::dictation::model::Download,
     pub(crate) owner_name_saved: Option<String>,
     pub(crate) host_version: Option<String>,
     pub(crate) hapstack: Option<HapstackInfo>,
@@ -365,6 +367,8 @@ impl DesktopSurfacesState {
             host_prefs: HostPreferences::default(),
             #[cfg(not(target_os = "ios"))]
             dictation_settings: None,
+            #[cfg(not(target_os = "ios"))]
+            speech_download: Default::default(),
             owner_name_saved: None,
             host_version: None,
             hapstack: None,
@@ -727,6 +731,13 @@ impl DesktopSurfacesState {
 
     pub fn poll(&mut self, now: f64) -> bool {
         let mut changed = false;
+        #[cfg(not(target_os = "ios"))]
+        if self.speech_download.poll() {
+            changed = true;
+            if !self.speech_download.active() {
+                self.dictation_settings = Some(settings_personal::DictationSettings::load());
+            }
+        }
 
         if self.appearance_toast_until.is_some_and(|deadline| now >= deadline) {
             self.appearance_toast_until = None;
