@@ -904,6 +904,26 @@ fn team_starting_worker_keeps_identity_without_a_visual_status() {
 }
 
 #[test]
+fn team_pause_and_activity_align_with_single_and_wrapped_titles() {
+    for (width, scale) in [(390., 1.), (390., 2.), (900., 1.)] {
+        let mut s = team_inset_fixture();
+        s.show_team = true;
+        let mut rt = Runtime::new(s, view, (width, 740.), Env::new(true, scale));
+        settle(&mut rt);
+        for id in ["build", "review"] {
+            let title = find(&rt, &format!("team-title/{id}")).unwrap();
+            let spinner = find(&rt, &format!("team-working/{id}")).unwrap();
+            let button = find(&rt, &format!("team-pause/{id}")).unwrap();
+            let center = |rect: [f32; 4]| rect[1] + rect[3] / 2.;
+            assert_eq!(center(spinner), center(button));
+            assert!((center(title) - center(button)).abs() <= 0.5);
+            assert!(spinner[0] + spinner[2] <= button[0]);
+            assert!(button[2] >= 24. && button[3] >= 24.);
+        }
+    }
+}
+
+#[test]
 fn team_inset_counts_only_confirmed_running_roster_workers() {
     let mut rt = Runtime::new(team_inset_fixture(), view, (390., 740.), Env::new(true, 1.));
     settle(&mut rt);
