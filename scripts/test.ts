@@ -3,6 +3,13 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { availableParallelism } from "node:os";
 
+const unitOnly = process.argv.includes("--unit");
+const checksOnly = process.argv.includes("--check");
+if (unitOnly && checksOnly) {
+  console.error("Choose either --unit or --check. Combining them would run nothing.");
+  process.exit(1);
+}
+
 const workers = String(Math.min(3, availableParallelism()));
 const manifest = ["--locked", "--manifest-path", "apps/rune/Cargo.toml"];
 const failures: string[] = [];
@@ -22,7 +29,7 @@ function check(label: string, command: string, ...args: string[]) {
 }
 
 // Keep the large compilers and test processes out of one another's memory budgets.
-if (!process.argv.includes("--unit")) {
+if (!unitOnly) {
   check("Oxlint", "vp", "lint", "--deny-warnings", "--threads", workers);
   check("TypeScript", "tsc", "--noEmit");
   check("Backend", process.execPath, "scripts/typecheck-native.ts");
@@ -58,7 +65,7 @@ if (!process.argv.includes("--unit")) {
     console.log("Swift build skipped. Requires macOS and Xcode.");
   }
 }
-if (!process.argv.includes("--check")) {
+if (!checksOnly) {
   const files = readdirSync("test")
     .filter((name) => name.endsWith(".test.ts"))
     .sort();
@@ -69,7 +76,7 @@ if (!process.argv.includes("--check")) {
     "--test-concurrency=" + workers,
     ...files.map((file) => join("test", file)),
   );
-  if (!process.argv.includes("--unit")) {
+  if (!unitOnly) {
     check(
       "Rune tests",
       "cargo",
