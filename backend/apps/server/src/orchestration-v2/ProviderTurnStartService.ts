@@ -1309,6 +1309,7 @@ export const layer: Layer.Layer<
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         ...(outcomes ? { acknowledgeContext: outcomes.acknowledge } : {}),
+        ...(message.attachments.length ? { attachmentPrompt: message.text } : {}),
         message: {
           messageId: message.id,
           text: userText,
