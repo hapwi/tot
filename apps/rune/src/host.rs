@@ -468,6 +468,8 @@ pub struct GroupRoom {
     #[serde(default)]
     pub latest: Option<GroupLatest>,
     #[serde(default)]
+    pub latest_reply_id: Option<String>,
+    #[serde(default)]
     pub updated_at: String,
     /// The project bot whose project this chat is about.
     #[serde(default)]

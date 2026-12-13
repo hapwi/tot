@@ -123,6 +123,23 @@ fn signature(room: &GroupRoom) -> String {
     format!("{}|{}", room.latest.as_ref().map_or("", |l| l.at.as_str()), room.working.join(","))
 }
 
+pub(super) fn unread(s: &State, group: &GroupRoom) -> bool {
+    !group.closed && group.latest_reply_id.as_deref().is_some_and(|id| s.reply_is_unread(&group.id, id))
+}
+
+fn mark_room_read(s: &mut State) -> bool {
+    let panel = &s.group_chat;
+    if !s.show_groups || !s.window_focused || !s.window_actions.visible ||
+        s.surfaces.is_open() || (s.work_area && !s.work_area_state.bench.split()) ||
+        (s.narrow.get() && (s.sidebar || s.show_team)) ||
+        s.phone_host.as_ref().is_some_and(|host| !(host.visible)()) ||
+        panel.creator.is_some() || (panel.single_pane.get() && panel.details) { return false; }
+    let Some(group) = room(s).filter(|group| unread(s, group)) else { return false };
+    let Some(reply) = panel.messages.iter().rev().find(|m| matches!(m.author, Author::Bot { .. })) else { return false };
+    if group.latest_reply_id.as_ref() != Some(&reply.id) { return false; }
+    s.record_reply_read(group.id.clone(), reply.id.clone())
+}
+
 /// Applies finished requests and rereads the open room when the catalog says it changed.
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
@@ -170,6 +187,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             read(s, id);
         }
     }
+    changed |= mark_room_read(s);
     changed
 }
 
@@ -490,6 +508,10 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
         let mut heading = row().w_full().gap(6.).items_center()
             .child(label(&room.name, NAV, c.text).shrink().min_w(0.).max_lines(1))
             .child(el().grow(1.));
+        if unread(s, room) {
+            heading = heading.child(el().key(format!("group-unread/{}", room.id)).size(6., 6.).radius(3.)
+                .fill(c.accent.alpha(0.85)).role("image").label("Unread replies"));
+        }
         if let Some(latest) = &room.latest {
             heading = heading.child(label(&when(&latest.at, now), META, c.muted));
         }
@@ -1046,6 +1068,30 @@ mod tests {
             "latest": {"text": "Ready", "at": "2026-12-09T10:00:00Z", "author": bot.name},
         }])).unwrap();
         s
+    }
+
+    #[test]
+    fn chats_sidebar_stays_unread_until_the_reply_is_visible() {
+        let mut s = room_state();
+        s.catalog.groups[0].latest_reply_id = Some("reply".into());
+        super::show_for_test(&mut s, "g1", json!([{
+            "id": "reply", "author": {"kind": "bot", "id": "tot", "name": "Tot"},
+            "text": "Ready", "createdAt": "2026-12-09T10:00:00Z"
+        }]));
+        s.show_groups = false;
+        s.window_focused = true;
+        s.window_actions.visible = true;
+        assert!(!super::mark_room_read(&mut s));
+        let mut rt = Runtime::new(s, view, (1300., 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-unread/groups")));
+        rt.state.open_groups();
+        assert!(super::mark_room_read(&mut rt.state));
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-unread/groups")));
+        rt.state.catalog.groups[0].latest_reply_id = Some("new".into());
+        assert!(!super::mark_room_read(&mut rt.state));
     }
 
     #[test]

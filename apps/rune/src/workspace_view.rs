@@ -886,6 +886,10 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if s.catalog.groups.iter().any(|g| !g.working.is_empty()) {
         chats = chats.child(activity::working_glyph(&s.activity, 10., 11., "Working"));
     }
+    if s.catalog.groups.iter().any(|g| group_chat::unread(s, g)) {
+        chats = chats.child(el().key("sidebar-unread/groups").size(6., 6.).radius(3.)
+            .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
+    }
     let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
     let foreground = if s.show_review { c.text } else { c.secondary };
     let waiting = s.review.waiting();
