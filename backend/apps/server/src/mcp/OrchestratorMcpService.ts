@@ -955,6 +955,51 @@ function timelineItem(input: {
   };
 }
 
+// Only independent project writers resolve the default branch. Explicitly bound
+// checkouts use their own HEAD. Never switch or reset the registered checkout.
+export const projectWorkerBase = Effect.fn("ProjectWorker.base")(function* (
+  cwd: string,
+  independent: Pick<GitVcsDriver.GitStatusDetails, "hasOriginRemote" | "branch"> | null,
+) {
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const resolve = (revision: string) =>
+    git.resolveCommit({ cwd, revision }).pipe(Effect.orElseSucceed(() => null));
+  const missing = () => failure("invalid_request",
+    "No verifiable starting commit. Reconnect or explicitly select a committed local base.");
+  if (!independent?.hasOriginRemote) {
+    if (independent && independent.branch !== "main") {
+      const main = yield* resolve("refs/heads/main");
+      if (main) return { commitSha: main.commitSha, label: "local main" };
+    }
+    const local = yield* resolve("HEAD");
+    if (!local) return yield* missing();
+    return { commitSha: local.commitSha, label: "local HEAD" };
+  }
+  const advertised = yield* git.execute({
+    operation: "ProjectWorker.defaultBranch", cwd,
+    args: ["ls-remote", "--symref", "origin", "HEAD"], timeoutMs: 4000,
+  }).pipe(Effect.orElseSucceed(() => null));
+  const liveBranch = advertised?.stdout.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
+  const branch = liveBranch ?? (yield* git.resolveDefaultBranchName(cwd, "origin")
+    .pipe(Effect.orElseSucceed(() => null)));
+  if (!branch) return yield* missing();
+  const revision = "refs/remotes/origin/" + branch;
+  let base = yield* resolve(revision);
+  const head = advertised?.stdout.match(/^([0-9a-f]{40,64})\tHEAD$/m)?.[1];
+  let fresh = !!liveBranch && !!head && base?.commitSha === head;
+  if (liveBranch && !fresh) {
+    fresh = yield* git.fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: branch })
+      .pipe(Effect.timeoutOption(Duration.seconds(5)), Effect.map(Option.isSome),
+        Effect.orElseSucceed(() => false));
+    if (fresh) base = yield* resolve(revision);
+  }
+  if (!base) return yield* missing();
+  return {
+    commitSha: base.commitSha,
+    label: fresh ? "origin/" + branch : "cached origin/" + branch + " (offline, refresh before integration)",
+  };
+});
+
 const make = Effect.gen(function* () {
   const crypto = yield* Crypto.Crypto;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -2224,25 +2269,17 @@ const make = Effect.gen(function* () {
             checkoutBrief = "This workspace contains separate local checkouts of the registered repository group members.";
           }
           if (workspaceStrategy === undefined) {
-            const status = defaultSnapshot && !integration ? yield* gitDriver.statusDetailsLocal(cwd, {
+            const status = projectBot ? yield* gitDriver.statusDetailsLocal(cwd, {
               includeDivergence: false, includeBranchChanges: false,
             }).pipe(Effect.mapError(() => failure("invalid_request", "Unable to verify the project checkout."))) : null;
             if (status && !status.isRepo) {
               checkoutBrief = "This is not a Git checkout. Work in the assigned folder and do not run overlapping writers here.";
             } else {
-              // The registered checkout can be on another worker's branch. A bot explicitly
-              // bound to a worktree still uses that worktree, as do explicitly selected bases.
-              const reference = defaultSnapshot && status?.hasOriginRemote && parent.thread.worktreePath === null
-                ? yield* gitDriver.resolveCommit({ cwd, revision: "refs/remotes/origin/HEAD" }).pipe(
-                    Effect.orElseSucceed(() => null),
-                  )
-                : null;
-              const base = reference ?? (yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" }).pipe(
-                Effect.mapError(() => failure("invalid_request",
-                  "This checkout has no verifiable local commit. Commit a starting point or explicitly request shared work.")),
-              ));
-              workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
-              checkoutBrief = `Worktree base: ${reference ? "last fetched origin default" : "local HEAD"} at ${base.commitSha}. Uncommitted edits are not included.`;
+              const independent = projectBot && (integration || parent.thread.worktreePath === null);
+              const { commitSha, label } = yield* projectWorkerBase(cwd, independent ? status : null)
+                .pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver));
+              workspaceStrategy = { type: "worktree", baseRef: commitSha, startFromOrigin: false };
+              checkoutBrief = `Worktree base: ${label} at ${commitSha}. Uncommitted edits are not included. Refresh the default branch before integration and recheck combined changes.`;
             }
           }
           if (integration) {

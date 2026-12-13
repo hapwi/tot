@@ -1,3 +1,4 @@
+import { bindActingFor } from "../src/acting-for.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
-import { taskPullRequest, type OwnPullRequests } from "../src/task-pull-requests.ts";
+import { retryWorkerLinks, taskPullRequest, type OwnPullRequests } from "../src/task-pull-requests.ts";
 import { nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 
 function fixture(t: test.TestContext) {
@@ -199,7 +200,15 @@ test("Tot Chat lists its own thread's links and records a new one through T3's s
     taskPullRequest(f.store, { action, taskId: "task", url: url(7) }, current, async () => {});
   const existingLink = { host: "github.com", repository: "owner/repo", number: 7, url: url(7) };
   const existing = { ...own, list: async () => [existingLink] as never };
-  await run("link", existing);
+  const offline = { ...existing, linkWorker: async (_task, _pr, options) => {
+    options?.remember("worker", "done");
+    throw new Error("Offline");
+  } } satisfies OwnPullRequests;
+  await run("link", offline);
+  assert.equal(f.store.get("task-pr-links", [])[0].pendingWorkerLink?.workerId, "worker");
+  await retryWorkerLinks(f.store, { ...existing, environmentId: "another-host" });
+  assert.equal(commands.length, 1);
+  await retryWorkerLinks(f.store, existing);
   assert.deepEqual(
     [commands[1].type, commands[1].threadId, commands[1].number],
     ["thread.pull-request.link", "worker", 7],
@@ -225,4 +234,20 @@ test("Tot Chat lists its own thread's links and records a new one through T3's s
   worker.thread.pullRequests = [];
   await run("link", existing);
   assert.equal(commands.length, 3, "a newer unaccepted worker run does not get the old PR");
+  await run("unlink", existing);
+  f.store.set("workers:task", []);
+  worker.thread.lineage.parentThreadId = "tot-project-bot:calendar";
+  worker.thread.lineage.relationshipToParent = "subagent";
+  worker.runs.at(-1)!.delegatedTaskId = "assignment";
+  const child = {
+    originId: "task", environmentId: "tot-env", threadId: "worker", projectId: "project",
+    route: "child", taskId: "assignment", dispatch: "project-bot-delegate:assignment",
+  } as const;
+  bindActingFor(f.store, child);
+  await run("link", existing);
+  assert.equal(commands[3]?.threadId, "worker", "one exact project-bot child gets the task PR");
+  await run("unlink", existing);
+  bindActingFor(f.store, { ...child, threadId: "other" });
+  await run("link", existing);
+  assert.equal(commands.length, 5, "multiple children are never guessed from the task name");
 });

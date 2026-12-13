@@ -1,3 +1,4 @@
+import { workerReviewPending } from "../worker-pull-requests.ts";
 import { normalizeModelSelection } from "../model-options.ts";
 import { checkoutDevCommand } from "./project-files-tool.ts";
 import { workerProjectEvidence } from "../project-evidence.ts";
@@ -1454,8 +1455,10 @@ export class NativeMcp {
     }
     if (!browserOperation(operation) && operation !== BROWSER_ACT) {
       const isProjectBot = projection.thread.id.startsWith("tot-project-bot:") && isRecord(claims);
-      const delegate = isProjectBot && name === "delegate_task";
-      const followup = isProjectBot && name === "t3_thread_send";
+      let delegate = isProjectBot && name === "delegate_task";
+      let launchOperation = operation;
+      let replacedThread: string | undefined;
+      let followup = isProjectBot && name === "t3_thread_send";
       const bot =
         (delegate || followup) && isRecord(claims)
           ? this.chat.personaCollaboration.owner(claims, projection)
@@ -1476,9 +1479,7 @@ export class NativeMcp {
           thread.lineage.parentThreadId !== projection.thread.id ||
           thread.lineage.relationshipToParent !== "subagent" ||
           thread.archivedAt ||
-          thread.deletedAt ||
-          thread.settledAt ||
-          thread.settledOverride === "settled"
+          thread.deletedAt
         )
           throw new Error(
             "This worker is settled or unavailable. Use a fresh thread for new work.",
@@ -1513,7 +1514,42 @@ export class NativeMcp {
         };
         assertWorkerControl();
         const [, binding] = workerBindings();
-        if (afterCurrent) {
+        const retired = store.get<{ target: { projectId: string; threadIds: string[] } }>(
+          `merged-worker-closeout:${env}:${thread.id}`,
+        );
+        // A completed delegation can outlive its Git checkout. Start through the normal
+        // project launch path, never reopen history or replay a background notification.
+        if (retired || thread.settledAt || thread.settledOverride === "settled") {
+          const request = bot?.sourceWorkId;
+          const input = bot && projectBotBinding(store, env, projection, bot.run.id)?.messageId;
+          const direct = input && bot && (input === bot.run.userMessageId ||
+            directProjectUserInput(projection, bot.run, input)) &&
+            store.get(`persona-request-kind:${projection.thread.id}:${input}`) === "user";
+          const merged = retired
+            ? retired.target.projectId === thread.projectId && retired.target.threadIds.includes(thread.id)
+            : thread.branch && thread.pullRequests?.some(pr => pr.source !== "stack-dismissed" &&
+                pr.snapshot?.state === "merged" && pr.snapshot.headBranch === thread.branch);
+          if (!merged || !direct || !binding || !request || continuationGate(store, request) ||
+              thread.settledOverride === "active" || thread.pinnedAt || thread.activeRunId ||
+              workerReviewPending(thread) || latest?.status !== "completed" || queued.length ||
+              typeof args.message !== "string" || !args.message.trim())
+            throw new Error("This worker is settled or unavailable. Use a fresh thread for new work.");
+          const replacement = await this.operation(claims, "delegate_task");
+          if (!replacement) throw new Error("This project cannot start a fresh worker.");
+          replacedThread = thread.id;
+          launchOperation = replacement;
+          delegate = true;
+          followup = false;
+          args = {
+            task: args.message,
+            role: "implementation",
+            ...(args.userEvidence ? { userEvidence: args.userEvidence } : {}),
+            clientRequestId: createHash("sha256")
+              .update(JSON.stringify(["merged-followup", env, projection.thread.id, request,
+                thread.id, args.clientRequestId ?? args.message]))
+              .digest("hex").slice(0, 40),
+          };
+        } else if (afterCurrent) {
           const request = bot?.sourceWorkId;
           if (!binding || !bot || !request || continuationGate(store, request))
             throw new Error("The project request or worker assignment is unavailable or held.");
@@ -1589,8 +1625,8 @@ export class NativeMcp {
       const start = () =>
         this.client(claims).rpc(
           "tools/call",
-          { name: operation, arguments: forwarded },
-          nativeTimeout(forwarded, operation),
+          { name: launchOperation, arguments: forwarded },
+          nativeTimeout(forwarded, launchOperation),
         );
       const launch = async () => {
         if (writing && isolation === "shared" && workspace && projectRoot && workspace !== resolve(projectRoot)) {
@@ -1635,6 +1671,8 @@ export class NativeMcp {
           });
         }
       }
+      if (replacedThread && !result.isError && isRecord(receipt))
+        return { ...result, structuredContent: { ...receipt, replacesThreadId: replacedThread } };
       return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
     const threadId = projection.thread.id;

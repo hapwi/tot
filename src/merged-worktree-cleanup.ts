@@ -1,3 +1,4 @@
+import { workerReviewPending } from "./worker-pull-requests.ts";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
@@ -245,6 +246,15 @@ export class MergedWorktreeCleanup {
           ownedRemoteRepository: entry?.ownedRemoteRepository,
         };
         if (receipt.localRemoved) receipt.localReason = receipt.reason;
+        // Older hosts also report partial success when a later branch check fails.
+        if (receipt.localRemoved || /^worktree removed;/i.test(receipt.reason)) {
+          // A slow or interrupted remote delete must never make the retired worker reusable.
+          for (const id of target.threadIds)
+            store.set(`merged-worker-closeout:${environmentId}:${id}`, {
+              target,
+              checkedAt: receipt.checkedAt,
+            });
+        }
         if (receipt.localRemoved && !receipt.ownedRemoteRepository) {
           receipt.reason += " Remote refs left untouched because their ownership was not verified.";
         }
@@ -277,12 +287,6 @@ export class MergedWorktreeCleanup {
         previous.reason === receipt.reason
       )
         receipt.repeats = (previous.repeats ?? 0) + 1;
-      if (receipt.outcome === "removed" || /^worktree removed;/i.test(receipt.reason))
-        for (const id of target.threadIds)
-          store.set(`merged-worker-closeout:${environmentId}:${id}`, {
-            target,
-            checkedAt: receipt.checkedAt,
-          });
       for (const id of target.threadIds)
         store.set(`managed-closeout-worker-status:${environmentId}:${id}`, { ...receipt, target });
       store.set(key, { ...receipt, target });
@@ -367,6 +371,13 @@ export class MergedWorktreeCleanup {
       if (visited.has(path)) continue;
       visited.add(path);
       const owners = byCheckout.get(path)!;
+      const pendingReview = "A linked pull request or stack is open or awaiting verification.";
+      if (owners.some(workerReviewPending)) {
+        const key = `managed-closeout-status:${environmentId}:${path}`;
+        if (store.get<Receipt>(key)?.reason !== pendingReview)
+          store.set(key, { outcome: "kept", reason: pendingReview, checkedAt: Date.now() });
+        continue;
+      }
       if (
         owners.some(
           (thread) =>
@@ -397,6 +408,7 @@ export class MergedWorktreeCleanup {
       );
       if (
         status &&
+        status.reason !== pendingReview &&
         status.reason !== "Owner is active or has pending work." &&
         (status.outcome === "removed" ||
           (Date.now() - status.checkedAt < recheckAfterMs(status) &&
