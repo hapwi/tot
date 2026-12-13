@@ -1,5 +1,5 @@
-import { reviewNotice } from "../src/chat/outcome-review.ts";
-import { outcomeWake } from "../backend/packages/shared/src/totOutcome.ts";
+import { reviewNotice, reviewResult } from "../src/chat/outcome-review.ts";
+import { outcomePrompt, outcomeWake } from "../backend/packages/shared/src/totOutcome.ts";
 import { nativeTotToolName, totToolName } from "../backend/packages/shared/src/totToolNames.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -8706,9 +8706,11 @@ test("outcome reviews inspect the exact native result, correct twice and require
     assert.ok(!inspect.isError, JSON.stringify(inspect));
     assert.deepEqual(inspect.structuredContent.plan, outcome);
     assert.equal(inspect.structuredContent.remaining, 2 - i);
+    assert.deepEqual(inspect.structuredContent.evidence, [], "direct inspection skips worker logs");
     assert.doesNotMatch(JSON.stringify(inspect), /Looks perfect|password|hidden|old-browser/);
     const findings = ["Saw the form submit.", "Text fits at 375px."];
     assert.equal((await review("accept", { findings, evidenceIds: ["probe" + i] })).isError, true);
+    assert.equal((await review("accept", { findings, evidenceIds: ["latest-read"] })).isError, true);
     assert.equal((await call("tot_thread_send", { threadId: "child", message: "Try again" })).isError, true);
     const reason = "The composer is static. Animate the send and replay at phone width.";
     assert.equal((await review("revise", { reason, runId: "stale" })).isError, true);
@@ -8728,10 +8730,33 @@ test("outcome reviews inspect the exact native result, correct twice and require
       assert.match(JSON.stringify(revise), /two correction rounds/);
       lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "browser", threadId, runId: wake,
         toolName: "tot_browser_snapshot", ordinal: 12 } as ChatProjection["turnItems"][number]);
-      await review("inspect");
-      assert.equal((await review("accept", { findings, evidenceIds: ["browser"] })).structuredContent.action, "accept");
+      assert.equal((await review("accept", { findings, evidenceIds: ["latest-read"] })).structuredContent.action, "accept");
       assert.equal(reviewNotice(f.store, "native", lead, wake), "");
     }
   }
   assert.equal(f.nativeCalls.filter(item => item.name === "t3_thread_send").length, 2);
+});
+
+test("execution review keeps just the latest safe diff and check and accepts them in one pass", t => {
+  const f = signedWorkerFixture(t);
+  const parent = f.projections.get(f.botId)!;
+  const plan = { goal: "Fix totals", context: "Imported amounts", criteria: ["Numeric sum"],
+    risk: "Strings concatenate", inspect: "Check the mixed import", proof: "execution", effort: "medium" } as const;
+  const task = { id: "total", threadId: f.botId, childThreadId: "worker",
+    prompt: outcomePrompt({ ...plan, criteria: [...plan.criteria] }, "Fix totals") } as ChatSubagent;
+  const items = Array.from({length: 30}, (_, i) => [
+    { type: "file_change", id: "edit" + i, fileName: "ledger.js", diffStr: "x".repeat(3000) },
+    { type: "command_execution", id: "test" + i, input: "node --test", exitCode: 0,
+      output: i === 29 ? "password=hidden" : "y".repeat(3000) + " 12.5 + 1 = 13.5" },
+  ]).flat().map(item => ({ ...item, runId: "current", threadId: "worker", status: "completed" }));
+  const worker = nativeProjection({ thread: nativeThread("worker"), turnItems: items as ChatProjection["turnItems"] });
+  const check = (args: Record<string, unknown>) =>
+    reviewResult(f.store, "native", task, worker, "current", parent, "bot-run", args).result;
+  const data = JSON.stringify(check({ action: "inspect" }));
+  assert.match(data, /edit29/);
+  assert.match(data, /13.5/);
+  assert.doesNotMatch(data, /password|edit28|test27/);
+  assert.ok(data.length < 1800);
+  assert.equal(check({ action: "accept", runId: "current", findings: ["Mixed input returned 13.5"],
+    evidenceIds: ["edit29", "test28"] })?.runId, "current");
 });
