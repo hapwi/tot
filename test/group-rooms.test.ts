@@ -20,7 +20,7 @@ function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.
     store.close?.();
     rmSync(directory, { recursive: true, force: true });
   });
-  const sent: { id: string; text: string; sourceId: string; context: string }[] = [];
+  const sent: { id: string; text: string; sourceId: string; context: string; replyThreadId?: string }[] = [];
   const replies = new Map<string, string>();
   const tot: string[] = [];
   const groups = new GroupRooms({
@@ -29,7 +29,7 @@ function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.
     totName: () => "Tot",
     members: () => members,
     async send(id, text, sourceId, turn) {
-      sent.push({ id, text, sourceId, context: turn.context });
+      sent.push({ id, text, sourceId, context: turn.context, replyThreadId: turn.replyThreadId });
       return { delivered: true, threadId: `thread-${id}`, messageId: `m-${sent.length}` };
     },
     async replyTo(_threadId, messageId) {
@@ -42,7 +42,7 @@ function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.
     },
     changed() {},
   });
-  return { groups, sent, replies, tot };
+  return { groups, sent, replies, tot, store };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -77,7 +77,7 @@ test("a user post wakes only the mentioned members, or everyone on @everyone", a
   assert.deepEqual(groups.list()[0]!.working.toSorted(), ["nova", "project-bot-pickem", TOT_MEMBER].toSorted());
 });
 
-test("replies land in the room, pass stays quiet and bot mentions cannot reawaken earlier participants", async (t) => {
+test("replies land in the room and bot mentions cannot reawaken earlier participants", async (t) => {
   const { groups, sent, replies, tot } = rooms(t);
   const room = groups.create("Pair", ["nova", "nova-pro", TOT_MEMBER]);
   groups.post(room.id, "@Nova start", "msg-0000000000000003");
@@ -96,7 +96,10 @@ test("replies land in the room, pass stays quiet and bot mentions cannot reawake
   await settle();
   replies.set(`m-${sent.length}`, "(pass)");
   await groups.check();
-  assert.equal(groups.read(room.id).messages.at(-1)!.text, "@Nova anything else?");
+  assert.equal(sent.at(-1)?.replyThreadId, "thread-nova");
+  replies.set(`m-${sent.length}`, "That's everything.");
+  await groups.check();
+  assert.equal(groups.read(room.id).messages.at(-1)!.text, "That's everything.");
 
   groups.post(room.id, "@Tot your view?", "msg-0000000000000005");
   await groups.check();
@@ -329,4 +332,100 @@ test("provider failure keeps explicit bot handoffs working and does not broadcas
   await settle();
   assert.equal(sent.length, 2);
   assert.equal(groups.messages(room.id).at(-1)?.author.kind, "system");
+});
+
+test("a quick follow-up reaches the last speaker without routing, even across an unaddressed note and a gap", async t => {
+  let calls = 0;
+  const { groups, store, sent, replies } = rooms(t, async () => {
+    calls++;
+    return { intent: "quiet", recipients: [] };
+  });
+  const room = groups.create("Hosting", ["nova", "project-bot-pickem"]);
+  store.set(`group-room-messages:${room.id}`, [{
+    id: "old", author: { kind: "bot", id: "project-bot-pickem", name: "nfl-pickem" },
+    text: "Downloads are on hold.", createdAt: new Date(Date.now() - 48 * 60_000).toISOString(),
+  }]);
+  groups.post(room.id, "I don't think we need a hold. Still don't do anything.", "msg-0000000000000111");
+  await settle();
+  groups.post(room.id, "does that make sense ?", "msg-0000000000000112");
+  assert.equal(calls, 1);
+  assert.equal(groups.list()[0]?.routing, false);
+  assert.deepEqual(sent.map(m => m.id), ["project-bot-pickem"]);
+  assert.match(sent[0]!.context, /Downloads are on hold.*Still don't do anything/);
+  assert.doesNotMatch(sent[0]!.context, /pass/i);
+  await settle();
+  replies.set("m-1", "(pass)");
+  groups.onThreadFinished("thread-project-bot-pickem");
+  await settle();
+  assert.equal(sent[1]?.replyThreadId, "thread-project-bot-pickem");
+  assert.equal(sent[1]?.sourceId, sent[0]!.sourceId + ":answer");
+  assert.doesNotMatch(sent[1]!.text, /does that make sense/);
+  replies.set("m-2", "Yes. I'll leave things as they are.");
+  groups.onThreadFinished("thread-project-bot-pickem");
+  await settle();
+  assert.equal(groups.messages(room.id).at(-1)?.text, replies.get("m-2"));
+  assert.deepEqual(groups.list()[0]?.working, []);
+  assert.equal(calls, 1);
+});
+
+test("a named user question cannot disappear after two empty replies", async t => {
+  let calls = 0;
+  const { groups, sent, replies } = rooms(t, async () => { calls++; return null; });
+  const room = groups.create("Team", ["nova", "nova-pro"]);
+  groups.post(room.id, "Nova Pro, what changed?", "msg-0000000000000121");
+  await settle();
+  replies.set("m-1", "");
+  replies.set("m-2", "(pass)");
+  await groups.check();
+  await groups.check();
+  await groups.check();
+  assert.equal(calls, 0);
+  assert.deepEqual(sent.map(m => m.id), ["nova-pro", "nova-pro"]);
+  assert.match(groups.messages(room.id).at(-1)!.text, /couldn't reply/);
+  assert.deepEqual(groups.list()[0]?.working, []);
+});
+
+test("parallel answers and optional peer handoffs do not cause extra nudges", async t => {
+  const { groups, sent, replies } = rooms(t);
+  const room = groups.create("Team", ["nova", "nova-pro"]);
+  groups.post(room.id, "@everyone thoughts?", "msg-0000000000000131");
+  await settle();
+  replies.set("m-1", "Looks good.");
+  replies.set("m-2", "(pass)");
+  await groups.check();
+  groups.post(room.id, "@Nova check this", "msg-0000000000000132");
+  await settle();
+  replies.set("m-3", "@Nova Pro, please confirm.");
+  await groups.check();
+  assert.match(sent[3]!.context, /\(pass\)/);
+  replies.set("m-4", "(pass)");
+  await groups.check();
+  assert.equal(sent.length, 4);
+  assert.deepEqual(groups.list()[0]?.working, []);
+});
+
+test("a follow-up typed during routing reuses the decision and new questions can get the same answer", async t => {
+  const first = Promise.withResolvers<unknown>();
+  let calls = 0;
+  const { groups, sent, replies } = rooms(t, async () => {
+    calls++;
+    return first.promise;
+  });
+  const room = groups.create("Team", ["nova", "nova-pro"]);
+  groups.post(room.id, "Can the specialist confirm?", "msg-0000000000000141");
+  groups.post(room.id, "Are we good?", "msg-0000000000000142");
+  first.resolve({ intent: "answer", recipients: ["m1"] });
+  await settle();
+  assert.equal(calls, 1);
+  replies.set("m-1", "(pass)");
+  await groups.check();
+  assert.deepEqual(sent.map(m => m.id), ["nova-pro", "nova-pro"]);
+  replies.set("m-2", "Yes.");
+  await groups.check();
+  groups.post(room.id, "Does it work?", "msg-0000000000000143");
+  await settle();
+  replies.set("m-3", "Yes.");
+  await groups.check();
+  assert.equal(groups.messages(room.id).filter(m => m.text === "Yes.").length, 2);
+  assert.equal(calls, 1);
 });

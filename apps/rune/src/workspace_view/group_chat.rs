@@ -767,10 +767,9 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
         transcript = transcript.child(if arriving { view.streaming(true) } else { view.arrives_whole() });
         previous = Some(message);
     }
-    let typing = if room.working.is_empty() && !room.routing { None } else {
+    let typing = if room.working.is_empty() { None } else {
         let who = room.working.iter().map(|id| member_name(s, id)).collect::<Vec<_>>();
         let text = match who.as_slice() {
-            [] => "Choosing who should reply…".to_owned(),
             [one] => format!("{one} is replying…"),
             [a, b] => format!("{a} and {b} are replying…"),
             _ => format!("{} people are replying…", who.len()),
@@ -1056,8 +1055,12 @@ mod tests {
         super::show_for_test(&mut s, "g1", json!([]));
         let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
         settle(&mut rt);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("group-working")));
+        rt.state.catalog.groups[0].working.push("tot".into());
+        rt.invalidate();
+        settle(&mut rt);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("group-working")
-            && e.label.as_deref() == Some("Choosing who should reply…")));
+            && e.label.as_deref().is_some_and(|label| label.ends_with(" is replying…"))));
     }
 
     #[test]

@@ -544,7 +544,9 @@ const groupRooms = new GroupRooms({
     return chatProvider.rpc.request("server.groupIntent", { threadId, messageId, context, proof }, { timeoutMs: 9_000 });
   },
   send: (id, text, sourceId, room, mayDispatch) =>
-    personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true, room, mayDispatch }),
+    personaThreads.send(id, text, sourceId, sourceId, [], {
+      projectConversation: true, room, mayDispatch, threadId: room.replyThreadId,
+    }),
   replyTo: (threadId, messageId) => personaThreads.replyTo(threadId, messageId),
   async submitToTot(text, id, room) {
     const session = chatProvider.session();

@@ -252,7 +252,12 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const effectiveConfig = resolved?.config ?? codexConfig;
       const effectiveEnvironment = resolved?.environment ?? resolvedEnvironment;
       const models = yield* getModels;
-      const requestedModel = modelSelection.model;
+      // Route within this provider's live catalog. Leave regular answers and
+      // providers without Luna on the user's selected model.
+      const router = operation === "groupIntent" && models.find(
+        (candidate) => !candidate.isCustom && codexModelFamily(candidate.slug) === "gpt-6-luna",
+      );
+      const requestedModel = router ? router.slug : modelSelection.model;
       const model =
         models.find((candidate) => candidate.slug === requestedModel)?.slug ??
         models.find(
