@@ -62,6 +62,8 @@ type PersonaSendResult = {
   note?: string;
 };
 type ThreadOptions = {
+  // Only the one-to-one composer opts in. Group rooms and review tasks also use projectConversation.
+  directComposer?: boolean;
   projectConversation?: boolean;
   voiceReadback?: boolean;
   fromTot?: boolean;
@@ -1269,6 +1271,7 @@ export class PersonaThreads {
       // Direct messages steer when the provider can take input. Scheduled work and internal
       // follow-through each keep their own reply. A steered input still has its own receipt.
       const queue = Boolean(options.jobKey || options.continuation || assignment);
+      const directChat = options.directComposer && !queue && !options.fromTot && !options.voiceReadback;
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
@@ -1306,6 +1309,7 @@ export class PersonaThreads {
                 text,
                 context: {
                   version: 1, records: options.context?.records ?? [],
+                  ...(directChat ? { totDirectChat: true } : {}),
                   totProjectContext: projectContext.slice(0, 64_000),
                   ...(question ? { totProjectQuestion: true } : {}),
                   ...(options.voiceReadback ? { totVoice: true } : {}),
@@ -1318,7 +1322,9 @@ export class PersonaThreads {
               }
             : {
                 text: brief + workflowNote + text + workerControlEvidence + peers,
-                ...(options.context ? { context: options.context } : {}),
+                ...(directChat
+                  ? { context: { ...(options.context ?? { version: 1, records: [] }), totDirectChat: true } }
+                  : options.context ? { context: options.context } : {}),
               }),
           attachments,
           ...(assignment ? { senderThreadId: assignment.source.threadId } : {}),

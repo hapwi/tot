@@ -2040,7 +2040,7 @@ const server = createServer(async (req, res) => {
           if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
         }
         const delivery = await personaThreads.send(persona.id, text, messageId, messageId, attachments, {
-          context, threadId, participants, projectConversation: directConversation,
+          context, threadId, participants, projectConversation: directConversation, directComposer: directConversation,
         });
         orderedAccepted = delivery.delivered;
         if (delivery.delivered) sendChatUpdate(directConversation ? "threads" : "both");
@@ -4005,6 +4005,7 @@ const server = createServer(async (req, res) => {
         if (!authorized()) return json(res, 403, { error: "This conversation is no longer available." });
         if (!threadUpdates.open(nativeEnvironment, threadId, {
           response: res, authorized,
+          suggestions: !!nativeOwner && view === "messages" && url.searchParams.get("suggestions") === "1",
           ...(direct ? { content: { compact: url.searchParams.get("delta") === "1", load: async () => {
             const page = await read({ recent: true });
             if (!page || res.destroyed || !authorized() ||

@@ -400,7 +400,7 @@ pub fn settings_general_body<S: 'static>(
             "settings-progress-updates", s.host_prefs.progress_updates, DesktopSurfacesState::toggle_progress_updates,
         ),
         toggle_row(
-            "Suggested replies", "Show a likely follow-up prompt in an empty composer.",
+            "Suggested replies", "Press Tab to insert a suggested follow-up in an empty composer. Escape dismisses it.",
             "settings-prompt-suggestions", s.host_prefs.prompt_suggestions, DesktopSurfacesState::toggle_prompt_suggestions,
         ),
     ]));

@@ -343,13 +343,18 @@ test("project handoff history distinguishes Tot's prompts from identical private
   const text = "Check the work currently underway.";
   const historical = await f.threads.send(bot.id, text, `project-bot:legacy-request:${bot.id}`, "legacy-request");
   const direct = await f.threads.send(bot.id, text, "direct-request", "direct-request", [], {
-    projectConversation: true,
+    projectConversation: true, directComposer: true,
   });
   const followup = await f.threads.send(bot.id, text, "persona-continuation:scoped-fixture", "original", [], {
     fromTot: true,
     continuation: true,
   });
   const environment = f.mainSession.environmentId;
+  const suggests = (id?: string) =>
+    (f.messages.find((message) => message.messageId === id)?.context as { totDirectChat?: boolean })?.totDirectChat;
+  assert.equal(suggests(historical.messageId), undefined);
+  assert.equal(suggests(direct.messageId), true);
+  assert.equal(suggests(followup.messageId), undefined);
   const label = (messageId: string, threadId = historical.threadId!, env = environment) =>
     f.threads.handoffSenderLabel(env, threadId, messageId, bot.id);
   assert.equal(label(historical.messageId!), "Tot");

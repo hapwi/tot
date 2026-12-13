@@ -755,7 +755,16 @@ pub struct CoordinatorPendingRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct PromptSuggestion {
+    pub thread_id: String,
+    pub run_id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct CoordinatorStatus {
+    pub prompt_suggestion: Option<PromptSuggestion>,
     #[serde(default)]
     pub backend: Option<String>,
     #[serde(default)]

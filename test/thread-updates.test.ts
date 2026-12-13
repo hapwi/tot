@@ -543,3 +543,50 @@ test("paired peers reconcile accepted messages and replies over real HTTP stream
     );
   }
 });
+
+test("prompt suggestions share a scoped stream and only reach opted-in readers", (t) => {
+  let emit!: (item: { runId: string; text: string } | null) => void;
+  let subscriptions = 0;
+  let signal: AbortSignal | undefined;
+  const feed = new ThreadUpdates({
+    request: (method, payload, options) => {
+      if (method === "orchestration.subscribePromptSuggestion") {
+        assert.deepEqual(payload, { threadId: "project" });
+        subscriptions++;
+        emit = options?.onItem as typeof emit;
+        signal = options?.signal;
+      }
+      return new Promise<never>(() => {});
+    },
+  });
+  t.after(() => feed.close());
+  function open(suggestions: boolean) {
+    const frames: string[] = [];
+    const response = Object.assign(new EventEmitter(), {
+      writableLength: 0,
+      writeHead() {},
+      write(frame: string) { frames.push(frame); },
+      end() { this.emit("close"); },
+    });
+    feed.open("local", "project", {
+      response: response as unknown as ServerResponse, authorized: () => true, suggestions,
+    });
+    return { frames, response };
+  }
+  const history = open(false);
+  assert.equal(subscriptions, 0);
+  const first = open(true);
+  emit({ runId: "latest", text: "  Run the checks  " });
+  const second = open(true);
+  assert.equal(subscriptions, 1);
+  assert.deepEqual(first.frames, ['event: prompt-suggestion\ndata: {"threadId":"project","runId":"latest","text":"Run the checks"}\n\n']);
+  assert.deepEqual(second.frames, first.frames);
+  emit(null);
+  assert.equal(second.frames.at(-1), "event: prompt-suggestion\ndata: null\n\n");
+  assert.deepEqual(history.frames, []);
+  history.response.end();
+  first.response.end();
+  assert.equal(signal?.aborted, false);
+  second.response.end();
+  assert.equal(signal?.aborted, true);
+});

@@ -247,6 +247,7 @@ struct State {
     next_history_read: f64,
     chat_updates: Option<host::chat_updates::ChatUpdates>,
     thread_updates: Option<(History, host::chat_updates::ChatUpdates)>,
+    dismissed_suggestions: std::collections::VecDeque<(String, String)>,
     next_chat_update: f64,
     next_main_chat_update: f64,
     reply_changed: bool,
@@ -2249,6 +2250,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let worker_page = s.worker_history.take(|| Err(HistoryError::Other("The conversation read could not start.".into())));
     let mut fetched = worker_page.or_else(|| s.history.take());
+    changed |= s.thread_updates.as_ref().is_some_and(|(_, feed)| feed.take(host::chat_updates::SUGGESTION));
     let (streamed, reset) = s.thread_updates.as_ref()
         .filter(|(scope, _)| *scope == s.target() && workspace_view::conversation_shown(s))
         .map(|(_, feed)| feed.history()).unwrap_or_default();
@@ -3125,6 +3127,7 @@ impl State {
             next_history_read: 0.,
             chat_updates: None,
             thread_updates: None,
+            dismissed_suggestions: Default::default(),
             next_chat_update: 0.,
             next_main_chat_update: 0.,
             reply_changed: false,

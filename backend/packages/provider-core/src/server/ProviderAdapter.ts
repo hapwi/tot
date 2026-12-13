@@ -61,6 +61,7 @@ export const ProviderAdapterV2TurnMessage = Schema.Struct({
   attachments: Schema.Array(ChatAttachment),
   createdBy: OrchestrationV2ConversationMessage.fields.createdBy,
   creationSource: OrchestrationV2ConversationMessage.fields.creationSource,
+  totDirectChat: Schema.optionalKey(Schema.Literal(true)),
   scheduledTaskId: OrchestrationV2ConversationMessage.fields.scheduledTaskId,
   senderThreadId: OrchestrationV2ConversationMessage.fields.senderThreadId,
 });
@@ -401,11 +402,12 @@ export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
  */
 export const wantsPromptSuggestion = (input: {
   readonly appThread: { readonly lineage: { readonly relationshipToParent?: string | null } };
-  readonly message: { readonly createdBy: string; readonly creationSource: string };
+  readonly message: { readonly createdBy: string; readonly creationSource: string; readonly totDirectChat?: true };
 }): boolean =>
   input.appThread.lineage.relationshipToParent !== "subagent" &&
   input.message.createdBy === "user" &&
-  (input.message.creationSource === "web" || input.message.creationSource === "mobile");
+  (input.message.creationSource === "web" || input.message.creationSource === "mobile" ||
+    (input.message.creationSource === "server" && input.message.totDirectChat === true));
 
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
