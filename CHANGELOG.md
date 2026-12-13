@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project chats can now verify direct requests to clean up other local worktrees and branches while keeping main.
+
 ## 2.25.1 - 2026-12-13
 
 ### Fixed

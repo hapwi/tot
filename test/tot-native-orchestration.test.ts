@@ -16,7 +16,7 @@ import { rememberFact } from "../src/personal-memory.ts";
 import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
 import { RoutineScheduler } from "../src/routines.ts";
-import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import { personaMessageId, PersonaThreads } from "../src/chat/persona-threads.ts";
 import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { VoiceCallThreads } from "../src/voice/call-thread.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
@@ -2206,11 +2206,47 @@ test("a natural voice project question can use Main tools but its call transcrip
 
 const naturalProjectReset = "we can get rid of anything thats not accounted for. we dont need any local work. just get everything in sync please with remote main. so the remaining things just get rid of them please";
 
+const projectCloseout = "and also yeah everything is shipped so dothe proper cleanup now. we dont need any of the other worktrees or brnches";
+
+test("direct project cleanup verifies the exact project composer receipt without a Main message", async (t) => {
+  const { resolveResetAuthority } = await import("../src/chat/project-reset-authority.ts");
+  const f = fixture(t);
+  const threadId = "tot-project-bot:calendar";
+  const personaId = "calendar-bot";
+  const originId = "direct-request";
+  const messageId = personaMessageId(personaId, originId);
+  const run = nativeRun("cleanup", threadId, "running", { userMessageId: messageId });
+  const message = nativeMessage(messageId, {
+    threadId, runId: run.id, creationSource: "server", text: projectCloseout,
+  });
+  const project = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "calendar" }), runs: [run], messages: [message],
+  });
+  const target = { environmentId: "native", threadId, messageId };
+  bindActingFor(f.store, { ...target, originId, dispatch: "act-as-pending:" + personaId,
+    route: "persona", projectId: "calendar" });
+  const verify = () => resolveResetAuthority(f.chat, actingFor(f.store, target), project, run);
+  const record = (recipient: string, text: string) => f.store.set("project-bot-input:" + originId,
+    JSON.stringify(["session", "epoch", "native", null, recipient, text, null, [], [], null, "project-chat"]));
+  record(personaId, projectCloseout);
+  const authority = await verify();
+  assert.equal(authority.scope, "worktrees-and-branches");
+  record("other-bot", projectCloseout);
+  assert.throws(authority.assertCurrent, /changed/);
+  await assert.rejects(verify(), /could not be verified/);
+  record(personaId, "Check the other worktrees.");
+  await assert.rejects(verify(), /could not be verified/);
+});
+
 test("sync intent requires an explicit local discard and exact remote main target", async () => {
   const { projectResetIntent } = await import("../src/chat/project-reset-intent.ts");
+  assert.equal(projectResetIntent("Remove the other worktrees and local branches."), "worktrees-and-branches");
   assert.equal(projectResetIntent(naturalProjectReset), "sync-main");
   assert.equal(projectResetIntent("Please discard all remaining local changes. Sync the checkout to origin/main."), "sync-main");
   for (const text of [
+    projectCloseout + " except the draft",
+    "We don't need any of the other worktrees or branches.",
+    "Do not clean up now. We don't need any other worktrees or branches.",
     "Sync the checkout to origin/main.",
     "We don’t need any local work.",
     "Discard all local changes. Sync the checkout to an unknown branch.",
