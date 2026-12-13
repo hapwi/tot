@@ -4,6 +4,10 @@ use serde_json::{Map, Value, json};
 
 pub(crate) struct PageAction { kind: &'static str, input: Value, scope: Option<uuid::Uuid> }
 impl PageAction {
+    #[cfg(all(feature = "chromium", any(target_os = "macos", target_os = "linux")))]
+    pub(super) fn is_read(&self) -> bool {
+        matches!(self.kind, "snapshot" | "wait_for")
+    }
     pub(crate) fn decode(kind: &str, input: &Map<String, Value>) -> Option<Self> {
         let (kind, fields): (&'static str, &[&str]) = match kind {
             "snapshot" => ("snapshot", &["includeImage", "confirm"]),

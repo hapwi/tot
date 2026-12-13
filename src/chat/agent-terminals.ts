@@ -35,6 +35,37 @@ function previewScript(command: string) {
     return runner[1];
 }
 
+const previewIdleMs = 45 * 60_000;
+
+// Inspect only process IDs and socket states. Don't send HTTP probes (they
+// can start compilations and turn an idle server into an apparently busy one).
+export async function quietPreviewListener(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 ||
+    (process.platform !== "linux" && process.platform !== "darwin")) return false;
+  try {
+    const { stdout } = await exec("ps", ["-axo", "pid=,ppid="], { timeout: 2000, maxBuffer: 2 ** 20 });
+    const children = new Map<number, number[]>();
+    for (const line of stdout.trim().split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (!match) return false;
+      const parent = Number(match[2]);
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent)!.push(Number(match[1]));
+    }
+    const tree = new Set([pid]);
+    for (const id of tree) {
+      if (tree.size > 64) return false;
+      for (const child of children.get(id) ?? []) tree.add(child);
+    }
+    const { stdout: sockets, stderr } = await exec(process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof",
+      ["-nP", "-a", "-p", [...tree].join(","), "-iTCP", "-FpnT"], { timeout: 2500, maxBuffer: 64 * 1024 });
+    return !stderr && (sockets.match(/^n/gm)?.length === 1) && /^TST=LISTEN$/m.test(sockets)
+      && !sockets.includes("->") && !/^TQR=[1-9]/m.test(sockets);
+  } catch {
+    return false;
+  }
+}
+
 const convexDev = /^(?:cvx|(?:(?:npx|bunx|pnpm) )?convex dev)(?: --once)?$/;
 
 // Keep saved development settings out of command text, output and worktree files.
@@ -227,7 +258,7 @@ function projectPageOwner(shell: ShellSnapshot, cwd: string | null): PageOwner |
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "List configured project scripts with scripts. Start a script by scriptId or use command for an authorized foreground process. Run it in the exact project thread or worker checkout. Manage host-owned sessions visible in Tot’s Agent terminals. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running. " +
+    "List configured project scripts with scripts. Start a script by scriptId or use command for an authorized foreground process. Run it in the exact project thread or worker checkout. Manage host-owned sessions visible in Tot’s Agent terminals. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Unused web previews sleep after 45 quiet minutes. Start again on demand. Use keepAlive only when the user wants a persistent server. " +
     previewGuidance,
   inputSchema: {
     type: "object",
@@ -237,6 +268,7 @@ export const terminalTool = {
       command: { type: "string" },
       scriptId: { type: "string", description: "Start one saved project script by its exact ID. Don’t also pass a command." },
       interactiveShell: { type: "boolean" },
+      keepAlive: { type: "boolean" },
       threadId: { type: "string" },
       terminalId: { type: "string" },
       port: {
@@ -353,6 +385,56 @@ export class AgentTerminals {
   }
   private starting = new Set<string>();
   private previews = new Map<string, string>();
+  private quietSince = new Map<string, number>();
+  private sweeping = false;
+
+  private touchPreview(id: string, keepAlive = false) {
+    if (keepAlive) this.quietSince.delete(id);
+    else if (this.quietSince.has(id)) this.quietSince.set(id, Date.now());
+  }
+
+  private trackPreview(id: string, preview: string | undefined, persistent: boolean) {
+    if (preview) this.previews.set(id, preview);
+    else this.previews.delete(id);
+    // Named dev:* scripts can be databases, queues or other non-web services.
+    if (!persistent && preview && ["dev", "preview", "vite", "vite dev", "next dev"].includes(preview))
+      this.quietSince.set(id, Date.now());
+    else this.quietSince.delete(id);
+  }
+
+  async suspendIdlePreviews() {
+    const cutoff = Date.now() - previewIdleMs;
+    if (this.sweeping || this.starting.size || !this.ready ||
+      ![...this.quietSince.values()].some(time => time <= cutoff)) return;
+    this.sweeping = true;
+    const controller = this.controller;
+    try {
+      const rows = await this.metadata();
+      const candidates = rows.filter(row => row.status === "running" && row.pid &&
+        (this.quietSince.get(row.terminalId) ?? Infinity) <= cutoff && Date.parse(row.updatedAt) <= cutoff);
+      if (!candidates.length) return;
+      const { threads } = await this.rpc.shellSnapshot();
+      const busy = new Set(threads.filter(t => !t.deletedAt && (
+        t.activeRunId || t.pendingRuntimeRequest || t.pendingBackgroundTasks?.length || t.heldQueueCount ||
+        ["preparing", "queued", "starting", "running", "waiting"].includes(t.activityRunStatus ?? t.status)
+      )).map(t => t.projectId));
+      for (const { terminalId, threadId, pid, updatedAt } of candidates) {
+        const owner = threads.find(t => t.id === threadId);
+        if (!owner || busy.has(owner.projectId) || !pid || !await quietPreviewListener(pid)) {
+          this.touchPreview(terminalId);
+          continue;
+        }
+        if (controller !== this.controller || !this.ready || this.starting.size ||
+          (this.quietSince.get(terminalId) ?? Infinity) > cutoff) continue;
+        await this.rpc.request("terminal.close", {
+          threadId, terminalId, deleteHistory: false, ifPid: pid, ifUpdatedAt: updatedAt,
+        }, { mutation: true });
+        this.touchPreview(terminalId);
+      }
+    } finally {
+      this.sweeping = false;
+    }
+  }
   private live = new Map<string, AgentTerminalSummary>();
   private ready = false;
   private controller: AbortController | undefined;
@@ -658,6 +740,10 @@ export class AgentTerminals {
     if (this.controller) throw new Error("The terminal metadata feed is already running.");
     const controller = new AbortController();
     this.controller = controller;
+    const sweep = setInterval(() => {
+      // If the backend is offline, the next tick will check a fresh snapshot.
+      void this.suspendIdlePreviews().catch(() => {});
+    }, 120_000).unref();
     let retry: ReturnType<typeof setTimeout>;
     const key = (item: { threadId: string; terminalId: string }) =>
       JSON.stringify([item.threadId, item.terminalId]);
@@ -681,7 +767,10 @@ export class AgentTerminals {
       this.invalidatePages();
       const activeIds = new Set([...this.live.values()].filter((row) =>
         row.status === "running" || row.status === "starting").map((row) => row.terminalId));
-      for (const id of this.previews.keys()) if (!activeIds.has(id)) this.previews.delete(id);
+      for (const id of this.previews.keys()) if (!activeIds.has(id)) {
+        this.previews.delete(id);
+        this.quietSince.delete(id);
+      }
       for (const [id, relay] of this.relays) {
         if (!controller.signal.aborted && this.live.get(relay.ownerKey)?.status === "running") continue;
         relay.close();
@@ -724,6 +813,7 @@ export class AgentTerminals {
     };
     void connect();
     return () => {
+      clearInterval(sweep);
       controller.abort();
       pruneRelays();
       clearTimeout(retry);
@@ -783,6 +873,7 @@ export class AgentTerminals {
   }
   async read(threadId: string, terminalId: string) {
     if (!threadId || !managed.test(terminalId)) throw new Error("Select a managed terminal.");
+    this.touchPreview(terminalId);
     const state = await snapshot<ChatMethods["terminal.open"]["output"]>((accept, signal) =>
       this.rpc.request("terminal.observe", { threadId, terminalId }, {
         signal,
@@ -811,6 +902,7 @@ export class AgentTerminals {
       { threadId, terminalId, deleteHistory: true },
       { mutation: true },
     );
+    this.quietSince.delete(terminalId);
     this.previews.delete(terminalId);
     this.invalidatePages();
     return { closed: true };
@@ -954,8 +1046,7 @@ export class AgentTerminals {
         guard();
         await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
         this.invalidatePages();
-        if (preview) this.previews.set(terminalId, preview);
-        else this.previews.delete(terminalId);
+        this.trackPreview(terminalId, preview, args.keepAlive === true || args.interactiveShell === true);
         return { ...id, status: "restarted" };
       } finally {
         this.starting.delete(key);
@@ -999,18 +1090,23 @@ export class AgentTerminals {
       const running = rows.filter((t) => t.status === "running" || t.status === "starting");
 
       const existing = rows.find((t) => t.threadId === target && t.terminalId.startsWith(prefix));
-      if (existing && (existing.status === "starting" || existing.status === "running"))
+      if (existing && (existing.status === "starting" || existing.status === "running")) {
+        this.touchPreview(existing.terminalId, args.keepAlive === true);
         return {
           threadId: target,
           terminalId: existing.terminalId,
           status: existing.status,
           reused: true,
         };
+      }
       if (preview) {
         const same = running.find((row) =>
           (row.threadId === target || projectThreads?.has(row.threadId)) &&
           row.cwd === cwd && this.previews.get(row.terminalId) === preview);
-        if (same) return { threadId: same.threadId, terminalId: same.terminalId, status: same.status, reused: true };
+        if (same) {
+          this.touchPreview(same.terminalId, args.keepAlive === true);
+          return { threadId: same.threadId, terminalId: same.terminalId, status: same.status, reused: true };
+        }
       }
       const settings = await previewEnvironment(project.workspaceRoot, cwd, command);
       const id = { threadId: target, terminalId: existing?.terminalId ?? prefix + randomUUID() };
@@ -1033,7 +1129,7 @@ export class AgentTerminals {
         throw error;
       }
       this.invalidatePages();
-      if (preview) this.previews.set(id.terminalId, preview);
+      this.trackPreview(id.terminalId, preview, args.keepAlive === true || args.interactiveShell === true);
       return { ...id, status: "started" };
     } finally {
       if (checkoutKey) this.starting.delete(checkoutKey);

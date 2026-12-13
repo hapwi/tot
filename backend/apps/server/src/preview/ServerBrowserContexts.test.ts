@@ -90,6 +90,30 @@ describe("ServerBrowserContexts", () => {
     for (const context of browser.contexts) expect(context.close).toHaveBeenCalled();
   });
 
+  it("retires the empty browser after the last lease and relaunches on demand", async () => {
+    vi.useFakeTimers();
+    const first = makeBrowser();
+    const second = makeBrowser();
+    launches.launch.mockResolvedValueOnce(first as unknown as Browser)
+      .mockResolvedValueOnce(second as unknown as Browser);
+    const pool = new ServerBrowserContexts(options());
+    try {
+      await (await pool.contextFor("default", "a")).close();
+      await vi.advanceTimersByTimeAsync(119_000);
+      const b = await pool.contextFor("default", "b");
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(first.close).not.toHaveBeenCalled();
+      await b.close();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(first.close).toHaveBeenCalledTimes(1);
+      await pool.contextFor("default", "b");
+      expect(second.newContext).toHaveBeenCalledTimes(1);
+    } finally {
+      await pool.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps human profiles persistent without sharing their storage with agents", async () => {
     const human = makeContext();
     const browser = makeBrowser();

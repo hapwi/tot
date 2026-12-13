@@ -598,6 +598,80 @@ test("passive live-page polling shares work and failures do not poison the cache
   assert.equal(scans, 4);
 });
 
+test("idle previews require a quiet listener and project, keep logs and restart on demand", {
+  skip: !["linux", "darwin"].includes(process.platform),
+}, async (t) => {
+  const child = spawn(process.execPath, ["-e", `
+    const s = require("node:net").createServer(() => console.log("connected"));
+    s.listen(0, "127.0.0.1", () => console.log(s.address().port));
+  `]);
+  t.after(() => { child.kill(); });
+  const port = Number((await once(child.stdout, "data"))[0]);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let active = false;
+  let queued = false;
+  const rows: Record<string, unknown>[] = [];
+  const closed: Record<string, unknown>[] = [];
+  let starts = 0;
+  const owner = { id: "worker", projectId: "p", runtimeMode: "full-access", interactionMode: "default" };
+  const rpc = {
+    shellSnapshot: async () => ({ threads: [
+      { ...owner, activeRunId: active ? "run" : null },
+      { id: "sibling", projectId: "p", status: queued ? "queued" : "completed" },
+    ] }),
+    projectSnapshot: async () => [{ id: "p", workspaceRoot: "/checkout" }],
+    request: async (name: string, arg: Record<string, unknown>,
+      opts: { onItem: (v: unknown) => void; signal: AbortSignal }) => {
+      if (name === "subscribeTerminalMetadata") {
+        opts.onItem({ type: "snapshot", terminals: rows });
+        return new Promise<void>(resolve => opts.signal.addEventListener("abort", () => resolve()));
+      }
+      if (name === "terminal.open") {
+        starts++;
+        rows.push({ ...arg, status: "running", pid: child.pid, updatedAt: new Date().toISOString() });
+      }
+      if (name === "terminal.close") {
+        closed.push(arg);
+        rows.length = 0;
+      }
+    },
+  };
+  const terminals = new AgentTerminals(rpc as unknown as T3ChatClient);
+  t.after(terminals.watch(() => {}));
+  const start = (keepAlive = false) => terminals.call({ thread: owner } as ChatMethods["orchestration.getThreadProjection"]["output"],
+    { action: "start", name: "dev", command: "vite", keepAlive }, false, () => {});
+  const sweep = async (minutes: number) => {
+    t.mock.timers.tick(minutes * 60_000);
+    await terminals.suspendIdlePreviews();
+  };
+  await start();
+  await sweep(44);
+  active = true;
+  await sweep(2);
+  active = false;
+  queued = true;
+  await sweep(46);
+  assert.equal(closed.length, 0);
+  queued = false;
+  const connected = once(child.stdout, "data");
+  const { connect } = await import("node:net");
+  const client = connect(port, "127.0.0.1");
+  t.after(() => { client.destroy(); });
+  await connected;
+  await sweep(46);
+  assert.equal(closed.length, 0);
+  client.destroy();
+  await once(client, "close");
+  await sweep(46);
+  assert.deepEqual(closed, [{ threadId: "worker", terminalId: closed[0]?.terminalId,
+    ifPid: child.pid, ifUpdatedAt: new Date(now).toISOString(), deleteHistory: false }]);
+  await start(true);
+  assert.equal(starts, 2);
+  await sweep(60);
+  assert.equal(closed.length, 1);
+});
+
 test("a terminal change during discovery queues one fresh scan for all later callers", async () => {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

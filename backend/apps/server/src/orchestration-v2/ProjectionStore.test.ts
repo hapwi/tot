@@ -1,3 +1,4 @@
+import * as TestClock from "effect/testing/TestClock";
 import { assert, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -1992,6 +1993,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         limit: 20,
       });
       assert.equal(afterRollback.totalItems, 49);
+      yield* TestClock.adjust("11 minutes");
+      assert.deepEqual(yield* store.getTimelinePage(threadId, {
+        view: "project-conversation", recent: false, limit: 20,
+      }), afterRollback);
       assert.notInclude(
         afterRollback.items.map((row) => String(row.sourceItemId)),
         "turn-item:message:cache-u-3",
