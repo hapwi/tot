@@ -4,6 +4,7 @@
 
 ### Improved
 
+- Turn on **Remove filler words** in desktop Dictation settings to trim pauses like “um” and “uh” throughout a recording when you finish.
 - Tot Speech captures the start of your sentence while the model loads, keeps it ready for follow-up drafts, filters high-frequency noise and stops accepting audio when you press Finish.
 - Desktop updates spend less time waiting for the host to stop and reconnect. Tot checks for running workers sooner and reads less old conversation history when resuming work.
 

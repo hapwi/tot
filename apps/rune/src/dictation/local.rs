@@ -157,22 +157,8 @@ impl Recognizer {
             .filter(|segment| !segment.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        Ok(Some(if self.cleanup {
-            remove_leading_hesitations(&text).into()
-        } else {
-            text
-        }))
+        super::fillers::finish(text, self.cleanup).map(Some)
     }
-}
-
-pub(super) fn remove_leading_hesitations(mut text: &str) -> &str {
-    while let Some((word, rest)) = text.split_once(", ")
-        && matches!(word, "Um" | "um" | "Uh" | "uh")
-        && rest.starts_with(|ch: char| ch.is_ascii_lowercase())
-    {
-        text = rest;
-    }
-    text
 }
 
 fn wav(pcm: &[i16]) -> Vec<u8> {

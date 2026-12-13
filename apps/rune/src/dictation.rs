@@ -1,4 +1,5 @@
 mod engine;
+mod fillers;
 use engine::{CHUNK, Job, TotSpeech, Weights};
 use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) mod local;
@@ -330,12 +331,7 @@ fn record(
         stream
             .finalize()
             .map_err(|_| "Couldn’t finish transcription. Please try again.")?;
-        let text = stream.text().full;
-        return Ok(Some(if local::cleanup_enabled(&dir) {
-            local::remove_leading_hesitations(text.trim()).to_owned()
-        } else {
-            text
-        }));
+        return fillers::finish(stream.text().full, local::cleanup_enabled(&dir)).map(Some);
     }
     match legacy {
         Some(recognizer) => {
