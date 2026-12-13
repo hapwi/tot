@@ -2208,3 +2208,31 @@ test("settled project history follows native events and never lists dismissed or
   assert.deepEqual(inventory(), []);
   stream.resolve();
 });
+
+test("group rooms reuse isolated member conversations without steering or replacing private chat", async t => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const send = (roomId: string, id: string) => f.threads.send(bot.id, "User · Launch\nCheck status", id, id, [], {
+    projectConversation: true,
+    room: { id: roomId, name: "Launch", context: "Shared goal: verify downloads", fromBot: false },
+  });
+  const first = await send("a", "group-1");
+  assert.ok(first.threadId);
+  assert.equal(f.actAs.threadOf(bot.id), null);
+  assert.equal(f.messages[0]?.text, "User · Launch\nCheck status");
+  assert.match(JSON.stringify(f.messages[0]?.context), /verify downloads/);
+  assert.deepEqual(f.messages[0]?.dispatchMode, { type: "queue_after_active" });
+  const direct = await f.threads.send(bot.id, "Private", "private", "private");
+  assert.notEqual(first.threadId, direct.threadId);
+  assert.equal((await send("a", "group-2")).threadId, first.threadId);
+  assert.notEqual((await send("b", "group-3")).threadId, first.threadId);
+  assert.equal(f.actAs.threadOf(bot.id), direct.threadId);
+  assert.deepEqual(f.threads.activity(bot.id, bot.projectId).threadIds, [direct.threadId]);
+  const input = f.messages[0]!;
+  f.projection.runs.push({ id: "group-run", userMessageId: input.messageId!, status: "completed" });
+  for (const text of ["Checking…", "Ready.", "Ready."]) {
+    f.projection.turnItems.push({ id: String(f.projection.turnItems.length), type: "assistant_message", runId: "group-run", text });
+  }
+  const result = await f.threads.replyTo(first.threadId, input.messageId!);
+  assert.deepEqual(result, { state: "done", status: "completed", text: "Ready." });
+});

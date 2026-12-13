@@ -63,6 +63,7 @@ type PersonaSendResult = {
   note?: string;
 };
 type ThreadOptions = {
+  room?: import("./group-rooms.ts").RoomTurn;
   // Only the one-to-one composer opts in. Group rooms and review tasks also use projectConversation.
   directComposer?: boolean;
   projectConversation?: boolean;
@@ -594,7 +595,7 @@ export class PersonaThreads {
     const waitingParents = live ? snapshot.waiting : new Set(pending.filter((item) => this.projectWorkers.get(item.messageId)?.some(
           (worker) => ACTIVE.includes(worker.status),
         )).map((item) => item.threadId));
-    const visibleThreads = threads.map((thread) => {
+    const visibleThreads = threads.filter(thread => !this.main.store.get(`group-member-thread:${thread.threadId}`) || thread.attention).map((thread) => {
       const detail = this.projectBotPhases.get(thread.threadId);
       const phase = this.liveProjectBotPhases.get(thread.threadId) ?? detail;
       const working = projectBot ? phase?.state === "working" : thread.working;
@@ -633,7 +634,7 @@ export class PersonaThreads {
         return job ? { ...worker, job } : worker;
       }) : workers,
       threads: visibleThreads,
-      threadIds: threads.map((thread) => thread.threadId),
+      threadIds: visibleThreads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
     };
   }
@@ -747,23 +748,20 @@ export class PersonaThreads {
         sourceMessageId ? `request:${sourceMessageId}` : undefined,
         projectId,
       );
-    const scope = projectId ? `project:${projectId}` : null;
-    // A persona is one continuous conversation: scheduled routine runs queue into it behind any
-    // live turn instead of opening a thread per routine. Older routine threads stay readable.
-    const job: string | null = null;
-    const key = job
-      ? `act-as-job-thread:${id}:${job}`
-      : scope
-        ? `act-as-project-thread:${id}:${projectId}`
-        : null;
+    // Room turns have their own history. Never steer the bot's private conversation
+    // or make a room its primary thread, even if this is the first turn for the bot.
+    const scope = options.room ? `room:${options.room.id}:${projectId ?? this.main.requireSession().projectId}`
+      : projectId ? `project:${projectId}` : null;
+    const key = options.room ? `act-as-room-thread:${id}:${scope}`
+      : scope ? `act-as-project-thread:${id}:${projectId}` : null;
     const existing = key ? this.main.store.get<string>(key) : this.actAs.threadOf(id);
     if (existing && this.actAs.threadIdsOf(id).includes(existing) &&
         (this.main.store.get<string>(`act-as-thread-project:${existing}`) ?? this.main.requireSession().projectId) ===
           (projectId ?? this.main.requireSession().projectId)) return existing;
-    const creationKey = JSON.stringify([id, job, scope]);
+    const creationKey = JSON.stringify([id, scope]);
     let pending = this.creating.get(creationKey);
     if (!pending) {
-      pending = this.createThread(id, job ? `job:${job}` : (scope ?? "main"), projectId, options.assignment?.source.runtimeMode)
+      pending = this.createThread(id, scope ?? "main", projectId, options.assignment?.source.runtimeMode, options.room?.name)
         .then((threadId) => {
           if (key) this.main.store.set(key, threadId);
           return threadId;
@@ -842,7 +840,7 @@ export class PersonaThreads {
       : this.main.modelSelection(session.selection);
   }
 
-  private async createThread(id: string, creationKey?: string, projectOverride?: string, ceiling?: ProjectBotAssignment["source"]["runtimeMode"]) {
+  private async createThread(id: string, creationKey?: string, projectOverride?: string, ceiling?: ProjectBotAssignment["source"]["runtimeMode"], roomName?: string) {
     const persona = this.actAs.recipient(id);
     const session = this.main.requireSession();
     const key = creationKey ? `act-as-thread-create:${id}:${creationKey}` : null;
@@ -869,7 +867,7 @@ export class PersonaThreads {
       commandId: `create:${threadId}`,
       threadId,
       projectId,
-      title: persona.projectBot ? `${persona.name} · Project bot` : `Act As · ${persona.name}`,
+      title: roomName ? `${roomName} · ${persona.name}` : persona.projectBot ? `${persona.name} · Project bot` : `Act As · ${persona.name}`,
       modelSelection: this.personaModel(persona, session),
       runtimeMode: (ceiling && runtimeModes.indexOf(ceiling) < runtimeModes.indexOf(mode) ? ceiling : mode) as Extract<ChatCommand, { type: "thread.create" }>["runtimeMode"],
       interactionMode: "default",
@@ -878,8 +876,9 @@ export class PersonaThreads {
       createdBy: "system",
       creationSource: "server",
     } as ChatCommand);
-    this.actAs.bindThread(id, threadId, persona.projectBot || creationKey === "main" ||
-      (persona.projectId !== undefined && creationKey === `project:${persona.projectId}`));
+    if (roomName) this.main.store.set(`group-member-thread:${threadId}`, true);
+    this.actAs.bindThread(id, threadId, !roomName && (persona.projectBot || creationKey === "main" ||
+      (persona.projectId !== undefined && creationKey === `project:${persona.projectId}`)));
     return threadId;
   }
 
@@ -1271,14 +1270,16 @@ export class PersonaThreads {
         : "";
       // Direct messages steer when the provider can take input. Scheduled work and internal
       // follow-through each keep their own reply. A steered input still has its own receipt.
-      const queue = Boolean(options.jobKey || options.continuation || assignment);
+      const handoff = Boolean(options.fromTot || options.room?.fromBot || options.jobKey || options.continuation || assignment);
+      const queue = Boolean(options.room || options.jobKey || options.continuation || assignment);
       const directChat = options.directComposer && !queue && !options.fromTot && !options.voiceReadback;
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
-        ? "For implementation or multi-step investigation, briefly acknowledge the scope first, then develop a proportionate outcome brief and steer the unfinished owner or use delegate_task (implementation for edits, research for read-only checks). Inspect substantial results with tot_project_review. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
+        ? (options.room ? "For substantial work, " : "For implementation or multi-step investigation, briefly acknowledge the scope first, then ") +
+          "develop a proportionate outcome brief and steer the unfinished owner or use delegate_task (implementation for edits, research for read-only checks). Inspect substantial results with tot_project_review. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1296,7 +1297,7 @@ export class PersonaThreads {
             `Read-only question from ${JSON.stringify(this.actAs.threadOwner(assignment.source.threadId)?.name ?? assignment.source.projectId)}. Answer only the question addressed to your project. Other work in the same message stays with the sender. Answer from your own registered project using tot_project_files list/read. Verify currently shipped behavior at the release tag when relevant. Cite paths and revisions, distinguish verified facts from proposals, and explain what each project needs to provide, how changes propagate and what remains open. Return the answer here for automatic delivery. Do not share private chat, credentials or signing material. Do not edit, delegate, send messages, publish or install anything.`,
             workspaceContext, replyStyle,
           ].join("\n\n")
-        : [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
+        : [options.room?.context ?? "", assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??
@@ -1314,7 +1315,7 @@ export class PersonaThreads {
                   totProjectContext: projectContext.slice(0, 64_000),
                   ...(question ? { totProjectQuestion: true } : {}),
                   ...(options.voiceReadback ? { totVoice: true } : {}),
-                  ...(options.fromTot || queue ? {
+                  ...(handoff ? {
                     totProjectHandoff: options.workerBriefEvidence
                       ? { userEvidence: options.workerBriefEvidence }
                       : {},
@@ -1322,7 +1323,7 @@ export class PersonaThreads {
                 },
               }
             : {
-                text: brief + workflowNote + text + workerControlEvidence + peers,
+                text: brief + workflowNote + (options.room ? options.room.context + "\n" : "") + text + workerControlEvidence + peers,
                 ...(directChat
                   ? { context: { ...(options.context ?? { version: 1, records: [] }), totDirectChat: true } }
                   : options.context ? { context: options.context } : {}),
@@ -1451,9 +1452,10 @@ export class PersonaThreads {
     if (!run || !terminalRunStatuses.has(run.status)) return { state: "working" };
     const outcome = projectBotOutcomeRun(projection, run.id);
     if (!outcome) return { state: "working" };
+    // A room gets the final answer once, without progress messages or duplicate echoes.
     const text = outcome.status === "completed"
       ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
-        .map((reply) => reply.text.trim()).filter(Boolean).join("\n\n")
+        .findLast(reply => reply.text.trim())?.text.trim() ?? ""
       : "";
     const notice = projectBot && outcome.status === "completed"
       ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, outcome.id) : "";
@@ -1462,7 +1464,8 @@ export class PersonaThreads {
 
   async read(id: string, limit = 20, selectedThreadId?: string) {
     const persona = this.actAs.recipient(id);
-    const threadId = selectedThreadId ?? this.actAs.threadOf(id) ?? this.actAs.threadIdsOf(id)[0];
+    const threadId = selectedThreadId ?? this.actAs.threadOf(id) ??
+      this.actAs.threadIdsOf(id).find(thread => !this.main.store.get(`group-member-thread:${thread}`));
     if (threadId && !this.actAs.threadIdsOf(id).includes(threadId))
       throw new Error("That thread does not belong to this persona.");
     if (!threadId) return { persona: persona.name, started: false, messages: [] };
