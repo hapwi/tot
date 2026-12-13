@@ -7,7 +7,7 @@
 - Project work cards now align the activity indicator and controls with the task title. Pause uses two larger, solid bars.
 
 - Tot releases idle Codex, Claude and local MCP processes and lets cold conversation indexes expire. Hidden Chromium tabs can pause in place. Untouched agent pages can release their renderer and reload on demand.
-- Quiet agent web previews can stop after 45 minutes without active project work or connected clients. Ask Tot to start the preview again, or to keep it running.
+- Tot checks for recent traffic and project activity before stopping a known web preview after 45 quiet minutes. Other development services stay running. Ask Tot to start the preview again, or to keep it running.
 
 - Returning to a project within two seconds can reuse its first conversation read. On mobile, the Work area closes when none of its tabs are available.
 
