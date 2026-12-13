@@ -20,4 +20,4 @@ Dictation uses Apple's on-device Speech framework. If the model for your preferr
 
 ## What to expect
 
-The desktop app processes audio in memory. Recognition speed varies with your device and other running workloads. Review names and code before sending.
+Tot Speech processes audio in memory. It starts buffering when the microphone opens, including while the model loads. It filters high-frequency noise on higher-rate inputs and processes 80 ms audio blocks as you speak. Finish cuts off new audio immediately and lets the recognizer complete the last words. The engine keeps model weights available for 90 seconds after dictation, with a fresh recognition session for each draft. Recognition speed varies with your device and other running workloads. Review names and code before sending.

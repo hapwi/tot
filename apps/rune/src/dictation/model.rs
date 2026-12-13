@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-const NAME: &str = "parakeet-unified-en-0.6b-Q8_0.gguf";
+pub(super) const NAME: &str = "parakeet-unified-en-0.6b-Q8_0.gguf";
 const URL: &str = "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf";
 const SIZE: u64 = 731_357_568;
 const HASH: &str = "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795";
@@ -18,15 +18,6 @@ const INVALID: &str = "The speech model didn’t pass verification. Download it 
 
 pub(crate) fn installed(dir: &Path) -> bool {
     fs::metadata(dir.join(NAME)).is_ok_and(|m| m.is_file() && m.len() == SIZE)
-}
-
-pub(super) fn load(dir: &Path) -> Result<transcribe_cpp::Session, String> {
-    let model = transcribe_cpp::Model::load(dir.join(NAME)).map_err(
-        |_| "Couldn’t open Parakeet. Download it again in Settings › General › Dictation.",
-    )?;
-    model
-        .session()
-        .map_err(|_| "Couldn’t start speech recognition. Free some memory and retry.".into())
 }
 
 fn verified_copy(
@@ -199,20 +190,29 @@ mod tests {
         if !installed(&dir) {
             install(&dir, |_| true).unwrap();
         }
-        let mut session = load(&dir).unwrap();
-        let mut stream = session
-            .stream(&Default::default(), &Default::default())
-            .unwrap();
+        use super::super::engine::{CHUNK, Weights, options};
+        let mut weights = Weights::default();
         let pcm: Vec<_> = fs::read(dir.join("test.f32"))
             .unwrap()
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
             .collect();
-        for chunk in pcm.chunks(3200) {
-            stream.feed(chunk).unwrap();
+        for phase in ["cold", "warm"] {
+            let start = std::time::Instant::now();
+            let mut session = weights.session(&dir).unwrap();
+            let mut stream = session.stream(&Default::default(), &options()).unwrap();
+            let ready = start.elapsed();
+            assert!(stream.text().full.is_empty());
+            for chunk in pcm.chunks(CHUNK) {
+                stream.feed(chunk).unwrap();
+            }
+            stream.finalize().unwrap();
+            let text = stream.text().full.to_lowercase();
+            assert!(text.contains("front") && text.contains("center"), "{text}");
+            eprintln!(
+                "{phase} stream ready in {ready:?}, total {:?}",
+                start.elapsed()
+            );
         }
-        stream.finalize().unwrap();
-        let text = stream.text().full.to_lowercase();
-        assert!(text.contains("front") && text.contains("center"), "{text}");
     }
 }

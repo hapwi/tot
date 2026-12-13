@@ -1,3 +1,6 @@
+mod engine;
+use engine::{CHUNK, Job, TotSpeech, Weights};
+use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) mod local;
 pub(crate) mod model;
 
@@ -36,12 +39,20 @@ type Recipient = crate::workspace_view::composer_commands::Recipient;
 struct Session {
     phase: Phase,
     finish: Sender<()>,
+    stopped: Arc<AtomicBool>,
     events: Receiver<Event>,
     recipient: Option<Recipient>,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Dictation {
+    speech: TotSpeech,
     session: Option<Session>,
     pub(crate) notice: Option<String>,
     pub(crate) setup: bool,
@@ -53,11 +64,7 @@ impl Dictation {
         self.session.as_ref().map(|session| session.phase)
     }
 
-    pub(crate) fn start(
-        &mut self,
-        wake: Option<rune::Waker>,
-        recipient: Option<Recipient>,
-    ) {
+    pub(crate) fn start(&mut self, wake: Option<rune::Waker>, recipient: Option<Recipient>) {
         if self.session.is_some() {
             return;
         }
@@ -65,34 +72,32 @@ impl Dictation {
         self.setup = false;
         self.preview.clear();
         if let Ok(dir) = local::directory()
-            && !model::installed(&dir) && local::asset_status(&dir).is_err() {
+            && !model::installed(&dir)
+            && local::asset_status(&dir).is_err()
+        {
             self.setup = true;
             return;
         }
         let (finish, commands) = channel();
         let (events, reply) = channel();
-        let worker = std::thread::Builder::new()
-            .name("tot-dictation".into())
-            .spawn(move || {
-                let post = |event| {
-                    let _ = events.send(event);
-                    if let Some(wake) = &wake {
-                        wake();
-                    }
-                };
-                match record(&commands, &post) {
-                    Ok(None) => {}
-                    Ok(Some(text)) => post(Event::Finished(Ok(text))),
-                    Err(error) => post(Event::Finished(Err(error))),
-                }
-            });
-        if worker.is_err() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        if self
+            .speech
+            .start(Job {
+                commands,
+                stopped: stopped.clone(),
+                events,
+                wake,
+            })
+            .is_err()
+        {
             self.notice = Some("Tot couldn’t start dictation. Try again.".into());
             return;
         }
         self.session = Some(Session {
             phase: Phase::Preparing,
             finish,
+            stopped,
             events: reply,
             recipient,
         });
@@ -103,6 +108,7 @@ impl Dictation {
             && matches!(session.phase, Phase::Recording | Phase::Recorded)
         {
             session.phase = Phase::Transcribing;
+            session.stopped.store(true, Ordering::Release);
             let _ = session.finish.send(());
         }
     }
@@ -174,21 +180,25 @@ fn append(editor: &mut rune::TextEdit, transcript: &str) -> bool {
 
 #[derive(Default)]
 struct Recording {
-    pcm: Vec<i16>,
+    pcm: Vec<f32>,
     error: Option<String>,
 }
 
 fn record(
     commands: &Receiver<()>,
     post: &impl Fn(Event),
+    stopped: &Arc<AtomicBool>,
+    weights: &mut Weights,
 ) -> Result<Option<String>, String> {
     let cancelled = || matches!(commands.try_recv(), Err(TryRecvError::Disconnected));
     let dir = local::directory()?;
-    let mut session = model::installed(&dir).then(|| model::load(&dir)).transpose()?;
-    let mut stream = session.as_mut().map(|engine| engine.stream(&Default::default(), &Default::default()))
-        .transpose().map_err(|_| "Couldn’t start live transcription. Try again.")?;
+    let streaming = model::installed(&dir);
     // Keep existing manual Whisper installations usable offline.
-    let legacy = if stream.is_none() { local::Recognizer::prepare(&dir, &cancelled)? } else { None };
+    let legacy = if !streaming {
+        local::Recognizer::prepare(&dir, &cancelled)?
+    } else {
+        None
+    };
     let mut processed = 0;
     if cancelled() {
         return Ok(None);
@@ -203,20 +213,23 @@ fn record(
         &cpal::default_host(),
         {
             let recording = recording.clone();
+            let stopped = stopped.clone();
             move |rate| {
+                let mut filter = engine::InputFilter::new(rate);
                 let mut resampler = Resampler::new(rate, RATE);
                 let mut samples = Vec::new();
                 move |mono: &mut [f32]| {
+                    if stopped.load(Ordering::Acquire) {
+                        return;
+                    }
+                    filter.apply(mono);
+                    samples.clear();
+                    resampler.process(mono, &mut samples);
                     if let Ok(mut state) = recording.lock() {
                         let room = MAX_SAMPLES.saturating_sub(state.pcm.len());
-                        samples.clear();
-                        resampler.process(mono, &mut samples);
-                        state.pcm.extend(
-                            samples
-                                .iter()
-                                .take(room)
-                                .map(|value| (value.clamp(-1., 1.) * f32::from(i16::MAX)) as i16),
-                        );
+                        state
+                            .pcm
+                            .extend(samples.iter().take(room).map(|value| value.clamp(-1., 1.)));
                     }
                 }
             }
@@ -240,8 +253,16 @@ fn record(
     audio.play().map_err(microphone_error)?;
     post(Event::Recording);
     let start = Instant::now();
+    // Buffer the first syllable while the cold model loads. Finish stops
+    // capture even if the decoder is still processing the previous block.
+    let mut session = streaming.then(|| weights.session(&dir)).transpose()?;
+    let mut stream = session
+        .as_mut()
+        .map(|engine| engine.stream(&Default::default(), &engine::options()))
+        .transpose()
+        .map_err(|_| "Couldn’t start live transcription. Try again.")?;
     let finished = loop {
-        let command = commands.recv_timeout(Duration::from_millis(50));
+        let command = commands.recv_timeout(Duration::from_millis(20));
         if command == Err(RecvTimeoutError::Disconnected) {
             return Ok(None);
         }
@@ -257,15 +278,23 @@ fn record(
             break true;
         }
         if let Some(stream) = &mut stream {
-            let chunk = {
-                let state = recording.lock().map_err(|_| "The microphone stopped recording.")?;
-                if state.pcm.len() >= processed + CHUNK {
-                    Some(state.pcm[processed..processed + CHUNK].to_vec())
-                } else { None }
+            let batch = {
+                let state = recording
+                    .lock()
+                    .map_err(|_| "The microphone stopped recording.")?;
+                let end = state.pcm.len() / CHUNK * CHUNK;
+                state.pcm[processed..end].to_vec()
             };
-            if let Some(chunk) = chunk {
-                if feed(stream, &chunk)? { post(Event::Transcript(stream.text().display())); }
-                processed += CHUNK;
+            let mut changed = false;
+            for chunk in batch.chunks(CHUNK) {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                changed |= feed(stream, chunk)?;
+                processed += chunk.len();
+            }
+            if changed {
+                post(Event::Transcript(stream.text().display()));
             }
         }
         if start.elapsed() >= LIMIT {
@@ -285,7 +314,7 @@ fn record(
             .map_err(|_| "The microphone stopped recording. Try again.")?;
         std::mem::take(&mut state.pcm)
     };
-    if pcm.len() < (RATE / 10) as usize || pcm.iter().all(|sample| *sample == 0) {
+    if pcm.len() < (RATE / 10) as usize || pcm.iter().all(|sample| *sample == 0.) {
         return Err(NO_SPEECH.into());
     }
     if cancelled() {
@@ -293,25 +322,37 @@ fn record(
     }
     if let Some(stream) = &mut stream {
         for chunk in pcm[processed..].chunks(CHUNK) {
-            if cancelled() { return Ok(None); }
+            if cancelled() {
+                return Ok(None);
+            }
             feed(stream, chunk)?;
         }
-        stream.finalize().map_err(|_| "Couldn’t finish transcription. Please try again.")?;
+        stream
+            .finalize()
+            .map_err(|_| "Couldn’t finish transcription. Please try again.")?;
         let text = stream.text().full;
         return Ok(Some(if local::cleanup_enabled(&dir) {
             local::remove_leading_hesitations(text.trim()).to_owned()
-        } else { text }));
+        } else {
+            text
+        }));
     }
     match legacy {
-        Some(recognizer) => recognizer.transcribe(&pcm, &cancelled),
+        Some(recognizer) => {
+            let samples: Vec<_> = pcm
+                .iter()
+                .map(|value| (value * f32::from(i16::MAX)) as i16)
+                .collect();
+            recognizer.transcribe(&samples, &cancelled)
+        }
         None => Ok(None),
     }
 }
 
-const CHUNK: usize = RATE as usize / 5;
-fn feed(stream: &mut transcribe_cpp::Stream<'_>, pcm: &[i16]) -> Result<bool, String> {
-    let samples: Vec<_> = pcm.iter().map(|&n| f32::from(n) / 32768.).collect();
-    stream.feed(&samples).map(|update| update.result_changed)
+fn feed(stream: &mut transcribe_cpp::Stream<'_>, pcm: &[f32]) -> Result<bool, String> {
+    stream
+        .feed(pcm)
+        .map(|update| update.result_changed)
         .map_err(|_| "Local transcription stopped. Please try again.".into())
 }
 
@@ -327,6 +368,7 @@ pub(crate) mod tests {
                 session: Some(Session {
                     phase: Phase::Recording,
                     finish,
+                    stopped: Arc::new(AtomicBool::new(false)),
                     events: reply,
                     recipient: None,
                 }),
@@ -344,7 +386,9 @@ pub(crate) mod tests {
         let mut editor = rune::TextEdit::new("Typed résumé.");
         editor.set_caret(0);
         editor.insert("My ");
+        let stopped = dictation.session.as_ref().unwrap().stopped.clone();
         dictation.finish();
+        assert!(stopped.load(Ordering::Acquire));
         assert_eq!(editor.text, "My Typed résumé.");
         complete(Ok("  Add this.  ".into()));
         assert!(dictation.poll(&mut editor, None));
