@@ -8,6 +8,7 @@
 
 ### Changed
 
+- In group chats, Tot can use your selected model to tell who should answer from the room goal, recent replies and each member’s role. Teammates can ask each other for help without tagging everyone. Direct @mentions still work.
 - Project bots and personas now keep separate conversations for each group. Follow-ups can reach the last speaker without an @mention. A teammate can ask another member for help once per turn, and busy members receive follow-ups in order.
 - Your group messages appear on the right in chat bubbles without an avatar.
 

@@ -1891,7 +1891,7 @@ impl State {
             return persona_working;
         }
         if self.show_groups {
-            return self.catalog.groups.iter().any(|g| !g.working.is_empty());
+            return self.catalog.groups.iter().any(|g| g.routing || !g.working.is_empty());
         }
         if self.show_review {
             return false;

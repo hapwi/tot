@@ -767,9 +767,10 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
         transcript = transcript.child(if arriving { view.streaming(true) } else { view.arrives_whole() });
         previous = Some(message);
     }
-    let typing = if room.working.is_empty() { None } else {
+    let typing = if room.working.is_empty() && !room.routing { None } else {
         let who = room.working.iter().map(|id| member_name(s, id)).collect::<Vec<_>>();
         let text = match who.as_slice() {
+            [] => "Choosing who should reply…".to_owned(),
             [one] => format!("{one} is replying…"),
             [a, b] => format!("{a} and {b} are replying…"),
             _ => format!("{} people are replying…", who.len()),
@@ -1046,6 +1047,17 @@ mod tests {
             "latest": {"text": "Ready", "at": "2026-12-09T10:00:00Z", "author": bot.name},
         }])).unwrap();
         s
+    }
+
+    #[test]
+    fn routing_does_not_claim_a_member_is_replying() {
+        let mut s = room_state();
+        s.catalog.groups[0].routing = true;
+        super::show_for_test(&mut s, "g1", json!([]));
+        let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("group-working")
+            && e.label.as_deref() == Some("Choosing who should reply…")));
     }
 
     #[test]

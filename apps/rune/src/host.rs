@@ -460,6 +460,8 @@ pub struct GroupRoom {
     pub name: String,
     #[serde(default)]
     pub members: Vec<GroupMember>,
+    #[serde(default)]
+    pub routing: bool,
     /// Members replying now.
     #[serde(default)]
     pub working: Vec<String>,

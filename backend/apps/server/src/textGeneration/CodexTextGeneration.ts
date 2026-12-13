@@ -118,7 +118,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
   const encodeJsonForOperation = (
-    operation: TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation,
+    operation: TextGenerationOperations.Operation | TextGenerationOperations.IsolatedOperation,
     value: unknown,
   ): Effect.Effect<string, TextGenerationError> =>
     encodeJsonString(value).pipe(
@@ -226,7 +226,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     modelSelection,
     attachments,
     investigate,
-  }: TextGenerationOperations.Request<S, TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation>): Effect.fn.Return<
+  }: TextGenerationOperations.Request<S, TextGenerationOperations.Operation | TextGenerationOperations.IsolatedOperation>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
     S["DecodingServices"]
@@ -260,7 +260,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         )?.slug ??
         requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
-      const reasoningEffort =
+      const reasoningEffort = operation === "groupIntent" ? "low" :
         getModelSelectionStringOptionValue(modelSelection, "reasoningEffort") ??
         DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
       const serviceTier = resolved ? undefined : getCodexServiceTierOptionValue(modelSelection);
@@ -277,7 +277,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           : {}),
       };
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
-      const voiceOverview = operation === "generateVoiceOverview";
+      const isolated = operation === "generateVoiceOverview" || operation === "groupIntent";
       const enabledMcpServers = yield* listEnabledMcpServers({
         binary,
         cwd,
@@ -285,7 +285,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         // `codex mcp` rejects --strict-config; the overrides still apply.
         launchArgs: execLaunchArgs.filter((arg) => arg !== "--strict-config"),
       });
-      if (voiceOverview && enabledMcpServers === null)
+      if (isolated && enabledMcpServers === null)
         return yield* new TextGenerationError({ operation, detail: "Could not isolate Codex tools." });
       const mcpServersOff = codexMcpServersOff(enabledMcpServers ?? []);
       const spawnCommand = yield* resolveSpawnCommand(
@@ -298,7 +298,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           // prevents for Claude.
           ...CODEX_NO_PLUGIN_ARGS,
           ...(mcpServersOff ? ["--config", mcpServersOff] : []),
-          ...(voiceOverview ? [
+          ...(isolated ? [
             "--config", 'web_search="disabled"',
             "--disable", "shell_tool",
             "--disable", "unified_exec",
@@ -415,6 +415,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
   return {
     ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson),
+    groupIntent: TextGenerationOperations.groupIntentFromRunner(runCodexJson),
     generateVoiceOverview: TextGenerationOperations.voiceOverviewFromRunner(runCodexJson),
   };
 });

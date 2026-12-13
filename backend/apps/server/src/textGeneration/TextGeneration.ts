@@ -69,6 +69,16 @@ export const make = Effect.gen(function* () {
       ),
     );
   return TextGeneration.of({
+    groupIntent: (input) => registry.getInstance(input.modelSelection.instanceId).pipe(
+      Effect.flatMap((instance) =>
+        instance?.enabled && instance.textGeneration.groupIntent
+          ? instance.textGeneration.groupIntent(input)
+          : Effect.fail(new TextGenerationError({
+              operation: "groupIntent",
+              detail: "This provider does not support isolated group routing.",
+            })),
+      ),
+    ),
     generateVoiceOverview,
     generateCommitMessage: (input) =>
       resolveInstance(registry, "generateCommitMessage", input.modelSelection.instanceId).pipe(
