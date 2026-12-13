@@ -459,6 +459,7 @@ impl Browser {
             match (args.get("url").and_then(Value::as_str).and_then(safe_url), args.get("reload")) {
                 (Some(url), None) => {
                     let tab = &mut self.tabs[index];
+                    tab.last_site_origin = None;
                     tab.url = url.clone();
                     tab.loading = true;
                     tab.title.clear();

@@ -42,6 +42,20 @@ impl Viewport {
     }
 }
 
+fn google_accounts(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" && url.host_str() == Some("accounts.google.com") && url.port().is_none()
+}
+
+impl super::Tab {
+    pub(super) fn remember_sign_in_site(&mut self) {
+        let page = reqwest::Url::parse(&self.url).ok();
+        if page.as_ref().is_some_and(google_accounts) { return; }
+        self.last_site_origin = page.filter(|url| self.artifact.is_none() && self.error.is_none()
+            && url.scheme() == "https" && url.has_host() && url.username().is_empty() && url.password().is_none())
+            .map(|url| url.origin().ascii_serialization());
+    }
+}
+
 impl Browser {
     fn sign_in_page(&self) -> Option<(TabId, reqwest::Url)> {
         let tab = self.tab()?;
@@ -50,6 +64,15 @@ impl Browser {
             && !tab.floating && url.scheme() == "https"
             && url.has_host() && url.username().is_empty() && url.password().is_none())
             .then_some((tab.id, url))
+    }
+    fn external_sign_in(&self) -> Option<(TabId, String)> {
+        let (id, url) = self.sign_in_page()?;
+        let origin = if google_accounts(&url) {
+            self.tab()?.last_site_origin.clone()?
+        } else {
+            url.origin().ascii_serialization()
+        };
+        Some((id, origin))
     }
     fn private_sign_in_target(&self) -> Option<TabId> {
         if !self.tab()?.shareable() { return None; }
@@ -297,6 +320,7 @@ pub(super) fn favorite_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut B
 pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> impl IntoIterator<Item = El> {
     b.current_page().map(|page| {
         let private = b.tab().is_some_and(|tab| tab.private_sign_in);
+        let google = reqwest::Url::parse(&page.url).is_ok_and(|url| google_accounts(&url));
         let external = el().key("browser-toolbar-external").size(28., 28.).center().radius(8.).continuous_corners()
             .role("button").label("Open externally").help("Open externally").cursor(Cursor::Pointer).focusable(true)
             .hover_fill(c.well_hover).child(icon(&EXTERNAL, 15.).color(c.secondary))
@@ -309,7 +333,7 @@ pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
              move |s: &mut S| get(s).begin_annotation()),
          super::tool("browser-toolbar-screenshot", "Attach screenshot to draft", &CAMERA,
              ready && b.annotation_target.is_some() && b.annotation_pending.is_none(), c,
-             move |s: &mut S| get(s).attach_annotation())].into_iter().chain((!private).then_some(external))
+             move |s: &mut S| get(s).attach_annotation())].into_iter().chain((!private && !google).then_some(external))
     }).into_iter().flatten()
 }
 
@@ -495,10 +519,40 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
         .child(close)
 }
 
+fn external_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
+    key: &str, label: &str) -> Option<El> {
+    let target = b.external_sign_in()?;
+    let hint = format!("Open {} for passkeys or autofill. Your session stays in that browser.", target.1);
+    Some(button(key, label, true, c, move |s: &mut S, tx| {
+        if get(s).external_sign_in().as_ref() != Some(&target) { return; }
+        get(s).dismiss_panel();
+        if tx.open_url_then(&target.1, move |s: &mut S, result, _| {
+            if result.is_err() { get(s).notice = Some("Couldn’t open your default browser.".into()); }
+        }).is_err() {
+            get(s).notice = Some("Couldn’t open your default browser.".into());
+        }
+    }).help(&hint))
+}
+
+pub(super) fn google_sign_in_help<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> Option<El> {
+    if !b.tab()?.url.contains("/v3/signin/rejected") { return None; }
+    let (_, page) = b.sign_in_page()?;
+    if !google_accounts(&page) || page.path().trim_end_matches('/') != "/v3/signin/rejected" { return None; }
+    let message = match b.external_sign_in() {
+        Some((_, origin)) => format!("Google blocked sign-in here. Open {origin} in your default browser. You’ll stay signed in there only."),
+        None => "Google blocked sign-in here. Open the original site in your default browser to use passkeys or autofill.".into(),
+    };
+    Some(bar(c).child(text(message).font(NOTE).color(c.secondary).grow(1.).min_w(0.).wrap().role("status"))
+        .children(external_button(b, get, c, "browser-google-external", "Open site")))
+}
+
 pub(super) fn private_sign_in_status<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let paused = b.tab().is_some_and(|tab| tab.binding.is_some());
-    bar(c).child(text("Sign in here. Agents can’t see this page.")
+    let google = b.sign_in_page().is_some_and(|(_, page)| google_accounts(&page));
+    let message = if google { "Private tab. Agents can’t see this page." } else { "Sign in here. Agents can’t see this page." };
+    bar(c).child(text(message)
         .font(NOTE).color(c.secondary).grow(1.).min_w(0.).wrap().role("status"))
+        .children((!google).then(|| external_button(b, get, c, "browser-private-external", "Open in browser")).flatten())
         .child(button("browser-finish-sign-in", if paused { "Hand back to Tot" } else { "Done" },
             true, c, move |s: &mut S, _| get(s).finish_private_sign_in()))
 }
@@ -662,21 +716,7 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
         .child(row().w_full().items_center().gap(4.)
             .child(text("Browser controls").font(SECTION_TITLE).color(c.text).grow(1.).min_w(0.).single_line())
             .child(super::tool("browser-menu-close", "Close browser controls", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel())))
-        .children(b.sign_in_page().map(|(id, page)| {
-            let origin = page.origin().ascii_serialization();
-            let hint = format!("Open {origin} for passkeys, security keys, or other sign-in options. Your session stays in that browser.");
-            button("browser-sign-in-external", "Open site in default browser", true, c, move |s: &mut S, tx| {
-                if !get(s).sign_in_page().is_some_and(|(active, page)| active == id && page.origin().ascii_serialization() == origin) {
-                    return;
-                }
-                get(s).dismiss_panel();
-                if tx.open_url_then(&origin, move |s: &mut S, result, _| {
-                    if result.is_err() { get(s).notice = Some("Couldn’t open your default browser.".into()); }
-                }).is_err() {
-                    get(s).notice = Some("Couldn’t open your default browser.".into());
-                }
-            }).help(&hint)
-        }))
+        .children(external_button(b, get, c, "browser-sign-in-external", "Open site in default browser"))
         .children({
             #[cfg(target_os = "linux")]
             { (!chromium).then(|| password_buttons(b, get, c)).flatten().map(|buttons| menu_group(c).child(buttons)) }
@@ -761,6 +801,55 @@ mod tests {
         rt.frame(3. / 60.);
         assert!(rt.state.panel.is_none());
         assert!(!rt.elements().iter().any(|item| item.key.as_deref() == Some("browser-menu")));
+    }
+
+    #[test]
+    fn google_sign_in_uses_only_the_same_tabs_last_secure_site() {
+        let mut browser = Browser::new();
+        browser.new_tab("https://app.test/path?token=secret");
+        let id = browser.tab().unwrap().id;
+        browser.apply(Event::Committed { id });
+        browser.apply(Event::Loading { id, loading: false });
+        for url in ["https://accounts.google.com/o/oauth2/auth", "https://accounts.google.com/v3/signin/rejected"] {
+            browser.apply(Event::Url { id, url: url.into() });
+            browser.apply(Event::Committed { id });
+            assert_eq!(browser.external_sign_in(), Some((id, "https://app.test".into())));
+        }
+        browser.apply(Event::Url { id, url: "http://unsafe.test/".into() });
+        browser.apply(Event::Committed { id });
+        browser.apply(Event::Url { id, url: "https://accounts.google.com/v3/signin/rejected".into() });
+        browser.apply(Event::Committed { id });
+        assert!(browser.external_sign_in().is_none());
+    }
+
+    #[test]
+    fn google_rejection_offers_only_the_previous_https_origin_on_click() {
+        let mut browser = Browser::new();
+        browser.new_tab("https://example.test:8443/start?token=private");
+        let id = browser.tab().unwrap().id;
+        browser.apply(Event::Committed { id });
+        browser.apply(Event::Loading { id, loading: false });
+        browser.begin_private_sign_in();
+        let popup = next_tab_id();
+        let rejected = "https://accounts.google.com/v3/signin/rejected?redirect_uri=https://evil.test&state=secret";
+        browser.apply(Event::OpenTab { id: popup, opener: id, url: rejected.into() });
+        browser.apply(Event::Committed { id: popup });
+        browser.apply(Event::Loading { id: popup, loading: false });
+        let mut rt = Runtime::new(browser, surface, (430., 600.), Env::new(true, 1.));
+        rt.frame(0.);
+        assert!(rt.take_url_requests().is_empty());
+        let [x, y, w, h] = rt.elements().iter()
+            .find(|el| el.key.as_deref() == Some("browser-google-external")).unwrap().rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.take_url_requests(), ["https://example.test:8443"]);
+        assert!(rt.state.tab().unwrap().private_sign_in);
+        rt.state.new_tab(rejected);
+        let id = rt.state.tab().unwrap().id;
+        rt.state.apply(Event::Committed { id });
+        rt.state.apply(Event::Loading { id, loading: false });
+        assert!(rt.state.external_sign_in().is_none());
     }
 
     #[test]

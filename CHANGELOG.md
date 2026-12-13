@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Private sign-in offers your default browser for passkeys and saved passwords. If Google blocks sign-in, Tot can reopen the previous HTTPS site without forwarding the Google sign-in link. Your session stays in the browser you use.
+
 ## 2.22.0 - 2026-12-13
 
 - Temporary agent tabs close shortly after work finishes. Routine browser listings hide personal tabs. Tabs you share, take over or ask Tot to show stay open.

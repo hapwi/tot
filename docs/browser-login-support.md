@@ -2,14 +2,17 @@
 
 ## Current Rune desktop
 
-Open the site in the Work area. On a loaded HTTPS page, choose **More browser controls → Sign in privately** before entering credentials. If Tot controls the tab, take control first. The same tab stays open and shares the usual local WebKit profile. Tot drops the tab from agent inventory, rejects new claims and stops returning pending observations. Site popups stay inside Tot and inherit the restriction. Close the private tab and its popups when you finish. Other tabs on this desktop can reuse the site's session when the site permits it.
+Open the site in the Work area. On a loaded HTTPS page, choose **More browser controls → Sign in privately** before entering credentials. If Tot controls the tab, take control first. The same tab stays open and uses its existing local browser profile. Tot drops the tab from agent inventory, rejects new claims and stops returning pending observations. Site popups stay inside Tot and inherit the restriction. Close any sign-in popups, then choose **Done** or **Hand back to Tot** only once sensitive information is off the page. Other tabs on this desktop can reuse the site's session when the site permits it.
 
 Private sign-in is not an incognito profile. It keeps automation and Tot's screenshot attachments away from the sign-in page. Enter an authenticator app, text message, or recovery code directly if the site offers one. When a verification popup closes, Tot returns you to the tab that opened it if that tab is still open. Private mode alone does not save credentials. Browser sessions on other devices stay separate.
 
-If a passkey, security key, or another method cannot run in Tot, choose **More browser controls → Open site in default browser** on the loaded HTTPS page. This starts at the site's home address so it does not pass along a one-time link or callback URL. Sign in from there. Your browser keeps its own session. This does not sign you in to Tot or copy cookies, passwords, or passkeys.
+If a passkey, security key, or another method cannot run in Tot, choose **Open in browser** on the private sign-in bar or **More browser controls → Open site in default browser** on the loaded HTTPS page. This starts at the site's home address so it does not pass along a one-time link or callback URL. Sign in from there. Your browser keeps its own session. This does not sign you in to Tot or copy cookies, passwords, or passkeys.
+
+[Google may block embedded sign-in](https://support.google.com/accounts/answer/7675428?hl=en) even when you control the tab. On Google's rejection page, **Open site** opens the displayed HTTPS origin in your default browser. Check the address first. Tot uses the previous site in that tab or its opener and ignores Google's redirect parameters. If Tot has no eligible site, open the original website directly in your browser.
 
 | Work browser | Autofill | Passkeys and hardware keys |
 | --- | --- | --- |
+| macOS and Linux, Chromium (default) | Use your default browser for password manager autofill. | Use your default browser for passkeys. Tot does not provide a system passkey provider integration. |
 | macOS, WKWebView | No general Apple Passwords or third-party vault integration in this build. | A macOS 27.3 fixture exposed the WebAuthn API. Arbitrary-site passkeys and security keys still require Apple's browser authorization for the Rune bundle. No entitled build or authenticator was tested. |
 | Linux, WebKitGTK | Save and fill one password per HTTPS origin in an embedded Work tab with an available desktop keyring. No import or vault integration. | A loopback fixture on WebKitGTK 2.54.3 returned no `PublicKeyCredential` or `navigator.credentials` in a secure context. Chromium exposed both APIs on the same fixture. No authenticator was connected or tested. |
 
