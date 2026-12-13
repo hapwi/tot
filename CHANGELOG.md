@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project chats show delivery, queue and live work status with elapsed time. Project leads can see active workers when you send a follow-up and route multi-step investigations to a research worker.
+- Context can recover the current breakdown from long Codex sessions after compaction, even when the full log exceeds 64 MB.
 - Tot Browse clicks and types faster in Chromium. Agents can replace existing field text and wait for the requested page URL.
 
 - Enter and Return submit searches inside Chromium pages. Slow pages can return current text, tables or a requested screenshot when the page outline stalls. Google verification pages pause browser automation.

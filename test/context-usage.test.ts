@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, writeSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contextReport, contextUsage } from "../src/chat/context-usage.ts";
@@ -122,6 +122,29 @@ test("Context uses only the active, matching Codex history through the measured 
   assert.deepEqual(updated.categories.find(c => c.label === "Tools")?.details?.map(p => [p.label, p.count]), [["Projects", 1]]);
   assert.doesNotMatch(JSON.stringify(updated), /secret|tot_project_read|tot_browser_open/);
   const fallback = contextUsage(active);
+  // A sparse discarded prefix represents a long-running project. Only the
+  // latest valid replacement window and its matching reading may contribute.
+  const large = (sessionId: string) => {
+    const fd = openSync(path, "w");
+    try {
+      writeSync(fd, JSON.stringify({ ...meta, payload: { ...meta.payload, id: sessionId } }) + "\n");
+      const compacted = { timestamp: date, ordinal: 12, type: "compacted",
+        payload: { replacement_history: [
+          { type: "message", role: "user", content: [{ text: "secret!!" }] },
+        ] } };
+      const tail = [compacted, measure, { ...compacted, timestamp: "2026-02-04T12:00:00Z" }];
+      writeSync(fd, "\n" + tail.map(e => JSON.stringify(e)).join("\n"), 65 * 1024 * 1024);
+    } finally {
+      closeSync(fd);
+    }
+  };
+  large(id);
+  const replay = await contextReport(active, home);
+  assert.equal(replay.categories.find(c => c.label === "Messages")?.tokens, 2);
+  assert.equal(replay.categories.find(c => c.label === "System")?.tokens, 3);
+  assert.doesNotMatch(JSON.stringify(replay), /secret/);
+  large("other");
+  assert.deepEqual(await contextReport(active, home), fallback);
   for (const change of [() => { meta.payload.id = "different"; },
     () => { meta.payload.id = id; measure.timestamp = "2026-02-04T12:00:00Z"; },
     () => { measure.timestamp = date; measure.payload.info.last_token_usage.input_tokens = 84; }]) {

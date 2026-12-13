@@ -105,6 +105,17 @@ describe("T3 orchestration provider instructions", () => {
       assert.isUndefined(personaSystem);
       const leadSystem = t3OrchestrationSystemPrompt(true, "tot-project-bot:repo");
       assert.include(leadSystem ?? "", "## Tot tool routing");
+      assert.include(leadSystem ?? "", "Dispatch in this project directly");
+      assert.notInclude(leadSystem ?? "", "via tot_act_as");
+      assert.include(t3OrchestrationSystemPrompt(true, "tot-chat:main") ?? "", "via tot_act_as");
+      assert.include(t3AcpPromptWithInstructions({
+        prompt: "Check the cache.",
+        state: { interactionMode: "default", hasT3Mcp: true },
+        threadId: "tot-project-bot:repo",
+      }), "Dispatch in this project directly");
+      assert.include(t3OrchestrationPromptForFirstRun({
+        prompt: "Check the cache.", runOrdinal: 1, hasT3Mcp: true, threadId: "tot-project-bot:repo",
+      }), "Dispatch in this project directly");
 
       const workerAcp = t3AcpPromptWithInstructions({
         prompt: "Run the check.",

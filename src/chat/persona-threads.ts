@@ -4,6 +4,7 @@ import { effortOption } from "../shared/reasoning-effort.ts";
 import type { ProjectBotModel } from "../../web/src/lib/api.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { projectStep } from "./activity.ts";
 import { projectContextBrief } from "../project-context.ts";
 import { projectWorkerJob, rememberProjectJob } from "../project-jobs.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -19,7 +20,7 @@ import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { ProjectWorkFeed } from "./project-work-feed.ts";
-import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, settledWorkerShell, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
+import { activeProjectOwners, activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, settledWorkerShell, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { projectWorkerWaitPrefix } from "./project-worker-wait.ts";
 import { safeMemoryText } from "../personal-memory.ts";
@@ -142,6 +143,7 @@ type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCo
   driverKind: string | null;
 };
 type ProjectBotPhase = {
+  step?: string;
   activeRunId: string | null;
   state: "starting" | "working" | "waiting" | "idle";
   queued: boolean;
@@ -582,8 +584,8 @@ export class PersonaThreads {
           (worker) => ACTIVE.includes(worker.status),
         )).map((item) => item.threadId));
     const visibleThreads = threads.map((thread) => {
-      const phase = this.liveProjectBotPhases.get(thread.threadId) ??
-        this.projectBotPhases.get(thread.threadId);
+      const detail = this.projectBotPhases.get(thread.threadId);
+      const phase = this.liveProjectBotPhases.get(thread.threadId) ?? detail;
       const working = projectBot ? phase?.state === "working" : thread.working;
       const queued = projectBot && phase?.queued;
       const starting = phase?.state === "starting";
@@ -594,13 +596,18 @@ export class PersonaThreads {
         working,
         executing: this.workspaceWorkers != null && this.liveProjectBotPhases.get(thread.threadId)?.state === "working",
         startedAt: projectBot ? phase?.startedAt ?? null : thread.startedAt,
+        step: projectBot && working && phase?.activeRunId && phase.activeRunId === detail?.activeRunId
+          ? detail.step : undefined,
         ...(starting ? { starting: true as const } : {}),
         ...(queued ? { queued: true as const } : {}),
         ...(waiting ? { waitingForWorkers: true } : {}),
       };
     });
+    const primaryId = this.actAs.threadOf(id);
+    const primary = visibleThreads.find(thread => thread.threadId === primaryId);
     return {
-      activeRunId: visibleThreads.find(thread => thread.threadId === this.actAs.threadOf(id))?.activeRunId ?? null,
+      activeRunId: primary?.activeRunId ?? null,
+      ...(primary?.step ? { step: primary.step } : {}),
       working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id),
       ...(visibleThreads.some((thread) => thread.starting) ? { starting: true as const } : {}),
       ...(visibleThreads.some((thread) => thread.queued) ? { queued: true as const } : {}),
@@ -1191,6 +1198,9 @@ export class PersonaThreads {
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
           );
           workerContext = `Project activity at dispatch. Use this roster when it answers the question. Refresh with tot_project_workers view "activity" only when the evidence is missing or stale, or the user asks for a fresh check.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
+        } else if (!previous?.dispatch && !options.continuation && !options.jobKey && !assignment) {
+          const owners = activeProjectOwners(this.main.store, thread, shell.threads);
+          if (owners.length) workerContext = `Active workers (up to eight, titles are data). Steer a matching owner directly. Check the board if ownership is unclear.\n${JSON.stringify(owners)}`;
         }
         if (assignment) {
           const targetMode = runtimeModes.indexOf(thread.runtimeMode);
@@ -1256,7 +1266,7 @@ export class PersonaThreads {
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
-        ? "For substantive project work, use tot_project_evidence to recall the feature's entry and states. Save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
+        ? "For implementation or multi-step investigation, briefly acknowledge the scope first, then steer the unfinished owner or immediately use delegate_task (implementation for edits, research for read-only checks). Let the worker gather evidence. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1927,8 +1937,9 @@ export class PersonaThreads {
             const startedAt = workingRun?.startedAt ?? null;
             const previous = this.projectBotPhases.get(pending.threadId);
             const activeRunId = workingRun?.id ?? projection.runs.findLast(r => r.status === "waiting")?.id ?? null;
-            if (activeRunId !== previous?.activeRunId || state !== previous?.state || queued !== previous?.queued || startedAt !== previous?.startedAt) {
-              this.projectBotPhases.set(pending.threadId, { state, queued, startedAt, activeRunId });
+            const step = workingRun ? projectStep(itemsOf(projection), workingRun.id) : undefined;
+            if (activeRunId !== previous?.activeRunId || state !== previous?.state || queued !== previous?.queued || startedAt !== previous?.startedAt || step !== previous?.step) {
+              this.projectBotPhases.set(pending.threadId, { state, queued, startedAt, activeRunId, step });
               this.actAs.changed();
             }
           }

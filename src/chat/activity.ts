@@ -53,7 +53,8 @@ const settled = new Set(["completed", "failed", "cancelled", "canceled", "interr
 const phrases: [RegExp, string][] = [
   [/search|google|lookup/, "Searching the web…"],
   [/fetch|browser|preview|navigate|page/, "Browsing…"],
-  [/worker thread launch|thread launch|thread send|assignment|route|dispatch/, "Starting a worker…"],
+  [/delegate task|worker thread launch|thread launch|assignment|route|dispatch/, "Starting a worker…"],
+  [/thread send|worker control/, "Updating a worker…"],
   [/act as|personas|specialist|consult/, "Asking a teammate…"],
   [/project status|project overview|project evidence|project files|context|status/, "Looking into it…"],
   [/memory|remember|recall/, "Checking memory…"],
@@ -80,4 +81,14 @@ export function chatStep(activity: { type?: string; title?: string; status?: str
   }
   const title = (latest.title ?? "").toLowerCase();
   return phrases.find(([pattern]) => pattern.test(title))?.[1] ?? "Working on it…";
+}
+
+// Project chats share the coordinator's public step vocabulary. A tool name
+// or payload must never become the status text sent to a client.
+export function projectStep(items: readonly { runId?: string | null; type: string; toolName?: unknown; status?: unknown }[], runId: string) {
+  const item = items.findLast(i => i.runId === runId);
+  if (!item || item.type === "user_message") return "Waiting for first reply…";
+  if (item.type === "assistant_message") return "Responding…";
+  const activity = publicChatActivity(item, null, "");
+  return activity ? chatStep([activity]) : "Project lead working…";
 }

@@ -1,6 +1,6 @@
 import { ContextSizes, ToolCatalog, toolGroup } from "./context-details.ts";
 import { constants } from "node:fs";
-import { open, readdir } from "node:fs/promises";
+import { open, readdir, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,31 @@ async function rollout(home: string, id: string) {
   }
 }
 
+const replayLimit = 64 * 1024 * 1024;
+
+// A long-lived project can have years of discarded history. Search backwards
+// in bounded blocks for the last replacement window at or before this reading.
+// Only a top-level record header can be a boundary, never embedded message text.
+async function replayStart(file: FileHandle, size: number, at: number) {
+  if (size <= replayLimit) return 0;
+  const block = 1024 * 1024;
+  const buffer = Buffer.allocUnsafe(block + 256);
+  const floor = size - replayLimit;
+  for (let end = size; end > floor;) {
+    const start = Math.max(floor, end - block);
+    const length = Math.min(size, end + 256) - start;
+    if ((await file.read(buffer, 0, length, start)).bytesRead !== length) return;
+    const data = buffer.subarray(0, length);
+    for (let pos = data.lastIndexOf('\n{', end - start - 1); pos >= 0;
+         pos = pos > 0 ? data.lastIndexOf('\n{', pos - 1) : -1) {
+      const header = data.toString("utf8", pos + 1, pos + 256);
+      const match = /^\{"timestamp":"([^"]+)",(?:"ordinal":\d+,)?"type":"compacted",/.exec(header);
+      if (match && Date.parse(match[1]!) <= at) return start + pos + 1;
+    }
+    end = start;
+  }
+}
+
 type Item = {
   type: string; name?: string; role?: string; call_id?: string;
   tools?: Parameters<ToolCatalog["update"]>[0]; arguments?: string; input?: string; output?: unknown;
@@ -39,7 +64,9 @@ export async function codexContext(id: string, reading: Reading,
   if (!file) return;
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || !stat.size || stat.size > 64 * 1024 * 1024) return;
+    if (!stat.isFile() || !stat.size) return;
+    const start = await replayStart(file, stat.size, at);
+    if (start === undefined) return;
     let report = new ContextSizes();
     const calls = new Map<string, [string, string]>();
     let base = "";
@@ -87,8 +114,18 @@ export async function codexContext(id: string, reading: Reading,
         }
       }
     }
-    let verified = false;
-    for await (const line of file.readLines({ end: stat.size - 1 })) {
+    // Keep the identity check even when skipping discarded windows.
+    if (start) {
+      const header = Buffer.allocUnsafe(Math.min(start, 1024 * 1024));
+      const { bytesRead } = await file.read(header, 0, header.length, 0);
+      const newline = header.subarray(0, bytesRead).indexOf(10);
+      if (newline < 0) return;
+      const meta = JSON.parse(header.toString("utf8", 0, newline));
+      if (meta.type !== "session_meta" || meta.payload.id !== id) return;
+      base = meta.payload.base_instructions?.text ?? "";
+    }
+    let verified = start > 0;
+    for await (const line of file.readLines({ start, end: stat.size - 1 })) {
       if (!line.trim()) continue;
       const { type, payload, timestamp } = JSON.parse(line);
       if (!verified) {

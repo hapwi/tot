@@ -40,6 +40,10 @@ pub struct Host {
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Channel {
+    #[serde(default, skip_serializing)]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub step: Option<String>,
     #[serde(skip_serializing)]
     pub active_run_id: Option<String>,
     pub latest_reply_id: Option<String>,
