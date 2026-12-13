@@ -1334,9 +1334,13 @@ fn chrome_actions(s: &State, c: &Colors) -> El {
         menu: true,
     }, c, State::toggle_agent_terminals);
     if running > 0 {
-        terminals = terminals.child(el().absolute(CHROME_BUTTON_W - 13., 0.).min_w(12.).h(12.)
-            .px(2.).center().radius(6.).fill(c.action)
-            .child(label(&running.to_string(), TextStyle::new(9., 600.), c.on_action)));
+        // Match the line box to the badge so the baseline lands on a whole pixel.
+        let digits = TextStyle::new(9., 600.).mono().lh(12.);
+        terminals = terminals.child(
+            el().key("terminal-count").pin(None, Some(0.), Some(1.), None)
+                .min_w(12.).h(12.).px(2.).center().radius(6.).fill(c.action)
+                .child(label(&running.to_string(), digits, c.on_action)),
+        );
     }
     row().key("chrome-actions").gap(CHROME_ACTION_GAP).items_center()
         .child(terminals)
