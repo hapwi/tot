@@ -55,6 +55,10 @@ impl Browser for Tab {
     async fn handoff(&self, _: i64, _: &str) -> Result<HandoffResult> {
         bail!("Use Tot's browser handoff")
     }
+    // Keep native input events without synthetic mouse paths and typing pauses.
+    async fn human_input(&self, _: i64) -> bool {
+        false
+    }
     async fn read_only(&self, tab: i64) -> bool {
         tab != self.id as i64 || !super::bot_input(self.id)
     }
@@ -225,6 +229,10 @@ impl Engine {
             {
                 return Err(CdpError::TargetClosed);
             }
+            #[cfg(test)]
+            if std::env::var_os("TOT_BROWSE_BENCH").is_some() {
+                eprintln!("CDP {}", message["method"]);
+            }
             let pointer = (message["method"] == "Input.dispatchMouseEvent")
                 .then(|| {
                     Some([
@@ -235,12 +243,13 @@ impl Engine {
                 .flatten();
             tx.send(Work::Agent(id, message))
                 .map_err(|_| CdpError::Disconnected)?;
-            (out.wake)();
             if let Some(point) = pointer {
                 out.post(Event::ChromiumPointer {
                     id,
                     point: Some(point),
                 });
+            } else {
+                (out.wake)();
             }
             Ok(())
         }));
@@ -984,7 +993,26 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     {
         options.insert("selector".into(), json!(selector));
     }
-    for ignored in ["clear", "includeImage", "confirm", "timeoutMs"] {
+    if name == "fill" {
+        if let Some(text) = options.remove("text") {
+            options.insert("value".into(), text);
+        }
+        if !options.contains_key("ref") && !options.contains_key("selector") {
+            options.insert("selector".into(), json!(":focus"));
+        }
+    }
+    // The host polls unmatched conditions. Avoid a full page query while the
+    // requested URL is still loading, and recheck it after a DOM wait.
+    let includes = options.remove("urlIncludes");
+    let needle = includes.as_ref().and_then(Value::as_str);
+    if kind == "wait_for" && let Some(part) = needle {
+        let matched = url.contains(part);
+        if !matched || !["selector", "text", "ref"].iter().any(|k| options.contains_key(*k)) {
+            return Ok(json!({"matched":matched,"url":url}));
+        }
+    }
+    let timeout = options.remove("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(4800).clamp(1, 4800);
+    for ignored in ["clear", "includeImage", "confirm"] {
         options.remove(ignored);
     }
     if kind == "snapshot" {
@@ -992,11 +1020,17 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
         options.insert("compact".into(), json!(false));
         options.insert("maxItems".into(), json!(150));
     }
-    options.insert("timeout".into(), json!(4800));
+    options.insert("timeout".into(), json!(timeout));
     options.insert("tab".into(), json!(tab.id));
-    let tool = browse_page::managed_tools()
-        .into_iter()
-        .find(|tool| tool.spec().name == name)
+    // Managed tools are stateless. Keep page and ownership state in each call's context.
+    static TOOLS: std::sync::LazyLock<HashMap<String, Arc<dyn browse_core::Tool>>> =
+        std::sync::LazyLock::new(|| {
+            browse_page::managed_tools()
+                .into_iter()
+                .map(|tool| (tool.spec().name, tool))
+                .collect()
+        });
+    let tool = TOOLS.get(name)
         .ok_or_else(|| anyhow::anyhow!("Unsupported managed browser action"))?;
     let ctx = ToolContext {
         browser: tab.clone(),
@@ -1078,20 +1112,18 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
             json!({"browserError":reason.unwrap_or_else(|| "Browse could not complete this action".into())}),
         );
     }
-    if let Some(value) = result.structured_content {
-        return Ok(value);
-    }
-    let text = result
+    let mut data = result.structured_content.unwrap_or_else(|| result
         .content
         .into_iter()
         .find_map(|item| match item {
             Content::Text { text } => Some(text),
             _ => None,
         })
-        .unwrap_or_default();
-    let mut data = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({})));
     if kind == "wait_for" {
-        data["matched"] = json!(data["ok"] == true);
+        let on_page = needle.is_none_or(|part| tab.url.lock().unwrap().contains(part));
+        data["matched"] = json!(data["ok"] == true && on_page);
     }
     Ok(data)
 }
@@ -1198,12 +1230,14 @@ fn cef_managed_smoke() {
             session: Arc::new(AtomicBool::new(true)),
             binding: Arc::new(AtomicBool::new(true)),
         });
+        let start = Instant::now();
         let handle = e.runtime.spawn({
             let url = url.clone();
             async move { browse(tab, decoded, &url).await }
         });
         until(14, &|| handle.is_finished());
         let result = e.runtime.block_on(handle).unwrap().unwrap();
+        eprintln!("BROWSE {kind} {:.2} ms", start.elapsed().as_secs_f64() * 1000.);
         eprintln!("{kind}: {:.400}", result.to_string());
         result
     };
@@ -1214,7 +1248,49 @@ fn cef_managed_smoke() {
     assert!(snap["accessibilityTree"].as_str().unwrap().contains("Box score"));
     action("click", json!({"selector":"#inspect"}));
     until(5, &|| e.state.borrow().pages[&id].title == "Inspected");
+    if std::env::var_os("TOT_BROWSE_BENCH").is_some() {
+        e.script(id, r##"
+            const t = document.querySelector('table');
+            for (let i = 0; i < 240; i++) {
+                const r = t.insertRow();
+                r.insertCell().textContent = 'Team ' + i;
+                r.insertCell().textContent = i;
+            }
+            const button = document.querySelector('#inspect');
+            const other = document.createElement('button');
+            other.id = 'other';
+            other.textContent = 'Next';
+            other.style.marginLeft = '450px';
+            button.after(other);
+            window.hits = 0;
+            button.onclick = other.onclick = () => { document.querySelector("#name").value = ""; document.title = 'Hit ' + (++window.hits) };
+            document.title = 'Dense';
+        "##, Reply::Control);
+        until(5, &|| e.state.borrow().pages[&id].title == "Dense");
+        for i in 0..=20 {
+            let start = Instant::now();
+            let snap = action("snapshot", json!({}));
+            assert!(snap["visibleText"].as_str().unwrap().contains("Team 239"));
+            assert!(snap["accessibilityTree"].as_str().unwrap().contains("Inspected"));
+            assert!(!snap["renderedTables"].is_null());
+            let target = if i % 2 == 0 { "#other" } else { "#inspect" };
+            let clicked = action("click", json!({"selector":target}));
+            assert!(clicked["browserError"].is_null(), "{clicked}");
+            until(3, &|| e.state.borrow().pages[&id].title == format!("Hit {}", i + 1));
+            let typed = action("type", json!({"selector":"#name","text":format!("search {i:02}")}));
+            assert!(typed["browserError"].is_null(), "{typed}");
+            eprintln!("CYCLE {i} {:.2}", start.elapsed().as_secs_f64() * 1000.);
+        }
+        e.script(id, "document.title=document.querySelector('#name').value", Reply::Control);
+        until(3, &|| e.state.borrow().pages[&id].title == "search 20");
+    }
     action("type", json!({"selector":"#name","text":"Tot"}));
+    let filled = action("type", json!({"selector":"#name","text":"search result","clear":true}));
+    assert!(filled["browserError"].is_null(), "{filled}");
+    e.script(id, "document.title=document.querySelector('#name').value", Reply::Control);
+    until(3, &|| e.state.borrow().pages[&id].title == "search result");
+    assert_eq!(action("wait_for", json!({"urlIncludes":"127.0.0.1"}))["matched"], true);
+    assert_eq!(action("wait_for", json!({"urlIncludes":"wrong/path","text":"Seattle"}))["matched"], false);
     action("scroll", json!({"deltaY":400}));
     show(680);
     until(5, &|| e.surface(id).unwrap().latest().is_some());
