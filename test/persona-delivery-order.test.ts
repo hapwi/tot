@@ -234,6 +234,24 @@ function mainHandoff(f: ReturnType<typeof fixture>, botId: string, source: strin
   }, source) as ReturnType<PersonaThreads["send"]>;
 }
 
+test("direct project follow-ups include only active owners from the existing snapshot", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const first = await f.threads.send(bot.id, "Check site speed.", "a", "a");
+  const worker = { id: "owner", title: "Investigate caching", projectId: "calendar", status: "running",
+    lineage: { parentThreadId: first.threadId, relationshipToParent: "subagent" } };
+  f.shellWorkers.push(worker, { ...worker, id: "sibling", projectId: "shop" },
+    { ...worker, id: "foreign", lineage: { ...worker.lineage, parentThreadId: "another" } },
+    { ...worker, id: "closed", settledOverride: "settled" }, { ...worker, id: "held", heldQueueCount: 1 });
+  const count = f.shellRequests.length;
+  await f.threads.send(bot.id, "Include mobile timings.", "b", "b");
+  const context = (f.messages.at(-1)?.context as { totProjectContext: string }).totProjectContext;
+  assert.equal(f.shellRequests.length, count + 1);
+  assert.deepEqual(JSON.parse(context.split("\n").at(-1)!), [
+    { threadId: "owner", title: "Investigate caching", status: "running" },
+  ]);
+});
+
 test("project bot delivery stays in one project across retries, restart, and model changes", async (t) => {
   const f = fixture(t);
   const calendar = ownedProjects(f);

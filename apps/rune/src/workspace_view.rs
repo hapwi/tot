@@ -3927,8 +3927,23 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let bot = reply.map(|reply| {
         let working = matches!(reply, "Working" | "Starting");
         let session = (s.page == Page::Main).then(|| s.activity.coordinator_session()).flatten();
-        let phrase = match reply {
-            "Working" => {
+        let project = match &s.page {
+            Page::Project(id) => s.catalog.project_bots.iter().find(|bot| bot.id == *id),
+            _ => None,
+        };
+        let phrase = match (reply, project) {
+            ("Working", Some(bot)) => {
+                let step = if bot.working {
+                    bot.step.as_deref().unwrap_or("Project lead working…")
+                } else {
+                    "Waiting for first reply…"
+                };
+                match bot.started_at.as_deref().filter(|_| bot.working).and_then(elapsed_since) {
+                    Some(elapsed) => format!("{step} · {elapsed}"),
+                    None => step.to_owned(),
+                }
+            }
+            ("Working", None) => {
                 let step = session.and_then(|session| session.step.clone());
                 let since = session.and_then(|session| session.step_started_at.as_deref());
                 match step.as_deref() {
@@ -3936,8 +3951,10 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
                     Some(step) => step.to_owned(),
                 }
             }
-            "Starting" => "Starting…".into(),
-            other => other.to_owned(),
+            ("Starting", Some(bot)) if bot.starting => "Starting project lead…".into(),
+            ("Starting", Some(_)) => "Sending request…".into(),
+            ("Starting", _) => "Starting…".into(),
+            (other, _) => other.to_owned(),
         };
         // A steady label, so assistive tech is not re-announced on every step change.
         let status = if reply == "Working" { format!("{title} is working") } else { phrase.clone() };
@@ -3949,7 +3966,8 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
         }
         bot = bot.child(if working {
             // New words roll up into place once; a fresh key per phrase replays the rise.
-            el().key(format!("composer-phrase-{phrase}")).shrink().min_w(0.).clip_rounded(0.)
+            let key_phrase = phrase.split(" · ").next().unwrap_or(&phrase);
+            el().key(format!("composer-phrase-{key_phrase}")).shrink().min_w(0.).clip_rounded(0.)
                 .child(el().shrink().min_w(0.)
                     .looping(rune::LoopSpec::slide(0.26, [0., 0.7], [0., 0.]).easing(rune::Easing::EASE_OUT))
                     .loop_times(1)

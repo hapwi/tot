@@ -186,6 +186,22 @@ fn worker_mini_chat_keeps_status_in_its_header() {
 }
 
 #[test]
+fn composer_activity_tracks_project_receipts_before_the_catalog_catches_up() {
+    use crate::host::SendPhase;
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.catalog.project_bots[0].working = false;
+    s.track_send("direct".into());
+    assert!(crate::activity::composer_activity(&s).reply == Some(SendPhase::Starting));
+    for phase in [SendPhase::Queued, SendPhase::Working, SendPhase::Unconfirmed] {
+        s.send_started.get_mut(&s.page).unwrap().receipt_phase = Some(phase);
+        assert!(crate::activity::composer_activity(&s).reply == Some(phase));
+    }
+    s.send_started.clear();
+    assert!(crate::activity::composer_activity(&s).reply == None);
+}
+
+#[test]
 fn composer_activity_separates_live_work_and_preserves_layout() {
     use crate::host::{Catalog, CoordinatorSession};
 
@@ -263,8 +279,13 @@ fn composer_activity_separates_live_work_and_preserves_layout() {
         });
         settle(&mut rt);
         assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker running. Open project team"));
-        rt.update(|s, _| s.catalog.project_bots[0].working = true);
+        rt.update(|s, _| {
+            s.catalog.project_bots[0].working = true;
+            s.catalog.project_bots[0].step = Some("Starting a worker…".into());
+            s.catalog.project_bots[0].started_at = Some("2026-01-01T00:00:00Z".into());
+        });
         rt.frame(0.);
+        assert!(find(&rt, "composer-phrase-Starting a worker…").is_some());
         assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker running. Open project team"));
         assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Calendar is working")));
         press(&mut rt, "composer-activity");

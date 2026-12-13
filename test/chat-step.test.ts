@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chatStep } from "../src/chat/activity.ts";
+import { chatStep, projectStep } from "../src/chat/activity.ts";
 
 test("the status line names the coordinator's current step from its recorded activity", () => {
   assert.equal(chatStep([]), "Thinking…");
@@ -13,4 +13,13 @@ test("the status line names the coordinator's current step from its recorded act
   assert.equal(chatStep([{ type: "dynamic_tool", title: "frobnicate", status: "running" }]), "Working on it…");
   // Between steps the model is deciding what to do next.
   assert.equal(chatStep([{ type: "dynamic_tool", title: "tot act as", status: "completed" }]), "Thinking…");
+});
+
+test("project activity follows only the current run and distinguishes dispatch from a running worker", () => {
+  const tool = { id: "1", runId: "r", type: "mcp_tool_call", toolName: "mcp__tot__delegate_task", status: "running", input: "private" };
+  assert.equal(projectStep([tool], "new"), "Waiting for first reply…");
+  assert.equal(projectStep([tool], "r"), "Starting a worker…");
+  assert.equal(projectStep([{ ...tool, toolName: "t3_thread_send" }], "r"), "Updating a worker…");
+  assert.equal(projectStep([{ ...tool, status: "completed" }], "r"), "Thinking…");
+  assert.equal(projectStep([{ ...tool, type: "command_execution" }], "r"), "Running a command…");
 });

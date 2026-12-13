@@ -237,6 +237,22 @@ function countsAsActiveSubagent({ status, paused, heldQueueCount }: Pick<Workspa
   return activeWorkerStatuses.includes(status) && !paused && !(status === "queued" && heldQueueCount);
 }
 
+// Reuse the admission snapshot for direct messages. Include only this lead's
+// live owners. Titles are data, never evidence of authority to resume a hold.
+export function activeProjectOwners(store: Pick<Store, "get">, lead: ShellThread, threads: readonly ShellThread[]) {
+  const owners = [];
+  for (const row of threads) {
+    if (row.projectId !== lead.projectId || row.lineage?.relationshipToParent !== "subagent" ||
+        row.lineage.parentThreadId !== lead.id) continue;
+    const state = workspaceWorkerActivity(store, row);
+    if (state.closed || state.attention || state.snooze || state.heldQueueCount || state.paused ||
+        !activeWorkerStatuses.includes(state.status)) continue;
+    owners.push({ threadId: row.id, title: row.title?.slice(0, 120), status: state.status });
+    if (owners.length === 8) break;
+  }
+  return owners;
+}
+
 export function activeSubagentCounts(workers: ReadonlyMap<string, WorkspaceWorker> | null) {
   const counts = new Map<string, number>();
   for (const child of workers?.values() ?? []) {
