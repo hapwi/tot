@@ -37,33 +37,76 @@ function previewScript(command: string) {
 
 const previewIdleMs = 45 * 60_000;
 
-// Inspect only process IDs and socket states. Don't send HTTP probes (they
-// can start compilations and turn an idle server into an apparently busy one).
-export async function quietPreviewListener(pid: number) {
+// A package script's name alone is not evidence that it runs a web server.
+async function webPreview(preview: string | undefined, cwd: string) {
+  const known = (runner?: string) => runner === "vite" || runner === "vite dev" || runner === "next dev";
+  if (preview !== "dev" && preview !== "preview") return known(preview);
+  try {
+    const path = join(cwd, "package.json");
+    const file = await lstat(path);
+    if (!file.isFile() || file.size > 262144) return false;
+    const { scripts } = JSON.parse(await readFile(path, "utf8"));
+    const command = scripts?.[preview];
+    if (typeof command !== "string" || scripts["pre" + preview] || scripts["post" + preview]) return false;
+    return known(previewScript(command.replace(/^vite preview\b/, "vite")));
+  } catch {
+    return false;
+  }
+}
+
+// Compare cumulative counters on the actual listener, including short requests
+// that finished between sweeps. Never generate traffic to test for idleness.
+async function listenerActivity(pid: number) {
+  if (process.platform === "linux") {
+    const io = await readFile(`/proc/${pid}/io`, "utf8");
+    return /^rchar: (\d+)\nwchar: (\d+)$/m.exec(io)?.[0];
+  }
+  const { stdout } = await exec("/usr/bin/nettop",
+    ["-P", "-n", "-x", "-L", "1", "-p", String(pid), "-J", "bytes_in,bytes_out"], { timeout: 2500 });
+  for (const line of stdout.split("\n")) {
+    const row = /\.(\d+),(\d+),(\d+),?\s*$/.exec(line);
+    if (row && Number(row[1]) === pid) return row[2] + ":" + row[3];
+  }
+}
+
+async function quietPreviewListener(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0 ||
-    (process.platform !== "linux" && process.platform !== "darwin")) return false;
+    (process.platform !== "linux" && process.platform !== "darwin")) return;
   try {
     const { stdout } = await exec("ps", ["-axo", "pid=,ppid="], { timeout: 2000, maxBuffer: 2 ** 20 });
     const children = new Map<number, number[]>();
     for (const line of stdout.trim().split("\n")) {
       const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-      if (!match) return false;
+      if (!match) return;
       const parent = Number(match[2]);
       if (!children.has(parent)) children.set(parent, []);
       children.get(parent)!.push(Number(match[1]));
     }
     const tree = new Set([pid]);
     for (const id of tree) {
-      if (tree.size > 64) return false;
+      if (tree.size > 64) return;
       for (const child of children.get(id) ?? []) tree.add(child);
     }
     const { stdout: sockets, stderr } = await exec(process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof",
       ["-nP", "-a", "-p", [...tree].join(","), "-iTCP", "-FpnT"], { timeout: 2500, maxBuffer: 64 * 1024 });
-    return !stderr && (sockets.match(/^n/gm)?.length === 1) && /^TST=LISTEN$/m.test(sockets)
-      && !sockets.includes("->") && !/^TQR=[1-9]/m.test(sockets);
+    const listener = /^p(\d+)$/m.exec(sockets);
+    const endpoint = /^n(.+)$/m.exec(sockets);
+    if (stderr || !listener || !endpoint || sockets.match(/^n/gm)?.length !== 1 ||
+      !/^TST=LISTEN$/m.test(sockets) || sockets.includes("->") || /^TQR=[1-9]/m.test(sockets)) return;
+    const activity = await listenerActivity(Number(listener[1]));
+    if (activity) return JSON.stringify([pid, listener[1], endpoint[1], activity]);
   } catch {
-    return false;
+    // Missing tools or unreadable counters cannot establish a quiet window.
+    return;
   }
+}
+
+function projectIdle(threads: ShellSnapshot["threads"], threadId: string) {
+  const owner = threads.find(t => t.id === threadId && !t.deletedAt);
+  return owner && !threads.some(t => t.projectId === owner.projectId && !t.deletedAt && (
+    t.activeRunId || t.pendingRuntimeRequest || t.pendingBackgroundTasks?.length || t.heldQueueCount ||
+    ["preparing", "queued", "starting", "running", "waiting"].includes(t.activityRunStatus ?? t.status)
+  ));
 }
 
 const convexDev = /^(?:cvx|(?:(?:npx|bunx|pnpm) )?convex dev)(?: --once)?$/;
@@ -385,51 +428,59 @@ export class AgentTerminals {
   }
   private starting = new Set<string>();
   private previews = new Map<string, string>();
-  private quietSince = new Map<string, number>();
+  private idleChecks = new Map<string, { due: number; sample?: string }>();
   private sweeping = false;
 
   private touchPreview(id: string, keepAlive = false) {
-    if (keepAlive) this.quietSince.delete(id);
-    else if (this.quietSince.has(id)) this.quietSince.set(id, Date.now());
+    const check = this.idleChecks.get(id);
+    if (keepAlive) this.idleChecks.delete(id);
+    else if (check) this.idleChecks.set(id, { ...check, due: Date.now() + previewIdleMs });
   }
 
-  private trackPreview(id: string, preview: string | undefined, persistent: boolean) {
+  private trackPreview(id: string, preview: string | undefined, eligible: boolean) {
     if (preview) this.previews.set(id, preview);
     else this.previews.delete(id);
-    // Named dev:* scripts can be databases, queues or other non-web services.
-    if (!persistent && preview && ["dev", "preview", "vite", "vite dev", "next dev"].includes(preview))
-      this.quietSince.set(id, Date.now());
-    else this.quietSince.delete(id);
+    // Establish a baseline on the first regular sweep after launch.
+    if (eligible) this.idleChecks.set(id, { due: Date.now() });
+    else this.idleChecks.delete(id);
   }
 
   async suspendIdlePreviews() {
-    const cutoff = Date.now() - previewIdleMs;
+    const now = Date.now();
     if (this.sweeping || this.starting.size || !this.ready ||
-      ![...this.quietSince.values()].some(time => time <= cutoff)) return;
+      ![...this.idleChecks.values()].some(check => check.due <= now)) return;
     this.sweeping = true;
     const controller = this.controller;
     try {
       const rows = await this.metadata();
-      const candidates = rows.filter(row => row.status === "running" && row.pid &&
-        (this.quietSince.get(row.terminalId) ?? Infinity) <= cutoff && Date.parse(row.updatedAt) <= cutoff);
-      if (!candidates.length) return;
-      const { threads } = await this.rpc.shellSnapshot();
-      const busy = new Set(threads.filter(t => !t.deletedAt && (
-        t.activeRunId || t.pendingRuntimeRequest || t.pendingBackgroundTasks?.length || t.heldQueueCount ||
-        ["preparing", "queued", "starting", "running", "waiting"].includes(t.activityRunStatus ?? t.status)
-      )).map(t => t.projectId));
-      for (const { terminalId, threadId, pid, updatedAt } of candidates) {
-        const owner = threads.find(t => t.id === threadId);
-        if (!owner || busy.has(owner.projectId) || !pid || !await quietPreviewListener(pid)) {
-          this.touchPreview(terminalId);
-          continue;
+      let threads: ShellSnapshot["threads"] | undefined;
+      for (const { terminalId, threadId, pid, updatedAt, status } of rows) {
+        const check = this.idleChecks.get(terminalId);
+        if (!check || check.due > now || status !== "running" || !pid) continue;
+        if (check.sample) {
+          const due = Date.parse(updatedAt) + previewIdleMs;
+          if (!Number.isFinite(due) || due > now) {
+            check.due = Number.isFinite(due) ? due : now + previewIdleMs;
+            continue;
+          }
+          threads ??= (await this.rpc.shellSnapshot()).threads;
+          if (!projectIdle(threads, threadId)) {
+            this.touchPreview(terminalId);
+            continue;
+          }
         }
+        const sample = await quietPreviewListener(pid);
+        // Process inspection can take seconds. Confirm project activity again
+        // only for an actual close, and never overwrite a concurrent touch.
+        const shouldClose = sample && check.sample === sample &&
+          projectIdle((await this.rpc.shellSnapshot()).threads, threadId);
         if (controller !== this.controller || !this.ready || this.starting.size ||
-          (this.quietSince.get(terminalId) ?? Infinity) > cutoff) continue;
+          this.idleChecks.get(terminalId) !== check) continue;
+        this.idleChecks.set(terminalId, { due: Date.now() + previewIdleMs, sample });
+        if (!shouldClose) continue;
         await this.rpc.request("terminal.close", {
           threadId, terminalId, deleteHistory: false, ifPid: pid, ifUpdatedAt: updatedAt,
         }, { mutation: true });
-        this.touchPreview(terminalId);
       }
     } finally {
       this.sweeping = false;
@@ -769,7 +820,7 @@ export class AgentTerminals {
         row.status === "running" || row.status === "starting").map((row) => row.terminalId));
       for (const id of this.previews.keys()) if (!activeIds.has(id)) {
         this.previews.delete(id);
-        this.quietSince.delete(id);
+        this.idleChecks.delete(id);
       }
       for (const [id, relay] of this.relays) {
         if (!controller.signal.aborted && this.live.get(relay.ownerKey)?.status === "running") continue;
@@ -902,7 +953,7 @@ export class AgentTerminals {
       { threadId, terminalId, deleteHistory: true },
       { mutation: true },
     );
-    this.quietSince.delete(terminalId);
+    this.idleChecks.delete(terminalId);
     this.previews.delete(terminalId);
     this.invalidatePages();
     return { closed: true };
@@ -1030,6 +1081,7 @@ export class AgentTerminals {
       try {
         const row = await this.resolveTerminal(terminalId, terminalThread, projectThreads);
         const id = { threadId: row.threadId, terminalId };
+        const eligible = !args.keepAlive && !args.interactiveShell && await webPreview(preview, row.cwd);
         let settings = {};
         if (row.worktreePath && row.worktreePath === row.cwd && (preview || convexDev.test(command.trim()))) {
           const owner = await targetOwner(row.threadId);
@@ -1046,7 +1098,7 @@ export class AgentTerminals {
         guard();
         await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
         this.invalidatePages();
-        this.trackPreview(terminalId, preview, args.keepAlive === true || args.interactiveShell === true);
+        this.trackPreview(terminalId, preview, eligible);
         return { ...id, status: "restarted" };
       } finally {
         this.starting.delete(key);
@@ -1108,6 +1160,7 @@ export class AgentTerminals {
           return { threadId: same.threadId, terminalId: same.terminalId, status: same.status, reused: true };
         }
       }
+      const eligible = !args.keepAlive && !args.interactiveShell && await webPreview(preview, cwd);
       const settings = await previewEnvironment(project.workspaceRoot, cwd, command);
       const id = { threadId: target, terminalId: existing?.terminalId ?? prefix + randomUUID() };
       guard();
@@ -1129,7 +1182,7 @@ export class AgentTerminals {
         throw error;
       }
       this.invalidatePages();
-      this.trackPreview(id.terminalId, preview, args.keepAlive === true || args.interactiveShell === true);
+      this.trackPreview(id.terminalId, preview, eligible);
       return { ...id, status: "started" };
     } finally {
       if (checkoutKey) this.starting.delete(checkoutKey);

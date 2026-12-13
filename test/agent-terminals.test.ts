@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { createServer } from "node:net";
 import { createServer as httpServer } from "node:http";
 import { spawn, execFileSync } from "node:child_process";
@@ -598,29 +598,36 @@ test("passive live-page polling shares work and failures do not poison the cache
   assert.equal(scans, 4);
 });
 
-test("idle previews require a quiet listener and project, keep logs and restart on demand", {
-  skip: !["linux", "darwin"].includes(process.platform),
-}, async (t) => {
+const idlePlatform = { skip: !["linux", "darwin"].includes(process.platform) };
+
+async function previewFixture(t: TestContext, web = true) {
+  const root = await mkdtemp(join(tmpdir(), "tot-idle-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const child = spawn(process.execPath, ["-e", `
-    const s = require("node:net").createServer(() => console.log("connected"));
+    const s = ${web
+      ? 'require("node:http").createServer((req, res) => res.end("preview"))'
+      : 'require("node:net").createServer(socket => socket.end("queue"))'};
     s.listen(0, "127.0.0.1", () => console.log(s.address().port));
   `]);
   t.after(() => { child.kill(); });
   const port = Number((await once(child.stdout, "data"))[0]);
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
-  let active = false;
-  let queued = false;
+  const project = { active: false, queued: false, wakeAfterSnapshot: false };
   const rows: Record<string, unknown>[] = [];
   const closed: Record<string, unknown>[] = [];
   let starts = 0;
   const owner = { id: "worker", projectId: "p", runtimeMode: "full-access", interactionMode: "default" };
   const rpc = {
-    shellSnapshot: async () => ({ threads: [
-      { ...owner, activeRunId: active ? "run" : null },
-      { id: "sibling", projectId: "p", status: queued ? "queued" : "completed" },
-    ] }),
-    projectSnapshot: async () => [{ id: "p", workspaceRoot: "/checkout" }],
+    shellSnapshot: async () => {
+      const threads = [
+        { ...owner, activeRunId: project.active ? "run" : null },
+        { id: "sibling", projectId: "p", status: project.queued ? "queued" : "completed" },
+      ];
+      if (project.wakeAfterSnapshot) project.active = true;
+      return { threads };
+    },
+    projectSnapshot: async () => [{ id: "p", workspaceRoot: root }],
     request: async (name: string, arg: Record<string, unknown>,
       opts: { onItem: (v: unknown) => void; signal: AbortSignal }) => {
       if (name === "subscribeTerminalMetadata") {
@@ -639,36 +646,85 @@ test("idle previews require a quiet listener and project, keep logs and restart 
   };
   const terminals = new AgentTerminals(rpc as unknown as T3ChatClient);
   t.after(terminals.watch(() => {}));
-  const start = (keepAlive = false) => terminals.call({ thread: owner } as ChatMethods["orchestration.getThreadProjection"]["output"],
-    { action: "start", name: "dev", command: "vite", keepAlive }, false, () => {});
+  const start = (command = "vite", keepAlive = false) =>
+    terminals.call({ thread: owner } as ChatMethods["orchestration.getThreadProjection"]["output"],
+      { action: "start", name: "dev", command, keepAlive }, false, () => {});
   const sweep = async (minutes: number) => {
     t.mock.timers.tick(minutes * 60_000);
     await terminals.suspendIdlePreviews();
   };
+  return { start, sweep, closed, project, port, root, now, pid: child.pid, get starts() { return starts; } };
+}
+
+test("idle previews require a quiet listener and project, keep logs and restart on demand", idlePlatform, async (t) => {
+  const fixture = await previewFixture(t);
+  const { start, sweep, closed, project, port, now, pid } = fixture;
   await start();
-  await sweep(44);
-  active = true;
   await sweep(2);
-  active = false;
-  queued = true;
+  await sweep(44);
+  assert.equal(closed.length, 0);
+  project.active = true;
+  await sweep(2);
+  project.active = false;
+  project.queued = true;
   await sweep(46);
   assert.equal(closed.length, 0);
-  queued = false;
-  const connected = once(child.stdout, "data");
+  project.queued = false;
   const { connect } = await import("node:net");
   const client = connect(port, "127.0.0.1");
   t.after(() => { client.destroy(); });
-  await connected;
+  await once(client, "connect");
   await sweep(46);
   assert.equal(closed.length, 0);
   client.destroy();
   await once(client, "close");
   await sweep(46);
+  assert.equal(closed.length, 0);
+  await sweep(45);
   assert.deepEqual(closed, [{ threadId: "worker", terminalId: closed[0]?.terminalId,
-    ifPid: child.pid, ifUpdatedAt: new Date(now).toISOString(), deleteHistory: false }]);
-  await start(true);
-  assert.equal(starts, 2);
+    ifPid: pid, ifUpdatedAt: new Date(now).toISOString(), deleteHistory: false }]);
+  await start("vite", true);
+  assert.equal(fixture.starts, 2);
+  await sweep(2);
   await sweep(60);
+  assert.equal(closed.length, 1);
+});
+
+test("idle previews leave a non-web dev script running even with a single quiet TCP listener", idlePlatform, async (t) => {
+  const { root, start, sweep, closed } = await previewFixture(t, false);
+  await writeFile(join(root, "package.json"), JSON.stringify({ scripts: { dev: "node queue.js" } }));
+  await start("npm run dev");
+  await sweep(2);
+  await sweep(46);
+  assert.equal(closed.length, 0);
+});
+
+test("idle previews recheck project work after inspecting the listener", idlePlatform, async (t) => {
+  const { start, sweep, closed, project } = await previewFixture(t);
+  await start();
+  await sweep(2);
+  project.wakeAfterSnapshot = true;
+  await sweep(45);
+  assert.equal(project.active, true);
+  assert.equal(closed.length, 0);
+  project.active = project.wakeAfterSnapshot = false;
+  await sweep(45);
+  assert.equal(closed.length, 1);
+});
+
+test("idle previews give completed HTTP traffic a new quiet window", idlePlatform, async (t) => {
+  const { start, sweep, closed, root, port } = await previewFixture(t);
+  await writeFile(join(root, "package.json"), JSON.stringify({ scripts: { dev: "vite --host" } }));
+  await start("npm run dev");
+  await sweep(2);
+  await sweep(44);
+  const response = await fetch("http://127.0.0.1:" + port, { headers: { Connection: "close" } });
+  assert.equal(await response.text(), "preview");
+  await sweep(1);
+  assert.equal(closed.length, 0);
+  await sweep(44);
+  assert.equal(closed.length, 0);
+  await sweep(1);
   assert.equal(closed.length, 1);
 });
 
