@@ -63,6 +63,13 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub(crate) fn live_wake(&self) -> &Arc<crate::live::Wake> { self.core().live_wake() }
 
+    /// Coalesced redraw for a retained native surface. Data and control changes
+    /// that need application processing should keep using the app waker.
+    pub fn surface_waker(&self) -> Waker {
+        let wake = self.live_wake().clone();
+        Arc::new(move || wake.notify())
+    }
+
     #[inline(always)]
     pub fn set_live_waker(&mut self, waker: Waker) { self.core_mut().set_live_waker(waker); }
 

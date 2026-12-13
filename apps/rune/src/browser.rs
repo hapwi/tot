@@ -162,6 +162,8 @@ pub(crate) struct Tab {
     floating: bool,
     zoom: usize,
     viewport: Viewport,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    cursor: Cursor,
     artifact: Option<(String, String)>,
     opener: Option<TabId>,
     private_sign_in: bool,
@@ -244,6 +246,7 @@ pub struct Browser {
     panel_rect: Option<[f32; 4]>,
     scale: f32,
     shown: std::cell::Cell<Option<Presentation>>,
+    shown_size: Cell<Option<(f32, f32)>>,
     route_visible: bool,
     opened: Vec<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
@@ -262,6 +265,7 @@ pub struct Browser {
     favorite_name: TextEdit,
     find_text: TextEdit,
     find_query: String,
+    viewport_drag: Option<(TabId, Viewport, f32)>,
     viewport_width: TextEdit,
     viewport_height: TextEdit,
     engine_progress: Option<String>,
@@ -366,6 +370,7 @@ impl Browser {
             panel_rect: None,
             scale: 1.,
             shown: Default::default(),
+            shown_size: Default::default(),
             route_visible: false,
             opened: vec![],
             pending_shortcuts: Default::default(),
@@ -384,6 +389,7 @@ impl Browser {
             favorite_name: TextEdit::new(""),
             find_text: TextEdit::new(""),
             find_query: String::new(),
+            viewport_drag: None,
             viewport_width: TextEdit::new(""),
             viewport_height: TextEdit::new(""),
             engine_progress: None,
@@ -434,6 +440,8 @@ impl Browser {
         self.tabs.push(Tab {
             id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            cursor: Cursor::Default,
             artifact: None, opener: None, private_sign_in: false, last_site_origin: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
@@ -743,6 +751,11 @@ impl Browser {
         }
     }
 
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn connect_frames(&self, hz: Option<f64>, wake: impl FnOnce() -> rune::Waker) {
+        if let Some(engine) = &self.engine { engine.connect_frames(hz, wake); }
+    }
+
     #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "chromium")))]
     pub(crate) fn present_drawn_frame(&self, scale: f32) {
         // The drawn rect belongs to this frame. A drawn-layout event is queued
@@ -812,10 +825,13 @@ impl Browser {
     /// Preserve the last native presentation across tab changes so selecting a Rune start
     /// page parks the previous webview, even when the new tab has no viewport to lay out.
     fn presentation_change(&self, target: Option<Presentation>) -> Option<Cmd> {
-        if target == self.shown.replace(target) { return None; }
+        // Two different device sizes can fit to the same on-screen rectangle.
+        let viewport = target.and_then(|_| self.tab()?.viewport.dimensions());
+        let size_changed = self.shown_size.replace(viewport) != viewport;
+        if target == self.shown.replace(target) && !size_changed { return None; }
         Some(match target {
-            Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
-            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] },
+            Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts, viewport },
+            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None },
         })
     }
 
@@ -833,6 +849,9 @@ impl Browser {
         match event {
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::CopyText(text) => { self.copied = Some(text); true }
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            Event::ChromiumCursor { id, cursor } =>
+                find(&mut self.tabs, id).is_some_and(|tab| update(&mut tab.cursor, cursor)),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::ChromiumPointer { id, point } => {
                 if active != Some(id) { return false; }
@@ -1356,7 +1375,14 @@ fn floating_view(s:&crate::State,cx:&mut rune::Cx<crate::State>)->El {
 fn chromium_surface<S: 'static>(
     mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
 ) -> El {
-    use serde_json::json;
+    use crate::browser_engine::chromium::Input;
+    let tab = browser.tabs.iter().find(|t| t.id == id);
+    let fixed = tab.filter(|t| !t.floating).and_then(|t| t.viewport.dimensions());
+    if let Some(t) = tab.filter(|t| !t.bot_controlled()) { view = view.cursor(t.cursor); }
+    let page_scale = move |b: &Browser| {
+        let [_, _, w, h] = b.drawn.get();
+        fixed.map_or((1., 1.), |(width, height)| (width / w.max(1.), height / h.max(1.)))
+    };
     #[cfg(target_os = "linux")]
     let appearance = browser.library.appearance;
     #[cfg(target_os = "macos")]
@@ -1369,13 +1395,14 @@ fn chromium_surface<S: 'static>(
     if let Some(engine) = &browser.engine {
         engine.chromium_scheme(dark);
     }
-    if browser.tabs.iter().any(|tab| tab.id == id && tab.error.is_none()) && browser.error.is_none() && let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
+    if tab.is_some_and(|t| t.error.is_none()) && browser.error.is_none() && let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
         // Rune composites the browser mailbox independently of the rest of the UI.
         view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
-        view = surface.draw(view).surface_unscaled(!surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
+        view = surface.draw(view).surface_unscaled(fixed.is_none() && !surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
     }
     if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
-        view = view.child(el().absolute(x - 3., y - 2.).size(21., 21.)
+        let (sx, sy) = page_scale(browser);
+        view = view.child(el().absolute(x / sx - 3., y / sy - 2.).size(21., 21.)
             .child(icon(&AGENT_POINTER, 21.).color(agent_blue(c))).inert().a11y_hidden());
     }
     let send = move |s: &mut S, value| {
@@ -1386,7 +1413,7 @@ fn chromium_surface<S: 'static>(
         .frame_motion(rune::Anim::INSTANT)
         .focusable(true)
         .on_focus_change(move |s: &mut S, focused, _| {
-            send(s, json!({"kind":"focus","active":focused}));
+            if focused { send(s, Input::Focus); }
         })
         // The focused page owns Return and Tab before Rune tries a default button
         // or moves focus to another desktop control.
@@ -1397,7 +1424,7 @@ fn chromium_surface<S: 'static>(
             if ev.is_command('v') && !ev.mods.alt && !ev.mods.shift {
                 tx.read_clipboard(move |s: &mut S, content, tx| {
                     if tx.focused() == Some("browser-viewport") && !content.text().is_empty() {
-                        send(s, json!({"kind":"text","text":content.text()}));
+                        send(s, Input::Paste(content.text().to_owned()));
                     }
                 });
                 return true;
@@ -1412,37 +1439,44 @@ fn chromium_surface<S: 'static>(
             tx.live_only();
             true
         })
+        .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle])
         .on_drag(move |s: &mut S, d, tx| {
             if d.phase == rune::Phase::Down {
                 tx.focus("browser-viewport", false);
-                send(s, json!({"kind":"focus","active":true}));
             }
-            let phase = match d.phase {
-                rune::Phase::Down => "down", rune::Phase::Move => "move", rune::Phase::Up => "up",
-            };
-            send(s, json!({"kind":"mouse","phase":phase,"x":d.x.round() as i32,
-                "y":d.y.round() as i32,"drag":d.phase == rune::Phase::Move}));
+            let (sx, sy) = page_scale(get(s));
+            let (x, y, mods) = (d.x * sx, d.y * sy, tx.mods());
+            send(s, match d.phase {
+                rune::Phase::Move => Input::Move { x, y, mods, leave: false },
+                _ => Input::Button {
+                    x, y, button: tx.button(), up: d.phase == rune::Phase::Up, clicks: d.clicks, mods,
+                },
+            });
             tx.live_only();
         })
         .drag_threshold(0.)
         .on_hover_change(move |s: &mut S, inside, tx| {
-            // Clear the element preview when the pointer moves to Attach.
             if !inside && let Some(engine) = &get(s).engine {
-                engine.chromium_input(id, json!({"kind":"mouse","phase":"leave"}));
+                engine.chromium_input(id, Input::Move { x: -1., y: -1., mods: tx.mods(), leave: true });
             }
             tx.live_only();
         })
         .on_pointer_move_local(move |s: &mut S, point, tx| {
-            if !point.pressing && let Some(engine) = &get(s).engine {
-                engine.chromium_input(id, json!({"kind":"mouse","phase":"move",
-                    "x":point.x.round() as i32,"y":point.y.round() as i32}));
+            let b = get(s);
+            if !point.pressing && let Some(engine) = &b.engine {
+                let (sx, sy) = page_scale(b);
+                engine.chromium_input(id, Input::Move {
+                    x: point.x * sx, y: point.y * sy, mods: tx.mods(), leave: false,
+                });
             }
             tx.live_only();
         })
         .on_wheel(move |s: &mut S, wheel, tx| {
-            // CEF, like Rune, takes content movement (not the DOM scroll offset).
-            send(s, json!({"kind":"wheel","x":wheel.x.round() as i32,"y":wheel.y.round() as i32,
-                "dx":wheel.dx.round() as i32,"dy":wheel.dy.round() as i32}));
+            let (sx, sy) = page_scale(get(s));
+            send(s, Input::Wheel {
+                x: wheel.x * sx, y: wheel.y * sy,
+                dx: wheel.dx * sx, dy: wheel.dy * sy, mods: wheel.mods,
+            });
             tx.live_only();
             true
         })
@@ -1473,7 +1507,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             .child(controls::button("office-ask", "Ask Tot", matches!(status, "View only" | "Just updated" | "Tot is editing"), c, move |s: &mut S, _| {
                 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
                 if let Some(engine) = &get(s).engine {
-                    engine.chromium_input(id, serde_json::json!({"kind":"officeSelection"}));
+                    engine.chromium_input(id, crate::browser_engine::chromium::Input::OfficeSelection);
                 }
             }).fill(c.pill).help("Add selected text, cells or a slide to your message"))
     } else if b.panel == Some(Panel::Annotate) {
@@ -1557,6 +1591,8 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             viewport = chromium_surface(viewport, b, active.unwrap().id, get, c);
         }
         let body = match (width, height) {
+            (Some(width), Some(height)) if crate::browser_engine::chromium_requested() =>
+                controls::device_frame(active.unwrap(), viewport, width, height, get, c),
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
                 .child(col().w_full().max_w(width).grow(1.).max_h(height).min_h(0.).child(viewport)),
             // Inset 1pt from the panel's left, right, and bottom edges so the native web view sits
@@ -1954,6 +1990,52 @@ mod tests {
         assert!(browser.annotation_pending.is_none());
     }
 
+    #[cfg(all(feature = "chromium", any(target_os = "macos", target_os = "linux")))]
+    #[test]
+    fn device_preview_preserves_page_size_and_drags_in_page_coordinates() {
+        use super::{Browser, Cmd, Event, ThemeColors, Viewport, view};
+        use rune::{Env, Runtime};
+
+        let mut b = Browser::new();
+        b.new_tab("https://example.com");
+        let id = b.tab().unwrap().id;
+        b.apply(Event::Committed { id });
+        b.apply(Event::Loading { id, loading: false });
+        let mut rt = Runtime::new(b, |b, _| view(b, |b| b, &[], &ThemeColors::new(true)),
+            (500., 600.), Env::new(true, 1.));
+        let rect = |rt: &Runtime<Browser>, key: &str| rt.elements().iter()
+            .find(|el| el.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+        for size in [Viewport::Phone, Viewport::Tablet, Viewport::Desktop, Viewport::Custom(1600, 1000)] {
+            let (width, height) = size.dimensions().unwrap();
+            let active = rt.state.active;
+            rt.state.tabs[active].viewport = size;
+            rt.invalidate();
+            rt.frame(0.);
+            rt.frame(0.5);
+            let [x, y, w, h] = rect(&rt, "browser-viewport");
+            assert!(w > 100. && h > 100. && x >= 13. && y >= 13. && x + w <= 487. && y + h <= 587., "{x} {y} {w} {h}");
+            assert!((w - h * width / height).abs() < 2., "{w} × {h}");
+            rt.state.layout([x, y, w, h], 1.);
+            let target = rt.state.presentation_target(true);
+            assert!(matches!(rt.state.presentation_change(target),
+                Some(Cmd::Show { viewport, .. }) if viewport == Some((width, height))));
+        }
+        let [x, y, w, h] = rect(&rt, "browser-resize-right");
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 20., y);
+        rt.frame(0.02);
+        rt.pointer_up(x - 20., y);
+        rt.frame(0.02);
+        assert!(matches!(rt.state.tab().unwrap().viewport, Viewport::Custom(1462..=1468, 1000)));
+        let [x, y, w, h] = rect(&rt, "browser-viewport-fit");
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(0.02);
+        assert!(rt.state.tab().unwrap().viewport == Viewport::Fit);
+        assert!(!rt.elements().iter().any(|el| el.key.as_deref() == Some("browser-resize-right")));
+    }
+
     #[test]
     fn an_annotation_keeps_the_viewport_fixed_across_tool_changes_and_dismissal() {
         use super::{Browser, Event, Panel, view, ThemeColors};
@@ -2025,4 +2107,46 @@ mod tests {
         assert_eq!((capture.target, bytes, capture.context), (original, vec![2, 3], "Comment".into()));
         assert!(browser.take_annotation_image().is_none());
     }
+}
+
+#[cfg(all(test, feature = "chromium", any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn scaled_page_input(engine: Engine, id: TabId) {
+    use rune::{Runtime, Env};
+    let mut b = Browser::new();
+    b.insert_tab(id, "http://127.0.0.1/".into());
+    b.engine = Some(engine);
+    b.route_visible = true;
+    b.tabs[0].viewport = Viewport::Desktop;
+    b.tabs[0].committed = true;
+    let mut rt = Runtime::new(b, |b, _| view(b, |b| b, &[], &ThemeColors::new(true)),
+        (500., 600.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.frame(0.5);
+    rt.state.present_drawn_frame(1.);
+    let [x, y, w, h] = rt.state.native_rect();
+    let (x, y) = (x + w * 930. / 1280., y + h * 360. / 800.);
+    let start = Instant::now();
+    while !rt.state.engine.as_ref().unwrap().chromium_surface(id).unwrap().latest()
+        .is_some_and(|f| f.size == [1280,800]) {
+        rt.state.poll_native_events(None);
+        assert!(start.elapsed().as_secs() < 5, "waiting for {w} x {h}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rt.pointer_move(x, y);
+    rt.frame(0.02);
+    let clicked = Instant::now();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.frame(0.04);
+        rt.pointer_up(x, y);
+        rt.frame(0.06);
+    }
+    while rt.state.tabs[0].title != "Selected hello" {
+        rt.state.poll_native_events(None);
+        assert!(clicked.elapsed().as_secs() < 3, "selection: {}", rt.state.tabs[0].title);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    eprintln!("Rune scaled selection: {:?}", clicked.elapsed());
+    rt.state.close_tab(0);
+    assert!(rt.state.engine.as_ref().unwrap().chromium_surface(id).is_none());
 }

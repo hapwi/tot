@@ -3009,12 +3009,13 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     }
 }
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-struct ChromiumCompositor;
+struct ChromiumCompositor(std::rc::Rc<std::cell::Cell<Option<f64>>>);
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 impl rune::Compositor<State> for ChromiumCompositor {
     fn render(&mut self, frame: &mut rune::Frame<'_, State>) {
         performance::draw(frame.rt.state.browser.pages().0.len());
+        frame.rt.state.browser.connect_frames(self.0.get(), || frame.rt.surface_waker());
         frame.rt.state.browser.present_drawn_frame(frame.rt.input_scale());
         frame.draw_ui();
     }
@@ -3120,7 +3121,12 @@ fn workspace(
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     let app = if browser_engine::chromium_requested() {
         let mut fetch = Some(browser_engine::chromium::prefetch);
-        app.compositor(ChromiumCompositor).on_frame_drawn(move |_| {
+        let refresh = std::rc::Rc::new(std::cell::Cell::new(None));
+        app.compositor(ChromiumCompositor(refresh.clone()))
+        .on_frame_encoded(move |frame| {
+            if let Some(hz) = frame.refresh_hz() { refresh.set(Some(hz)); }
+        })
+        .on_frame_drawn(move |_| {
             if let Some(start) = fetch.take() {
                 start();
             }
