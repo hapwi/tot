@@ -4,6 +4,10 @@
 
 ### Improved
 
+- Open Word documents, Excel workbooks and PowerPoint decks in the Work area. Select a passage, cell range or slide to point Tot at a specific edit. The viewer follows saved changes and shows when Tot is editing.
+- Agents can inspect, edit, verify, save and restore Office files. A changed file must be reopened before an older edit can overwrite it.
+- Live browser pages show project icons. Embedded Chromium accepts clicks on visible content while the rest of the page loads, with progress shown in the toolbar.
+
 - Turn on **Remove filler words** in desktop Dictation settings to trim pauses like “um” and “uh” throughout a recording when you finish.
 - Tot Speech captures the start of your sentence while the model loads, keeps it ready for follow-up drafts, filters high-frequency noise and stops accepting audio when you press Finish.
 - Desktop updates spend less time waiting for the host to stop and reconnect. Tot checks for running workers sooner and reads less old conversation history when resuming work.

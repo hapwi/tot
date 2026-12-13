@@ -1,3 +1,5 @@
+import { officeTool, runOffice, officeWrite } from "../office-tool.ts";
+import { authorizedProject as officeProject } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
 import { readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { projectBoard, projectBoardTool } from "./project-board.ts";
@@ -4457,6 +4459,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
         if (owner.run.userMessageId && isProjectQuestion(this.store, owner.run.userMessageId) &&
+            !(tool === officeTool.name && isRecord(args) && !officeWrite(args.action)) &&
             !(tool === projectFilesTool.name && (args?.action === "list" || args?.action === "read")) &&
             !(tool === projectEvidenceTool.name && args?.action === "recall") &&
             !isPullRequestWatchRead(tool))
@@ -4595,7 +4598,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona ? [readPullRequestTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectBoardTool, projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, {
+            ...(persona && projectBot ? [projectBoardTool, projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, officeTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4763,14 +4766,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
           } });
         }
-        if (params.name === projectFilesTool.name) {
+        if (params.name === projectFilesTool.name || (projectBot && params.name === officeTool.name)) {
           if (!registeredPersona() || !projectBot || !childProjection?.thread.projectId)
             throw new Error("Only a registered project bot can inspect its checkout.");
           assertInvocation();
           if (this.store.get("connection")?.environmentId !== session.environmentId)
             throw new Error("The registered checkout belongs to a different host.");
           const args = (params.arguments ?? {}) as Record<string, unknown>;
-          const edit = args.action === "write" || args.action === "delete";
+          const edit = args.action === "write" || args.action === "delete" || (params.name === officeTool.name && officeWrite(args.action));
           if (edit) {
             const modes = [childProjection.thread.runtimeMode, session.selection.runtimeMode,
               this.store.get("chat-access-ceiling")];
@@ -4778,8 +4781,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 modes.some(mode => mode != null && !["auto-accept-edits", "auto", "full-access"].includes(String(mode))))
               throw new Error("Direct project edits require an edit-enabled run. Use the project's approval-aware worker for this change.");
           }
-          const value = edit
-            ? editProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
+          const value = params.name === officeTool.name
+            ? await runOffice({
+              root:officeProject(this.store,childProjection.thread.projectId).workspaceRoot,
+              dataDir:this.dataDir,owner:JSON.stringify([claims.threadId,this.personaCollaboration.owner(claims,childProjection,false).run.id]),
+              guard:assertInvocation,
+            },args)
+            : edit ? editProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
             : await inspectProjectFiles(this.store, childProjection.thread.projectId, args);
           assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result: {

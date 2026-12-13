@@ -119,6 +119,15 @@ function companionAssets(): Plugin {
       files.clear();
     },
     generateBundle() {
+      const office = join(root, "node_modules/@betteroffice");
+      for (const pkg of readdirSync(office)) {
+        for (const path of readdirSync(join(office, pkg), { recursive: true, encoding: "utf8" })) {
+          const source = join(office, pkg, path);
+          if (/^(?:LICENSE|NOTICE)/i.test(path) && statSync(source).isFile()) {
+            this.emitFile({ type: "asset", fileName: `licenses/betteroffice/${pkg}/${path}`, source: readFileSync(source) });
+          }
+        }
+      }
       const pdf = join(root, "node_modules/pdfjs-dist");
       for (const directory of ["", "cmaps", "iccs", "standard_fonts", "wasm"]) {
         for (const name of readdirSync(join(pdf, directory)).filter((name) =>
@@ -246,7 +255,7 @@ export default defineConfig({
   publicDir: false,
   plugins: lazyPlugins(() => [devCompression(), react(), tailwindcss(), companionAssets()]),
   resolve: { alias: { "@": `${root}web/src` } },
-  build: { outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
+  build: { rolldownOptions: { input: [resolve(root, "web/index.html"), resolve(root, "web/office.html")] }, outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
   server: {
     port: 5173,
     // Lets a Tailscale Serve HTTPS address reach the dev server; the native chat needs a secure context.

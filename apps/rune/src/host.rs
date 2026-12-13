@@ -1033,18 +1033,21 @@ impl Host {
             _ => Err(invalid()),
         }
     }
-    pub(crate) fn pdf_preview_url(&self, item: &Attachment) -> Result<String, String> {
+    pub(crate) fn pdf_preview_url(&self, item: &Attachment, native: bool) -> Result<String, String> {
         #[derive(Deserialize)]
-        struct Ticket { token: String }
+        struct Ticket { token: String, #[serde(default)] office: bool }
         let url = self.attachment_url(item)?;
         // The host may first convert an Office document, which can take a while on a cold start.
         let ticket: Ticket = self.execute(self.client.get(url).timeout(Duration::from_secs(75))
-            .header("x-tot-request", "1").header("x-tot-document-preview", "1"))?;
+            .header("x-tot-request", "1").header("x-tot-office-viewer", "1").header("x-tot-document-preview", "1"))?;
         if ticket.token.len() != 43 || !ticket.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err("Tot returned an invalid preview address.".into());
         }
         let mut url = self.origin.clone();
-        url.set_query(Some("pdf-preview"));
+        if ticket.office {
+            url.set_path("/office.html");
+            if native { url.set_query(Some(if crate::browser_engine::chromium_requested() { "rune" } else { "in-app" })); }
+        } else { url.set_query(Some("pdf-preview")); }
         url.set_fragment(Some(&ticket.token));
         Ok(url.to_string())
     }

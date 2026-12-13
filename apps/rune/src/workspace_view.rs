@@ -2403,7 +2403,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .offset(work_shift, 0.).offset_motion(work_motion)
                 .instant_entrances().frame_motion(work_motion)
                 .children((show_work_tabs || work_lingering).then(|| work_area_view::chrome_tab_bar(
-                    s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
+                    s, &s.marks, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
                     |s| &s.browser, |s| &mut s.browser,
                 )));
             window = window.child(el().key("work-area-chrome-viewport").absolute(0., 0.)

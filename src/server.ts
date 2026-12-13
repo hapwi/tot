@@ -1,3 +1,5 @@
+import { closeOfficeSessions } from "./office-tool.ts";
+import { OfficeSessions, editableOffice, officePolicy } from "./office-files.ts";
 import { retryWorkerLinks } from "./task-pull-requests.ts";
 import { pruneChatTemporaryCache } from "./chat/temporary-cache.ts";
 import { speechUnits } from "./voice/speakable.ts";
@@ -118,6 +120,7 @@ import {
   workbenchCapabilities,
   changedProjects,
   projectFiles,
+  workspace as officeWorkspace,
   projectFile,
   projectContent,
   projectChanges,
@@ -929,6 +932,7 @@ async function body(req: IncomingMessage, limit = 100000) {
   if (!isRecord(value)) throw new Error("Expected a JSON object.");
   return value;
 }
+const officeSessions = new OfficeSessions();
 const documentPreviews = new DocumentPreviews();
 const server = createServer(async (req, res) => {
   res.setHeader("cache-control", "no-store");
@@ -1094,6 +1098,12 @@ const server = createServer(async (req, res) => {
           });
         </script></html>`);
     }
+    if (url.pathname.startsWith("/api/office/")) {
+      return await officeSessions.handle(req, res, url.pathname.slice("/api/office/".length), requestOrigin, (id) => {
+        const device = pairing.devices().find(d => d.deviceId === id);
+        return pairing.active(device) && device.scopes.includes("work:manage");
+      });
+    }
     // The browser receives only the one PDF selected by an already authorized client.
     if (url.pathname === "/api/document-preview/open") {
       if (req.method !== "POST" || !requestOrigin || req.headers.origin !== requestOrigin ||
@@ -1111,6 +1121,22 @@ const server = createServer(async (req, res) => {
         ? await pairing.guard(req, res, url)
         : { device: null };
     if (!access) return;
+    if (url.pathname === "/api/workbench/office-selection" && req.method === "POST") {
+      if (!requestOrigin || req.headers.origin !== requestOrigin || req.headers["x-tot-request"] !== "1")
+        return json(res, 403, { error: "Open this document from Tot." });
+      const text = officeSessions.take(String(req.headers["x-tot-selection"]), requestOrigin, access.device?.deviceId ?? null);
+      return text ? json(res, 200, {text}) : json(res, 404, { error: "Select the passage again." });
+    }
+    const canOpenOffice = !access.device || access.device.scopes.includes("work:manage");
+    if (url.pathname === "/api/workbench/office" && req.method === "POST") {
+      if (!requestOrigin || req.headers.origin !== requestOrigin || req.headers["x-tot-request"] !== "1")
+        return json(res, 403, { error: "Open this document from Tot." });
+      const projectId = url.searchParams.get("projectId");
+      const target = url.searchParams.get("target");
+      const path = url.searchParams.get("path") ?? "";
+      const resolveFile = async () => ({ root: (await officeWorkspace(store, projectId, { t3, target })).root, path });
+      return json(res, 200, await officeSessions.issue(resolveFile, requestOrigin, access.device?.deviceId ?? null));
+    }
     if (req.method === "GET" && url.pathname === "/api/desktop-updates")
       return json(
         res,
@@ -3587,7 +3613,11 @@ const server = createServer(async (req, res) => {
     const issuePdfPreview = async (file: { name: string; bytes: Buffer }, mime: string) => {
       if (!requestOrigin || req.headers.origin !== requestOrigin || req.headers["x-tot-request"] !== "1")
         return json(res, 403, { error: "Open the PDF from Tot." });
-      // Office documents are read as a PDF the host makes on request.
+      if (req.headers["x-tot-office-viewer"] === "1" && editableOffice(file.name) && canOpenOffice) {
+        return json(res, 200, await officeSessions.attachment(join(dataDir, "chat", "workspace"), file,
+          requestOrigin, access.device?.deviceId ?? null));
+      }
+      // Older clients and legacy Office formats use the read-only PDF fallback.
       if (isOfficeDocument(file.name, mime)) {
         try {
           file = await officeToPdf(file);
@@ -4229,6 +4259,7 @@ const server = createServer(async (req, res) => {
         ".html": "text/html; charset=utf-8",
         ".webmanifest": "application/manifest+json",
         ".js": "text/javascript; charset=utf-8",
+        ".wasm": "application/wasm",
         ".mjs": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml",
@@ -4238,6 +4269,7 @@ const server = createServer(async (req, res) => {
         ".ico": "image/x-icon",
       }[extname(name)] ?? "application/octet-stream",
     );
+    if (name === "office.html" || /^static\/(?:worker|docxWorker|xlsxSessionWorker|pptxSessionWorker)-[\w-]+\.js$/.test(name)) res.setHeader("content-security-policy", officePolicy);
     cacheClientAsset(res, path);
     return sendResponse(req, res, 200, readFileSync(path));
   } catch (error) {
@@ -4575,7 +4607,7 @@ function close() {
   // Intake persists writes synchronously. Exit as soon as owned resources drain,
   // even when unrelated upstream sockets are still referenced. The native worker
   // engine has its own separate, ordered restart checkpoint.
-  void Promise.allSettled([listenerStopped, tailnetStopped, transportStopped]).then(() => process.exit(0));
+  void Promise.allSettled([listenerStopped, tailnetStopped, transportStopped, closeOfficeSessions()]).then(() => process.exit(0));
   // Keep the bound for hung sockets or a helper that refuses to exit.
   setTimeout(() => process.exit(0), 2000).unref();
 }

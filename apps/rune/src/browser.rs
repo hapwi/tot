@@ -208,6 +208,8 @@ pub(crate) fn host_of(url: &str) -> &str {
 
 /// A detected dev server the start page offers as a live page.
 pub struct LivePage {
+    pub project: Option<String>,
+    pub image: Option<rune::Image>,
     pub title: String,
     pub url: String,
 }
@@ -224,6 +226,7 @@ type Presentation = (TabId, [i32; 4], ViewportCuts);
 
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
+    pub(crate) office_tab: Option<TabId>,
     pub(crate) active: usize,
     pub address: TextEdit,
     start_address: TextEdit,
@@ -347,6 +350,7 @@ impl Browser {
     pub fn new() -> Self {
         Self {
             tabs: vec![],
+            office_tab: None,
             active: 0,
             address: TextEdit::new(""),
             start_address: TextEdit::new(""),
@@ -780,7 +784,9 @@ impl Browser {
     fn presentation_target_at_scale(&self, visible: bool, scale: f32) -> Option<Presentation> {
         let drawn = Some(self.drawn.get()).filter(|[_, _, w, h]| *w >= 1. && *h >= 1.);
         match (visible, drawn, self.tab()) {
-            (true, Some(rect), Some(t)) if t.committed && !t.blank() && !t.floating && t.error.is_none() => {
+            // CEF paints and accepts input before the final load event. Waiting for all
+            // subresources parks a visible surface and drops clicks on slow pages.
+            (true, Some(rect), Some(t)) if (t.committed || crate::browser_engine::chromium_requested()) && !t.blank() && !t.floating && t.error.is_none() => {
                 let s = scale;
                 let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
                     let menu = (self.panel == Some(Panel::Menu)).then_some(self.menu_rect).flatten();
@@ -1274,10 +1280,12 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
                     .hover_fill(c.well_hover)
                     .on_press(move |s: &mut S| get(s).navigate(&url))
                     .child(
-                        el().size(16., 16.)
+                        el().size(22., 22.)
                             .center()
-                            .child(icon(&GLOBE, 14.).color(c.muted))
-                            .child(el().size(6., 6.).radius(3.).fill(c.working).absolute(11., 11.)),
+                            .child(if page.project.is_some() {
+                                crate::workspace_view::identity_mark(&page.title, page.image.as_ref(), None, 21., c)
+                            } else { icon(&GLOBE, 14.).color(c.muted) })
+                            .child(el().size(7., 7.).radius(4.).fill(c.working).absolute(16., 16.)),
                     )
                     .child(controls::page_identity(&page.title, &page.url, c))
                     .child(icon(&GO, 13.).color(c.muted)),
@@ -1363,12 +1371,9 @@ fn chromium_surface<S: 'static>(
     if let Some(engine) = &browser.engine {
         engine.chromium_scheme(dark);
     }
-    if let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
+    if browser.tabs.iter().any(|tab| tab.id == id && tab.error.is_none()) && browser.error.is_none() && let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
         // Rune composites the browser mailbox independently of the rest of the UI.
-        if browser.tabs.iter().find(|t|t.id==id).is_some_and(|tab| tab.committed && tab.error.is_none()) {
-            // Avoid flashing a white strip in dark mode while CEF paints the wider frame.
-            view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
-        }
+        view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
         view = surface.draw(view).surface_unscaled(!surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
     }
     if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
@@ -1455,10 +1460,25 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     let loading = active.is_some_and(|t| t.loading && !t.blank());
     let has = active.is_some();
     let toolbar = row().key("browser-toolbar").w_full().min_h(44.).px(8.).py(6.)
-        .gap(4.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft).instant_changes();
+        .gap(4.).items_center().border_sides([0., 0., 1., 0.], if loading { c.working } else { c.edge_soft }).instant_changes();
     // Switch tools in place. Changing the viewport height reflows responsive
     // pages underneath the marks and forces Chromium to replace its surface.
-    let toolbar = if b.panel == Some(Panel::Annotate) {
+    let toolbar = if let Some(tab) = active.filter(|tab| b.office_tab == Some(tab.id) && !tab.bot_controlled()) {
+        let (name, status) = tab.title.rsplit_once(" · ").unwrap_or(("Document", "Opening…"));
+        let working = matches!(status, "Tot is editing" | "Just updated");
+        let id = tab.id;
+        row().key("office-toolbar").w_full().min_h(44.).px(12.).gap(8.).items_center()
+            .border_sides([0., 0., 1., 0.], if working { c.working } else { c.edge_soft })
+            .child(text(name).font(ROW).color(c.text).single_line().grow(1.).min_w(0.))
+            .children(working.then(|| el().size(6., 6.).radius(3.).fill(c.working)))
+            .child(text(status).font(META).color(if working { c.working } else { c.muted }).role("status").single_line())
+            .child(controls::button("office-ask", "Ask Tot", matches!(status, "View only" | "Just updated" | "Tot is editing"), c, move |s: &mut S, _| {
+                #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+                if let Some(engine) = &get(s).engine {
+                    engine.chromium_input(id, serde_json::json!({"kind":"officeSelection"}));
+                }
+            }).fill(c.pill).help("Add selected text, cells or a slide to your message"))
+    } else if b.panel == Some(Panel::Annotate) {
         controls::annotation_toolbar(toolbar, b, get, c)
     } else {
         let history = row()
@@ -1528,7 +1548,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                     .child(controls::button("browser-retry", "Try again", true, c, move |s: &mut S, _| get(s).retry())),
             );
         } else if active.is_some_and(|t| !t.committed) {
-            viewport = viewport.center().child(text("Loading page…").font(NOTE).color(c.muted).role("status"));
+            viewport = viewport.fill(c.panel).role("status").label("Loading page");
         } else if capability() == Capability::NativeWindow {
             viewport = viewport.center().padding(16.).child(
                 text("Page open in Tot Browser.")
@@ -1626,7 +1646,7 @@ mod tests {
         const TITLE: &str = "Sleeper - Fantasy Football, Basketball, Esports, and Daily Fantasy Sports";
         fn view(browser: &Browser, _: &mut rune::Cx<Browser>) -> rune::El {
             start_page(browser, |b| b, &[LivePage {
-                title: format!("Active {TITLE}"),
+                title: format!("Active {TITLE}"), project: None, image: None,
                 url: format!("https://live.{HOST}/"),
             }], &ThemeColors::new(true))
         }
@@ -1680,6 +1700,16 @@ mod tests {
         browser.close_tab(0);
         assert!(browser.active_blank());
         assert!(browser.shown.get().is_none());
+    }
+
+    #[test]
+    fn chromium_accepts_input_on_a_visible_page_while_resources_are_loading() {
+        let mut browser = super::Browser::new();
+        browser.new_tab("https://example.com/");
+        browser.drawn.set([0., 0., 640., 480.]);
+        assert!(browser.tab().unwrap().loading);
+        assert_eq!(browser.presentation_target(true).is_some(), crate::browser_engine::chromium_requested());
+        assert!(browser.presentation_target(false).is_none());
     }
 
     #[test]

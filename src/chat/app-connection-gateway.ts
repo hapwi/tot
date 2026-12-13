@@ -1,3 +1,5 @@
+import { officeTool, runOffice, officeWrite, allowOfficeEdit } from "../office-tool.ts";
+import { workspace as officeWorkspace } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
 import { allowsOpeningPullRequest, createPullRequestTool, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { GitHubPullRequests } from "../github-pull-requests.ts";
@@ -155,6 +157,7 @@ export async function appConnectionGateway(
       name !== terminalTool.name &&
       name !== sharedSkillTool.name &&
       name !== projectBoardTool.name &&
+      name !== officeTool.name &&
       name !== readPullRequestTool.name &&
       name !== createPullRequestTool.name &&
       !isShadcnTool(name) &&
@@ -246,7 +249,7 @@ export async function appConnectionGateway(
               !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
-          ...(session.projection.thread.projectId ? [projectBoardTool, readPullRequestTool] : []),
+          ...(session.projection.thread.projectId ? [projectBoardTool, readPullRequestTool, officeTool] : []),
           ...(session.projection.thread.projectId && session.projection.thread.runtimeMode === "full-access" &&
             session.projection.thread.interactionMode !== "plan" ? [createPullRequestTool] : []),
           ...(projectWorker ? [workerQaWaitTool] : []),
@@ -335,7 +338,7 @@ export async function appConnectionGateway(
           structuredContent: value,
           content: [{ type: "text", text: JSON.stringify(value) }],
         };
-      } else if (name === readPullRequestTool.name || name === createPullRequestTool.name) {
+      } else if (name === officeTool.name || name === readPullRequestTool.name || name === createPullRequestTool.name) {
         localRequest = true;
         const { projection, source } = await currentSession();
         const { thread } = projection;
@@ -350,7 +353,14 @@ export async function appConnectionGateway(
             throw new Error("This project run ended or stopped.");
         };
         let value: unknown;
-        if (name === readPullRequestTool.name) {
+        if (name === officeTool.name) {
+          const guard=()=>{
+            current();
+            if(officeWrite(args.action))allowOfficeEdit(thread.interactionMode==="plan"?"plan":thread.runtimeMode,chat.store.get("chat-access-ceiling"));
+          };
+          const {root}=await officeWorkspace(chat.store,scope.projectId,{threadId:thread.id,t3:chat.worker});
+          value=await runOffice({root,dataDir:chat.dataDir,owner:JSON.stringify([thread.id,run.id]),guard},args);
+        } else if (name === readPullRequestTool.name) {
           value = await readTotPullRequest(chat, args, {
             ...scope, linkedUrl: thread.linkedPullRequest?.url ?? thread.branchPullRequest?.url,
           }, current);

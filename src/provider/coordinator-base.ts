@@ -1,3 +1,4 @@
+import { officeTool, runOffice, officeWrite, allowOfficeEdit } from "../office-tool.ts";
 import { callGroupRoomsTool, type GroupRooms } from "../chat/group-rooms.ts";
 import { translateCommand } from "../request-commands.ts";
 import { recordedOwner } from "../request-owner.ts";
@@ -662,6 +663,15 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         join(this.workspace, "images"),
         this.dataDir,
       );
+    }
+    if (name === officeTool.name) {
+      const guard=()=>{
+        if(this.closed || this.session(sessionId)?.activeInputId!==session.activeInputId ||
+          this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+          throw new Error("This document needs an active Tot turn.");
+        if(officeWrite(rawArgs.action))allowOfficeEdit(session.selection.runtimeMode,this.store.get("chat-access-ceiling"));
+      };
+      return runOffice({root:join(this.dataDir,"chat","workspace"),dataDir:this.dataDir,owner:JSON.stringify([sessionId,work.run_id]),guard},rawArgs);
     }
     if (name === "tot_attach_file") {
       const post = this.proofPost?.();

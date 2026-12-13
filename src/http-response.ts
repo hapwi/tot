@@ -36,7 +36,7 @@ export async function sendResponse(
     res.setHeader("vary", [...vary].join(", "));
     if (acceptsGzip(req.headers["accept-encoding"])) {
       try {
-        const encoded = await compress(raw);
+        const encoded = await compress(raw, type === "application/wasm" ? { level: 1 } : {});
         if (encoded.length < raw.length) {
           bytes = encoded;
           res.setHeader("content-encoding", "gzip");
