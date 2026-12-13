@@ -671,3 +671,30 @@ test("idle previews require a quiet listener and project, keep logs and restart 
   await sweep(60);
   assert.equal(closed.length, 1);
 });
+
+test("a terminal change during discovery queues one fresh scan for all later callers", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let scans = 0;
+  const service = new AgentTerminals({
+    request: async (method: string, _: unknown, options: { onItem: (event: unknown) => void }) => {
+      if (method === "subscribeTerminalMetadata") options.onItem({ type: "snapshot", terminals: [] });
+    },
+  } as unknown as T3ChatClient, {
+    previewRoutes: async () => {
+      if (++scans === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return null;
+    },
+  });
+  const original = service.livePages();
+  await started.promise;
+  await service.stop("worker", "tot-agent:Web:00000000-0000-0000-0000-000000000000");
+  const later = [service.livePages(), service.livePages(), service.pages("worker")];
+  release.resolve();
+  await Promise.all([original, ...later]);
+  await service.livePages();
+  assert.equal(scans, 2);
+});

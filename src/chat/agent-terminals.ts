@@ -621,9 +621,22 @@ export class AgentTerminals {
     return pages.flat();
   }
 
-  private getPageScan() {
+  private scanStale = false;
+
+  private invalidatePages() {
+    this.inventory = undefined;
+    this.scanStale = !!this.pageScan;
+  }
+
+  private getPageScan(): ReturnType<AgentTerminals["scanPages"]> {
+    // Scans manage shared relays. Let a stale scan settle, then share one fresh scan.
+    if (this.pageScan && this.scanStale) {
+      const refresh = () => this.getPageScan();
+      return this.pageScan.then(refresh, refresh);
+    }
     return (this.pageScan ??= this.scanPages().finally(() => {
       this.pageScan = undefined;
+      this.scanStale = false;
     }));
   }
 
@@ -751,7 +764,7 @@ export class AgentTerminals {
       return true;
     };
     const pruneRelays = () => {
-      this.inventory = undefined;
+      this.invalidatePages();
       const activeIds = new Set([...this.live.values()].filter((row) =>
         row.status === "running" || row.status === "starting").map((row) => row.terminalId));
       for (const id of this.previews.keys()) if (!activeIds.has(id)) {
@@ -891,7 +904,7 @@ export class AgentTerminals {
     );
     this.quietSince.delete(terminalId);
     this.previews.delete(terminalId);
-    this.inventory = undefined;
+    this.invalidatePages();
     return { closed: true };
   }
   private async resolveTerminal(
@@ -1032,7 +1045,7 @@ export class AgentTerminals {
         );
         guard();
         await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
-        this.inventory = undefined;
+        this.invalidatePages();
         this.trackPreview(terminalId, preview, args.keepAlive === true || args.interactiveShell === true);
         return { ...id, status: "restarted" };
       } finally {
@@ -1115,7 +1128,7 @@ export class AgentTerminals {
         await this.stop(id.threadId, id.terminalId).catch(() => {});
         throw error;
       }
-      this.inventory = undefined;
+      this.invalidatePages();
       this.trackPreview(id.terminalId, preview, args.keepAlive === true || args.interactiveShell === true);
       return { ...id, status: "started" };
     } finally {
