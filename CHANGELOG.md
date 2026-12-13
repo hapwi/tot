@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.25.0
+
+## 2.25.0 - 2026-12-13
 
 ### New
 
@@ -17,6 +18,11 @@ Candidate: 2.25.0
 
 - The group composer keeps focus after pressing Enter or clicking Send.
 - If you send a request to the wrong project bot, tell it which project the request is for. It can pass the request, attachments and limits directly to that bot without asking you to repeat them or going through the main Tot chat.
+
+<!--
+Verified published Stable release 480397436 (2026-12-13), source c9d600c7a2e6490321a7b8058c41fd7591101662, 13 assets.
+Verified public downloads release 480400034 (hapwi/tot-releases, v2.25.0), 10 matching assets.
+-->
 
 ## 2.24.0 - 2026-12-13
 
