@@ -8700,11 +8700,13 @@ test("outcome reviews inspect the exact native result, correct twice and require
       worker.thread.lineage.parentThreadId = threadId;
       assert.equal((await review("accept", { evidenceIds: ["probe0"], findings: ["yes", "yes"] })).isError, true);
     }
+    lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "old-browser" + i, threadId, runId: wake,
+      toolName: "tot_browser_snapshot", ordinal: 10 } as ChatProjection["turnItems"][number]);
     const inspect = await review("inspect");
     assert.ok(!inspect.isError, JSON.stringify(inspect));
     assert.deepEqual(inspect.structuredContent.plan, outcome);
     assert.equal(inspect.structuredContent.remaining, 2 - i);
-    assert.doesNotMatch(JSON.stringify(inspect), /Looks perfect|password|hidden/);
+    assert.doesNotMatch(JSON.stringify(inspect), /Looks perfect|password|hidden|old-browser/);
     const findings = ["Saw the form submit.", "Text fits at 375px."];
     assert.equal((await review("accept", { findings, evidenceIds: ["probe" + i] })).isError, true);
     assert.equal((await call("tot_thread_send", { threadId: "child", message: "Try again" })).isError, true);
@@ -8725,7 +8727,7 @@ test("outcome reviews inspect the exact native result, correct twice and require
     } else {
       assert.match(JSON.stringify(revise), /two correction rounds/);
       lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "browser", threadId, runId: wake,
-        toolName: "tot_browser_snapshot" } as ChatProjection["turnItems"][number]);
+        toolName: "tot_browser_snapshot", ordinal: 12 } as ChatProjection["turnItems"][number]);
       await review("inspect");
       assert.equal((await review("accept", { findings, evidenceIds: ["browser"] })).structuredContent.action, "accept");
       assert.equal(reviewNotice(f.store, "native", lead, wake), "");
