@@ -540,7 +540,7 @@ export async function installHost(
       } catch {}
       const remaining = readinessDeadline - Date.now();
       if (remaining > 0)
-        await new Promise((resolve) => setTimeout(resolve, Math.min(500, remaining)));
+        await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)));
     }
     // A host that never answers (a stalled start) is a different failure from a wrong identity.
     if (!state)

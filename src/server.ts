@@ -4541,7 +4541,7 @@ function close() {
   startup.abort();
   deploymentCatchup.close();
   webhookRelays.close();
-  void builtinTailnet.stop();
+  const tailnetStopped = builtinTailnet.stop();
   mergedWorktreeCleanup.close();
   stopEnvironments();
   environmentStreams.close();
@@ -4558,7 +4558,7 @@ function close() {
   stateFeed.close();
   engine.stopped = true;
   workerStream.close();
-  void workerTransport.close();
+  const transportStopped = workerTransport.close();
   provider.close();
   pairing.close();
   desktopBrowsers.close();
@@ -4570,11 +4570,13 @@ function close() {
   clearInterval(cacheCleanup);
   for (const response of clients) response.end();
   for (const response of chatUpdateClients) response.end();
-  server.close();
+  const listenerStopped = new Promise<void>((resolve) => server.close(() => resolve()));
   server.closeAllConnections();
-  // Durable writes are synchronous, so nothing is pending once the listener closes. Other clients' and
-  // upstream sockets would otherwise hold the process until systemd kills it 90s later, leaving the
-  // desktop app facing a refused port for longer than its readiness window.
+  // Intake persists writes synchronously. Exit as soon as owned resources drain,
+  // even when unrelated upstream sockets are still referenced. The native worker
+  // engine has its own separate, ordered restart checkpoint.
+  void Promise.allSettled([listenerStopped, tailnetStopped, transportStopped]).then(() => process.exit(0));
+  // Keep the bound for hung sockets or a helper that refuses to exit.
   setTimeout(() => process.exit(0), 2000).unref();
 }
 process.on("SIGINT", close);

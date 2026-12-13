@@ -50,6 +50,10 @@ fn quiet_hosts_back_the_update_feed_with_a_slow_read() {
     assert!(!quiet_with_live_feed(&s));
     s.catalog.project_bots[0].workers.clear();
     assert!(quiet_with_live_feed(&s));
+    s.catalog.activity_workers_current = Some(false);
+    assert!(!quiet_with_live_feed(&s));
+    s.catalog.activity_workers_current = Some(true);
+    assert!(quiet_with_live_feed(&s));
     s.catalog.project_bots[0].working = true;
     assert!(!quiet_with_live_feed(&s));
     s.catalog.project_bots[0].working = false;
@@ -3251,7 +3255,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 let mut h = host.lock().unwrap();
                 let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1")
                     || path.starts_with("/api/agent?threadId=child&updates=1");
-                if path == "/api/events?chatUpdates=1" || scoped {
+                if matches!(path.as_str(), "/api/events?chatUpdates=1" | "/api/events?chatUpdates=1&live=1") || scoped {
                     let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
                     if let Some(events) = events {
@@ -3362,7 +3366,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
-                    "/api/act-as" if h.catalog.is_some() => ("200 OK", h.catalog.clone().unwrap()),
+                    "/api/act-as" | "/api/act-as?settledProject=project" if h.catalog.is_some() => ("200 OK", h.catalog.clone().unwrap()),
                     "/api/agent" if h.history_access_denied => ("403 Forbidden", json!({"error":"Access was revoked."})),
                     "/api/agent" if h.interrupted_history > 0 => {
                         h.interrupted_history -= 1;
@@ -3835,7 +3839,7 @@ fn project_team_refreshes_settled_history_from_events_and_reconnects() {
     assert!(visible(&rt, "team-settled/child"));
     assert!(!visible(&rt, "team-working/child"));
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("team-settled/child")
-        && e.label.as_deref() == Some("Open settled thread Review change")));
+        && e.label.as_deref().is_some_and(|label| label.starts_with("Open Review change · "))));
     fixture.lock().unwrap().worker_history = vec![json!({
         "type":"assistant_message","itemId":"answer","text":"Verified the change."
     })];

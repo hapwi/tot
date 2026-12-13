@@ -4,6 +4,8 @@
 
 ### Improved
 
+- Desktop updates spend less time waiting for the host to stop and reconnect. Tot checks for running workers sooner and reads less old conversation history when resuming work.
+
 - Suggested replies skip internal task notices and repeated attachment prompts that would leave the files behind.
 
 ### New

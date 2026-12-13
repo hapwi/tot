@@ -27,6 +27,26 @@ struct Pending {
 
 pub(crate) struct ChatUpdates(Arc<Pending>);
 
+// Keep both streams responsive throughout a normal host replacement. Back off
+// for prolonged outages so a disconnected laptop doesn't keep polling rapidly.
+fn reconnect_delay(failures: u32) -> Duration {
+    Duration::from_millis(match failures {
+        0 => 250,
+        1 => 500,
+        2..=31 => 1_000,
+        32..=46 => 2_000,
+        47..=58 => 5_000,
+        _ => 15_000,
+    })
+}
+
+#[test]
+fn reconnect_stays_prompt_through_host_replacement_then_backs_off() {
+    assert_eq!(reconnect_delay(0), Duration::from_millis(250));
+    assert!((0..47).all(|n| reconnect_delay(n) <= Duration::from_secs(2)));
+    assert_eq!(reconnect_delay(u32::MAX), Duration::from_secs(15));
+}
+
 #[derive(Deserialize)]
 struct HistoryFrame {
     v: u8,
@@ -110,7 +130,7 @@ impl ChatUpdates {
         let pending = Arc::new(Pending::default());
         let owner = Arc::downgrade(&pending);
         std::thread::Builder::new().name("tot-chat-updates".into()).spawn(move || {
-            let mut retry = 1;
+            let mut retry = 0;
             let mut observed = Vec::new();
             while owner.strong_count() > 0 {
                 let mut request = if let Some((thread, environment, project, messages_first)) = &scope {
@@ -231,7 +251,7 @@ impl ChatUpdates {
                                 latest.1 |= reset;
                                 drop(latest);
                                 pending.content_live.store(true, Ordering::Release);
-                                retry = 1;
+                                retry = 0;
                                 wake();
                                 continue;
                             }
@@ -249,7 +269,7 @@ impl ChatUpdates {
                                 pending.history.lock().unwrap().0 = None;
                                 pending.content_live.store(false, Ordering::Release);
                             }
-                            retry = 1;
+                            retry = 0;
                             if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
                         }
                     }
@@ -265,8 +285,8 @@ impl ChatUpdates {
                     if pending.flags.fetch_or(THREADS, Ordering::AcqRel) & THREADS == 0 { wake(); }
                 }
                 if owner.strong_count() == 0 { break; }
-                std::thread::sleep(Duration::from_secs(retry));
-                retry = (retry * 2).min(30);
+                std::thread::sleep(reconnect_delay(retry));
+                retry = retry.saturating_add(1);
             }
         }).ok()?;
         Some(Self(pending))

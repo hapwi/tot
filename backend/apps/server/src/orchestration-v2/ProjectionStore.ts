@@ -311,6 +311,10 @@ export interface ProjectionRecordFilter {
   readonly messageRunIds?: ReadonlyArray<RunId | null>;
   readonly delegatedCompletionParentRunIds?: ReadonlyArray<RunId>;
   readonly delegatedCompletionOnly?: boolean;
+  /** Recovery needs the owners of outstanding deliveries and the runs consuming them. */
+  readonly deliveryRunsOnly?: boolean;
+  /** Limit a parent's task and result records to the child being reconciled. */
+  readonly resultChildId?: ThreadId;
   /** Return only the newest matching messages, keeping reads bounded. */
   readonly messageLimit?: number;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
@@ -3516,6 +3520,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     ? sql`AND run_id IN (SELECT value FROM json_each(${recentRunIds}))`
                     : sql``
               }
+              ${filter?.deliveryRunsOnly ? sql`
+                AND (json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
+                  OR json_extract(payload_json, '$.userMessageId') IN (
+                    SELECT json_extract(owner.payload_json, '$.delegatedCompletion.delivery.messageId')
+                    FROM orchestration_v2_projection_runs AS owner
+                    WHERE owner.thread_id = ${threadId}
+                      AND json_type(owner.payload_json, '$.delegatedCompletion.delivery') = 'object'
+                  ))
+              ` : sql``}
               ${filter?.runStatuses === undefined
                 ? sql`ORDER BY ordinal ASC`
                 : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)})) ORDER BY +ordinal ASC`}
@@ -3598,6 +3611,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT payload_json
             FROM orchestration_v2_projection_subagents AS task
             WHERE task.thread_id = ${threadId}
+              ${filter?.resultChildId === undefined ? sql`` : sql`AND task.child_thread_id = ${filter.resultChildId}`}
               ${
                 filter?.omitSettledSubagents === true
                   ? sql`AND NOT (
@@ -3874,6 +3888,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT payload_json
             FROM orchestration_v2_projection_context_transfers
             WHERE (source_thread_id = ${threadId} OR target_thread_id = ${threadId})
+            ${filter?.resultChildId === undefined ? sql`` : sql`
+              AND type = 'subagent_result' AND target_thread_id = ${threadId}
+              AND source_thread_id = ${filter.resultChildId}
+            `}
             ${filter?.contextTransferStatuses === undefined ? sql`` : sql`
               AND status IN (SELECT value FROM json_each(${encodeIdList(filter.contextTransferStatuses)}))
             `}
@@ -8038,6 +8056,10 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             turnItemTypes: filter?.turnItemTypes && new Set(filter.turnItemTypes),
             turnItemStatuses: filter?.turnItemStatuses && new Set(filter.turnItemStatuses),
           };
+          const deliveryIds = filter?.deliveryRunsOnly
+            ? new Set(projection.runs.flatMap((run) =>
+                run.delegatedCompletion?.delivery ? [run.delegatedCompletion.delivery.messageId] : []))
+            : undefined;
           const selected = {
             ...projection,
             messages: projection.messages.filter(
@@ -8072,16 +8094,21 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   })()
                 : projection.runs.filter(
                     (row) =>
+                      (deliveryIds === undefined || row.delegatedCompletion?.delivery != null ||
+                        deliveryIds.has(row.userMessageId)) &&
                       (membership.runIds === undefined || membership.runIds.has(row.id)) &&
                       (membership.runStatuses === undefined ||
                         membership.runStatuses.has(row.status)),
                   ),
             subagents: projection.subagents.filter(row =>
-              membership.subagentIds === undefined || membership.subagentIds.has(row.id)),
+              (filter?.resultChildId === undefined || row.childThreadId === filter.resultChildId) &&
+              (membership.subagentIds === undefined || membership.subagentIds.has(row.id))),
             contextTransfers: projection.contextTransfers.filter(row =>
-              membership.subagentResultTargetRunIds === undefined ||
+              (filter?.resultChildId === undefined || (row.type === "subagent_result" &&
+                row.targetThreadId === threadId && row.sourceThreadId === filter.resultChildId)) &&
+              (membership.subagentResultTargetRunIds === undefined ||
               (row.type === "subagent_result" && row.targetThreadId === threadId &&
-                membership.subagentResultTargetRunIds.has(row.targetRunId))),
+                membership.subagentResultTargetRunIds.has(row.targetRunId)))),
             turnItems: projection.turnItems.filter(
               (row) =>
                 (membership.turnItemRunIds === undefined ||
