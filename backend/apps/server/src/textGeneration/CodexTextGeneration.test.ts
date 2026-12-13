@@ -179,7 +179,7 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
       withFakeCodexEnv(
         {
           output: JSON.stringify({ title: "Bedrock title" }),
-          models: ["openai.gpt-5.6-luna"],
+          models: ["gpt-6-luna", "openai.gpt-5.6-luna"],
           requireArg: "--model openai.gpt-5.6-luna",
           forbidArg: "--model gpt-5.6-luna",
         },
@@ -310,6 +310,22 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
           });
           expect(result.branch).toBe("remove-default-shapes");
         }),
+    ),
+  );
+
+  it.effect.each(["gpt-6-luna", "openai.gpt-6-luna", null])(
+    "uses the fast model %s only for room speaker selection and keeps the assigned model otherwise",
+    (router) => withFakeCodexEnv(
+      {
+        output: JSON.stringify({ intent: "answer", recipients: ["m1"] }),
+        models: router ? [router] : [],
+        requireArg: `--model ${router ?? DEFAULT_TEST_MODEL_SELECTION.model}`,
+      },
+      (textGeneration) => textGeneration.groupIntent!({
+        cwd: process.cwd(),
+        context: '{"post":"Can the writer help?"}',
+        modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+      }).pipe(Effect.asVoid),
     ),
   );
 

@@ -1804,7 +1804,12 @@ export class PersonaThreads {
             this.observeOwnedRecency(item, live.environmentId, ownerOf);
             this.observeProjectWorkerActivity(item, ownerOf);
             if (item.kind === "snapshot") void this.main.nativeMcp.workerWaits.check();
-            if (item.kind === "thread.updated") this.main.nativeMcp.workerWaits.onThreadChanged(item.thread.id);
+            if (item.kind === "thread.updated") {
+              this.main.nativeMcp.workerWaits.onThreadChanged(item.thread.id);
+              const status = item.thread.activityRunStatus ?? item.thread.status;
+              if (terminalRunStatuses.has(status) || status === "idle")
+                this.main.groupRooms?.onThreadFinished(item.thread.id);
+            }
             if (item.kind === "thread.removed") this.main.nativeMcp.workerWaits.onThreadChanged(item.threadId);
             if (item.kind === "snapshot") {
               clearTimeout(initialShell);

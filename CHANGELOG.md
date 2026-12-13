@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Group chats send clear follow-ups straight to the last speaker and show who is replying without a separate selection notice. If a bot skips your question, Tot asks once for an answer and tells you if none comes back.
+- When available, Codex uses GPT-6 Luna to decide who should answer ambiguous group messages. Each bot still replies with its assigned model.
 - The desktop browser now keeps the selected phone, tablet, desktop or custom page size when the panel is smaller. Drag an edge or corner to resize, or focus a handle and use the arrow keys.
 - Double-clicking a word in a browser input selects it. Scaled previews keep clicks and scrolling aligned with the page, and quick region annotations include the end of the drag.
 - Browser frames now redraw directly and follow the display refresh rate when available. Restoring a sleeping tab waits for the page instead of treating the temporary blank screen as ready.

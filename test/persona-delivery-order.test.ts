@@ -2212,6 +2212,8 @@ test("settled project history follows native events and never lists dismissed or
 test("group rooms reuse isolated member conversations without steering or replacing private chat", async t => {
   const f = fixture(t);
   const bot = ownedProjects(f);
+  f.changeLeadModel("terra");
+  f.threads.setProjectModel(bot.id, { providerId: "codex", modelId: "sol", options: { reasoningEffort: "medium" } });
   const send = (roomId: string, id: string) => f.threads.send(bot.id, "User · Launch\nCheck status", id, id, [], {
     projectConversation: true,
     room: { id: roomId, name: "Launch", context: "Shared goal: verify downloads", fromBot: false },
@@ -2221,6 +2223,9 @@ test("group rooms reuse isolated member conversations without steering or replac
   assert.equal(f.actAs.threadOf(bot.id), null);
   assert.equal(f.messages[0]?.text, "User · Launch\nCheck status");
   assert.match(JSON.stringify(f.messages[0]?.context), /verify downloads/);
+  assert.deepEqual(f.messages[0]?.modelSelection, {
+    instanceId: "codex", model: "sol", options: [{ id: "reasoningEffort", value: "medium" }],
+  });
   assert.deepEqual(f.messages[0]?.dispatchMode, { type: "queue_after_active" });
   const direct = await f.threads.send(bot.id, "Private", "private", "private");
   assert.notEqual(first.threadId, direct.threadId);
