@@ -1,44 +1,30 @@
 # Changelog
 
 ## Unreleased
-
-### Improved
-
-- Project work cards now align the activity indicator and controls with the task title. Pause uses two larger, solid bars.
-
-- Tot releases idle Codex, Claude and local MCP processes and lets cold conversation indexes expire. Hidden Chromium tabs can pause in place. Untouched agent pages can release their renderer and reload on demand.
-- Tot checks for recent traffic and project activity before stopping a known web preview after 45 quiet minutes. Other development services stay running. Ask Tot to start the preview again, or to keep it running.
-
-- Returning to a project within two seconds can reuse its first conversation read. On mobile, the Work area closes when none of its tabs are available.
-
-- Project reviews skip worker logs when Tot needs to see the result directly. Other reviews start with one change and one check, and Tot can use a fresh inspection without a second evidence request.
-
-- Tot sets quality criteria for substantial project work, checks the result against them and can send up to two focused corrections to the same worker. It carries relevant saved preferences into assignments and keeps small edits brief.
-
-- Private workers keep going past partial results. The browser refreshes previews after terminal changes even when discovery is already underway.
-
-- Project bots check the command documented by a skill before reporting whether it is available. The browser start page shares recent live-page checks across devices.
-
-- Project bots reuse a matching development server in the same checkout. The terminal badge checks just the running count while the menu is closed.
-
-- The running terminal count sits centered in its badge, including when the count reaches two digits.
-- Find MCP servers already configured on your host under **Settings → Apps & connections → MCP servers**, or add a local command or HTTPS endpoint. Choose which agent sessions can use each server. Turning it off clears access in Tot and leaves the original app’s settings alone.
-
-- Open Word documents, Excel workbooks and PowerPoint decks in the Work area. Select a passage, cell range or slide to point Tot at a specific edit. The viewer follows saved changes and shows when Tot is editing.
-- Agents can inspect, edit, verify, save and restore Office files. A changed file must be reopened before an older edit can overwrite it.
-- Live browser pages show project icons. Embedded Chromium accepts clicks on visible content while the rest of the page loads, with progress shown in the toolbar.
-
-- Turn on **Remove filler words** in desktop Dictation settings to trim pauses like “um” and “uh” throughout a recording when you finish.
-- Tot Speech captures the start of your sentence while the model loads, keeps it ready for follow-up drafts, filters high-frequency noise and stops accepting audio when you press Finish.
-- Desktop updates spend less time waiting for the host to stop and reconnect. Tot checks for running workers sooner and reads less old conversation history when resuming work.
-
-- Suggested replies skip internal task notices and repeated attachment prompts that would leave the files behind.
+Candidate: 2.24.0
 
 ### New
 
-- Download English dictation from the desktop microphone or Settings. See words as you speak, then finish to add them to your draft. Audio stays on your device.
+- Dictate in English from the desktop composer. Download the speech model from the microphone or Settings, watch words appear as you speak, and optionally remove filler words when you finish. Audio stays on your device.
+- Get suggested replies in Tot, project chats and personas. Press Tab or click a suggestion to edit it, or press Escape to dismiss it. You choose when to send.
+- Open Word documents, Excel workbooks and PowerPoint decks in the Work area. Select a passage, cell range or slide to request an edit. Follow changes as agents work, verify the result or restore an earlier copy.
+- Find existing MCP servers under **Settings → Apps & connections → MCP servers**, or add a local command or HTTPS endpoint. Choose which agent sessions can use each server. Turning it off clears access in Tot and leaves the original settings alone.
 
-- After a reply in Tot, project chats, or personas, the desktop composer can suggest your next message. Press Tab or click the hint to edit it, or press Escape to dismiss it. You choose when to send.
+### Improved
+
+- Tot sets quality criteria for substantial project work, checks the result and can send up to two focused corrections to the same worker. It carries relevant saved preferences into assignments and keeps small edits brief.
+- Project reviews reuse recent inspections and focus on the result. Private workers continue past partial results. Project bots check the command a skill requires before reporting whether it is available.
+- Project bots reuse matching development servers. Tot checks for recent traffic and project activity before stopping a known web preview after 45 quiet minutes. Other development services stay running.
+- Tot releases idle Codex, Claude and local MCP processes. Hidden Chromium tabs can pause. Untouched agent pages can release memory and reload on demand.
+- Live pages show project icons and share recent checks across devices. Embedded Chromium accepts clicks on visible content while the rest of the page loads.
+- Returning to a project can reuse the first conversation read for two seconds. Desktop updates spend less time waiting for the host to stop and reconnect.
+- Project work cards align the activity indicator and controls with the task title. Pause has two larger bars, and two-digit terminal counts stay centered.
+
+### Fixed
+
+- The browser refreshes previews after terminal changes even when discovery is already underway.
+- Dictation captures the start of a sentence while the model loads and stops accepting audio when you press Finish. Suggested replies skip internal task notices and repeated attachment prompts.
+- On mobile, the Work area closes when none of its tabs are available.
 
 ## 2.23.0 - 2026-12-13
 
