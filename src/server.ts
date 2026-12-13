@@ -3716,8 +3716,12 @@ const server = createServer(async (req, res) => {
         void refreshAgents().catch(() => {});
       const recent = environment ? savedProjectActivity(store, environment) : {};
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
-      const activityWorkers = personaThreads.composerWorkers(chatProvider.session()?.threadId);
       const projectBots = actAs.projectBots();
+      const personas = actAs.list();
+      const activityWorkers = personaThreads.composerWorkers(chatProvider.session()?.threadId,
+        actAs.threadOwnerLookup({ bots: projectBots, personas }));
+      const snapshot = personaThreads.activitySnapshot();
+      const routineIds = personas.length ? routines.personaRoutineIds() : null;
       const settledProject = url.searchParams.get("settledProject");
       return json(res, 200, {
         serverTimeMs: Date.now(),
@@ -3751,24 +3755,25 @@ const server = createServer(async (req, res) => {
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId,
             latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`)?.id ?? null : null,
-            ...personaThreads.activity(bot.id, bot.projectId),
+            ...personaThreads.activity(bot.id, bot.projectId, snapshot),
             ...(environment && settledProject === bot.id
               ? { settledWorkers: personaThreads.settledWorkers(bot, environment) }
               : {}),
           };
         }),
-        personas: actAs.list().map((persona) => ({
-          ...persona,
-          model: personaThreads.personaModelChoice(persona.id),
-          threadId: actAs.threadOf(persona.id),
-          latestReplyId: store.get(`project-last-reply:${actAs.threadOf(persona.id)}`)?.id ?? null,
-          latestReplyAt: store.get(`project-last-reply:${actAs.threadOf(persona.id)}`)?.at ?? null,
-          ...personaThreads.activity(persona.id),
-          routineIds: routines
-            .list()
-            .filter((routine) => routine.actAs === persona.id)
-            .map((routine) => routine.id),
-        })),
+        personas: personas.map((persona) => {
+          const threadId = actAs.threadOf(persona.id);
+          const reply = threadId ? store.get(`project-last-reply:${threadId}`) : null;
+          return {
+            ...persona,
+            model: personaThreads.personaModelChoice(persona.id),
+            threadId,
+            latestReplyId: reply?.id ?? null,
+            latestReplyAt: reply?.at ?? null,
+            ...personaThreads.activity(persona.id, undefined, snapshot),
+            routineIds: routineIds?.get(persona.id) ?? [],
+          };
+        }),
         groups: groupRooms.list(),
       });
     }

@@ -439,9 +439,9 @@ export class PersonaThreads {
         : text ? text.slice(0, 8000) : "I don’t have a project result I can read aloud.",
     });
   }
-  working(id: string) {
+  working(id: string, pending = this.pending(id)) {
     return (
-      Boolean(this.starting.get(id)) || this.pending(id).some((item) => !item.awaitingAcceptance)
+      Boolean(this.starting.get(id)) || pending.some((item) => !item.awaitingAcceptance)
     );
   }
 
@@ -456,7 +456,7 @@ export class PersonaThreads {
     this.titling.add(threadId);
     void Promise.resolve()
       .then(() => this.main.rpc.request("orchestration.getThreadProjection", { threadId }))
-      .then((projection) => this.remember(threadId, projection))
+      .then((projection) => { if (!this.titles.has(threadId)) this.remember(threadId, projection); })
       .catch(() => {})
       .finally(() => this.titling.delete(threadId));
     return undefined;
@@ -485,25 +485,26 @@ export class PersonaThreads {
     return original;
   }
 
-  composerWorkers(coordinatorThreadId?: string | null) {
+  composerWorkers(coordinatorThreadId?: string | null, ownerOf = this.actAs.threadOwnerLookup()) {
     if (coordinatorThreadId && !this.live) this.listen();
     const workers = this.workspaceWorkers;
     if (!workers) return null;
-    const ownerOf = this.actAs.threadOwnerLookup();
-    return [...workers].flatMap(([threadId, worker]) => {
+    const running = [];
+    for (const [threadId, worker] of workers) {
       const { status, paused, attention, activeRunId } = worker.run;
-      if (status !== "running" || !activeRunId || paused || attention) return [];
+      if (status !== "running" || !activeRunId || paused || attention) continue;
       let root = worker.parent;
       const ancestors = new Set([threadId]);
       while (workers.has(root) && !ancestors.has(root)) {
         ancestors.add(root);
         root = workers.get(root)!.parent;
       }
-      if (ancestors.has(root)) return [];
+      if (ancestors.has(root)) continue;
       const owner = root === coordinatorThreadId ? undefined : ownerOf(root);
-      if (root !== coordinatorThreadId && (!owner || (owner.projectBot && owner.projectId !== worker.projectId))) return [];
-      return [{ threadId, rootThreadId: root, title: worker.run.title || "Worker thread" }];
-    });
+      if (root !== coordinatorThreadId && (!owner || (owner.projectBot && owner.projectId !== worker.projectId))) continue;
+      running.push({ threadId, rootThreadId: root, title: worker.run.title || "Worker thread" });
+    }
+    return running;
   }
 
   settledWorkers(bot: Pick<Persona, "id" | "projectId">, environmentId: string) {
@@ -529,7 +530,16 @@ export class PersonaThreads {
     return true;
   }
 
-  activity(id: string, projectId?: string) {
+  /** Share one worker scan across a sidebar response, never across shell updates. */
+  activitySnapshot() {
+    const live = this.liveProjectWorkers ? [...this.liveProjectWorkers.values()] : null;
+    const waiting = new Set(live?.filter((worker) =>
+      !worker.paused && ACTIVE.includes(worker.status) &&
+      !(worker.status === "queued" && worker.heldQueueCount)).map((worker) => worker.parentThreadId));
+    return { live, waiting, activeChildren: activeSubagentCounts(this.workspaceWorkers) };
+  }
+
+  activity(id: string, projectId?: string, snapshot = this.activitySnapshot()) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
     const environmentId = this.main.session()?.environmentId;
@@ -559,9 +569,9 @@ export class PersonaThreads {
         ? ("question" as const)
         : undefined;
     const rootIds = new Set(threads.map((thread) => thread.threadId));
-    const activeChildren = activeSubagentCounts(this.workspaceWorkers);
-    const workers = this.liveProjectWorkers
-      ? [...this.liveProjectWorkers.values()]
+    const { activeChildren, live } = snapshot;
+    const workers = live
+      ? live
           .filter((worker) => rootIds.has(worker.parentThreadId))
           .map(({ parentThreadId, ...worker }) => ({
             ...worker, title: this.workerTitle(worker.threadId, worker.title, parentThreadId),
@@ -576,11 +586,7 @@ export class PersonaThreads {
             ),
           ).values(),
         ];
-    const waitingParents = new Set(this.liveProjectWorkers
-      ? [...this.liveProjectWorkers.values()].filter((worker) =>
-          !worker.paused && ACTIVE.includes(worker.status) &&
-          !(worker.status === "queued" && worker.heldQueueCount)).map((worker) => worker.parentThreadId)
-      : pending.filter((item) => this.projectWorkers.get(item.messageId)?.some(
+    const waitingParents = live ? snapshot.waiting : new Set(pending.filter((item) => this.projectWorkers.get(item.messageId)?.some(
           (worker) => ACTIVE.includes(worker.status),
         )).map((item) => item.threadId));
     const visibleThreads = threads.map((thread) => {
@@ -608,7 +614,7 @@ export class PersonaThreads {
     return {
       activeRunId: primary?.activeRunId ?? null,
       ...(primary?.step ? { step: primary.step } : {}),
-      working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id),
+      working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id, pending),
       ...(visibleThreads.some((thread) => thread.starting) ? { starting: true as const } : {}),
       ...(visibleThreads.some((thread) => thread.queued) ? { queued: true as const } : {}),
       startedAt: projectBot
@@ -1656,6 +1662,9 @@ export class PersonaThreads {
     const observeBot = (thread: ShellThread) => {
       const owner = ownerOf(thread.id);
       if (!owner || (owner.projectBot && owner.projectId !== thread.projectId)) return false;
+      const title = thread.title?.trim();
+      const renamed = !!title && this.titles.get(thread.id) !== title;
+      if (renamed) this.titles.set(thread.id, title);
       const reply = thread.latestVisibleMessage;
       const replyChanged = !owner.projectBot && !thread.activeRunId && reply?.role === "assistant" &&
         this.recordProjectReply(thread.id, reply.id, reply.updatedAt);
@@ -1668,7 +1677,7 @@ export class PersonaThreads {
         : null;
       const previous = this.liveProjectBotPhases.get(thread.id);
       const activeRunId = thread.activeRunId ?? null;
-      if (previous?.state === state && previous.queued === queued && previous.startedAt === startedAt && previous.activeRunId === activeRunId) return replyChanged;
+      if (previous?.state === state && previous.queued === queued && previous.startedAt === startedAt && previous.activeRunId === activeRunId) return renamed || replyChanged;
       this.liveProjectBotPhases.set(thread.id, { state, queued, startedAt, activeRunId });
       return true;
     };
@@ -1774,9 +1783,7 @@ export class PersonaThreads {
             if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) return;
             if (this.main.store.get("chat-t3-runtime")?.environmentId !== live.environmentId) return;
             // All shell consumers see the same registrations without reopening persona files per thread.
-            const ownerOf = item.kind === "snapshot"
-              ? this.actAs.threadOwnerLookup()
-              : (id: string) => this.actAs.threadOwner(id);
+            const ownerOf = this.actAs.threadOwnerLookup();
             this.projectWork.update(live, live.environmentId, item);
             this.observeOwnedRecency(item, live.environmentId, ownerOf);
             this.observeProjectWorkerActivity(item, ownerOf);
@@ -1859,6 +1866,7 @@ export class PersonaThreads {
       const pendingProjectMessages = new Map<string, string[]>();
       for (const id of ids)
         for (const pending of this.pending(id)) {
+          if (scope && !scope.has(pending.threadId)) continue;
           if (!pending.threadId.startsWith("tot-project-bot:") &&
               !personaHasConsultation(this.main, pending.threadId, pending.messageId)) continue;
           const messages = pendingProjectMessages.get(pending.threadId) ?? [];

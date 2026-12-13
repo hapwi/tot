@@ -225,7 +225,10 @@ test("native startup reads only saved preferences and session identity before wo
     },
     token: "never expose",
   };
+  store.set("chat-prompt-suggestion", { threadId: "main", text: "Next question" });
   const shell = projector.nativeBootstrap(session);
+  assert.equal(shell.coordinator.promptSuggestion?.threadId, "main");
+  assert.equal(reads.filter(key => key === "chat-prompt-suggestion").length, 1);
   assert.equal(shell.harnessPending, true);
   assert.equal(shell.coordinator.session.threadId, "main");
   assert.equal(shell.coordinator.session.epoch, "same");
@@ -237,7 +240,7 @@ test("native startup reads only saved preferences and session identity before wo
   assert.equal(shell.discovery, null);
   assert.ok(
     reads.every((key) =>
-      ["connection", "chat-selection", "preferences", "chat-connection-error"].includes(key),
+      ["connection", "chat-selection", "preferences", "ui-theme", "chat-connection-error", "chat-prompt-suggestion"].includes(key),
     ),
   );
   assert.ok(!JSON.stringify(shell).includes("never expose"));

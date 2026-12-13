@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Main chat loads message history in batches. Project and persona activity shares one worker scan per refresh, and unchanged updates keep the current chat list in place.
+- Daily and weekly routines find the next run faster while respecting local clock changes.
+- Project previews reuse the current site tab when you ask to see another route. Follow-up workers can continue a finished worker’s exact page under the same project lead. Active work and private tabs stay separate.
+
 - Project chats show delivery, queue and live work status with elapsed time. Project leads can see active workers when you send a follow-up and route multi-step investigations to a research worker.
 - Context can recover the current breakdown from long Codex sessions after compaction, even when the full log exceeds 64 MB.
 - Tot Browse clicks and types faster in Chromium. Agents can replace existing field text and wait for the requested page URL.

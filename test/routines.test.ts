@@ -341,6 +341,18 @@ test("daily and weekday schedules follow timezone changes and avoid repeated fal
   );
 });
 
+test("fixed times skip nonexistent minutes and can still catch the second fall-back occurrence", () => {
+  for (const [zone, timeOfDay, after, expected] of [
+    ["America/New_York", "02:30", "2026-03-08T05:00Z", "2026-03-09T06:30Z"],
+    ["America/New_York", "01:30", "2026-11-01T05:45Z", "2026-11-01T06:30Z"],
+    ["Australia/Lord_Howe", "01:40", "2026-04-04T14:50Z", "2026-04-04T15:10Z"],
+    ["Asia/Kathmandu", "00:00", "2026-12-12T18:14:59Z", "2026-12-12T18:15Z"],
+  ]) {
+    assert.equal(nextRoutineAt({ type: "fixed_time", timeOfDay }, zone, Date.parse(after)),
+      new Date(expected).toISOString(), zone);
+  }
+});
+
 test("busy conversations wait within the fixed-time grace and accepted runs never repeat after restart", async (t) => {
   const f = fixture(t);
   f.create();
