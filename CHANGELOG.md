@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.25.1
+
+## 2.25.1 - 2026-12-13
 
 ### Fixed
 
@@ -10,6 +11,11 @@ Candidate: 2.25.1
 - The desktop browser now keeps the selected phone, tablet, desktop or custom page size when the panel is smaller. Drag an edge or corner to resize, or focus a handle and use the arrow keys.
 - Double-clicking a word in a browser input selects it. Scaled previews keep clicks and scrolling aligned with the page, and quick region annotations include the end of the drag.
 - Browser frames now redraw directly and follow the display refresh rate when available. Restoring a sleeping tab waits for the page instead of treating the temporary blank screen as ready.
+
+<!--
+Verified published Stable release 480450801 (2026-12-13), source 97bace6e8b9826c7bb47a1d79ebf78d7e8d52551, 13 assets.
+Verified public downloads release 480453375 (hapwi/tot-releases, v2.25.1), 10 matching assets.
+-->
 
 ## 2.25.0 - 2026-12-13
 
