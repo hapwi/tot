@@ -4,6 +4,7 @@
 
 ### Improved
 
+- The running terminal count sits centered in its badge, including when the count reaches two digits.
 - Find MCP servers already configured on your host under **Settings → Apps & connections → MCP servers**, or add a local command or HTTPS endpoint. Choose which agent sessions can use each server. Turning it off clears access in Tot and leaves the original app’s settings alone.
 
 - Open Word documents, Excel workbooks and PowerPoint decks in the Work area. Select a passage, cell range or slide to point Tot at a specific edit. The viewer follows saved changes and shows when Tot is editing.
