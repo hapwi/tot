@@ -1921,20 +1921,6 @@ export class NativeMcp {
     const clientId = this.browserClient(route);
     if (operation === BROWSER_SIGN_IN)
       return this.requestBrowserSignIn(projection, claims, clientId, args, invoke, assertCurrent, runId);
-    if (operation === BROWSER_ACT) {
-      if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
-      const plan = prepareBrowserAction(tools, args, visualByDefault);
-      return runBrowserAction(
-        plan,
-        () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId, undefined, assertCurrent),
-        assertCurrent,
-        (tool, input) => invoke(tool, input).then(totBrowserResult),
-      );
-    }
-    assertCurrent();
-    if (!browserOperation(operation)) return invoke(operation, args);
-    const browsers = this.browsers;
-    if (!browsers) throw new Error("Tot's browser router is unavailable on this host.");
     const scopeId = JSON.stringify(
       projection.runs
         .filter((run) =>
@@ -1943,6 +1929,20 @@ export class NativeMcp {
         .map((run) => run.id)
         .sort(),
     );
+    if (operation === BROWSER_ACT) {
+      if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+      const plan = prepareBrowserAction(tools, args, visualByDefault);
+      return runBrowserAction(
+        plan,
+        () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId, undefined, assertCurrent, scopeId),
+        assertCurrent,
+        (tool, input) => invoke(tool, input).then(totBrowserResult),
+      );
+    }
+    assertCurrent();
+    if (!browserOperation(operation)) return invoke(operation, args);
+    const browsers = this.browsers;
+    if (!browsers) throw new Error("Tot's browser router is unavailable on this host.");
     if (isBrowserManagementOperation(operation))
       return browsers.manage(
         clientId,
@@ -1972,7 +1972,7 @@ export class NativeMcp {
               input,
               invoke,
               undefined,
-              route.binding === "device" || workerProject ? { scopeId, assertCurrent, workerProject, projectLead } : undefined,
+              { scopeId, assertCurrent, workerProject, projectLead },
             )
           : await browsers.callHost(projection.thread.id, tool, input, invoke),
       );
@@ -2492,13 +2492,14 @@ export class NativeMcp {
         operation,
         error: error?.slice(0, 500) ?? null,
       });
+    const scopeId = JSON.stringify([binding.workId, binding.coordinatorRunId]);
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
       const plan = prepareBrowserAction(await this.tools(claims), forwarded);
       try {
         const acted = await runBrowserAction(
           plan,
-          () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId), assertCurrent),
+          () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId), assertCurrent, scopeId),
           assertCurrent,
           (tool, input) => invoke(tool, input).then(totBrowserResult),
         );
@@ -2511,7 +2512,6 @@ export class NativeMcp {
     }
     if (browserOperation(operation) && !this.browsers)
       throw new Error("Tot's browser router is unavailable on this host.");
-    const scopeId = JSON.stringify([binding.workId, binding.coordinatorRunId]);
     if (isBrowserManagementOperation(operation))
       return this.browsers!.manage(
         browserId,
@@ -2532,7 +2532,7 @@ export class NativeMcp {
               input,
               invoke,
               tabOwner(input.tabId),
-              route.binding === "device" ? { scopeId, assertCurrent } : undefined,
+              { scopeId, assertCurrent },
               sourceWorkId,
               canResume,
             )

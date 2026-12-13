@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Temporary agent tabs close shortly after work finishes. Routine browser listings hide personal tabs. Tabs you share, take over or ask Tot to show stay open.
 - Main chat loads message history in batches. Project and persona activity shares one worker scan per refresh, and unchanged updates keep the current chat list in place.
 - Daily and weekly routines find the next run faster while respecting local clock changes.
 - Project previews reuse the current site tab when you ask to see another route. Follow-up workers can continue a finished worker’s exact page under the same project lead. Active work and private tabs stay separate.

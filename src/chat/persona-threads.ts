@@ -321,6 +321,8 @@ export class PersonaThreads {
     this.projectRelayStart = main.store.get<number>(PROJECT_RELAY_START) ?? Date.now();
     main.store.set(PROJECT_RELAY_START, this.projectRelayStart);
     this.unsubscribe = main.store.subscribe((table, key) => {
+      if (!this.closed && !this.live && table === "settings" &&
+          (key === "desktop-browser-tabs" || key === "browser-host-task-owners")) this.listen();
       const live = this.live;
       const scope = live?.environmentId && `${projectWorkerWaitPrefix}${live.environmentId}:`;
       if (table === "settings" && scope && key?.startsWith(scope)) {
@@ -1596,8 +1598,8 @@ export class PersonaThreads {
   }
 
   private hasBoundThreads() {
-    return [...this.actAs.projectBots(), ...this.actAs.list()]
-      .some((persona) => this.actAs.threadIdsOf(persona.id).length > 0);
+    return !!this.main.nativeMcp?.browsers?.cleanupThreads?.().size ||
+      [...this.actAs.projectBots(), ...this.actAs.list()].some((persona) => this.actAs.threadIdsOf(persona.id).length > 0);
   }
 
   private needsBackgroundRelay(thread: ShellThread, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>) {
@@ -1681,20 +1683,21 @@ export class PersonaThreads {
       this.liveProjectBotPhases.set(thread.id, { state, queued, startedAt, activeRunId });
       return true;
     };
+    // A completed run need not be archived or marked settled. Follow browser
+    // owners across Main Tot, personas, project leads and nested workers alike.
+    const browsers = this.main.nativeMcp?.browsers;
+    const owners = browsers?.cleanupThreads?.();
     const observeBrowser = (thread: ShellThread) => {
-      const owner = ownerOf(
-        thread.lineage.relationshipToParent === "subagent"
-          ? thread.lineage.parentThreadId ?? ""
-          : thread.id,
-      );
-      if (owner?.projectBot && owner.projectId === thread.projectId)
-        this.main.nativeMcp?.browsers?.workerActivity?.(
-          thread.id,
-          thread.projectId,
-          !!settledWorkerShell(thread) &&
-            !(thread.activeRunId || ACTIVE.includes(thread.status) || thread.pendingRuntimeRequest ||
-              thread.pendingBackgroundTasks?.length),
-        );
+      if (!owners?.has(thread.id)) return;
+      const status = thread.activityRunStatus ?? thread.status;
+      const finished = terminalRunStatuses.has(status) || !!thread.settledAt ||
+        thread.settledOverride === "settled" || (status === "idle" && !!thread.latestRunId);
+      const stopped = thread.latestRunId && this.main.store.get(`stopped-run:${thread.latestRunId}`);
+      browsers?.workerActivity(thread.id, thread.projectId, finished &&
+        !(thread.activeRunId || ACTIVE.includes(thread.status) || ACTIVE.includes(status) ||
+          thread.pendingRuntimeRequest || thread.pendingBackgroundTasks?.length ||
+          thread.heldQueueCount || (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now()) ||
+          (stopped && typeof stopped === "object" && stopped.stopMode === "pause")));
     };
     if (item.kind === "snapshot") {
       const previousWorkspaceCount = this.workspaceWorkers?.size;

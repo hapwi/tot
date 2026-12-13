@@ -181,6 +181,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     rmSync(directory, { recursive: true, force: true });
   });
   return {
+    main,
     get threads() {
       return threads;
     },
@@ -1222,6 +1223,35 @@ test("a finished worker update reaches main chat while the project bot's follow-
   ]);
   assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), "completed");
   assert.equal(f.threads.working(bot.id), false);
+});
+
+test("browser cleanup follows completed runs without waiting for worker settlement", async (t) => {
+  const f = fixture(t);
+  const calls: [string, boolean][] = [];
+  Object.assign(f.main.nativeMcp, { browsers: {
+    cleanupThreads: () => new Set(["lead", "worker", "persona", "main"]),
+    workerActivity: (id: string, _project: string, finished: boolean) => calls.push([id, finished]),
+  } });
+  let emit: (item: unknown) => void = () => assert.fail("No shell subscription");
+  t.mock.method(T3ChatClient.prototype, "request", (
+    tag: string, _input: unknown, options: { onItem: (item: unknown) => void },
+  ) => {
+    assert.equal(tag, "orchestration.subscribeShell");
+    emit = options.onItem;
+    return new Promise(() => {});
+  });
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  const bot = ownedProjects(f);
+  f.restart();
+  await f.threads.send(bot.id, "Write the tests.", "cleanup-request", "cleanup-request");
+  const done = (id: string) => ({
+    ...nativeThread(id), id, projectId: "calendar", status: "completed", activeRunId: null,
+  });
+  emit({ kind: "snapshot", snapshot: { threads: ["lead", "worker", "persona", "main", "other"].map(done) } });
+  emit({ kind: "thread.updated", location: "active", thread: { ...done("worker"), activeRunId: "next" } });
+  emit({ kind: "thread.updated", location: "active", thread: { ...done("persona"), pendingRuntimeRequest: {} } });
+  assert.deepEqual(calls, [["lead", true], ["worker", true], ["persona", true], ["main", true],
+    ["worker", false], ["persona", false]]);
 });
 
 test("composer worker evidence is scoped to live owned runs and cleared on reconnect", async (t) => {
