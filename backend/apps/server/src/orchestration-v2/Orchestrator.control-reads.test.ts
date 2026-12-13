@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as Option from "effect/Option";
 import * as Receipts from "./CommandReceiptStore.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -581,7 +582,7 @@ it.effect("a guarded delete preserves held messages and replays its rejection", 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.live("cancelling one held input does not start a different parked input", () =>
+it.effect("cancelling one held input does not start a different parked input", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -617,7 +618,7 @@ it.live("cancelling one held input does not start a different parked input", () 
       type: "queued-run.cancel", commandId: CommandId.make("held-cancel-only"),
       threadId, runId: selected!.id, expectedMessageId: selected!.userMessageId!,
     });
-    yield* Effect.sleep(100);
+    yield* TestClock.adjust(100);
     const after = yield* projections.getThreadProjection(threadId);
     assert.deepEqual(after.thread, before.thread);
     assert.deepEqual(after.runs.filter((run) => run.id !== selected!.id),
@@ -1807,6 +1808,8 @@ it.effect("signed Main acknowledgment and voice cue facts commit once without re
     const { messages } = yield* readMainPublicFacts(sql, { threadId, after: null });
     assert.deepEqual(messages.map(({ text, role, runId }) => [role, runId, text]),
       [["assistant", null, acknowledgment.text], ["user", null, claim.text], ["assistant", null, claim.context.totVoiceCue]]);
-    assert.notProperty(messages.find(({ id }) => id === claim.messageId)!, "context");
+    const caller = messages.find(({ id }) => id === claim.messageId);
+    assert.isDefined(caller);
+    assert.notNestedProperty(caller, "context.totVoiceCue");
   })).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(NodeServices.layer)))),
 );

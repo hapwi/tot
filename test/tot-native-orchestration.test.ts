@@ -3780,7 +3780,7 @@ test("a direct project bot can continue its worker during native catalog failure
     clientRequestId: send.clientRequestId, mode: "queue" });
   const followup = tools.find((tool: { name: string }) => tool.name === totToolName(sendTool));
   assert.deepEqual(Object.keys(followup.inputSchema.properties).sort(),
-    ["afterCurrent", "clientRequestId", "message", "threadId", "userEvidence"]);
+    ["afterCurrent", "clientRequestId", "message", "outcome", "threadId", "userEvidence"]);
 
   const before = f.nativeCalls.length;
   f.question.status = "pending";
@@ -8718,6 +8718,9 @@ test("outcome reviews inspect the exact native result, correct twice and require
     }
     lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "old-browser" + i, threadId, runId: wake,
       toolName: "tot_browser_snapshot", ordinal: 10 } as ChatProjection["turnItems"][number]);
+    // A result without a sequence number must neither count as fresh nor invalidate the cutoff.
+    lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "undated" + i, threadId, runId: wake,
+      toolName: "tot_browser_snapshot" } as ChatProjection["turnItems"][number]);
     const inspect = await review("inspect");
     assert.ok(!inspect.isError, JSON.stringify(inspect));
     assert.deepEqual(inspect.structuredContent.plan, outcome);

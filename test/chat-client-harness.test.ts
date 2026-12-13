@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { outcomeSchema } from "../src/chat/outcome-review.ts";
 import { Store } from "../src/store.ts";
 import { Pairing } from "../src/pairing.ts";
 import { WorkArea } from "../src/work-area.ts";
@@ -204,7 +205,9 @@ test("project bots can dispatch a scoped subagent when native tool discovery fai
   catalogReady = true;
   const restored = (await bridge.catalog(claims)).filter((tool) => tool.name === "delegate_task");
   assert.equal(restored.length, 1);
-  assert.deepEqual(restored[0].inputSchema, { type: "object", required: ["task"] });
+  assert.deepEqual(restored[0].inputSchema, {
+    type: "object", required: ["task", "outcome"], properties: { outcome: outcomeSchema },
+  });
 });
 
 test("native input connects to its originating authorized client without dispatching; older and wrong-thread inputs are rejected", (t) => {

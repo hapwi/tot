@@ -103,11 +103,15 @@ function samples(worker: ChatProjection, runId: string) {
   return [...(file ? [file] : []), ...(check ? [check] : [])];
 }
 
+function validOrdinal(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function directReads(lead: ChatProjection, leadRun: string, afterOrdinal: number) {
   const reads: { id: string; inspectedWith: string; at: string | null }[] = [];
   for (const raw of lead.turnItems) {
     if (raw.runId !== leadRun || raw.threadId !== lead.thread.id || raw.status !== "completed" ||
-        raw.ordinal <= afterOrdinal) continue;
+        !validOrdinal(raw.ordinal) || raw.ordinal <= afterOrdinal) continue;
     const item = coordinatorTurnItem(raw);
     if (item?.type !== "dynamic_tool" || !item.toolName) continue;
     const tool = item.toolName.split(/\.|__/).at(-1)!;
@@ -133,7 +137,7 @@ export function reviewResult(store: Store, env: string, task: ChatSubagent, work
     // Reads from earlier in a batched handoff may concern a different deliverable.
     const afterOrdinal = receipt?.leadRun === leadRun && receipt.afterOrdinal !== undefined
       ? receipt.afterOrdinal : parent.turnItems.reduce((last, item) =>
-        item.runId === leadRun ? Math.max(last, item.ordinal) : last, -1);
+        item.runId === leadRun && validOrdinal(item.ordinal) ? Math.max(last, item.ordinal) : last, -1);
     const reads = receipt?.leadRun === leadRun ? directReads(parent, leadRun, afterOrdinal) : [];
     const evidence = [...(plan.proof === "direct" ? [] : samples(worker, runId)), ...reads];
     if (!receipt || receipt.action === "inspect")
