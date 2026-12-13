@@ -250,7 +250,7 @@ pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
         if Instant::now() >= deadline {
             break;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
     }
     if owned {
         stop_owned(false);

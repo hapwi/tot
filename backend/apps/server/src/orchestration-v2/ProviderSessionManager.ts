@@ -998,17 +998,20 @@ export const layerWithOptions = (
         annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
       ) =>
         Effect.gen(function* () {
+          // Shutdown checkpoints continuations before releasing sessions. Leave
+          // the supervisor time to reconcile them even if a driver never closes.
+          const timeoutMs = annotations.reason === "server_shutdown" ? 5_000 : RELEASE_SCOPE_CLOSE_TIMEOUT_MS;
           const closeFiber = yield* Scope.close(scope, Exit.void).pipe(
             Effect.exit,
             Effect.forkDetach({ startImmediately: true }),
           );
           const closeExit = yield* Fiber.join(closeFiber).pipe(
-            Effect.timeoutOption(RELEASE_SCOPE_CLOSE_TIMEOUT_MS),
+            Effect.timeoutOption(timeoutMs),
           );
           if (Option.isNone(closeExit)) {
             yield* Effect.logWarning("orchestration-v2.provider-session-scope-close-timeout", {
               ...annotations,
-              timeoutMs: RELEASE_SCOPE_CLOSE_TIMEOUT_MS,
+              timeoutMs,
             });
             yield* Fiber.join(closeFiber).pipe(
               Effect.flatMap((exit) =>

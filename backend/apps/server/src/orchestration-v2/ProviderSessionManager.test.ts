@@ -1734,7 +1734,7 @@ it.effect("ProviderSessionManagerV2 releases sessions in parallel on server shut
       }
 
       const stopping = yield* manager.shutdown.pipe(Effect.forkChild);
-      yield* TestClock.adjust("30 seconds");
+      yield* TestClock.adjust("5 seconds");
       yield* Effect.yieldNow;
       assert.isDefined(stopping.pollUnsafe());
     }).pipe(

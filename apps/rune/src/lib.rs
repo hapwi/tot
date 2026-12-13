@@ -84,6 +84,7 @@ const MAIN_REPLY_WAIT: Duration = Duration::from_secs(120);
 fn quiet_with_live_feed(s: &State) -> bool {
     s.chat_updates.as_ref().is_some_and(|updates| updates.connected())
         && s.catalog_error.is_none()
+        && s.catalog.activity_workers_current != Some(false)
         && !activity::main_bot_is_working(s)
         && s.send_started.is_empty()
         && !s.catalog.generating_image
@@ -2234,6 +2235,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = s.refresh.take(|| Err("The channel read could not start.".into())) {
         changed |= s.refreshed(result);
+        // A ready feed can precede the first worker inventory after a restart.
+        // Don't inherit a 30-second idle deadline if the ready event raced a read.
+        if s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false) {
+            s.next_read = s.next_read.min(now + 5.);
+        }
         unread_inputs_changed = true;
     }
     changed |= in_flight::poll(s, now);

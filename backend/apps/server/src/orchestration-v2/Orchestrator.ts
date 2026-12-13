@@ -1177,7 +1177,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const offerDelegatedCompletionDeliveries = (threadId: ThreadId) =>
     Effect.gen(function* () {
-      const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"], { deliveryRunsOnly: true });
       for (const run of projection.runs) {
         if (
           run.delegatedCompletion?.delivery !== undefined &&
@@ -11016,10 +11016,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         return;
       const progress = delegatedTaskProgress(childControls);
-      const parent = yield* projectionStore.getThreadRecords(parentThreadId, [
-        "subagents",
-        "contextTransfers",
-      ]);
+      const parent = yield* projectionStore.getThreadRecords(
+        parentThreadId, ["subagents", "contextTransfers"], { resultChildId: childThreadId },
+      );
       for (const task of parent.subagents) {
         if (
           task.origin !== "app_owned" ||
@@ -12339,7 +12338,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .withLock(
                 threadId,
                 Effect.gen(function* () {
-                  const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+                  const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"], { deliveryRunsOnly: true });
                   // Only the run that consumed a cohort's current delivery
                   // message can settle it. A long-lived parent keeps every
                   // past delivery run, and finalizing each of them would
@@ -12364,7 +12363,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   const refreshed =
                     terminalDeliveryRunIds.length === 0
                       ? projection
-                      : yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+                      : yield* projectionStore.getThreadRecords(threadId, ["runs"], { deliveryRunsOnly: true });
                   for (const run of refreshed.runs) {
                     if (
                       run.delegatedCompletion?.delivery !== null &&

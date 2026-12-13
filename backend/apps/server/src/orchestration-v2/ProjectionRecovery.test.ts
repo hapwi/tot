@@ -518,6 +518,16 @@ it.effect.each([
       occurredAt: now,
       payload: task,
     });
+    const scoped = (resultChildId: ThreadId) => projections.getThreadRecords(
+      parent, ["subagents", "contextTransfers"], { resultChildId },
+    );
+    const matching = yield* scoped(child);
+    assert.deepEqual(matching.subagents.map(row => row.id), [taskId]);
+    assert.equal(matching.contextTransfers.length, 1);
+    const unrelated = yield* scoped(ThreadId.make("other-child"));
+    assert.deepEqual(unrelated.subagents, []);
+    assert.deepEqual(unrelated.contextTransfers, []);
+    assert.deepEqual((yield* projections.getThreadRecords(child, ["runs"], { deliveryRunsOnly: true })).runs, []);
     assert.deepEqual(yield* projections.getRecoveryThreadIds("subagent-results"), [child]);
     yield* projections.apply({
       id: EventId.make("event:followup-settled"),
