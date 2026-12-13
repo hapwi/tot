@@ -2124,12 +2124,12 @@ fn project_team(
             let time = elapsed_text(s, worker).map(|t| format!(" · {t}")).unwrap_or_default();
             let selected = s.page == page;
             let confirming_delete = s.confirm_delete_worker.as_deref() == Some(worker.thread_id.as_str());
-            let mut heading = row().w_full().items_start().gap(4.)
+            let mut heading = row().w_full().items_center().gap(4.)
                 .child(label(&title, LABEL, if active { c.text } else { c.secondary })
                     .key(format!("team-title/{}", worker.thread_id))
                     .grow(1.).min_w(0.).max_lines(2));
             if state == "Working" {
-                heading = heading.child(activity::working_glyph(&s.activity, 12., 16., state)
+                heading = heading.child(activity::working_glyph(&s.activity, 16., 24., state)
                     .key(format!("team-working/{}", worker.thread_id))
                     .a11y_hidden());
             }
@@ -2184,7 +2184,7 @@ fn project_team(
                             let (label_text, icon) = match action {
                                 "resume" => ("Resume", &icons::PLAY),
                                 "settle" => ("Settle", &icons::CHECK),
-                                _ => ("Pause", &icons::STATUS_PAUSED),
+                                _ => ("Pause", &icons::PAUSE),
                             };
                             let (environment, thread_id, run_id) =
                                 (environment.clone(), worker.thread_id.clone(), run_id.to_owned());
@@ -2199,7 +2199,7 @@ fn project_team(
                                     .on_press(move |s: &mut State| {
                                         s.control_worker_thread(action, environment.clone(), thread_id.clone(), run_id.clone());
                                     })
-                                    .child(glyph(icon, 12., c.secondary)),
+                                    .child(glyph(icon, 16., c.secondary)),
                             );
                         }
                     }

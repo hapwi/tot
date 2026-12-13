@@ -19,6 +19,14 @@ pub const SEARCH: Icon = hugeicons::SEARCH;
 /// Clear button inside the project filter input.
 pub const CLEAR: Icon = hugeicons::CANCEL;
 
+/// Standalone controls for the worker card. Keep the ring for status indicators.
+pub const PAUSE: Icon = Icon {
+    name: "worker-pause",
+    view: 16.0,
+    body: r#"<rect x="3" y="2" width="3" height="12" rx="1" fill="currentColor"/>
+<rect x="10" y="2" width="3" height="12" rx="1" fill="currentColor"/>"#,
+};
+
 /// Playback action for a paused worker.
 pub const PLAY: Icon = Icon {
     name: "play",
