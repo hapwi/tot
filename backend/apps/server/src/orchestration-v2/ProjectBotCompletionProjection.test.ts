@@ -227,9 +227,11 @@ it("recovers bounded canonical assignment inputs without copying internal worker
     const continuation = { id: "continuation", ordinal: 423, status: "completed" };
     const live = { id: "live", ordinal: 811, status: "running" };
     const later = { id: "later", ordinal: 812, status: "queued" };
+    const image = { type: "image", id: "page-shot", name: "page.png", mimeType: "image/png", sizeBytes: 123 };
     const input = {
       id: "original-input", runId: original.id, role: "user", createdBy: "user",
       text: "Build the page. Do not publish.",
+      attachments: [{ ...image, claimedUploadId: "pending", source: { accessibleText: "Private window" } }],
     };
     const steer = { ...input, id: "original-steer", text: "Use Rune if possible." };
     const other = { ...input, id: "unrelated-user-input", text: "Other user context ".repeat(59_000) };
@@ -258,7 +260,9 @@ it("recovers bounded canonical assignment inputs without copying internal worker
       ["unrelated-user-input", other.text],
       ["worker-report", ""],
     ]);
-    expect(recovered.turnItems).toMatchObject([{ messageId: "original-steer" }]);
+    expect(recovered.messages[0]?.attachments).toEqual([image]);
+    expect(recovered.messages.at(-1)?.attachments).toEqual([]);
+    expect(recovered.turnItems).toMatchObject([{ messageId: "original-steer", attachments: [] }]);
     other.text = "Other user context ".repeat(70_000);
     const oversized = yield* includeProjectBotAssignmentInputs(sql, bounded, RunId.make("live"), read);
     expect(oversized).toBe(bounded);

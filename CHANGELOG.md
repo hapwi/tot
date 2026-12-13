@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- If you send a request to the wrong project bot, tell it which project the request is for. It can pass the request, attachments and limits directly to that bot without asking you to repeat them or going through the main Tot chat.
+
 ## 2.24.0 - 2026-12-13
 
 ### New

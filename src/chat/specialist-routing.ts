@@ -197,7 +197,12 @@ export function explicitlyAssignedProject(request: string, projects: readonly Pr
   const lead = tokens(request).join(" ").replace(/^(?:(?:can|could) (?:you|we) |would you )?(?:please )?/, "");
   const destination = lead.replace(/^(?:(?:ask|have) |i (?:want|need|would like) |(?:assign|route|send|pass|delegate|hand off) (?:this|it|the task|the work) to |hand (?:this|it) off to )/, "");
   const named = destination.match(/^(.+?) to (?!not |never )\p{L}.+/u)?.[1];
-  const project = named ?? destination.match(/^(.+? project) (?:build|create|design|fix|implement|update) .+/)?.[1];
+  // "Have <project> update the page" takes the bare verb, even when the
+  // object later contains "to" (for example, "change the title to ...").
+  const have = lead.startsWith("have ") && destination.match(
+    /^(.+?) (?:build|create|design|fix|implement|update|improve|change|edit|add|replace|review|check|handle|do|make|work on) (?!not |never ).+/,
+  );
+  const project = (have && have[1]) || named || destination.match(/^(.+? project) (?:build|create|design|fix|implement|update) .+/)?.[1];
   if (!project || (lead === destination && !project.endsWith(" project"))) return;
   const recipient = assignmentProjectName(project, projects);
   // Do not forward a combined instruction addressed to another bot as well.
@@ -205,8 +210,8 @@ export function explicitlyAssignedProject(request: string, projects: readonly Pr
       projectNames(other, true).some((name) => {
         const phrase = name.join(" ");
         return [phrase, name.join("")].some((alias) =>
-          ["ask", "have"].some((verb) => destination.includes(` ${verb} ${alias} to `) ||
-            destination.includes(` ${verb} the ${alias} to `)));
+          ["ask", "have"].some((verb) => destination.includes(` ${verb} ${alias} `) ||
+            destination.includes(` ${verb} the ${alias} `)));
       }))) return;
   return recipient;
 }
