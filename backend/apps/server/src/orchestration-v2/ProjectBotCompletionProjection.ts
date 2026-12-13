@@ -229,7 +229,12 @@ export const includeProjectBotAssignmentInputs = Effect.fn("includeProjectBotAss
   const messages = inputs.messages.map(({ context, ...message }) => ({
     ...message,
     text: message.createdBy === "user" ? message.text : "",
-    attachments: [],
+    // Keep bounded file references for verified handoffs, without snapshot
+    // metadata, upload claims, or duplicate copies on turn items.
+    attachments: message.createdBy === "user" && !context?.totProjectHandoff
+      ? (message.attachments ?? []).map(({ type, id, name, mimeType, sizeBytes }) =>
+          ({ type, id, name, mimeType, sizeBytes }))
+      : [],
     ...(context?.totProjectHandoff
       ? { context: { version: 1 as const, records: [], totProjectHandoff: {} } }
       : {}),

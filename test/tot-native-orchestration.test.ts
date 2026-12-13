@@ -5667,7 +5667,7 @@ function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Stud
       }));
     }
     projection.messages.push(nativeMessage(command.messageId, {
-      threadId: command.threadId, runId, text: command.text, context: command.context,
+      threadId: command.threadId, runId, text: command.text, context: command.context, attachments: command.attachments,
       createdBy: command.createdBy, creationSource: command.creationSource,
     }));
     projection.turnItems.push({
@@ -5678,8 +5678,8 @@ function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Stud
   });
   const delivery = (actAs.delivery = new PersonaThreads(f.chat, actAs));
   t.after(() => delivery.close());
-  const post = async (id: string, text: string) => {
-    const result = await delivery.send(sender.id, text, id, id, [], { projectConversation: true });
+  const post = async (id: string, text: string, attachments: ChatProjection["messages"][number]["attachments"] = []) => {
+    const result = await delivery.send(sender.id, text, id, id, attachments, { projectConversation: true });
     assert.equal(result.delivered, true);
     return source.messages.at(-1)!;
   };
@@ -5691,6 +5691,99 @@ function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Stud
   return { f, actAs, sender, target, post, send, source, recipient, recipientCommands, targetThread, claims, delivery,
     steer: () => { steerNext = true; } };
 }
+
+const pageShot = { id: "source-page-shot", type: "image" as const, name: "page.png", mimeType: "image/png", sizeBytes: 903 };
+const pageRequest = "Improve the highlighted Tot page copy and visuals. Replace the earlier screenshots with fresh app captures.";
+const correction = "this is for built by pete";
+const retryWithChanges = "have built by pete update the tot page with these changes";
+
+test("a project correction directly hands off the request, limits and screenshots exactly once", async (t) => {
+  const { post, send, recipientCommands, targetThread } = contextualAssignmentFixture(t, "Built by Pete");
+  await post("unrelated", "Discuss the football schedule.", [{ ...pageShot, id: "unrelated" }]);
+  await post("page", pageRequest, [pageShot]);
+  await post("limit", "Do not publish.");
+  await post("correction", correction);
+  const result = await send();
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  await post("retry", retryWithChanges);
+  assert.equal((await send()).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.equal(recipientCommands.length, 1);
+  const command = recipientCommands[0]!;
+  assert.equal(command.threadId, targetThread);
+  assert.equal(command.senderThreadId, "tot-project-bot:sender");
+  assert.equal(command.text, [pageRequest, "Do not publish.", correction].join("\n\n"));
+  assert.deepEqual(command.attachments, [pageShot]);
+});
+
+test("a project correction can be a steer or an explicit instruction referring back to the changes", async (t) => {
+  const { post, send, steer, recipientCommands } = contextualAssignmentFixture(t, "builtbypete");
+  await post("page", pageRequest, [pageShot]);
+  steer();
+  await post("correction", correction);
+  await post("retry", retryWithChanges);
+  const result = await send(retryWithChanges);
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.equal(recipientCommands[0]!.text, [pageRequest, correction, retryWithChanges].join("\n\n"));
+  assert.deepEqual(recipientCommands[0]!.attachments, [pageShot]);
+});
+
+test("a project correction rechecks the original attachments and limits at dispatch", async (t) => {
+  const { f, post, steer, send, recipientCommands } = contextualAssignmentFixture(t, "Built by Pete");
+  const original = await post("page", pageRequest, [pageShot]);
+  steer();
+  await post("redirect", "Wrong chat, this was meant for Built by Pete.");
+  const snapshot = f.chat.rpc.shellSnapshot.bind(f.chat.rpc);
+  let changed = true;
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
+    if (changed) original.attachments = [];
+    return snapshot();
+  });
+  assert.equal((await send()).isError, true);
+  assert.deepEqual(recipientCommands, []);
+  original.attachments = [pageShot];
+  changed = false;
+  assert.equal((await send()).structuredContent?.status, "queued");
+  assert.deepEqual(recipientCommands[0]!.attachments, [pageShot]);
+});
+
+test("a project correction cannot relay a stopped, ambiguous, private or unverified request", async (t) => {
+  const { f, post, send, recipientCommands } = contextualAssignmentFixture(t, "Built by Pete");
+  const original = await post("page", pageRequest, [pageShot]);
+  const current = await post("redirect", correction);
+  for (const text of ["Is this for Built by Pete?", "Use Built by Pete as a reference.", "This is for Sender.",
+    "This is for Built by Pete and Sender", "Don't send this to Built by Pete.", "Example: this is for Built by Pete"]) {
+    current.text = text;
+    assert.equal((await send()).isError, true, text);
+  }
+  current.text = correction;
+  for (const text of ["Stop.", "Do not share this screenshot.", "Keep this private.", "api_key=exampleprivatekey", ""]) {
+    original.text = text;
+    assert.equal((await send()).isError, true, text);
+  }
+  original.text = pageRequest;
+  original.createdBy = "agent";
+  assert.equal((await send()).isError, true);
+  original.createdBy = "user";
+  f.store.set("stop:page", true);
+  assert.equal((await send()).isError, true);
+  f.store.delete("stop:page");
+  const discovery = f.store.get("discovery")!;
+  f.store.set("discovery", { ...discovery, projects: [...discovery.projects,
+    { id: "alias", title: "BuiltByPete", workspaceRoot: join(f.directory, "alias") },
+  ] });
+  assert.equal((await send()).isError, true);
+  assert.deepEqual(recipientCommands, []);
+});
+
+test("a project bot accepts a direct have-project instruction without an infinitive", async (t) => {
+  const { post, send, recipientCommands } = contextualAssignmentFixture(t, "Built by Pete");
+  const request = "Have Built by Pete update the Tot page heading.";
+  await post("task", request, [pageShot]);
+  const result = await send();
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.equal(recipientCommands[0]!.text, request);
+  assert.deepEqual(recipientCommands[0]!.attachments, [pageShot]);
+});
 
 test("a follow-up question during a server restart reaches only the named project, read-only", async (t) => {
   const { post, steer, send, recipientCommands } = contextualAssignmentFixture(t, "Tot");
