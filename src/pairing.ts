@@ -97,6 +97,7 @@ const writes: Record<string, string> = {
   "/api/provider-plugins/refresh-session": "settings:write",
   "/api/app-connections/create": "settings:write",
   "/api/app-connections/connect": "settings:write",
+  "/api/app-connections/disable": "settings:write",
   "/api/app-connections/disconnect": "settings:write",
   "/api/app-connections/grant": "settings:write",
   "/api/app-connections/callback": "settings:write",

@@ -1380,7 +1380,7 @@ const server = createServer(async (req, res) => {
         return json(
           res,
           200,
-          await appConnections.view(`${requestOrigin ?? origin}/oauth/apps/callback`),
+          await appConnections.view(`${requestOrigin ?? origin}/oauth/apps/callback`, hostControls),
         );
     }
     if (url.pathname === "/api/desktop-browser" || url.pathname === "/api/desktop-browser/stream") {
@@ -2819,13 +2819,16 @@ const server = createServer(async (req, res) => {
         );
       }
       if (url.pathname.startsWith("/api/app-connections/")) {
-        const owner = access.device ? `device:${access.device.deviceId}` : "host";
+        const owner = access.device ? `device:${access.device.deviceId}` : hostControls ? "host" : "remote";
         const redirect = `${requestOrigin ?? origin}/oauth/apps/callback`;
+        if (url.pathname === "/api/app-connections/create" && input.command !== undefined && !hostControls)
+          return json(res, 403, { error: "Add local commands from the host desktop." });
         if (url.pathname === "/api/app-connections/create")
           return json(
             res,
             201,
             appConnections.create({
+              command: input.command,
               presetId: typeof input.presetId === "string" ? input.presetId : undefined,
               name: typeof input.name === "string" ? input.name : undefined,
               url: typeof input.url === "string" ? input.url : undefined,
@@ -2844,6 +2847,8 @@ const server = createServer(async (req, res) => {
             }),
           );
         }
+        if (url.pathname === "/api/app-connections/disable")
+          return json(res, 200, await appConnections.disable(strings(input, ["id"]).id));
         if (url.pathname === "/api/app-connections/disconnect")
           return json(res, 200, appConnections.disconnect(strings(input, ["id"]).id));
         if (url.pathname === "/api/app-connections/grant") {
@@ -4607,7 +4612,7 @@ function close() {
   // Intake persists writes synchronously. Exit as soon as owned resources drain,
   // even when unrelated upstream sockets are still referenced. The native worker
   // engine has its own separate, ordered restart checkpoint.
-  void Promise.allSettled([listenerStopped, tailnetStopped, transportStopped, closeOfficeSessions()]).then(() => process.exit(0));
+  void Promise.allSettled([listenerStopped, tailnetStopped, transportStopped, appConnections.close(), closeOfficeSessions()]).then(() => process.exit(0));
   // Keep the bound for hung sockets or a helper that refuses to exit.
   setTimeout(() => process.exit(0), 2000).unref();
 }

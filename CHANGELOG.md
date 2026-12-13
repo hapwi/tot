@@ -4,6 +4,8 @@
 
 ### Improved
 
+- Find MCP servers already configured on your host under **Settings → Apps & connections → MCP servers**, or add a local command or HTTPS endpoint. Choose which agent sessions can use each server. Turning it off clears access in Tot and leaves the original app’s settings alone.
+
 - Open Word documents, Excel workbooks and PowerPoint decks in the Work area. Select a passage, cell range or slide to point Tot at a specific edit. The viewer follows saved changes and shows when Tot is editing.
 - Agents can inspect, edit, verify, save and restore Office files. A changed file must be reopened before an older edit can overwrite it.
 - Live browser pages show project icons. Embedded Chromium accepts clicks on visible content while the rest of the page loads, with progress shown in the toolbar.

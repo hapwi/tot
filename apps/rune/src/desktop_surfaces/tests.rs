@@ -636,6 +636,10 @@ fn populated_settings() -> DesktopSurfacesState {
         ..ProvidersSnapshot::default()
     });
     surfaces.app_connections_data = Some(AppConnectionsView {
+        discovered: vec![DiscoveredServer {
+            id: "found-example".into(), name: "Local notes".into(), detail: "notes · Local command".into(),
+            source: "Codex".into(), available: true, local: true,
+        }],
         connections: vec![AppConnectionView {
             id: "c1".into(),
             name: "Linear".into(),

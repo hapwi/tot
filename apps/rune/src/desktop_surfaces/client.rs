@@ -861,31 +861,40 @@ impl DesktopClient {
         self.get_json("/api/app-connections")
     }
 
-    pub fn create_app_connection(&self, name: &str, url: &str) -> Result<(), String> {
+    pub fn create_app_connection(&self, name: &str, url: &str, local: bool) -> Result<(), String> {
         if !self.scopes.can_write_settings {
             return Err("Adding connections requires settings:write access.".into());
         }
         if name.trim().is_empty() {
             return Err("Enter a service name.".into());
         }
-        let valid_url = valid_https_url(url)
-            .ok_or_else(|| "Enter a valid HTTPS MCP address without credentials.".to_owned())?;
-        let _: Value = self.post_json(
-            "/api/app-connections/create",
-            &json!({ "name": name.trim(), "url": valid_url }),
-        )?;
+        let config = if local {
+            if !self.is_loopback() { return Err("Add local commands from the host desktop.".into()); }
+            let command = super::models::mcp_command(url).ok_or("Enter a command or JSON argument list.")?;
+            json!({"name":name.trim(), "command":command})
+        } else {
+            let url = valid_https_url(url).ok_or("Enter a valid HTTPS MCP address without credentials.")?;
+            json!({"name":name.trim(),"url":url})
+        };
+        let _: Value = self.post_json("/api/app-connections/create", &config)?;
         Ok(())
     }
 
-    pub fn connect_app_connection(&self, id: &str) -> Result<Option<String>, String> {
+    pub fn connect_app_connection(&self, id: &str) -> Result<(String, Option<String>), String> {
         if !self.scopes.can_write_settings {
             return Err("Connecting services requires settings:write access.".into());
         }
         let reply: Value = self.post_json("/api/app-connections/connect", &json!({ "id": id }))?;
-        Ok(reply
-            .get("authorizationUrl")
-            .and_then(Value::as_str)
-            .and_then(valid_https_url))
+        let server = reply["connection"]["id"].as_str().unwrap_or(id).to_owned();
+        Ok((server, reply.get("authorizationUrl").and_then(Value::as_str).and_then(valid_https_url)))
+    }
+
+    pub fn disable_app_connection(&self, id: &str) -> Result<(), String> {
+        if !self.scopes.can_write_settings {
+            return Err("Changing connections requires settings:write access.".into());
+        }
+        let _: Value = self.post_json("/api/app-connections/disable", &json!({ "id": id }))?;
+        Ok(())
     }
 
     pub fn disconnect_app_connection(&self, id: &str) -> Result<(), String> {
