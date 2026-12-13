@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.22.0
 
 - Temporary agent tabs close shortly after work finishes. Routine browser listings hide personal tabs. Tabs you share, take over or ask Tot to show stay open.
 - Main chat loads message history in batches. Project and persona activity shares one worker scan per refresh, and unchanged updates keep the current chat list in place.
