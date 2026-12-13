@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 
 /**
- * Worktrees branch from committed HEAD. A folder that is not a Git repository, or has no commit
+ * Worktrees need committed history. A folder that is not a Git repository, or has no commit
  * yet, has nothing to branch from, so work runs in the folder itself, as T3 Code does locally.
  */
 export async function hasCommittedHistory(root: string): Promise<boolean> {
@@ -74,6 +74,29 @@ export async function canIsolateProject(root: string, strategy?: unknown): Promi
   } catch {
     return false;
   }
+}
+
+/** Pin the advertised default without modifying the user's checkout. Only for independent work. */
+export async function independentWriterBase(root: string) {
+  const git = async (...args: string[]) => (await run("git", ["-C", root, ...args], {
+    timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  })).stdout.trim();
+  const commit = (ref: string) =>
+    git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").catch(() => null);
+  const remotes = (await git("remote")).split("\n");
+  if (!remotes.includes("origin")) return { baseRef: (await commit("refs/heads/main")) ?? "HEAD", offline: false };
+  const advertised = await git("ls-remote", "--symref", "origin", "HEAD").catch(() => "");
+  const branch = advertised.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
+  const head = advertised.match(/^([a-f0-9]{40,64})\tHEAD$/m)?.[1];
+  const ref = branch ? "refs/remotes/origin/" + branch : "refs/remotes/origin/HEAD";
+  let baseRef = await commit(ref);
+  if (branch && head && baseRef !== head) {
+    const fetched = await git("fetch", "--no-tags", "origin", "refs/heads/" + branch + ":" + ref)
+      .then(() => true, () => false);
+    if (fetched) baseRef = await commit(ref);
+  }
+  if (!baseRef) throw new Error("No recorded origin default is available. Reconnect or select an explicit base.");
+  return { baseRef, offline: !branch || head !== baseRef };
 }
 
 /** True when the worker environment is Tot's own backend on this host, where its folders are local. */

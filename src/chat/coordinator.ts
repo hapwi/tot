@@ -30,6 +30,7 @@ import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harn
 import { acceptedRun } from "../accepted-runs.ts";
 import { taskLifecycle, taskReview, taskRows } from "../task-lifecycle.ts";
 import { continuationGate, type DurableWake } from "../autonomous-coordination.ts";
+import { projectBotCleanupOwners } from "../managed-worktree-cleanup.ts";
 import type { OwnPullRequests } from "../task-pull-requests.ts";
 import { pullRequestIdentity } from "../pull-requests.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
@@ -3426,34 +3427,61 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       link: async (pr) => {
         await link(threadId, pr, `tot-pr-link:${hash(pr.url)}`);
       },
-      linkWorker: async (taskId, pr) => {
-        const workers = new Map(
-          taskRows(this.store, taskId)
-            .flatMap((row) => this.store.get(`workers:${row.id}`, []))
-            .filter((worker) => !worker.delegatedFrom && worker.runId)
-            .map((worker) => [JSON.stringify([worker.environmentId, worker.threadId]), worker]),
-        );
-        if (workers.size !== 1 || continuationGate(this.store, taskId)) return;
+      linkWorker: async (taskId, pr, options) => {
+        if (continuationGate(this.store, taskId)) return;
+        const rows = taskRows(this.store, taskId);
+        const children = projectBotCleanupOwners(this.store, environmentId);
+        const workers = new Map<string, {
+          threadId: string; projectId?: string | null; environmentId?: string | null;
+          runId?: string | null; delegation?: string; child?: boolean;
+        }>();
+        for (const row of rows) {
+          for (const worker of this.store.get(`workers:${row.id}`, [])) {
+            if (!worker.delegatedFrom && worker.runId)
+              workers.set(JSON.stringify([worker.environmentId, worker.threadId]), worker);
+          }
+          for (const child of children.get(row.id) ?? []) {
+            const key = JSON.stringify([child.environmentId, child.threadId]);
+            if (!child.runId && workers.has(key)) continue;
+            workers.set(key, { ...child, delegation: child.taskId, child: true });
+          }
+        }
+        if (workers.size !== 1) return;
         const [worker] = workers.values();
-        if (!worker || worker.environmentId !== environmentId || worker.threadId === threadId)
-          return;
+        if (!worker || worker.environmentId !== environmentId || worker.threadId === threadId) return;
+        const scope = worker.runId ?? (worker.delegation && "task:" + worker.delegation);
+        if (!scope || (options?.pending && (options.pending.workerId !== worker.threadId ||
+            options.pending.scope !== scope))) return;
+        if (!options?.pending) options?.remember(worker.threadId, scope);
         const projection = await this.rpc.request("orchestration.getThreadProjection", {
           threadId: worker.threadId,
         });
         const thread = projection.thread;
+        const latest = latestExecutedRun(projection.runs);
         if (
+          (options && !options.current()) ||
           thread.id !== worker.threadId ||
           thread.projectId !== worker.projectId ||
-          thread.lineage.parentThreadId ||
           thread.deletedAt ||
           thread.archivedAt ||
           thread.settledAt ||
           thread.settledOverride === "settled" ||
-          latestExecutedRun(projection.runs)?.id !== worker.runId ||
+          !latest || (worker.runId && latest.id !== worker.runId) ||
           this.session()?.id !== session.id ||
           continuationGate(this.store, taskId)
         )
           return;
+        if (thread.lineage.parentThreadId) {
+          if (!worker.child || !thread.lineage.parentThreadId.startsWith("tot-project-bot:") ||
+              thread.lineage.relationshipToParent !== "subagent") return;
+          const target = { environmentId, threadId: worker.threadId };
+          const binding = actingFor(this.store, { ...target, runId: latest.id }) ??
+            actingFor(this.store, target);
+          if (!binding || binding.stopped || binding.route !== "child" ||
+              !rows.some(row => row.id === binding.originId) ||
+              (binding.runId ? binding.runId !== latest.id :
+                !binding.taskId || binding.taskId !== latest.delegatedTaskId)) return;
+        } else if (worker.child || !worker.runId) return;
         const id = pullRequestIdentity(pr);
         if ((thread.pullRequests ?? []).some((item) => pullRequestIdentity(item) === id))
           return { threadId: worker.threadId, created: false };

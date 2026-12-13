@@ -1,3 +1,5 @@
+import { retryWorkerLinks } from "./task-pull-requests.ts";
+import { pruneChatTemporaryCache } from "./chat/temporary-cache.ts";
 import { speechUnits } from "./voice/speakable.ts";
 import { readFile } from "node:fs/promises";
 import { totFactProof } from "./worker-facts.ts";
@@ -4311,6 +4313,19 @@ const backendReady = (async () => {
   }
   if (!startup.signal.aborted) notify();
 })();
+const pruneTemporary = () => {
+  if (!startup.signal.aborted)
+    void pruneChatTemporaryCache(join(dataDir, "chat", "tmp")).catch(() => {});
+};
+const cacheCleanup = setInterval(pruneTemporary, 24 * 60 * 60 * 1000);
+void backendReady.then(async () => {
+  if (startup.signal.aborted) return;
+  pruneTemporary();
+  await retryWorkerLinks(store, chatProvider.ownPullRequests());
+  await mergedWorktreeCleanup.reconcile();
+}).catch((error) => {
+  if (!startup.signal.aborted) store.set("pull-request-refresh-error", errorMessage(error));
+});
 privateSettlement.start();
 keepIdleConnections(server);
 server.listen(port, "127.0.0.1", () => {
@@ -4488,6 +4503,7 @@ const pullRequestRefresh = setInterval(async () => {
   if (refreshingPullRequests || engine.stopped) return;
   refreshingPullRequests = true;
   try {
+    await retryWorkerLinks(store, chatProvider.ownPullRequests());
     const ids = new Set(
       store
         .get("pull-request-cards", [])
@@ -4550,6 +4566,7 @@ function close() {
   clearInterval(recovery);
   clearInterval(hapstackRefresh);
   clearInterval(pullRequestRefresh);
+  clearInterval(cacheCleanup);
   for (const response of clients) response.end();
   for (const response of chatUpdateClients) response.end();
   server.close();

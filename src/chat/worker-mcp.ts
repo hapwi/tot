@@ -15,6 +15,7 @@ import { bindActingFor } from "../acting-for.ts";
 import { controlAgent } from "../job-control.ts";
 import {
   canIsolateProject,
+  independentWriterBase,
   existingWorktreeBinding,
   foldWorkspaceArguments,
   isLocalEnvironment,
@@ -1334,6 +1335,14 @@ export class WorkerMcp {
             : args.workspaceStrategy
               ? workspaceBinding(args.workspaceStrategy)
               : isolatedWorkspace(requestWorkId));
+        if (!existing && !args.workspaceStrategy && localRoot && !projectId?.startsWith("tot-group:") &&
+            requested.type === "worktree" && !selectedBrief?.coordination?.dependsOn?.length &&
+            !replacement) {
+          const base = await independentWriterBase(localRoot);
+          requested.baseRef = base.baseRef;
+          if (base.offline && typeof args.message === "string")
+            args.message += "\nUsing the cached origin default. Refresh and verify against the live default before integration.";
+        }
         try {
           await reserve(requested);
           args.workspaceStrategy = requested;

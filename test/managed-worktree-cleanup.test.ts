@@ -305,6 +305,9 @@ test("cleanup follows current handoff delivery instead of its initial report cop
 for (const scenario of [
   "merged",
   "open",
+  "open-stack",
+  "unknown-link",
+  "linked-open",
   "no-own-pr",
   "idle",
   "failed",
@@ -367,6 +370,13 @@ for (const scenario of [
       pendingRuntimeRequest: null,
       pendingBackgroundTasks: [],
     };
+    const waiting = ["open-stack", "unknown-link", "linked-open"].includes(scenario);
+    const links = waiting ? [{
+      source: "agent",
+      snapshot: scenario === "unknown-link" ? null : { state: scenario === "linked-open" ? "open" : "merged" },
+      stack: scenario === "open-stack" ? { layers: [{ state: "open" }] } : null,
+    }] : [];
+    Object.assign(thread, { pullRequests: links });
     const threads =
       scenario === "shared-unknown" ? [thread, { ...thread, id: "unknown" }] : [thread];
     const rpc = {
@@ -403,6 +413,12 @@ for (const scenario of [
     );
     await restarted.reconcile();
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
+    if (waiting) {
+      links[0]!.snapshot = { state: "merged" };
+      links[0]!.stack = null;
+      await restarted.reconcile();
+      assert.equal(f.calls.length, 1);
+    }
     if (shouldCall)
       assert.deepEqual(f.calls[0], [
         "server.runStorageCleanup",

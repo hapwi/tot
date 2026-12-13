@@ -1,3 +1,4 @@
+import { ChildProcessSpawner } from "effect/process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
@@ -83,20 +84,26 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import { delegatedTaskRun, hasPendingChildRuns } from "./OrchestratorMcpService.ts";
+import { delegatedTaskRun, hasPendingChildRuns, projectWorkerBase } from "./OrchestratorMcpService.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
-  Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({ prepareRun: () => Effect.void })),
-  Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({
+const fixtureGit = Layer.mock(GitVcsDriver.GitVcsDriver)({
     statusDetailsLocal: (cwd) => Effect.sync(() => ({
       isRepo: true,
       hasOriginRemote: execFileSync("git", ["remote"], { cwd, encoding: "utf8" }).split("\n").includes("origin"),
       hasWorkingTreeChanges: Boolean(execFileSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" }).trim()),
     }) as GitVcsDriver.GitStatusDetails),
-    resolveCommit: ({ cwd, revision }) => Effect.sync(() => ({
+    execute: ({ cwd, args }) => Effect.try({
+      try: () => ({ stdout: execFileSync("git", [...args], { cwd, encoding: "utf8", stdio: "pipe" }),
+        stderr: "", exitCode: ChildProcessSpawner.ExitCode(0), stdoutTruncated: false, stderrTruncated: false }),
+      catch: () => new GitCommandError({ operation: "fixture", command: "git", cwd, detail: "Offline." }),
+    }),
+    resolveDefaultBranchName: (cwd, remote) => Effect.sync(() =>
+      execFileSync("git", ["symbolic-ref", "--short", "refs/remotes/" + remote + "/HEAD"], { cwd, encoding: "utf8" })
+        .trim().slice(remote.length + 1)),
+    resolveCommit: ({ cwd, revision }) => Effect.try({ try: () => ({
       commitSha: execFileSync("git", ["rev-parse", "--verify", revision], { cwd, encoding: "utf8" }).trim(),
-    })),
+    }), catch: () => new GitCommandError({ operation: "fixture", command: "git", cwd, detail: "Missing commit." }) }),
     fetchRemoteTrackingBranch: ({ cwd, remoteName, remoteBranch }) => Effect.try({
       try: () => {
         execFileSync("git", ["fetch", "--quiet", "--no-tags", "--", remoteName,
@@ -105,7 +112,11 @@ const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
       },
       catch: () => new GitCommandError({ operation: "fixture fetch", command: "git fetch", cwd, detail: "Branch not fetched." }),
     }),
-  })),
+  });
+
+const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
+  Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({ prepareRun: () => Effect.void })),
+  Layer.provide(fixtureGit),
 );
 
 // Effect returns a declared tool failure as `isError` with its encoded payload
@@ -542,6 +553,29 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
 );
 
 describe("orchestrator MCP toolkit", () => {
+  it.live("refreshes independent work from the remote default and pins its cached tip offline", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("worker-base");
+      const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+      const initial = git("rev-parse", "HEAD");
+      git("remote", "add", "origin", cwd);
+      git("update-ref", "refs/remotes/origin/release", initial);
+      git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release");
+      git("checkout", "-b", "release");
+      git("-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "New tip");
+      const tip = git("rev-parse", "HEAD");
+      const status = { branch: "feature", hasOriginRemote: true };
+      expect(yield* projectWorkerBase(cwd, status)).toEqual({ commitSha: tip, label: "origin/release" });
+      git("remote", "set-url", "origin", cwd + ".offline");
+      git("checkout", "-b", "feature", initial);
+      const cached = yield* projectWorkerBase(cwd, status);
+      expect(cached.commitSha).toBe(tip);
+      expect(cached.label).toContain("offline");
+      expect((yield* projectWorkerBase(cwd, null)).commitSha).toBe(initial);
+      expect(git("branch", "--show-current")).toBe("feature");
+    })).pipe(Effect.provide(fixtureGit)),
+  );
+
   it.live(
     "delegates cross-provider tasks, polls and cancels children, and creates ordinary threads",
     () =>

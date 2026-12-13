@@ -2805,6 +2805,22 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(rejected.result.isError, true);
   assert.match(JSON.stringify(rejected.result), /fresh thread/);
   git("restore", "index.html");
+  f.store.set("merged-worker-closeout:native:prior-thread", {
+    target: { projectId: "project", threadIds: ["prior-thread"] }, checkedAt: Date.now(),
+  });
+  const reroute = () => f.invoke("t3_thread_send",
+    { threadId: "prior-thread", message: "Start a new print view." }, claims);
+  assert.equal((await reroute()).result.isError, true); // background completion
+  const previousInput = botRun.userMessageId;
+  botRun.userMessageId = "direct-project";
+  const replacement = (await reroute()).result;
+  assert.equal(replacement.structuredContent?.replacesThreadId, "prior-thread", JSON.stringify(replacement));
+  const first = f.nativeCalls.at(-1)!;
+  assert.equal(first.name, "delegate_task");
+  assert.ok(isRecord(first.arguments) && first.arguments.clientRequestId && !first.arguments.threadId);
+  await reroute();
+  assert.deepEqual(f.nativeCalls.at(-1)?.arguments, first.arguments);
+  botRun.userMessageId = previousInput;
   const fresh = await f.invoke("delegate_task", { task: "Add an independent print view." }, claims);
   assert.equal(fresh.result.structuredContent.isolation, undefined, JSON.stringify(fresh.result));
   assert.equal(
