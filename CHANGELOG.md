@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.22.0
+
+## 2.22.0 - 2026-12-13
 
 - Temporary agent tabs close shortly after work finishes. Routine browser listings hide personal tabs. Tabs you share, take over or ask Tot to show stay open.
 - Main chat loads message history in batches. Project and persona activity shares one worker scan per refresh, and unchanged updates keep the current chat list in place.
@@ -33,6 +34,11 @@ Candidate: 2.22.0
 - Starting the same dev script again in a worker checkout now reuses the live terminal even when the project bot chooses another name or port.
 
 - Project bots keep the requested model and effort when continuing a failed worker, even if you ask an unrelated question in the meantime.
+
+<!--
+Verified published Stable release 480047139 (2026-12-13), source 9044bd6542c8ae5cfd87dd4d4ee70ed52b6f13d8, 13 assets.
+Verified public downloads release 480072113 (hapwi/tot-releases, v2.22.0), 10 matching assets.
+-->
 
 ## 2.21.0 - 2026-12-12
 
