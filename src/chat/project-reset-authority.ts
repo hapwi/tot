@@ -6,6 +6,7 @@ import { selectedChatProject } from "../shared/chat-recipients.ts";
 import { isRecord } from "../shared/json.ts";
 import type { ChatMessage, ChatProjection, ChatRun } from "./contracts.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
+import { personaMessageId } from "./persona-threads.ts";
 import { projectBotOriginRun } from "./project-bots.ts";
 import { projectResetIntent } from "./project-reset-intent.ts";
 
@@ -23,13 +24,20 @@ async function verifiedProjectBotInput(
     return null;
   const { environmentId, originId, threadId: owner, messageId } = binding;
   const target = { environmentId, threadId: owner, messageId };
-  const main = await chat.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
-  const message = main.messages.find((item) => item.id === originId);
-  if (!message || main.thread.id !== session.threadId || main.thread.archivedAt || main.thread.deletedAt)
-    return null;
   const composerKey = "project-bot-input:" + originId;
   const receipt = chat.store.get<string>(composerKey);
-  const text = userRequestText(message, session, binding, receipt);
+  const recorded: unknown = receipt && JSON.parse(receipt);
+  // Direct project input is delivered only to the project thread, never mirrored to Main.
+  const direct = Array.isArray(recorded) && recorded[10] === "project-chat";
+  const source = direct ? projection :
+    await chat.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
+  const message = source.messages.find((item) => item.id === (direct ? messageId : originId));
+  if (!message || source.thread.archivedAt || source.thread.deletedAt ||
+      source.thread.id !== (direct ? owner : session.threadId) ||
+      message.threadId !== source.thread.id || message.role !== "user" ||
+      message.createdBy !== "user" || typeof message.text !== "string" || message.senderThreadId)
+    return null;
+  const text = userRequestText(message, session, binding, recorded, direct);
   if (!text) return null;
   const assertCurrent = () => {
     const live = chat.session();
@@ -42,7 +50,7 @@ async function verifiedProjectBotInput(
         chat.store.get<string>(composerKey) !== receipt || continuationGate(chat.store, originId))
       throw new Error("The original chat instruction changed or is held.");
   };
-  return { session, binding, target, text, main, message, assertCurrent };
+  return { session, binding, target, text, source, message, assertCurrent };
 }
 
 export async function resolveResetAuthority(...args: Parameters<typeof verifiedProjectBotInput>) {
@@ -52,10 +60,10 @@ export async function resolveResetAuthority(...args: Parameters<typeof verifiedP
   if (!scope) throw new Error("A whole-project cleanup needs clear scope: remove all worktrees, delete all local branches except main, or discard all local work and sync to remote main.");
   const [, , projection, run] = args;
   if (hasPendingProjectDecision(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
-      hasPendingProjectDecision(verified.main, verified.message.runId)) throw new Error("Resolve the open project decision first.");
+      hasPendingProjectDecision(verified.source, verified.message.runId)) throw new Error("Resolve the open project decision first.");
   verified.assertCurrent();
   const key = createHash("sha256").update(JSON.stringify([verified.session.id, verified.binding.environmentId,
-    verified.message.id, scope])).digest("hex");
+    verified.binding.originId, scope])).digest("hex");
   return { scope, key, assertCurrent: verified.assertCurrent };
 }
 
@@ -65,29 +73,27 @@ function userRequestText(
   message: ChatMessage,
   session: NonNullable<ReturnType<T3ChatCoordinator["session"]>>,
   persona: ActingFor,
-  composerReceipt: string | null,
+  recorded: unknown,
+  direct: boolean,
 ) {
-  if (
-    message.threadId !== session.threadId || message.role !== "user" ||
-    message.createdBy !== "user" || typeof message.text !== "string" || message.senderThreadId
-  ) return null;
+  if (Array.isArray(recorded)) {
+    const [sessionId, epoch, environmentId, , personaId, submittedText] = recorded;
+    if (sessionId !== session.id || epoch !== session.epoch ||
+        environmentId !== session.environmentId || typeof personaId !== "string" || !personaId ||
+        persona.dispatch !== "act-as-pending:" + personaId) return null;
+    if (direct) return message.creationSource === "server" &&
+      message.id === personaMessageId(personaId, persona.originId) &&
+      message.text === submittedText ? message.text : null;
+  }
   const note = composerNote.exec(message.text);
   const text = note ? message.text.slice(0, note.index) : message.text;
   if (message.creationSource === "web" || message.creationSource === "mobile") {
     const selectedProject = selectedChatProject(message.text);
     return !selectedProject || selectedProject === persona.projectId ? text : null;
   }
-  if (message.creationSource !== "server" || !note || !composerReceipt) return null;
-  const recorded: unknown = JSON.parse(composerReceipt);
+  if (message.creationSource !== "server" || !note || !Array.isArray(recorded)) return null;
   const recipient: unknown = JSON.parse(note[1]!);
-  if (!Array.isArray(recorded) || !isRecord(recipient)) return null;
-  const [sessionId, epoch, environmentId, , personaId, submittedText] = recorded;
-  // The authenticated project composer records the original recipient and text before the
-  // signed user fact is delivered. Other server-authored user-shaped messages are not input.
-  return sessionId === session.id && epoch === session.epoch &&
-    environmentId === session.environmentId && typeof personaId === "string" && personaId &&
-    recipient.invoke === personaId && persona.dispatch === "act-as-pending:" + personaId &&
-    submittedText === text ? text : null;
+  return isRecord(recipient) && recipient.invoke === recorded[4] && recorded[5] === text ? text : null;
 }
 
 export function projectDecisionRunId(
