@@ -4,8 +4,11 @@ export const WORKER_INPUT_LIMIT = 4096;
 export function workerActivityText(value: string, limit = WORKER_DETAIL_LIMIT, tail = false) {
   const sourceLimit = 64 * 1024;
   const normalized = value.slice(0, sourceLimit)
+    // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/gu, "")
+    // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
+    // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
     .replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, "")
     .replace(/\r\n?/gu, "\n");
   const redacted = normalized

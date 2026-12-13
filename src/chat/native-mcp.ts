@@ -1,3 +1,4 @@
+import { isUserMessageItem } from "./contracts.ts";
 import { assignedOutcome, checkedOutcome, outcomePrompt } from "../../backend/packages/shared/src/totOutcome.ts";
 import { outcomeSchema, requireReviewed, reviewResult, reviewTool } from "./outcome-review.ts";
 import { workerMemoryBrief } from "../personal-memory.ts";
@@ -28,7 +29,7 @@ import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
 import { isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
+import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { BROWSER_SIGN_IN, BrowserSignInRequests, signInExpression } from "./browser-sign-in.ts";
@@ -79,7 +80,7 @@ import { configuredQaLeases } from "./project-qa-leases.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
-import { controlProjectWorker, discardWorkerCandidates, pausedForDiscard, projectWorkerControlTool, workerControlEvidence, workerOwner } from "./project-worker-control.ts";
+import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence, workerOwner } from "./project-worker-control.ts";
 
 function withOutcome(tool: McpTool): McpTool {
   const launch = tool.name === "delegate_task";
@@ -206,7 +207,7 @@ function earlierContinuationInstruction(
       limitsContinuation.test(evidence.replace(stopWorkingNegation, "")))
     return undefined;
   const { id: threadId, projectId } = projection.thread;
-  const inputs = projection.turnItems.filter((item) => item.type === "user_message")
+  const inputs = projection.turnItems.filter((item) => isUserMessageItem(item))
     .filter((item) => item.threadId === threadId && item.runId === run.id)
     .toSorted((a, b) => b.ordinal - a.ordinal);
   if (inputs[0]?.messageId !== currentMessageId || projection.messages.some((message) =>
@@ -244,7 +245,7 @@ function isExactQuestionWake(
     message.createdBy === "agent" && message.creationSource === "server" &&
     message.notification?.outcome === "updated",
   )?.notification?.source;
-  return wake?.kind === "delegated_task" && wake.childThreadId === threadId && wake.taskIds.length === 1 &&
+  return wake?.kind === "delegated_task" && wake.childThreadId === threadId && Array.isArray(wake.taskIds) && wake.taskIds.length === 1 &&
     assignmentDispatch === `project-bot-delegate:${wake.taskIds[0]}`;
 }
 export class NativeMcp {
@@ -968,8 +969,7 @@ export class NativeMcp {
     if (invocation && invocation.claims !== claims)
       throw new Error("Mismatched native invocation.");
     const projection = invocation?.projection ?? (await this.childScope(claims, true));
-    const activeRun =
-      isRecord(claims) &&
+    const activeRun = !isRecord(claims) ? undefined :
       projection.runs.findLast((run) => {
         const provider = projection.providerThreads.find(
           (item) => item.id === run.providerThreadId,

@@ -107,7 +107,7 @@ pub fn settings_providers_body<S: 'static>(
                 let key = format!("voice-model-{}", id.unwrap_or("default"));
                 let selected = settings.selection.as_deref() == id;
                 let id = id.map(str::to_owned);
-                let item = picker_row(key, label.into(), label, None, selected, disabled, false, c)
+                let item = picker_row(key, label.into(), label, None, super::ui::PickerState { selected, disabled, in_well: false }, c)
                     .on_press(move |root: &mut S| write(root).save_voice_model(id.clone()));
                 choices = choices.child(item);
             }
@@ -161,7 +161,7 @@ pub fn settings_providers_body<S: 'static>(
             .child(
                 super::ui::icon_button(
                     "providers-refresh", &crate::hugeicons::REFRESH, "Refresh providers",
-                    false, false, loading || mutating, c,
+                    super::ui::IconState { on: false, danger: false, disabled: loading || mutating }, c,
                     move |root: &mut S| {
                         let st = write(root);
                         st.request_providers_load();
@@ -549,7 +549,7 @@ fn enabled_provider_row<S: 'static>(
         let label = if pinned { format!("Unpin {display_name} usage from the top bar") } else { format!("Pin {display_name} usage to the top bar") };
         controls = controls.child(super::ui::icon_button(
             format!("provider-pin-{}", provider.instance_id), &crate::hugeicons::PIN, &label,
-            pinned, false, false, c,
+            super::ui::IconState { on: pinned, danger: false, disabled: false }, c,
             move |root: &mut S| write(root).toggle_usage_pin(&account_id),
         ));
     }
@@ -557,7 +557,7 @@ fn enabled_provider_row<S: 'static>(
         let pid_apps = pid.clone();
         controls = controls.child(super::ui::icon_button(
             format!("provider-open-apps-{}", provider.instance_id), &crate::icons::GRID,
-            &format!("Apps for {display_name}"), false, false, false, c,
+            &format!("Apps for {display_name}"), super::ui::IconState { on: false, danger: false, disabled: false }, c,
             move |root: &mut S| write(root).open_apps_for_provider(pid_apps.clone()),
         ));
     }
@@ -566,7 +566,7 @@ fn enabled_provider_row<S: 'static>(
             format!("provider-configure-{}", provider.instance_id),
             if editing { &crate::icons::CHECK } else { &crate::icons::SETTINGS },
             &format!("{} {display_name}", if editing { "Done configuring" } else { "Configure" }),
-            editing, false, false, c,
+            super::ui::IconState { on: editing, danger: false, disabled: false }, c,
         move |root: &mut S| write(root).toggle_provider_edit(row_for_edit.clone()),
     ));
     let pid_toggle = pid.clone();
@@ -690,9 +690,11 @@ fn enabled_provider_row<S: 'static>(
         let ver_go = target_ver.to_owned();
         card = card.child(confirm_bar(
             &format!("provider-update-confirm-{}", provider.instance_id),
-            &format!("Update {display_name} to {target_ver} on the Tot host?"),
-            "Update provider",
-            "Cancel",
+            super::ui::ConfirmText {
+                    prompt: &format!("Update {display_name} to {target_ver} on the Tot host?"),
+                    confirm_label: "Update provider",
+                    cancel_label: "Cancel",
+                },
             false,
             busy,
             c,
@@ -707,9 +709,11 @@ fn enabled_provider_row<S: 'static>(
         let pid_go = provider.instance_id.clone();
         card = card.child(confirm_bar(
             &format!("provider-remove-confirm-{}", provider.instance_id),
-            &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
-            "Remove",
-            "Keep",
+            super::ui::ConfirmText {
+                    prompt: &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
+                    confirm_label: "Remove",
+                    cancel_label: "Keep",
+                },
             true,
             busy,
             c,
@@ -771,7 +775,7 @@ fn disabled_provider_row<S: 'static>(
             format!("provider-configure-{}", provider.instance_id),
             if editing { &crate::icons::CHECK } else { &crate::icons::SETTINGS },
             &format!("{} {display_name}", if editing { "Done configuring" } else { "Configure" }),
-            editing, false, false, c,
+            super::ui::IconState { on: editing, danger: false, disabled: false }, c,
             move |root: &mut S| write(root).toggle_provider_edit(row_for_edit.clone()),
         ))
         .child(toggle_pill(
@@ -816,9 +820,11 @@ fn disabled_provider_row<S: 'static>(
         let pid_go = provider.instance_id.clone();
         item = item.child(confirm_bar(
             &format!("provider-remove-confirm-{}", provider.instance_id),
-            &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
-            "Remove",
-            "Keep",
+            super::ui::ConfirmText {
+                    prompt: &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
+                    confirm_label: "Remove",
+                    cancel_label: "Keep",
+                },
             true,
             busy,
             c,
@@ -1690,9 +1696,11 @@ pub fn settings_apps_body<S: 'static>(
                         let cid_go = conn.id.clone();
                         card = card.child(confirm_bar(
                             &format!("app-conn-remove-confirm-{}", conn.id),
-                            &format!("Disconnect and remove \"{}\"?", conn.name),
-                            "Remove",
-                            "Cancel",
+                            super::ui::ConfirmText {
+                                    prompt: &format!("Disconnect and remove \"{}\"?", conn.name),
+                                    confirm_label: "Remove",
+                                    cancel_label: "Cancel",
+                                },
                             true,
                             busy,
                             c,

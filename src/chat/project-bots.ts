@@ -1,3 +1,4 @@
+import { isUserMessageItem } from "./contracts.ts";
 import { assignedOutcome } from "../../backend/packages/shared/src/totOutcome.ts";
 import { workerDetailKind } from "../shared/project-worker-details.ts";
 import { projectIdentity } from "./specialist-routing.ts";
@@ -482,7 +483,7 @@ export function projectBotBinding(
       actingFor(store, { ...target, messageId: message.id });
     let latestItem: { id: string; ordinal: number } | undefined;
     for (const item of projection.turnItems) {
-      if (item.type === "user_message" && item.runId === current.id &&
+      if (isUserMessageItem(item) && item.runId === current.id &&
           (!latestItem || item.ordinal > latestItem.ordinal) && isBoundInput(messagesById.get(item.messageId)))
         latestItem = { id: item.messageId, ordinal: item.ordinal };
     }
@@ -496,14 +497,15 @@ export function projectBotBinding(
       !parentId &&
       input?.createdBy === "agent" &&
       (input.creationSource === "server" || input.creationSource === "mcp") &&
-      source?.kind === "delegated_task" && source.taskIds.length === 1
+      source?.kind === "delegated_task" && Array.isArray(source.taskIds) && source.taskIds.length === 1
     ) {
       const childThreadId = input.senderThreadId ??
         (input.creationSource === "server" && input.notification?.outcome === "updated"
           ? source.childThreadId : undefined);
-      if (!childThreadId) return null;
+      if (!childThreadId || typeof childThreadId !== "string") return null;
+      const [taskId] = source.taskIds;
       const task = projection.subagents.find((candidate) =>
-        candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
+        candidate.id === taskId && candidate.origin === "app_owned" &&
         candidate.threadId === target.threadId && candidate.childThreadId === childThreadId &&
         candidate.completionDelivery?.state !== "disposed",
       );

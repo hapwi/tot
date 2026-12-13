@@ -248,7 +248,7 @@ pub(crate) fn open_for_project(s: &mut State, bot: &str) {
     }
 }
 
-fn room<'a>(s: &'a State) -> Option<&'a GroupRoom> {
+fn room(s: &State) -> Option<&GroupRoom> {
     let id = s.group_chat.room.as_ref()?;
     s.catalog.groups.iter().find(|room| &room.id == id)
 }
@@ -338,7 +338,7 @@ fn suggestions(s: &State) -> Vec<(String, String)> {
 fn complete(s: &mut State, name: &str) {
     let draft = s.group_chat.draft.text.clone();
     let Some((at, _)) = mention_query(&draft) else { return };
-    s.group_chat.draft = TextEdit::new(&format!("{}@{name} ", &draft[..at]));
+    s.group_chat.draft = TextEdit::new(format!("{}@{name} ", &draft[..at]));
     s.group_chat.mention_pick = 0;
 }
 
@@ -545,7 +545,7 @@ fn project_picker(s: &State, creator: &Creator, c: &Colors) -> El {
         .on_press(|s: &mut State| if let Some(creator) = &mut s.group_chat.creator { creator.picking = !creator.picking; });
     if !open { return field; }
     let mut ranked = s.catalog.project_bots.iter().collect::<Vec<_>>();
-    ranked.sort_by(|a, b| b.last_activity_at_ms.cmp(&a.last_activity_at_ms));
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.last_activity_at_ms));
     let option = |key: String, name: &str, mark: El, on: bool| row().key(key).w_full().h(36.).px(8.).gap(10.).items_center()
         .radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return()
         .role("option").checked(on).label(name.to_owned())
@@ -632,7 +632,7 @@ fn message_body(s: &State, message: &Message, c: &Colors) -> El {
     let paced = s.stream_reveal.shown(&message.id);
     let text = paced_slice(&message.text, &message.text, paced);
     let accent = c.accent;
-    rune::memo::memo(&format!("group-body/{}", message.id), (text, c.dark, paced.is_some(), names.len()), || {
+    rune::memo::memo(format!("group-body/{}", message.id), (text, c.dark, paced.is_some(), names.len()), || {
         let linked = link_mentions(text, &names);
         let markdown = rune_kit::Markdown::new(linked).wrap_anywhere(true).autolink(true).selectable(true)
             .link_style(move |href| href.starts_with("tot-mention:").then(|| (
@@ -683,7 +683,7 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
         .on_background_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("group-input", false))
         .child(rune::auto_grow(text_input(&panel.draft, BODY).w_full().wrap_anywhere()
             .key("group-input").label(format!("Message {}", room.name)).color(c.text)
-            .placeholder(&format!("Message {}", room.name), c.muted).max_len(20_000)
+            .placeholder(format!("Message {}", room.name), c.muted).max_len(20_000)
             .spans(mention_ranges(&panel.draft.text, &room_names(s, room)).into_iter()
                 .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>())
             .on_edit(|s: &mut State| &mut s.group_chat.draft)

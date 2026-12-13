@@ -6,6 +6,7 @@ import type { DesktopBridge, DesktopSnapshot } from "../web/src/lib/workbench-br
 const key = "current:environment:opening";
 const identity = "current:environment";
 const snapshot = (instanceId: string | null): DesktopSnapshot => ({
+  platform: "linux",
   version: 2,
   nativePreview: true,
   capabilities: ["idempotentCreate"],

@@ -52,7 +52,9 @@ import * as Schema from "effect/Schema";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- These fixtures synchronously mutate real Git checkouts between tool calls.
 import { execFileSync } from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- These fixtures synchronously mutate real Git checkouts between tool calls.
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
@@ -4197,7 +4199,7 @@ describe("orchestrator MCP toolkit", () => {
             });
             expect((yield* Effect.flip(orchestrator.dispatch(wake)))._tag).toBe("OrchestratorProjectRecoveryDeferredError");
             yield* orchestrator.dispatch({
-              type: "thread.unsnooze", commandId: CommandId.make("command:checkout-writer-manual-wake"),
+              type: "thread.unsnooze", reason: "user", commandId: CommandId.make("command:checkout-writer-manual-wake"),
               threadId: predecessor.childThreadId,
             });
             yield* orchestrator.dispatch(wake);

@@ -75,11 +75,10 @@ pub(super) fn screenshot(view: WebView, out: &Outbox, annotation: Option<(u64, S
     let (width, height) = (view.allocated_width(), view.allocated_height());
     let parent = window(&view);
     let out = out.clone();
-    if let Some((request, url)) = &annotation {
-        if !view.uri().is_some_and(|current| super::same_capture_origin(&current, url)) {
+    if let Some((request, url)) = &annotation
+        && !view.uri().is_some_and(|current| super::same_capture_origin(&current, url)) {
             return out.post(Event::AnnotationImage { request: *request, bytes: Err("The page changed before capture.".into()) });
         }
-    }
     let source = view.downgrade();
     view.snapshot(webkit2gtk::SnapshotRegion::Visible, webkit2gtk::SnapshotOptions::NONE,
         None::<&gtk::gio::Cancellable>, move |result| {

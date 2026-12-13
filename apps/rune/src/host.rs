@@ -15,6 +15,12 @@ use serde_json::{Value, json};
 use sha2::Digest;
 use std::time::Duration;
 
+pub struct DeliveryOptions<'a> {
+    pub reply: Option<&'a str>,
+    pub ordered: bool,
+    pub after: Option<&'a str>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
@@ -212,6 +218,7 @@ impl Timing {
         }
     }
 }
+#[cfg(test)]
 fn attention(value: Option<&str>) -> Option<&'static str> {
     match value {
         Some("question") => Some("Needs your response"),
@@ -303,9 +310,6 @@ impl Worker {
     }
 }
 impl Run {
-    pub fn display_status(&self) -> &str {
-        self.activity().unwrap_or_else(|| self.status_label())
-    }
     pub fn status_label(&self) -> &str {
         match self.status.as_str() {
             "completed" | "succeeded" => "Finished",
@@ -314,6 +318,7 @@ impl Run {
             status => status,
         }
     }
+    #[cfg(test)]
     pub fn activity(&self) -> Option<&'static str> {
         attention(self.attention.as_deref()).or_else(|| self.non_attention_activity())
     }
@@ -375,6 +380,7 @@ impl Channel {
             }
         }
     }
+    #[cfg(test)]
     pub fn activity(&self) -> Option<&'static str> {
         attention(self.attention.as_deref())
             .or_else(|| {
@@ -1215,9 +1221,11 @@ pub fn decode_mark(data: Vec<u8>, mime: &str) -> Option<rune::Image> {
 }
 
 impl Host {
+    #[cfg(test)]
     pub fn history(&self, thread: Option<&str>, project: bool) -> Result<Vec<Message>, String> {
         self.history_page(thread, project, None).map(|page| page.messages)
     }
+    #[cfg(test)]
     pub fn send(&self, channel: Option<&str>, text: &str, message_id: &str) -> Result<(), String> {
         self.send_with(channel, text, message_id, &[], None)
     }
@@ -1225,6 +1233,7 @@ impl Host {
     /// their host ids, as the web and iPhone composers do: Tot chat takes them as `photos` on
     /// `/api/message`, a project bot on `/api/project-chat/photo-message`. The same message id and
     /// ids make a retry idempotent on the host.
+    #[cfg(test)]
     pub fn send_with(
         &self,
         channel: Option<&str>,
@@ -1233,12 +1242,12 @@ impl Host {
         photos: &[String],
         reply: Option<&str>,
     ) -> Result<(), String> {
-        self.send_ordered(channel, text, message_id, photos, reply, false, None)
+        self.send_ordered(channel, text, message_id, photos, DeliveryOptions { reply, ordered: false, after: None })
     }
 
     pub(crate) fn send_ordered(
         &self, channel: Option<&str>, text: &str, message_id: &str, photos: &[String],
-        reply: Option<&str>, ordered: bool, after: Option<&str>,
+        DeliveryOptions { reply, ordered, after }: DeliveryOptions<'_>,
     ) -> Result<(), String> {
         let (path, mut body) = match channel {
             Some(id) if !photos.is_empty() => (
@@ -1280,7 +1289,7 @@ impl Host {
     }
     pub fn send_persona(
         &self, id: &str, thread: Option<&str>, text: &str, message_id: &str,
-        photos: &[String], reply: Option<&str>, ordered: bool, after: Option<&str>,
+        photos: &[String], DeliveryOptions { reply, ordered, after }: DeliveryOptions<'_>,
     ) -> Result<(), String> {
         let mut body = json!({"id":id,"messageId":message_id,"text":text});
         if let Some(thread) = thread { body["threadId"] = json!(thread); }

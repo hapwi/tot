@@ -322,8 +322,6 @@ pub struct HapstackInfo {
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
-    pub commit: Option<String>,
-    #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
     pub update: Option<HapstackUpdateInfo>,
@@ -338,16 +336,6 @@ pub struct HapstackInfo {
 pub struct HapstackUpdateInfo {
     #[serde(default)]
     pub status: Option<String>,
-    #[serde(default)]
-    pub last_checked: Option<String>,
-    #[serde(default)]
-    pub available_version: Option<String>,
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub automatic: bool,
-    #[serde(default)]
-    pub check_interval_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -355,10 +343,6 @@ pub struct HapstackUpdateInfo {
 pub struct HapstackUsageInfo {
     #[serde(default)]
     pub worker_count: u64,
-    #[serde(default)]
-    pub last_version: Option<String>,
-    #[serde(default)]
-    pub last_supplied_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -515,8 +499,6 @@ pub struct MemoryPageResponse {
     #[serde(default)]
     pub total: usize,
     #[serde(default)]
-    pub page: usize,
-    #[serde(default)]
     pub page_size: usize,
 }
 
@@ -546,8 +528,6 @@ pub struct MemoryEntry {
     pub current_value: Option<String>,
     #[serde(default)]
     pub date: Option<String>,
-    #[serde(default)]
-    pub source: Option<MemorySource>,
 }
 
 impl MemoryEntry {
@@ -564,19 +544,6 @@ impl MemoryEntry {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MemorySource {
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub reference: Option<String>,
-    #[serde(default)]
-    pub recorded_at: Option<String>,
-    #[serde(default)]
-    pub confirmed_at: Option<String>,
-}
-
 // ---------------------------------------------------------------------------
 // Projects (/api/projects, /api/projects/*)
 // ---------------------------------------------------------------------------
@@ -584,8 +551,6 @@ pub struct MemorySource {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectsSnapshot {
-    #[serde(default)]
-    pub ready: bool,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -631,10 +596,6 @@ pub struct ProjectImportSource {
     #[serde(default)]
     pub connected: bool,
     #[serde(default)]
-    pub endpoint: Option<String>,
-    #[serde(default)]
-    pub project_count: Option<usize>,
-    #[serde(default)]
     pub state: Option<String>,
 }
 
@@ -662,8 +623,6 @@ pub struct ProjectStorageCleanupResult {
     pub kept: usize,
     #[serde(default)]
     pub failed: usize,
-    #[serde(default)]
-    pub bytes_freed: u64,
     #[serde(default)]
     pub entries: Vec<StorageItem>,
 }
@@ -698,10 +657,6 @@ pub struct PersonaEntry {
     pub instructions: String,
     #[serde(default)]
     pub project_bot: Option<bool>,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub updated_at: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -749,15 +704,6 @@ pub struct RoutineEntry {
 // Providers (/api/providers, /api/state, /api/chat/catalog, /api/chat/selection)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderHostInfo {
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub environment_id: String,
-}
-
 /// Whether the host has an OpenAI API key for Live Voice. The key itself never leaves the host.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct VoiceKeyStatus {
@@ -788,15 +734,9 @@ pub struct ProvidersSnapshot {
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
-    pub refreshing: bool,
-    #[serde(default)]
     pub refresh_error: Option<String>,
     #[serde(default)]
-    pub host: Option<ProviderHostInfo>,
-    #[serde(default)]
     pub update_checks: bool,
-    #[serde(default)]
-    pub last_checked_at: Option<String>,
     #[serde(default)]
     pub drivers: Vec<String>,
     #[serde(default)]
@@ -854,8 +794,6 @@ pub struct ProviderRow {
     pub version_message: Option<String>,
     #[serde(default)]
     pub installation_method: Option<String>,
-    #[serde(default)]
-    pub checked_at: Option<String>,
     #[serde(default)]
     pub config: Option<ProviderConfig>,
     #[serde(default)]
@@ -1250,15 +1188,9 @@ pub struct PluginManagerView {
     #[serde(default)]
     pub instance_id: String,
     #[serde(default)]
-    pub driver: String,
-    #[serde(default)]
-    pub profile: String,
-    #[serde(default)]
     pub profile_key: String,
     #[serde(default)]
     pub notice: String,
-    #[serde(default)]
-    pub warnings: Vec<String>,
     #[serde(default)]
     pub entries: Vec<ProviderExtension>,
 }
@@ -1274,11 +1206,7 @@ pub struct ProviderExtension {
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
-    pub scope: String,
-    #[serde(default)]
     pub state: String,
-    #[serde(default)]
-    pub version: Option<String>,
     #[serde(default)]
     pub actions: Vec<String>,
 }
@@ -1319,8 +1247,6 @@ pub struct AppConnectionView {
     pub id: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub url: String,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
@@ -1433,8 +1359,6 @@ pub struct PairedDeviceEntry {
     pub expires_at: Option<u64>,
     #[serde(default)]
     pub revoked_at: Option<u64>,
-    #[serde(default)]
-    pub last_used_at: Option<u64>,
     #[serde(default)]
     pub created_at: Option<u64>,
 }
@@ -1587,16 +1511,12 @@ pub struct PairingInvitationEntry {
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
-    pub link: Option<String>,
-    #[serde(default)]
     pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentsSnapshot {
-    #[serde(default)]
-    pub project_execution: Option<String>,
     #[serde(default)]
     pub local: Option<LocalEnvironmentInfo>,
     #[serde(default)]
@@ -1608,8 +1528,6 @@ pub struct EnvironmentsSnapshot {
 pub struct LocalEnvironmentInfo {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
-    pub environment_id: Option<String>,
     #[serde(default)]
     pub connected: bool,
 }
@@ -1625,19 +1543,11 @@ pub struct EnvironmentEntry {
     #[serde(default)]
     pub endpoint: Option<String>,
     #[serde(default)]
-    pub version: Option<String>,
-    #[serde(default)]
     pub connected: bool,
-    #[serde(default)]
-    pub authorized: bool,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
-    pub project_count: usize,
-    #[serde(default)]
     pub work_count: usize,
-    #[serde(default)]
-    pub unavailable: Option<String>,
     #[serde(default)]
     pub historical: bool,
 }
@@ -1645,8 +1555,6 @@ pub struct EnvironmentEntry {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostLinksSnapshot {
-    #[serde(default)]
-    pub origin: String,
     #[serde(default)]
     pub hosts: Vec<TotHostLinkEntry>,
 }
@@ -1663,8 +1571,6 @@ pub struct TotHostLinkEntry {
     pub control: bool,
     #[serde(default)]
     pub available: bool,
-    #[serde(default)]
-    pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1693,8 +1599,6 @@ pub struct HostUpdateView {
     pub available: bool,
     #[serde(default)]
     pub staging: bool,
-    #[serde(default)]
-    pub reason: Option<String>,
     #[serde(default)]
     pub request: Option<HostUpdateRequestState>,
     #[serde(default)]

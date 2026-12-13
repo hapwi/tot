@@ -55,7 +55,7 @@ it.effect("reports a merge when the review activity endpoint is unavailable", ()
       Effect.provideService(PullRequests.PullRequestService, {
         watchFingerprint: () => Effect.succeed(null),
         detail: () => Effect.succeed({ state: "merged", headSha: "abc" }),
-        activity: () => Effect.fail(new Error("Review comments are unavailable")),
+        activity: () => Effect.fail({ _tag: "CommentsUnavailable", message: "Review comments are unavailable" }),
       } as never),
       Effect.provideService(Crypto.Crypto, {
         randomUUIDv4: () => Effect.succeed("test-watch-receipt"),

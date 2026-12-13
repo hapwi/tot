@@ -30,6 +30,7 @@ test("released host source loads host links without the development checkout", a
     "backend/packages/shared/src/idleThreadDeletion.ts",
     "backend/packages/shared/src/projectWorkerQuestion.ts",
     "backend/packages/shared/src/totGroupThread.ts",
+    "backend/packages/shared/src/totOutcome.ts",
     "backend/packages/shared/src/workerActivityText.ts",
     "vendor/hapstack/LICENSE",
   ])

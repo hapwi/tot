@@ -685,10 +685,7 @@ impl DecisionState {
             d
         });
 
-        let hash_changed = match (&draft.schema_hash, schema_hash) {
-            (Some(old), Some(new)) if old != new => true,
-            _ => false,
-        };
+        let hash_changed = matches!((&draft.schema_hash, schema_hash), (Some(old), Some(new)) if old != new);
         if hash_changed {
             let valid_ids: HashSet<&str> = questions.iter().map(|q| q.id.as_str()).collect();
             draft.selected.retain(|qid, _| valid_ids.contains(qid.as_str()));
@@ -722,6 +719,7 @@ impl DecisionState {
     }
 
     /// Count of decisions this client can actively answer right now.
+    #[cfg(test)]
     pub fn actionable_count(&self) -> usize {
         self.items
             .iter()
@@ -902,6 +900,7 @@ impl DecisionState {
         self.submit_errors.get(id)
     }
 
+    #[cfg(test)]
     pub fn is_submitting(&self, id: &DecisionId) -> bool {
         self.submissions.contains_key(id)
     }
@@ -912,6 +911,7 @@ impl DecisionState {
         }
     }
 
+    #[cfg(test)]
     pub fn is_drawer_collapsed(&self) -> bool {
         self.drawer_collapsed
     }
@@ -1437,12 +1437,12 @@ pub fn private_card<S: 'static>(
         .child(lbl(&title, TITLE, c.text).wrap_anywhere())
         .child(lbl(detail, META, c.muted).wrap_anywhere());
     if !card.handoff {
-        for index in (if card.username { 0 } else { 1 })..2 {
+        for (index, field) in fields.iter().enumerate().skip(usize::from(!card.username)) {
             let hint = if index == 0 { "Username or email" } else if card.kind == "code" { "One-time code" }
                 else if card.kind == "secret" { "Private value" } else { "Password" };
             let edit = card.id.clone();
             let submit = edit.clone();
-            body = body.child(text_input(&fields[index], BODY).single_line().secure()
+            body = body.child(text_input(field, BODY).single_line().secure()
                 .key(format!("private/{edit}/{index}")).label(hint).placeholder(hint, c.muted)
                 .color(c.text).w_full().max_len(if index == 0 { 254 } else { 2048 }).disabled(busy)
                 .on_edit(move |s: &mut S| &mut access(s).private_fields.entry(edit.clone()).or_insert_with(private_fields)[index])
@@ -1847,6 +1847,7 @@ where
 
 /// Renders the native inset Decisions section for `In flight` using the default Tot theme
 /// for `dark`. Prefer [`decision_section_themed`] when an active [`ThemeColors`] is available.
+#[cfg(test)]
 pub fn decision_section<S, A, O>(
     state: &DecisionState,
     catalog: &Catalog,
@@ -2052,6 +2053,7 @@ where
 
 /// Renders a compact inset response drawer pinned above the composer using the default Tot
 /// theme for `dark`. Prefer [`decision_drawer_themed`] when an active [`ThemeColors`] is available.
+#[cfg(test)]
 pub fn decision_drawer<S, A, O>(
     state: &DecisionState,
     scope: DrawerScope,
@@ -2102,7 +2104,7 @@ where
         .gap(6.);
 
     // Brief dismissible confirmation/warning banner when a decision was just answered.
-    if let Some((idx, notice)) = state.notices.iter().enumerate().last() {
+    if let Some((idx, notice)) = state.notices.iter().enumerate().next_back() {
         drawer = drawer.child(render_notice_bar(
             format!("drawer-notice/{idx}"),
             idx,

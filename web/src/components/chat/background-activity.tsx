@@ -353,7 +353,7 @@ function personaDetails(
       runId: agent.runId ?? workers.get(agent.threadId)?.runId,
       startedAt: agent.startedAt ?? workers.get(agent.threadId)?.startedAt,
       driverKind: agent.driverKind ?? workers.get(agent.threadId)?.driverKind,
-      attention: agent.attention,
+      attention: agent.attention ?? undefined,
       agent,
       paused: isPausedWorker(agent),
     });
@@ -415,7 +415,7 @@ function PersonaActivityDetails({
         : fallback);
     navigation?.thread(threadId, environmentId, agent);
   };
-  const projectId = persona.projectId;
+
   return (
     <section aria-label={persona.name} className="flex flex-col gap-1">
       {roots.map((root) => (

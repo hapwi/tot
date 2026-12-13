@@ -379,6 +379,7 @@ export function visibleWorkbench(state: WorkbenchState, mobile: boolean): Workbe
   return {
     ...state,
     surfaces: list,
+    open: state.open && list.length > 0,
     activeId,
     recent: state.recent.filter((id) => list.some((surface) => surface.id === id)),
   };

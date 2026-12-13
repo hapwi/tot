@@ -268,7 +268,7 @@ test("replaying a promoted gateway steer lets Main drain its saved messages", as
   assert.deepEqual(store.get(`stop:${stoppedId}`), stop);
   assert.deepEqual(
     submitCommand.mock.calls.map(({ arguments: [command] }) =>
-      command.type === "message.dispatch" ? command.messageId : command.type,
+      command?.type === "message.dispatch" ? command.messageId : command?.type,
     ),
     [followupId, pendingId],
     "only the eligible saved message is sent, with no second dispatch of the accepted steer",

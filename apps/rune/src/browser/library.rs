@@ -122,12 +122,11 @@ impl Library {
     }
 
     pub fn update_recent_title(&mut self, page: Page) -> bool {
-        if let Some(existing) = self.recent.iter_mut().find(|item| item.url == page.url) {
-            if existing.title != page.title {
+        if let Some(existing) = self.recent.iter_mut().find(|item| item.url == page.url)
+            && existing.title != page.title {
                 existing.title = page.title;
                 return true;
             }
-        }
         false
     }
 

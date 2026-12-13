@@ -228,7 +228,7 @@ test("a scheduled overview stays anchored to its occurrence and keeps offline pe
     },
   };
   const report = await callHostTool(chat as never, "tot_project_overview", {}, {} as never);
-  assert.ok(report && "day" in report && "hostGaps" in report);
+  assert.ok(report && typeof report === "object" && "day" in report && "hostGaps" in report);
   assert.deepEqual(report.day, day);
   assert.deepEqual(report.hostGaps, [
     { host: "Offline", message: "This Tot host’s pairing grant is unavailable." },

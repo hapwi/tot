@@ -106,7 +106,7 @@ export type ProjectNames = {
   folder?: string;
   repository?: string;
 };
-const tokens = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const tokens = (value: string): string[] => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 /** A registered project's identity for exact named-project matching: title, checkout folder and repository. */
 export function projectIdentity(project: {
   id: string;

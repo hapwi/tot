@@ -40,8 +40,8 @@ function resetAtFrom(text: string, now: DateTime.Utc): string | null {
     delayMs += Number(amount) * UNIT_MS[unit!]!;
   }
   if (delayMs < 1) return null;
-  const reset = new Date(DateTime.toEpochMillis(now) + delayMs);
-  return Number.isFinite(reset.getTime()) ? reset.toISOString() : null;
+  const reset = DateTime.toEpochMillis(now) + delayMs;
+  return Math.abs(reset) <= 8_640_000_000_000_000 ? DateTime.formatIso(DateTime.makeUnsafe(Math.trunc(reset))) : null;
 }
 
 async function conversationDirectory(profileDirectory: string) {

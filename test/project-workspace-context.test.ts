@@ -11,7 +11,7 @@ function memory() {
   return {
     get: (key: string) => values.get(key) ?? null,
     set: (key: string, value: unknown) => values.set(key, value),
-  } as Pick<Store, "get" | "set">;
+  } as unknown as Pick<Store, "get" | "set">;
 }
 
 test("project context stays within the exact project and host and rejects stale writes", () => {

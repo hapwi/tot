@@ -1,4 +1,5 @@
-function (url) {
+/* oxlint-disable-next-line no-unused-expressions -- Passed as a function to Chromium. */
+(function (url) {
     // Browse runs this fixed read in its isolated world. No agent-supplied code
     // or selectors, frame contents, form values, or changes to the page.
     if (location.href !== url || !/^https?:$/.test(location.protocol) || !document.body) return null;
@@ -31,4 +32,4 @@ function (url) {
         length += value.length + 1;
     }
     return { text: lines.join("\n"), truncated };
-}
+})

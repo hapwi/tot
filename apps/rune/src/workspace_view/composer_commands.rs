@@ -390,7 +390,7 @@ mod tests {
             assert!(find(&rt, key).is_some(), "missing {key}");
         }
         let labels: Vec<_> = rt.elements().into_iter().filter_map(|e| e.label.or(e.text)).collect();
-        assert!(labels.iter().any(|value| value == "Tot · Project bot"));
+        assert!(labels.iter().any(|value| value == "Tot · Project"));
         assert!(labels.iter().any(|value| value == "Editor · Persona"));
         assert!(labels.iter().any(|value| value == "To Retired reviewer"));
         assert!(!labels.iter().any(|value| value.contains("[[act-as:") || value.contains("<tot-act-as>")));

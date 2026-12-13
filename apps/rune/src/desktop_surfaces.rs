@@ -75,7 +75,6 @@ pub(crate) enum MutationOutcome {
     PairingCancelled,
     NetworkConfigured(String),
     HostLinks(HostLinksSnapshot, String),
-    HostUpdate(HostUpdateView, String),
     HostUpdatePolicy(HostUpdatePolicy, String),
 }
 
@@ -254,11 +253,10 @@ pub struct DesktopSurfacesState {
     fleet: fleet::Fleet,
     pub(crate) updates_data: Option<UpdatesSnapshot>,
     update_policy: Option<HostUpdatePolicy>,
-    pub(crate) updates_confirm_install: bool,
     pub(super) desktop_update_channel: snapshot_updates::UpdateChannel,
     pub(crate) client_update_env: self_update::ClientUpdateEnvironment,
     pub(crate) client_update_phase: self_update::ClientUpdatePhase,
-    client_update_install: Latest<Result<(), self_update::ClientUpdatePhase>>,
+    client_update_install: Latest<Result<(), Box<self_update::ClientUpdatePhase>>>,
     pub(crate) client_update_confirm_install: bool,
     pub(crate) client_update_last_notice: Option<String>,
     pub(crate) client_update_progress: self_update::DownloadProgressTracker,
@@ -491,7 +489,6 @@ impl DesktopSurfacesState {
             fleet,
             updates_data: None,
             update_policy: None,
-            updates_confirm_install: false,
             desktop_update_channel: snapshot_updates::UpdateChannel::load(&client_update_env.channel_state_dir()),
             client_update_env,
             client_update_phase,
@@ -593,6 +590,7 @@ impl DesktopSurfacesState {
         self.client.scopes()
     }
 
+    #[cfg(test)]
     pub fn appearance(&self) -> &AppearanceStore {
         &self.appearance
     }
@@ -1129,14 +1127,9 @@ impl DesktopSurfacesState {
                     };
                 }
                 Ok(Some(offer)) => {
-                    let already_ready = match &self.client_update_phase {
-                        self_update::ClientUpdatePhase::Ready { offer: staged, .. }
-                            if staged.same_target(&offer) =>
-                        {
-                            true
-                        }
-                        _ => false,
-                    };
+                    let already_ready = matches!(&self.client_update_phase,
+                        self_update::ClientUpdatePhase::Ready { offer: staged, .. } if staged.same_target(&offer)
+                    );
                     if !already_ready {
                         self.client_update_confirm_install = false;
                         self.client_update_phase = self_update::ClientUpdatePhase::Available {
@@ -1177,7 +1170,7 @@ impl DesktopSurfacesState {
         if let Some(result) = self.client_update_install.take() {
             match result {
                 Ok(()) => self.pending_quit = true,
-                Err(phase) => self.client_update_phase = phase,
+                Err(phase) => self.client_update_phase = *phase,
             }
             changed = true;
         }
@@ -1374,14 +1367,6 @@ impl DesktopSurfacesState {
                         data.host_links = Some(links);
                     }
                     self.host_link_input = TextEdit::new("");
-                    self.settings_notice = Some(msg);
-                    self.settings_error = None;
-                }
-                Ok(MutationOutcome::HostUpdate(view, msg)) => {
-                    if let Some(data) = &mut self.updates_data {
-                        data.host_update = Some(view);
-                    }
-                    self.updates_confirm_install = false;
                     self.settings_notice = Some(msg);
                     self.settings_error = None;
                 }
@@ -3039,7 +3024,7 @@ impl DesktopSurfacesState {
                 Some(n) if n.mode.as_deref() != Some("embedded") && n.port > 0 => n.port,
                 _ => 8443,
             };
-            self.network_port_edit = TextEdit::new(&port.to_string());
+            self.network_port_edit = TextEdit::new(port.to_string());
         }
     }
 
@@ -3228,20 +3213,6 @@ impl DesktopSurfacesState {
             Ok(MutationOutcome::HostLinks(
                 view,
                 "Linked Tot host removed.".into(),
-            ))
-        });
-    }
-
-    pub(crate) fn confirm_start_host_update(&mut self, instance_id: String, version: String) {
-        self.updates_confirm_install = false;
-        self.settings_error = None;
-        self.settings_notice = Some(format!("Requesting host update to v{version}…"));
-        let client = self.client.clone();
-        self.mutation.request((), move |_| {
-            let view = client.start_host_update(&instance_id, &version)?;
-            Ok(MutationOutcome::HostUpdate(
-                view,
-                format!("Host update to v{version} requested."),
             ))
         });
     }
@@ -3437,7 +3408,7 @@ impl DesktopSurfacesState {
         });
     }
 
-    pub(super) fn offer_history<'a>(&'a self, offer: &'a self_update::ClientUpdateOffer) -> Option<&'a update_notes::UpdateHistory> {
+    fn offer_history<'a>(&'a self, offer: &'a self_update::ClientUpdateOffer) -> Option<&'a update_notes::UpdateHistory> {
         if let Some(snapshot) = &offer.snapshot {
             self.latest_notes.as_ref().filter(|(saved, _)| saved == snapshot).map(|(_, history)| history)
         } else {
@@ -3532,12 +3503,12 @@ impl DesktopSurfacesState {
             };
             self.client_update_install.request((), move |_| {
                 use self_update::{ClientUpdatePhase, ErrorContext, StableSwitchScope};
-                let fail = |message| ClientUpdatePhase::Error {
+                let fail = |message| Box::new(ClientUpdatePhase::Error {
                     context: ErrorContext::Install,
                     message,
                     retained_offer: Some(offer.clone()),
                     retained_staged: Some(staged.clone()),
-                };
+                });
                 let scope = scope.map_err(fail)?;
                 if channel != snapshot_updates::UpdateChannel::Stable
                     || !staged.stable_return.as_ref().is_some_and(|target| target.scope == scope)
@@ -3547,12 +3518,12 @@ impl DesktopSurfacesState {
                 let current = self_update::check_desktop_channel(&client, &env, channel, true).map_err(fail)?;
                 if !current.is_some_and(|candidate| candidate.same_target(&offer)) {
                     let _ = std::fs::remove_dir_all(&staged.stage_dir);
-                    return Err(ClientUpdatePhase::Error {
+                    return Err(Box::new(ClientUpdatePhase::Error {
                         context: ErrorContext::Check,
                         message: "The published Stable offer changed. Check for updates again.".into(),
                         retained_offer: None,
                         retained_staged: None,
-                    });
+                    }));
                 }
                 (match scope {
                     StableSwitchScope::HostingDesktop => hosting::install_local(staged.clone()),
@@ -3577,21 +3548,21 @@ impl DesktopSurfacesState {
                 let result = self_update::check_desktop_channel(
                     &client, &env, snapshot_updates::UpdateChannel::Latest, true,
                 );
-                let fail = |message| ClientUpdatePhase::Error {
+                let fail = |message| Box::new(ClientUpdatePhase::Error {
                     context: ErrorContext::Install,
                     message,
                     retained_offer: Some(offer.clone()),
                     retained_staged: Some(staged.clone()),
-                };
+                });
                 let current = result.map_err(fail)?;
                 if !current.is_some_and(|candidate| candidate.same_target(&offer)) {
                     let _ = std::fs::remove_dir_all(&staged.stage_dir);
-                    return Err(ClientUpdatePhase::Error {
+                    return Err(Box::new(ClientUpdatePhase::Error {
                         context: ErrorContext::Check,
                         message: "The verified Latest offer changed. Check for updates again.".into(),
                         retained_offer: None,
                         retained_staged: None,
-                    });
+                    }));
                 }
                 (if local {
                     hosting::install_local(staged.clone())
@@ -3605,22 +3576,22 @@ impl DesktopSurfacesState {
             #[cfg(test)]
             if let Some(hook) = self.fleet.local_install_override.clone() {
                 self.client_update_install.request((), move |_| {
-                    hook(&staged).map_err(|message| self_update::ClientUpdatePhase::Error {
+                    hook(&staged).map_err(|message| Box::new(self_update::ClientUpdatePhase::Error {
                         context: self_update::ErrorContext::Install,
                         message,
                         retained_offer: Some(offer),
                         retained_staged: Some(staged),
-                    })
+                    }))
                 });
                 return;
             }
             self.client_update_install.request((), move |_| {
-                hosting::install_local(staged.clone()).map_err(|message| self_update::ClientUpdatePhase::Error {
+                hosting::install_local(staged.clone()).map_err(|message| Box::new(self_update::ClientUpdatePhase::Error {
                     context: self_update::ErrorContext::Install,
                     message,
                     retained_offer: Some(offer),
                     retained_staged: Some(staged),
-                })
+                }))
             });
             return;
         }

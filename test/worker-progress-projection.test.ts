@@ -106,6 +106,6 @@ test("file, search and tool previews preserve readable targets and provider reco
   assert.deepEqual(recovered.context, { outcome: "recovered", detail: "Attempt 2 of 5" });
   assert.equal(step({ ...retry, status: "running" }).context?.outcome, undefined);
   assert.equal(step({ ...retry, status: "failed" }).status, "failed");
-  assert.equal(step({ type: "error", status: "failed", failure: { message: "Provider disconnected" } }).title, "Provider error");
+  assert.equal(step({ type: "error", status: "failed", failure: { message: "Provider disconnected", class: "provider_error", code: null, retryable: null } }).title, "Provider error");
   assert.doesNotMatch(JSON.stringify([file, read, unmatchedGlob, unknown, recovered]), /SECRET/u);
 });

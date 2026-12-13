@@ -76,8 +76,8 @@ interface McpTool {
   inputSchema?: Record<string, unknown>;
 }
 interface McpResult {
-  structuredContent?: unknown;
-  content?: { type: string; text?: string }[];
+  structuredContent?: Record<string, unknown>;
+  content?: { type: string; text?: string; data?: string; mimeType?: string }[];
   tools?: McpTool[];
   nextCursor?: string;
   isError?: boolean;

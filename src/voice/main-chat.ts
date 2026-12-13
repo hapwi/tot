@@ -310,7 +310,7 @@ export function mainVoiceChat(
     const pending = work.status === "waiting" && work.run_id && chat.session()?.activeRunId === work.run_id
       ? chat.pending().filter((request) => request.blocking && request.status === "pending" &&
           chat.store.get(`chat-request:${request.key}`)?.runId === work.run_id)
-        .map((request) => ({ kind: request.kind, prompt: "", voice: false }))
+        .map((request) => ({ kind: request.kind === "question" ? "question" as const : "permission" as const, prompt: "", voice: false }))
       : [];
     const accepted = handoffs(workId, work.run_id);
     const result = accepted.findLast((handoff) => handoff.result)?.result ??

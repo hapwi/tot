@@ -88,10 +88,11 @@ test("Mac emulates the requested dimensions without resizing the fitted native v
   const bounds = { width: 888, height: 555 };
   await applyBrowserViewport(contents(), viewport, bounds, "darwin");
   await applyBrowserViewport(contents(), viewport, bounds, "linux");
+  const metrics = calls[0];
   assert.deepEqual(calls[0], { ...calls[1], dontSetVisibleSize: true });
-  assert.equal(calls[0].width, 1440);
-  assert.equal(calls[0].height, 900);
-  assert.equal(calls[0].scale, 555 / 900);
+  assert.equal(metrics.width, 1440);
+  assert.equal(metrics.height, 900);
+  assert.equal(metrics.scale, 555 / 900);
 });
 
 test("agent input is converted from CSS coordinates to the scaled native surface", async () => {

@@ -85,17 +85,7 @@ export function applyShellEvent(live: LiveInventory, value: unknown) {
   } else return;
   live.cached = null;
 }
-import {
-  AutonomousCoordination,
-  assertWriterAvailable,
-  WriterBusyError,
-  canonicalTaskId,
-  classifyWakeFailure,
-  continuationGate,
-  lifecycleStatus,
-  retryWake,
-  wakeBackoffMs,
-} from "../autonomous-coordination.ts";
+import { AutonomousCoordination, assertWriterAvailable, WriterBusyError, canonicalTaskId, classifyWakeFailure, continuationGate, retryWake, wakeBackoffMs } from "../autonomous-coordination.ts";
 import { createHash } from "node:crypto";
 import { localProviderDirectory } from "./host-source.ts";
 import { projectOwner } from "../project-routing.ts";

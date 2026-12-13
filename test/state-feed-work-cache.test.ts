@@ -145,7 +145,7 @@ test("each message page matches individual reads after metadata changes and roll
   const check = () => {
     const page = projector.messages();
     const expected = store.all("messages").map(row => projector.message(row));
-    assert.deepEqual(page.messages.map(({ position, ...row }) => row), expected);
+    assert.deepEqual(page.messages.map(({ position: _position, ...row }) => row), expected);
   };
   check();
   store.set("message-reply:answer", "question");

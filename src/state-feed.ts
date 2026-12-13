@@ -362,11 +362,12 @@ export class StateProjector {
     return id;
   }
   private readLatestAssistantReplyId() {
-    return this.store.statement(`SELECT m.id FROM messages m
+    const id = this.store.statement(`SELECT m.id FROM messages m
       LEFT JOIN settings source ON source.key = 'message-source:' || m.id
       WHERE m.role = 'assistant' AND COALESCE(json_extract(source.value, '$.streaming'), 0) = 0
       AND ${visibleTranscriptRow}
-      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get()?.id ?? null;
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get()?.id;
+    return typeof id === "string" ? id : null;
   }
   messages(limit = MESSAGE_WINDOW, before: string | null = null, store = reader(this.store)) {
     let boundary: [string, number] | null = null;

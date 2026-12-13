@@ -153,7 +153,7 @@ function resolveDeliveryIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: Extract<OrchestrationV2Command, { type: "message.dispatch" }>["deliveryIntent"],
-  createdBy?: Extract<OrchestrationV2Command, { type: "message.dispatch" }>["createdBy"],
+  _createdBy?: Extract<OrchestrationV2Command, { type: "message.dispatch" }>["createdBy"],
 ): MessageDispatchMode {
   if (deliveryIntent === undefined) return requestedMode;
 

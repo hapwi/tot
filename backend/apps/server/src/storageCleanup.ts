@@ -51,7 +51,7 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
-import { githubOrigin, readManagedWorktreeOwner } from "./workspace/managedWorktreeOwner.ts";
+import { githubOrigin, readManagedWorktreeOwner as readManagedWorktreeOwnerEffect } from "./workspace/managedWorktreeOwner.ts";
 import { githubBranchInUse } from "./workspace/managedBranchGuards.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -79,7 +79,7 @@ const REGENERABLE_IGNORED = new Set([
 ]);
 export const regenerableIgnoredPath = (path: string) =>
   path.replace(/\/$/, "").split("/").some((part) => REGENERABLE_IGNORED.has(part)) ||
-  /\.tsbuildinfo$/.test(path);
+  path.endsWith('.tsbuildinfo');
 const isGitCommandError = Schema.is(GitCommandError);
 
 function cleanupFailureReason(error: { readonly message: string }) {
@@ -202,6 +202,8 @@ const make = Effect.gen(function* () {
   const terminals = yield* TerminalManager.TerminalManager;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const readManagedWorktreeOwner = (...args: Parameters<typeof readManagedWorktreeOwnerEffect>) =>
+    readManagedWorktreeOwnerEffect(...args).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path));
   const liveTerminals = new Map<string, Map<string, TerminalSummary>>();
   const orphanSizes = new Map<string, number | null>();
   const noteTerminal = (terminal: TerminalSummary) => {

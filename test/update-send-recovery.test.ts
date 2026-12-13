@@ -269,6 +269,7 @@ for (const savedBeforeDisconnect of [false, true]) {
 
     let runtime = new TotChatRuntime(store, directory, "unused");
     const pause = await runtime.updateBoundary(saved as never, { pauseActive: true });
+    assert.ok("phase" in pause);
     assert.equal(pause.phase, "paused");
     assert.equal(stops, 1);
     store.close();
@@ -318,14 +319,11 @@ for (const savedBeforeDisconnect of [false, true]) {
       );
       chat.close();
       intake = "inactive";
-      assert.equal(
-        (
-          await runtime.updateBoundary({ ...saved, sourceCommit: "next" } as never, {
-            pauseActive: true,
-          })
-        ).phase,
-        "paused",
-      );
+      const resumed = await runtime.updateBoundary({ ...saved, sourceCommit: "next" } as never, {
+        pauseActive: true,
+      });
+      assert.ok("phase" in resumed);
+      assert.equal(resumed.phase, "paused");
       assert.equal(stops, 2);
     }
     assert.equal(commands.length, 1);

@@ -1,7 +1,7 @@
 //! The composer model picker for Main Tot, project bot and persona conversations.
 
 use super::{Colors, selected_fill, well};
-use crate::desktop_surfaces::ui::{picker_heading, picker_row as choice_row, picker_well};
+use crate::desktop_surfaces::ui::{picker_heading, picker_row as choice_row, picker_well, PickerState};
 use crate::desktop_surfaces::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
 use crate::host::ProjectModel;
 use crate::{Page, State, activity, icons};
@@ -337,11 +337,7 @@ fn model_strip(s: &State, c: &Colors) -> El {
 
     let status = if switching {
         Some(("Switching model…".to_owned(), c.muted))
-    } else if let Some(err) = &surfaces.composer_model_error {
-        Some((err.clone(), c.waiting))
-    } else {
-        None
-    };
+    } else { surfaces.composer_model_error.as_ref().map(|err| (err.clone(), c.waiting)) };
     if let Some((message, color)) = status {
         strip = strip.child(
             text(message)
@@ -415,7 +411,7 @@ fn matches_model_search(
     query_tokens.iter().enumerate().all(|(i, token)| {
         let exact_number = i < last_idx && token.bytes().all(|b| b.is_ascii_digit());
         if exact_number {
-            haystack_tokens.iter().any(|ht| *ht == *token)
+            haystack_tokens.contains(token)
         } else {
             haystack_tokens.iter().any(|ht| ht.contains(token))
         }
@@ -470,7 +466,7 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
             let selected = current.as_ref() == Some(&value);
             let id = option.id.clone();
             choice_row(format!("composer-option/{id}/{value}"), format!("{}, {}", option.label, choice.label),
-                &choice.label, None, selected, locked, true, c)
+                &choice.label, None, PickerState { selected, disabled: locked, in_well: true }, c)
                 .on_press(move |s: &mut State| {
                     if s.surfaces.worker_model_picker_open {
                         s.surfaces.save_worker_option(&id, value.clone());
@@ -478,7 +474,6 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
                         model.options.insert(id.clone(), value.clone());
                         save_project_model(s, Some(model), true);
                     } else if s.page != Page::Main && !s.surfaces.lead_model_picker_open {
-                        return;
                     } else if let Some(reason) = turn_lock(s) {
                         s.surfaces.composer_model_error = Some(reason.to_owned());
                     } else {
@@ -516,8 +511,7 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
     if !modes.is_empty() {
         let rows = modes.into_iter().map(|(id, name)| {
             let current = selection.runtime_mode.as_deref() == Some(id);
-            choice_row(format!("composer-access-{id}"), format!("Access, {name}"), name, None, current,
-                locked || turn_locked, true, c)
+            choice_row(format!("composer-access-{id}"), format!("Access, {name}"), name, None, PickerState { selected: current, disabled: locked || turn_locked, in_well: true }, c)
                 .on_press(move |s: &mut State| s.surfaces.set_composer_access(id))
         }).collect();
         side = side.child(picker_well("Access", rows, c));
@@ -873,7 +867,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         .child(search);
     if surfaces.worker_model_picker_open {
         let follow = choice_row("worker-model-follow".into(), "Follow Tot’s model".into(),
-            "Follow Tot", None, !lm.worker_model_automatic && lm.worker_model.is_none(), surfaces.worker_model_locked(), true, c)
+            "Follow Tot", None, PickerState { selected: !lm.worker_model_automatic && lm.worker_model.is_none(), disabled: surfaces.worker_model_locked(), in_well: true }, c)
             .on_press(|s: &mut State| s.surfaces.save_worker_model(None));
         card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));
         if let Some(error) = &surfaces.composer_model_error {
@@ -888,7 +882,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
              "Follow Tot’s model".to_owned())
         };
         let follow = choice_row("project-model-follow".into(), title,
-            &label, None, bot.model.is_none(), s.project_model_save.is_pending() || !surfaces.scopes().can_write_settings, true, c)
+            &label, None, PickerState { selected: bot.model.is_none(), disabled: s.project_model_save.is_pending() || !surfaces.scopes().can_write_settings, in_well: true }, c)
             .on_press(|s: &mut State| save_project_model(s, None, true));
         card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));
     }
@@ -1625,7 +1619,7 @@ mod tests {
         let mut rt = runtime(&origin, Page::Main, false);
         assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(), Some("Model: GPT-6.2-Sol"));
         open_providers_settings(&mut rt);
-        assert!(element(&rt, "lead-reasoning-none").is_some());
+        assert!(element(&rt, "lead-reasoning-row").is_none());
         assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("lead-reasoning/"))));
         // Values a model doesn't advertise are never written.
         rt.state.surfaces.choose_lead_reasoning(serde_json::json!("low"));

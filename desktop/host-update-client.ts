@@ -8,7 +8,7 @@ export type HostUpdateView = {
   request: {
     id: string;
     version: string;
-    phase: "queued" | "downloading" | "installing" | "completed" | "error";
+    phase: "queued" | "preparing" | "prepared" | "staging" | "committing" | "downloading" | "installing" | "completed" | "error";
     error?: string;
     detail?: string;
     progress?: number;

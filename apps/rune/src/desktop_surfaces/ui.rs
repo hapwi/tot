@@ -230,10 +230,16 @@ pub fn picker_heading(name: &str, c: &ThemeColors) -> El {
     text(name.to_owned()).font(PICK_GROUP).color(c.muted).px(8.).pt(2.).pb(2.).max_lines(1)
 }
 
+pub struct PickerState {
+    pub selected: bool,
+    pub disabled: bool,
+    pub in_well: bool,
+}
+
 /// One choice in the model pickers (composer and Settings): an optional leading mark, a
 /// single-line name and, when chosen, a check on a [`lifted`] row. `in_well` picks the hover
 /// tone for rows sunk in a [`picker_well`].
-pub fn picker_row(key: String, a11y: String, name: &str, lead: Option<El>, selected: bool, disabled: bool, in_well: bool, c: &ThemeColors) -> El {
+pub fn picker_row(key: String, a11y: String, name: &str, lead: Option<El>, PickerState { selected, disabled, in_well }: PickerState, c: &ThemeColors) -> El {
     let hover = if selected { c.active } else if in_well { c.well_hover } else { c.hover };
     let mut node = neutral_focus(row(), c)
         .key(key)
@@ -361,15 +367,19 @@ pub fn secondary_button<S: 'static>(
         .on_press(move |root: &mut S| if !disabled { on_press(root) })
 }
 
+pub struct IconState {
+    pub on: bool,
+    pub danger: bool,
+    pub disabled: bool,
+}
+
 /// A square icon-only button for row actions such as delete or pin: quiet until hovered.
 /// `danger` tints the hover for destructive actions; `on` keeps it filled, as for a pin.
 pub fn icon_button<S: 'static>(
     key: impl Into<String>,
     icon: &'static rune::Icon,
     label_text: &str,
-    on: bool,
-    danger: bool,
-    disabled: bool,
+    IconState { on, danger, disabled }: IconState,
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
@@ -530,12 +540,16 @@ pub fn input_field<S: 'static>(
     .min_w(0.)
 }
 
+pub struct ConfirmText<'a> {
+    pub prompt: &'a str,
+    pub confirm_label: &'a str,
+    pub cancel_label: &'a str,
+}
+
 /// Scoped inline confirmation bar for irreversible or destructive actions.
 pub fn confirm_bar<S: 'static>(
     key_prefix: &str,
-    prompt: &str,
-    confirm_label: &str,
-    cancel_label: &str,
+    ConfirmText { prompt, confirm_label, cancel_label }: ConfirmText<'_>,
     destructive: bool,
     busy: bool,
     c: &ThemeColors,

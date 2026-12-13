@@ -172,7 +172,7 @@ try {
     screen.addEventListener(
       "pointerdown",
       (event) => {
-        screen.dataset.testPointer = String(event.pointerId);
+        screen.dataset.testPointer = String((event as PointerEvent).pointerId);
       },
       { once: true },
     ),

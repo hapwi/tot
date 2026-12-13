@@ -660,9 +660,11 @@ pub fn settings_memory_body<S: 'static>(
                     let entry_forget = entry.clone();
                     item = item.child(confirm_bar(
                         &format!("memory-forget-{stable_id}"),
-                        "Forget this memory permanently? This cannot be undone.",
-                        "Forget",
-                        "Cancel",
+                        super::ui::ConfirmText {
+                                prompt: "Forget this memory permanently? This cannot be undone.",
+                                confirm_label: "Forget",
+                                cancel_label: "Cancel",
+                            },
                         true,
                         busy,
                         c,

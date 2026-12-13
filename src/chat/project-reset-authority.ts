@@ -106,7 +106,7 @@ export function projectDecisionRunId(
       item.type === "user_input_request" && item.requestId === request.id && item.nodeId === request.nodeId);
   return node?.runId ?? projection.runs?.find((run) =>
     run.rootNodeId === (node?.rootNodeId ?? request.nodeId))?.id ??
-    (question ? question.runId : null) ??
+    (question && typeof question.runId === "string" ? question.runId : null) ??
     (attempt ? attempt.runId : null) ??
     (typeof legacyRun === "string" && legacyRun ? legacyRun : null);
 }

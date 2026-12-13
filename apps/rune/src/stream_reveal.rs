@@ -189,6 +189,7 @@ impl StreamReveal {
     }
 
     /// True while any reply is still flowing in.
+    #[cfg(test)]
     pub(crate) fn active(&self) -> bool { !self.reveals.is_empty() }
 
     /// Advances every pacing reply in `scope`. `parts` are the conversation's replies, newest

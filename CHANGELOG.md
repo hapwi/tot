@@ -4,6 +4,8 @@
 
 ### Improved
 
+- Returning to a project within two seconds can reuse its first conversation read. On mobile, the Work area closes when none of its tabs are available.
+
 - Project reviews skip worker logs when Tot needs to see the result directly. Other reviews start with one change and one check, and Tot can use a fresh inspection without a second evidence request.
 
 - Tot sets quality criteria for substantial project work, checks the result against them and can send up to two focused corrections to the same worker. It carries relevant saved preferences into assignments and keeps small edits brief.

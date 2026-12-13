@@ -1,3 +1,4 @@
+import type { OrchestrationV2ContextTransfer } from "@t3tools/contracts";
 import { isWorkerProgressItem, workerProgressDescription, workerProgressDetail } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
@@ -6,68 +7,7 @@ import { assignedOutcome } from "../../../../packages/shared/src/totOutcome.ts";
 import { workerUserEvidence } from "../../../../packages/shared/src/totProjectGuidance.ts";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
-import {
-  CommandId,
-  type RunId,
-  isProviderAvailable,
-  MessageId,
-  type ModelSelection,
-  NodeId,
-  TurnItemId,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  type OrchestrationV2TurnItem,
-  OrchestratorMcpFailure,
-  type OrchestratorMcpCapabilitiesResult,
-  type OrchestratorMcpCreateThreadsInput,
-  type OrchestratorMcpCreateThreadsResult,
-  type OrchestratorMcpCreatedThread,
-  type OrchestratorMcpDelegateTaskInput,
-  type OrchestratorMcpDelegateTaskResult,
-  type OrchestratorMcpInteractionMode,
-  type OrchestratorMcpDeleteScheduledTaskInput,
-  type OrchestratorMcpRequestSecretInput,
-  type OrchestratorMcpRequestSecretResult,
-  type OrchestratorMcpDeleteScheduledTaskResult,
-  type OrchestratorMcpListScheduledTasksResult,
-  type OrchestratorMcpRuntimeMode,
-  type OrchestratorMcpScheduledTask,
-  type OrchestratorMcpScheduleTaskInput,
-  type OrchestratorMcpScheduleTaskResult,
-  type OrchestratorMcpTarget,
-  type OrchestratorMcpTaskCancelInput,
-  type OrchestratorMcpTaskCancelResult,
-  type OrchestratorMcpUpdateScheduledTaskInput,
-  type OrchestratorMcpListScheduledTasksInput,
-  type ProjectId,
-  type OrchestratorMcpThreadDetail,
-  type OrchestratorMcpThreadInterruptInput,
-  type OrchestratorMcpThreadInterruptResult,
-  type OrchestratorMcpThreadListInput,
-  type OrchestratorMcpThreadListItem,
-  type OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadReadInput,
-  type OrchestratorMcpThreadReadResult,
-  type OrchestratorMcpThreadRun,
-  type OrchestratorMcpThreadSendInput,
-  type OrchestratorMcpThreadSendResult,
-  type OrchestratorMcpThreadTimelineItem,
-  type OrchestratorMcpThreadWaitInput,
-  type OrchestratorMcpThreadWaitResult,
-  type ProviderInteractionMode,
-  ProviderDriverKind,
-  type ProviderInstanceId,
-  type ProviderOptionDescriptor,
-  type ProviderOptionSelection,
-  type RuntimeMode,
-  type ScheduledTask,
-  type ScheduledTaskUpsertInput,
-  type ServerProvider,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId, isProviderAvailable, MessageId, type ModelSelection, NodeId, TurnItemId, type OrchestrationV2Run, type OrchestrationV2Subagent, type OrchestrationV2ThreadProjection, type OrchestrationV2ThreadShell, type OrchestrationV2ThreadLaunchWorkspaceStrategy, type OrchestrationV2TurnItem, OrchestratorMcpFailure, type OrchestratorMcpCapabilitiesResult, type OrchestratorMcpCreateThreadsInput, type OrchestratorMcpCreateThreadsResult, type OrchestratorMcpCreatedThread, type OrchestratorMcpDelegateTaskInput, type OrchestratorMcpDelegateTaskResult, type OrchestratorMcpInteractionMode, type OrchestratorMcpDeleteScheduledTaskInput, type OrchestratorMcpRequestSecretInput, type OrchestratorMcpRequestSecretResult, type OrchestratorMcpDeleteScheduledTaskResult, type OrchestratorMcpListScheduledTasksResult, type OrchestratorMcpRuntimeMode, type OrchestratorMcpScheduledTask, type OrchestratorMcpScheduleTaskInput, type OrchestratorMcpScheduleTaskResult, type OrchestratorMcpTarget, type OrchestratorMcpTaskCancelInput, type OrchestratorMcpTaskCancelResult, type OrchestratorMcpUpdateScheduledTaskInput, type OrchestratorMcpListScheduledTasksInput, type ProjectId, type OrchestratorMcpThreadDetail, type OrchestratorMcpThreadInterruptInput, type OrchestratorMcpThreadInterruptResult, type OrchestratorMcpThreadListInput, type OrchestratorMcpThreadListItem, type OrchestratorMcpThreadListResult, type OrchestratorMcpThreadReadInput, type OrchestratorMcpThreadReadResult, type OrchestratorMcpThreadRun, type OrchestratorMcpThreadSendInput, type OrchestratorMcpThreadSendResult, type OrchestratorMcpThreadTimelineItem, type OrchestratorMcpThreadWaitInput, type OrchestratorMcpThreadWaitResult, type ProviderInteractionMode, type ProviderInstanceId, type ProviderOptionDescriptor, type ProviderOptionSelection, type RuntimeMode, type ScheduledTask, type ScheduledTaskUpsertInput, type ServerProvider, ThreadId } from "@t3tools/contracts";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -2887,7 +2827,7 @@ const make = Effect.gen(function* () {
             if (sender.projectId !== shell.projectId) return;
             let title = /^tot-(?:project-bot|background):/u.test(id) ? undefined : senderTitle(sender.title);
             const origin = sender.forkedFrom;
-            if (!title && /^Act as the /u.test(sender.title) &&
+            if (!title && sender.title.startsWith('Act as the ') &&
                 sender.lineage.relationshipToParent === "subagent" &&
                 sender.lineage.parentThreadId === shell.id && origin?.type === "node") {
               const tasks = yield* loadTasks(shell.id, [origin.nodeId]).pipe(
@@ -3057,7 +2997,7 @@ const make = Effect.gen(function* () {
             const { runs } = yield* threadManagement.getThreadRecords(parent.thread.id, ["runs"])
               .pipe(Effect.mapError(threadManagementFailure));
             while (sourceRun && !sourceRun.delegatedTaskId && sourceRun.restartContinuationOfRunId) {
-              const { ordinal, restartContinuationOfRunId } = sourceRun;
+              const { ordinal, restartContinuationOfRunId }: typeof runs[number] = sourceRun;
               sourceRun = runs.find((run) => run.id === restartContinuationOfRunId && run.ordinal < ordinal);
             }
           }

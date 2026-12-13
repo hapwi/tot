@@ -17,7 +17,7 @@ import {
   projectThreadCall,
 } from "./project-thread-tools.ts";
 import { issueTools, isIssueTool, isIssueRead, taskIssueCommand } from "../task-issues.ts";
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { T3ChatCoordinator } from "./coordinator.ts";

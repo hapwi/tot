@@ -1019,7 +1019,8 @@ fn cold_project_open_with_live_sse_does_not_fire_duplicate_http_read() {
                     let frame = json!({"v": 1, "sequence": 1, "page": serde_json::from_str::<Value>(&page_json).unwrap()}).to_string();
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: thread-history-v1\ndata: {frame}\n\n");
                     while !server_done.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(20)); }
-                } else if path.starts_with("/api/agent?") {
+                } else if path.starts_with("/api/agent?") && path.contains("view=messages") {
+                    // The context meter also reads /api/agent, independently of history.
                     reads_seen.fetch_add(1, Ordering::Relaxed);
                     thread::sleep(Duration::from_millis(180));
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page_json}", page_json.len());

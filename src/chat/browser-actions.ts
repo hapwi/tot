@@ -119,7 +119,7 @@ export function prepareBrowserAction(
     tabId: browserActionTabId(args),
     operation: `preview_${action.kind}`,
     input,
-    wait: wait ? { ...wait, timeoutMs: wait.timeoutMs ?? 5000 } : undefined,
+    wait: wait ? { ...wait, timeoutMs: Number(wait.timeoutMs ?? 5000) } as Record<string, unknown> & { timeoutMs: number } : undefined,
     observation: {
       ...observation,
       includeImage: observation.includeImage ?? (visualByDefault && visualAction),

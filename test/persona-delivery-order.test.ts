@@ -44,7 +44,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   }[] = [];
   const projection: {
     runs: { id: string; userMessageId: string; status: string }[];
-    turnItems: { id: string; type: string; runId: string; text?: string; status?: string; toolName?: string; output?: unknown }[];
+    turnItems: { id: string; messageId?: string; type: string; runId: string; text?: string; status?: string; toolName?: string; output?: unknown }[];
     messages: object[];
   } = { runs: [], turnItems: [], messages: [] };
   const replies = new Map<string, string>();
@@ -246,7 +246,7 @@ test("direct project follow-ups include only active owners from the existing sna
     { ...worker, id: "closed", settledOverride: "settled" }, { ...worker, id: "held", heldQueueCount: 1 });
   const count = f.shellRequests.length;
   await f.threads.send(bot.id, "Include mobile timings.", "b", "b");
-  const context = (f.messages.at(-1)?.context as { totProjectContext: string }).totProjectContext;
+  const context = (f.messages.at(-1)?.context as { totProjectContext: string })?.totProjectContext;
   assert.equal(f.shellRequests.length, count + 1);
   assert.deepEqual(JSON.parse(context.split("\n").at(-1)!), [
     { threadId: "owner", title: "Investigate caching", status: "running" },
@@ -863,7 +863,7 @@ test("a project bot relays identical commentary and final text once to Main", as
   f.projection.turnItems.push({ id: "final", runId: run.id, type: "assistant_message", text });
   await check();
   assert.deepEqual(f.recorded, [original]);
-  assert.equal(f.store.get(`act-as-result:${request.messageId}`)?.messageId, original);
+  assert.equal(f.store.get<{ messageId: string }>(`act-as-result:${request.messageId}`)?.messageId, original);
 });
 
 test("a persona's failed turn retains the exact terminal error through relay and reconnect", async (t) => {
@@ -934,7 +934,7 @@ async function seedWorkerCompletion(f: ReturnType<typeof fixture>) {
   });
   f.childResults.contextTransfers.push({
     id: "worker-transfer", type: "subagent_result", sourceThreadId: "license-worker",
-    targetThreadId: threadId, targetRunId: "licensing", sourcePoint: { runId: "exact-worker-run" },
+    targetThreadId: threadId, targetRunId: "licensing", sourcePoint: { threadId: "license-worker", runId: "exact-worker-run" },
     basePoint: null, sourceProviderInstanceId: null, targetProviderInstanceId: null, status: "consumed",
     resolution: null, createdBy: "system", error: null, createdAt: completedAt,
     updatedAt: completedAt, consumedAt: completedAt,
@@ -1443,7 +1443,7 @@ test("a project bot remains responsible for detached work and relays its final r
   ]);
   const status = await f.threads.send(bot.id, "How is it going?", "status", "status");
   assert.equal(f.messages.at(-1)?.text, "How is it going?");
-  const dispatchContext = (f.messages.at(-1)?.context as { totProjectContext: string }).totProjectContext;
+  const dispatchContext = (f.messages.at(-1)?.context as { totProjectContext: string })?.totProjectContext;
   assert.match(dispatchContext, /Project activity at dispatch/);
   const activity = JSON.parse(dispatchContext.split("\n").at(-1)!);
   assert.deepEqual(activity.workers, [
@@ -2179,7 +2179,7 @@ test("settled project history follows native events and never lists dismissed or
   };
   const settled = { ...worker, settledAt: "2026-12-03T22:00:00Z", settledOverride: "settled" };
   const inventory = () => f.threads.settledWorkers(bot, "host");
-  const update = (thread: typeof worker) => emit({ kind: "thread.updated", location: "active", thread });
+  const update = (thread: typeof worker & { activeRunId?: string }) => emit({ kind: "thread.updated", location: "active", thread });
   f.store.set("dismissed-worker:host:dismissed", { dismissedAt: settled.settledAt, projectId: bot.projectId });
   emit({ kind: "snapshot", snapshot: { threads: [
     worker,

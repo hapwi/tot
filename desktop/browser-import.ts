@@ -36,6 +36,7 @@ const counts = (): CookieImportCounts => ({
 });
 
 // Chromium rejects these outright; the source browser may still hold them.
+// oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
 const INVALID_COOKIE_TEXT = /[\x00-\x08\x0a-\x1f\x7f;]/;
 
 /**

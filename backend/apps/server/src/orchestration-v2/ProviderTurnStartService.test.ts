@@ -1,3 +1,4 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture exercises real Git subprocesses during provider startup.
 import { spawnSync, execFileSync } from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
@@ -612,7 +613,7 @@ function makeLocalCommandHarness(input: {
     () => Effect.succeed({} as never),
   );
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((_, fields) =>
-    Effect.as(fields.includes("runs") ? failReadIfRunning : Effect.void, projection),
+    Effect.as(fields.some(field => field === "runs") ? failReadIfRunning : Effect.void, projection),
   );
   const getRuntimeRecoveryProjection = vi.fn(() =>
     Effect.as(failReadIfRunning, {

@@ -248,6 +248,8 @@ ${workerUiGuidance}`;
 When Hapstack is on, open the attached route directly with tot_skills. For other engineering work with Hapstack on, start with hapstack:hap-mode and its runtime reference. If Hapstack is off or unavailable, follow repository rules without it. Report what the workflow guided.
 Verify the bound checkout before writing. Use tot_project_board to see other live owners and record your own scope or dependency. Do not send roster or routine logistics messages. Send the owning lead real decisions and blockers, plus results, checks and any scoped commit or PR. Opening or updating a PR does not authorize merging. An explicitly authorized merge needs the exact PR, required checks and cleared holds.`
       : "";
+    if (!gitHandoff)
+      return "You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself. Do not delegate again unless this assignment explicitly requests it. Preserve permissions, stops and scope. Read only unless authorized. Follow skills and repo rules. Try authorized shell steps before reporting a block. Verify each criterion, fix gaps and cite evidence and uncertainties. For Outcome to review, wait for lead review before any approved merge.";
     return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with available tools. Investigate without writing unless the user authorized implementation. Do not delegate again unless this assignment explicitly requests it. Try the bounded authorized shell step before calling it blocked. Follow applicable skills and repository rules. Preserve permissions, stops and scope. ${workerCompletionGuidance}${gitHandoff}`;
   }
   if (!isTotConversationWorkspace(workspace))

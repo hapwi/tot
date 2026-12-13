@@ -3,6 +3,8 @@
     "target": "ES2023",
     "lib": [
       "ES2024",
+      "ESNext.Array",
+      "ESNext.Iterator",
       "DOM",
       "DOM.Iterable"
     ],

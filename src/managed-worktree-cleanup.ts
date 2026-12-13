@@ -199,7 +199,7 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
           const phase = report.key
             ? store.get<{ phase: string }>(report.key)?.phase
             : report.phase;
-          return ["pending", "dispatching", "retry-blocked", "uncertain"].includes(phase);
+          return ["pending", "dispatching", "retry-blocked", "uncertain"].includes(phase ?? "");
         });
       if (handoff && !target.discardLocalChanges)
         throw new Error("Owner has unresolved result delivery.");

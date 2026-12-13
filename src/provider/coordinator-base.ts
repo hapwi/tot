@@ -1340,7 +1340,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           sections: Object.keys(guides),
           note: "Retrieve only the relevant missing section.",
         };
-      return { section: args.query, guidance: guides[args.query] };
+      return { section: args.query, guidance: guides[args.query as keyof typeof guides] };
     }
     if (args.kind === "workflow") {
       const workflow = requestWorkflow(this.store, binding.workId, (ownerId) => this.engine.bundleFor(ownerId));

@@ -140,7 +140,12 @@ pub(crate) enum Cmd {
     #[cfg(target_os = "linux")]
     Password { id: TabId, page: reqwest::Url, action: passwords::PasswordAction },
     ClearSiteData { id: TabId, host: String, kind: SiteData },
-    Appearance { id: TabId, appearance: PageAppearance },
+    Appearance {
+        // WebKit on Linux sets appearance per view. Chromium and macOS apply it globally.
+        #[cfg_attr(any(feature = "chromium", not(target_os = "linux")), allow(dead_code))]
+        id: TabId,
+        appearance: PageAppearance,
+    },
     AdBlocking { enabled: bool, sites: Vec<String>, reload: Option<TabId> },
     Float { id: TabId, active: bool },
     VideoPictureInPicture { id: TabId },

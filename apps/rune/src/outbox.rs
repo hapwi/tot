@@ -27,6 +27,8 @@ pub enum EntryStatus {
     Queued,
     /// Sent while the conversation was replying: held here, below the reply, until the reply
     /// finishes or the user steers with it.
+    // Explicit holds are only constructed by queue tests since new sends steer immediately.
+    #[cfg_attr(not(test), expect(dead_code))]
     Held,
     /// HTTP request is currently in flight to the host.
     Sending,
@@ -109,19 +111,12 @@ impl InFlight {
     }
 }
 
+#[derive(Default)]
 struct PageOutbox {
     entries: Vec<OutboxEntry>,
     in_flight: Vec<InFlight>,
 }
 
-impl Default for PageOutbox {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            in_flight: Vec::new(),
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryCompleted<P> {
@@ -155,6 +150,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             .unwrap_or(&[])
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.pages.values().all(|p| p.entries.is_empty())
     }
@@ -175,12 +171,14 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         self.pages.values().any(|p| !p.in_flight.is_empty())
     }
 
+    #[cfg(test)]
     pub fn first_error(&self, page: &P) -> Option<&str> {
         self.entries(page).iter().find_map(OutboxEntry::error)
     }
 
     /// Appends a new message for `page` and dispatches immediately if this thread has no
     /// earlier message still in flight. Returns the stable message id.
+    #[cfg(test)]
     pub fn enqueue(
         &mut self,
         page: P,
@@ -227,6 +225,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
     /// Adds a message that waits for the conversation's current reply to finish before it is
     /// sent. [`Outbox::release`] sends it.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub fn hold(
         &mut self,
         page: P,
@@ -299,6 +298,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
 
     /// Removes a failed message so its text can return to the composer, and unblocks any
     /// later queued messages on the same thread.
+    #[cfg(test)]
     pub fn discard_failed(
         &mut self,
         page: &P,
@@ -490,16 +490,16 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             .spawn(move || {
                 let reply_id = reply.as_ref().map(|r| r.id.as_str());
                 let outcome = match target {
-                    DeliveryTarget::Main => host.send_ordered(None, &text, &req_id, &photos, reply_id, ordered, after.as_deref()),
+                    DeliveryTarget::Main => host.send_ordered(None, &text, &req_id, &photos, crate::host::DeliveryOptions { reply: reply_id, ordered, after: after.as_deref() }),
                     DeliveryTarget::Addressed(to) => {
                         let reply = reply.as_ref().filter(|r| r.recipient.as_deref() == Some(&to.id));
                         host.send_addressed(&to.id, &text, &req_id, &photos, reply.map(|r| r.id.as_str()))
                     }
                     DeliveryTarget::Persona { id, thread } => {
-                        host.send_persona(&id, thread.as_deref(), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
+                        host.send_persona(&id, thread.as_deref(), &text, &req_id, &photos, crate::host::DeliveryOptions { reply: reply_id, ordered, after: after.as_deref() })
                     }
                     DeliveryTarget::Project(channel) => {
-                        host.send_ordered(Some(&channel), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
+                        host.send_ordered(Some(&channel), &text, &req_id, &photos, crate::host::DeliveryOptions { reply: reply_id, ordered, after: after.as_deref() })
                     }
                 };
                 let _ = answer.send(outcome);

@@ -1,3 +1,4 @@
+import type { OrchestrationV2ContextTransfer } from "@t3tools/contracts";
 import { nativeAttemptObservation, projectNativeFailureEvidence } from "./nativeFailureEvidence.ts";
 import { isWorkerConversation, isWorkerMessageCandidate, isWorkerProgressItem } from "./workerProgress.ts";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
@@ -5741,7 +5742,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       readonly toolName?: string;
       readonly workerReasoning?: "summary" | "thinking";
       readonly privateNotice?: boolean;
-      readonly nativeItemRef?: Pick<NonNullable<OrchestrationV2TurnItem["nativeItemRef"]>, "driver" | "nativeId">;
+      readonly nativeItemRef?: Pick<NonNullable<OrchestrationV2TurnItem["nativeItemRef"]>, "driver" | "nativeId"> | null | undefined;
     };
     type TimelineIndexRow = {
       readonly sourceThreadId: ThreadId;
@@ -5909,10 +5910,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         .map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })));
       const payloads = yield* readTimelinePayloads(sources);
       const byIdentity = new Map(payloads.map((row) => [
-        JSON.stringify([row.thread_id, row.turn_item_id]), row.payload_json,
+        encodeIdList([row.thread_id, row.turn_item_id]), row.payload_json,
       ]));
       return yield* Effect.forEach(rows, (row) => Effect.gen(function* () {
-        const payload = byIdentity.get(JSON.stringify([row.sourceThreadId, row.sourceItemId]));
+        const payload = byIdentity.get(encodeIdList([row.sourceThreadId, row.sourceItemId]));
         const item = row.synthetic ?? (payload === undefined
           ? yield* new ProjectionStoreReadError({ threadId, cause: "Timeline item disappeared during snapshot" })
           : yield* decodeTurnItemPayload(payload));
@@ -6371,10 +6372,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               }
             }
             const candidateLimit = ordered.length - 16;
-            const suffixMinCreatedAt = new Array<string>(ordered.length);
-            const suffixMinAt = new Array<string>(ordered.length);
-            const suffixMinItemOrd = new Array<number>(ordered.length);
-            const suffixMinRunOrd = new Array<number>(ordered.length);
+            const suffixMinCreatedAt: string[] = [];
+            const suffixMinAt: string[] = [];
+            const suffixMinItemOrd: number[] = [];
+            const suffixMinRunOrd: number[] = [];
+            // The reverse pass fills the tail first. Reserve space without sparse indexed growth.
+            suffixMinCreatedAt.length = suffixMinAt.length = suffixMinItemOrd.length = suffixMinRunOrd.length = ordered.length;
             for (let i = ordered.length - 1; i >= 0; i--) {
               const e = ordered[i]!;
               const cAt = e.message.created_at;
@@ -6640,11 +6643,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ...(worker || workerMessages ? { workerOrder: raw.ordinal } : {}),
               item: {
                 id, threadId, type: raw.type, runId: null, nodeId: null,
-                ...(raw.created_by === null ? {} : { createdBy: raw.created_by }),
-                ...(raw.tool_name === null ? {} : { toolName: raw.tool_name }),
-                ...(raw.worker_reasoning === null ? {} : { workerReasoning: raw.worker_reasoning }),
+                ...(raw.created_by == null ? {} : { createdBy: raw.created_by }),
+                ...(raw.tool_name == null ? {} : { toolName: raw.tool_name }),
+                ...(raw.worker_reasoning == null ? {} : { workerReasoning: raw.worker_reasoning }),
                 ...(raw.private_notice ? { privateNotice: true } : {}),
-                ...(raw.native_driver === null || raw.native_id === null ? {} : {
+                ...(raw.native_driver == null || raw.native_id == null ? {} : {
                   nativeItemRef: { driver: raw.native_driver, nativeId: raw.native_id },
                 }),
               },
@@ -6673,7 +6676,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
       (options.view === "project-conversation"
-        ? sql.withTransaction(readProjectConversation(threadId, options))
+        ? sql.withTransaction(readProjectConversation(threadId, options)).pipe(Effect.map((page): ProjectionTimelinePage => page))
         : sql.withTransaction(
           Effect.gen(function* () {
             if (options.itemId === undefined) {

@@ -1629,7 +1629,7 @@ export class PersonaThreads {
       threadId: thread.id,
       parentThreadId,
       title: thread.title || "Worker thread",
-      ...(run.model ? { model: run.model } : {}),
+      ...(typeof run.model === "string" && run.model ? { model: run.model } : {}),
       ...(run.reasoningLabel ? { reasoningLabel: run.reasoningLabel } : {}),
       ...(run.timing ? { timing: run.timing } : {}),
       status,
@@ -2385,7 +2385,7 @@ export class PersonaThreads {
   private async relayCompletedWorkerResults(
     bot: Persona, projection: ChatProjection,
   ) {
-    const { id, name } = bot;
+    const { id } = bot;
     const threadId = projection.thread.id;
     const session = this.main.session();
     if (!session) return;

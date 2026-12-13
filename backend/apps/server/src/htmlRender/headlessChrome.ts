@@ -721,6 +721,7 @@ export const measureHtmlHeights = Effect.fn("headlessChrome.measureHtmlHeights")
                         if (element !== null) canvasMismatch = element;
                       }),
                     ),
+                    Effect.asVoid,
                   ),
             ),
             Effect.tap(() =>

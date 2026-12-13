@@ -1,5 +1,5 @@
 import { describe, it, expect } from "@effect/vitest";
-import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import { MessageId, RunId, type OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { vi } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
@@ -167,6 +167,7 @@ describe("Tot conversation context", () => {
       const answer = { ...fact("project-assignment-result:1", "Use the signed feed."), threadId };
       const seen: string[] = [];
       const store = {
+        getThreadRecords: () => Effect.succeed({ messages: [message] }),
         getUnacknowledgedTotOutcomes: () => Effect.succeed([answer, fact("other", "Unrelated report")]),
         acknowledgeTotOutcomes: (_scope: unknown, ids: readonly string[]) =>
           Effect.sync(() => { seen.push(...ids); }),
@@ -208,11 +209,11 @@ describe("Tot conversation context", () => {
       const hold = "Do not merge or release.";
       const first = {
         ...fact("first", "Complete the original check.", 1),
-        threadId, runId: "run", role: "user", createdBy: "user",
+        threadId, runId: RunId.make("run"), role: "user", createdBy: "user",
         context: { version: 1, records: [], totProjectHandoff: { userEvidence: [approval, hold] } },
       } as OrchestrationV2ConversationMessage;
       const correction = {
-        ...first, id: "second", text: "Use the replacement fixture for the check.",
+        ...first, id: MessageId.make("second"), text: "Use the replacement fixture for the check.",
         context: { version: 1, records: [], totProjectHandoff: {} },
       } as OrchestrationV2ConversationMessage;
       const store = { getThreadRecords: () => Effect.succeed({ messages: [first, correction] }) } as

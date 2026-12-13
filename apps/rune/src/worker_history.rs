@@ -262,7 +262,7 @@ impl WorkerLog {
         let states: Vec<Option<bool>> = self.details.iter()
             .map(|detail| self.step_is_active(&detail.id, messages, earlier))
             .collect();
-        let any_active = states.iter().any(|state| *state == Some(true));
+        let any_active = states.contains(&Some(true));
         if self.detail_read.is_pending() { return any_active; }
         let mut pick: Option<(usize, u8, bool)> = None;
         for (index, (detail, active)) in self.details.iter().zip(states).enumerate() {

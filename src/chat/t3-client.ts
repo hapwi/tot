@@ -17,7 +17,7 @@ export type DiscoveredServers = {
     terminal: { threadId: string; terminalId: string } | null;
   }[];
 };
-type NativeMethods = ChatMethods & {
+export type NativeMethods = ChatMethods & {
   "secrets.answerRequest": {
     input: { threadId: string; turnItemId: string; answer: { type: "decline" } | { type: "save"; secret: string } };
     output: unknown;
@@ -398,8 +398,11 @@ export class T3ChatClient {
         nextCursor: string | null;
       }>(`/history?${new URLSearchParams({ cursor, view: "conversation" })}`);
       yield history.items.flatMap(({ sourceThreadId, item }) => {
+        const createdAt = item.completedAt ?? item.updatedAt;
         if (sourceThreadId !== threadId || item.threadId !== threadId ||
-            item.type !== "assistant_message" || item.status !== "completed")
+            item.type !== "assistant_message" || item.status !== "completed" ||
+            typeof item.messageId !== "string" || typeof item.text !== "string" ||
+            typeof item.runId !== "string" || typeof createdAt !== "string")
           return [];
         return [{
           id: item.messageId,
@@ -407,8 +410,8 @@ export class T3ChatClient {
           role: "assistant" as const,
           runId: item.runId,
           text: item.text,
-          streaming: item.streaming,
-          createdAt: item.completedAt ?? item.updatedAt,
+          streaming: item.streaming === true,
+          createdAt,
         }];
       });
       cursor = history.nextCursor === cursor ? null : history.nextCursor;
@@ -785,7 +788,7 @@ export class T3ChatClient {
     };
     const key = `chat-upload:${sessionId}:${photo.id}` as const;
     let saved = this.store.get(key);
-    if (!saved || (saved.phase !== "uploaded" && saved.expiresAt <= Date.now())) {
+    if (!saved || (saved.phase !== "uploaded" && new Date(saved.expiresAt).getTime() <= Date.now())) {
       const upload = await this.request(
         "attachments.createUploadUrl",
         {

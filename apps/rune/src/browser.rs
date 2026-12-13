@@ -526,9 +526,8 @@ impl Browser {
         }
     }
     pub fn navigate(&mut self, input: &str) {
-        if let Some(tab) = self.tab() {
-            if tab.artifact.is_some() || !self.can_navigate() { return; }
-        }
+        if let Some(tab) = self.tab()
+            && (tab.artifact.is_some() || !self.can_navigate()) { return; }
         let input = input.trim();
         let unsupported = reqwest::Url::parse(input).is_ok_and(|url| match url.scheme() {
             "http" | "https" => false,
@@ -960,15 +959,14 @@ impl Browser {
                 false
             }
             Event::HumanInput { id, at } => {
-                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
-                    if self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id)
+                    && self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
                         self.pending_page_input = self.pending_page_input.max(Some(at));
                         if self.panel == Some(Panel::Menu) {
                             self.dismiss_panel();
                             return true;
                         }
                     }
-                }
                 false
             }
             Event::DeviceAction { request, result } => {
@@ -1265,7 +1263,7 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
             let url = page.url.clone();
             list = list.child(
                 row()
-                    .key(&format!("browser-live-{}", page.url))
+                    .key(format!("browser-live-{}", page.url))
                     .w_full()
                     .min_h(44.)
                     .px(12.)

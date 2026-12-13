@@ -586,11 +586,9 @@ fn populated_settings() -> DesktopSurfacesState {
             title: "About you".into(),
         }],
         total: 1,
-        page: 0,
         page_size: 20,
     });
     surfaces.projects_data = Some(ProjectsSnapshot {
-        ready: true,
         error: None,
         projects: vec![ProjectEntry {
             id: "p1".into(),
@@ -643,7 +641,6 @@ fn populated_settings() -> DesktopSurfacesState {
         connections: vec![AppConnectionView {
             id: "c1".into(),
             name: "Linear".into(),
-            url: "https://mcp.linear.app".into(),
             status: "connected".into(),
             detail: "Connected".into(),
             ..AppConnectionView::default()
@@ -760,7 +757,6 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
     surfaces.active = Some(DesktopSurface::Settings);
     surfaces.settings_tab = SettingsTab::Projects;
     surfaces.projects_data = Some(ProjectsSnapshot {
-        ready: true,
         error: None,
         projects: vec![ProjectEntry {
             id: "p1".into(),
@@ -807,14 +803,12 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
         machines: None,
         environments: None,
         host_links: Some(HostLinksSnapshot {
-            origin: "https://tot.example".into(),
             hosts: vec![TotHostLinkEntry {
                 id: "hl-1".into(),
                 label: "Mac Studio".into(),
                 endpoint: "https://mac.tailnet.ts.net".into(),
                 control: true,
                 available: true,
-                expires_at: None,
             }],
         }),
     });
@@ -2232,6 +2226,8 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         });
         inspect(&mut rt, "verifying");
         assert!(has_text(&rt, "Verifying update"));
+        std::fs::create_dir_all(env.work_dir.join("stage")).unwrap();
+        std::fs::write(env.work_dir.join("stage/Tot.AppImage"), b"fixture").unwrap();
         rt.update(|s, _| {
             s.surfaces.client_update_phase = ClientUpdatePhase::Ready {
                 offer,

@@ -62,6 +62,7 @@ const slot = (projectId: string) => `project-evidence:${projectId}` as const;
 const available = (store: Store, projectId: string) =>
   projectId !== "__workspace__" && store.get("discovery")?.projects.some((p) => p.id === projectId);
 const clean = (value: unknown, max: number): value is string =>
+  // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
   safeMemoryText(value) && value.length <= max && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
 const keyPattern = /^[a-z0-9][a-z0-9.-]{0,79}$/;
 function field(value: unknown, max: number, label: string) {

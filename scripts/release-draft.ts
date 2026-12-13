@@ -217,7 +217,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       (stableVersion(version) && (m.hostProgram !== "javascript-v1" ||
         (platform === "linux-x64" ? m.appImage !== `Tot-${version}-linux-x64.AppImage` :
           m.dmg !== `Tot-${version}-darwin-arm64.dmg` || !/^[a-f0-9]{64}$/.test(m.dmgSha256) ||
-          m.blockmap !== m.archive + ".blockmap" || !/^Developer ID Application: /.test(m.signing) ||
+          m.blockmap !== m.archive + ".blockmap" || !m.signing.startsWith('Developer ID Application: ') ||
           m.notarization !== "Notarized and stapled")))
     )
       throw new Error("Uploaded manifest source differs from this release.");

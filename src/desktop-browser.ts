@@ -2329,8 +2329,7 @@ export class DesktopBrowsers {
     label?: string,
   ): NativeResult {
     const rows = new Map(owned.map((tab) => [tab.tabId, tab]));
-    const filter = (item: unknown): unknown => {
-      if (!isRecord(item)) return item;
+    const filter = (item: Record<string, unknown>) => {
       if (!Array.isArray(item.tabs))
         return label && typeof item.tabId === "string" ? { ...item, ...controlStatus(rows.get(item.tabId)) } : item;
       const tabs = item.tabs.filter((row) => isRecord(row) && rows.has(row.tabId as string));
@@ -2360,7 +2359,8 @@ export class DesktopBrowsers {
             content: value.content.map((block) => {
               if (block.type !== "text" || typeof block.text !== "string") return block;
               try {
-                return { ...block, text: JSON.stringify(filter(JSON.parse(block.text))) };
+                const parsed: unknown = JSON.parse(block.text);
+                return isRecord(parsed) ? { ...block, text: JSON.stringify(filter(parsed)) } : block;
               } catch {
                 return block;
               }

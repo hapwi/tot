@@ -38,6 +38,8 @@ impl ProjectSubView {
     }
 }
 
+type ChangesResult = (u64, String, ChangesScope, Option<String>, Result<ChangesResponse, String>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ChangesScope {
     #[default]
@@ -75,8 +77,8 @@ struct ProjectLocalJobs {
     files_job: Latest<(u64, String, String, Result<FilesResponse, String>)>,
     file_job: Latest<(u64, String, String, Result<FileResponse, String>)>,
     image_job: Latest<(u64, String, String, Result<rune::Image, String>)>,
-    changes_job: Latest<(u64, String, ChangesScope, Option<String>, Result<ChangesResponse, String>)>,
-    diff_job: Latest<(u64, String, ChangesScope, Option<String>, Result<ChangesResponse, String>)>,
+    changes_job: Latest<ChangesResult>,
+    diff_job: Latest<ChangesResult>,
     changelogs_job: Latest<(u64, String, Result<ChangelogsResponse, String>)>,
     changelog_file_job: Latest<(u64, String, String, Result<FileResponse, String>)>,
     servers_job: Latest<(u64, Result<ServersResponse, String>)>,
@@ -1043,7 +1045,7 @@ impl WorkAreaState {
         let id = crate::browser_engine::next_tab_id();
         self.tabs.push(WorkTab {
             id,
-            kind: WorkTabKind::Simulator(Box::new(SimulatorTab::default())),
+            kind: WorkTabKind::Simulator(Box::default()),
         });
         self.active = Some(self.tabs.len() - 1);
         self.load_simulator_inventory(id);
@@ -1433,12 +1435,12 @@ impl WorkAreaState {
     }
 
     pub fn run_simulator_action(&mut self, tab_id: u64, action: SimulatorAction) {
-        let Some((source, device_id)) = self.find_simulator_mut(tab_id).and_then(|sim| {
+        let Some((source, device_id)) = self.find_simulator_mut(tab_id).map(|sim| {
             let dev_id = sim.selected().map(|dev| dev.id.clone()).unwrap_or_default();
             sim.action_busy = true;
             sim.action_error = None;
             sim.action_status = None;
-            Some((sim.source, dev_id))
+            (sim.source, dev_id)
         }) else {
             return;
         };
@@ -1519,8 +1521,7 @@ impl WorkAreaState {
             && !ev.mods.ctrl
             && !ev.mods.alt
             && !ev.mods.shift
-        {
-            if let Key::Text(ref ch) = ev.key {
+            && let Key::Text(ref ch) = ev.key {
                 match ch.to_ascii_lowercase().as_str() {
                     "p" => {
                         let projects = self.available_projects();
@@ -1546,7 +1547,6 @@ impl WorkAreaState {
                     _ => {}
                 }
             }
-        }
         false
     }
 

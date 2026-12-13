@@ -1183,7 +1183,7 @@ function ProjectBotModelSetting({ state, save }: { state: Meta; save: SavePrefer
           description="Default for project bots without their own model settings."
           control={
             <Select
-              value={reasoning.options.some((choice) => choice.id === effort) ? effort : ""}
+              value={reasoning.options.some((choice) => choice.id === effort) ? (effort ?? "") : ""}
               onValueChange={(id) =>
                 void save({
                   projectBotModel: { ...selected, options: { [reasoning.id]: id } },

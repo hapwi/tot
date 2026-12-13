@@ -79,10 +79,6 @@ pub fn is_release_version(value: &str) -> bool {
     parse_stable_version(value).is_some() || parse_alpha_version(value).is_some()
 }
 
-pub fn is_alpha_version(value: &str) -> bool {
-    parse_alpha_version(value).is_some()
-}
-
 /// Stable releases are always newer than alpha builds; alpha builds are never newer than stable.
 pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     match (
@@ -329,13 +325,7 @@ impl TargetPlatform {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::LinuxX64 => "Linux x64",
-            Self::DarwinArm64 => "Apple Silicon",
-            Self::Unsupported(_) => "Unsupported",
-        }
-    }
+
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,23 +429,7 @@ impl ClientUpdateEnvironment {
         }
     }
 
-    pub fn badge_label(&self) -> String {
-        match &self.target {
-            InstallTarget::MacApp {
-                developer_id_signed: true,
-                ..
-            } => "Apple Silicon · Developer ID".into(),
-            InstallTarget::MacApp {
-                developer_id_signed: false,
-                ..
-            } => "Apple Silicon · Ad-hoc".into(),
-            InstallTarget::LinuxBinary { .. } | InstallTarget::LinuxBundleDir { .. } => {
-                "Linux x64".into()
-            }
-            InstallTarget::LinuxAppImage { .. } => "Linux x64 · AppImage".into(),
-            InstallTarget::ManualOnly => format!("{} · Manual", self.platform.label()),
-        }
-    }
+
 }
 
 fn default_work_dir() -> PathBuf {
@@ -1268,16 +1242,20 @@ fn sanitize_error_urls(msg: &str) -> String {
     out
 }
 
+struct AssetTarget<'a> {
+    name: &'a str,
+    destination: &'a Path,
+    max_bytes: u64,
+    test_cdn_origin: Option<&'a str>,
+}
+
 /// Resolves a direct download ticket via the authenticated host and streams the asset directly
 /// from the validated CDN URL without host credentials or redirects, verifying size and SHA-256.
 fn download_asset_to_file(
     client: &DesktopClient,
     version: &str,
     snapshot: Option<&Snapshot>,
-    name: &str,
-    destination: &Path,
-    max_bytes: u64,
-    test_cdn_origin: Option<&str>,
+    AssetTarget { name, destination, max_bytes, test_cdn_origin }: AssetTarget<'_>,
     progress: &DownloadProgressTracker,
     on_progress: Option<&dyn Fn(u64, u64)>,
     seed: Option<blocks::Seed<'_>>,
@@ -1563,6 +1541,7 @@ pub fn verify_appimage_manifest(
     Ok((name, digest.to_owned(), manifest.app_image_size))
 }
 
+#[cfg(test)]
 pub fn verify_manifest(
     manifest: &ReleaseManifest,
     expected_version: &str,
@@ -2217,10 +2196,12 @@ pub(super) fn stage_desktop_update(
             client,
             version,
             snapshot,
-            &names.manifest,
-            &manifest_path,
-            MAX_METADATA_BYTES,
-            env.test_cdn_origin.as_deref(),
+            AssetTarget {
+                    name: &names.manifest,
+                    destination: &manifest_path,
+                    max_bytes: MAX_METADATA_BYTES,
+                    test_cdn_origin: env.test_cdn_origin.as_deref(),
+                },
             progress,
             None, None,
         );
@@ -2233,8 +2214,12 @@ pub(super) fn stage_desktop_update(
             let manifest = std::thread::scope(|scope| {
                 let manifest = scope.spawn(manifest_download);
                 let checksums = download_asset_to_file(
-                    client, version, None, &names.checksums, &checksums_path,
-                    MAX_METADATA_BYTES, env.test_cdn_origin.as_deref(), progress, None, None,
+                    client, version, None, AssetTarget {
+                            name: &names.checksums,
+                            destination: &checksums_path,
+                            max_bytes: MAX_METADATA_BYTES,
+                            test_cdn_origin: env.test_cdn_origin.as_deref(),
+                        }, progress, None, None,
                 );
                 let manifest = manifest.join().map_err(|_| "The update manifest download did not finish.")?;
                 checksums?;
@@ -2300,17 +2285,15 @@ pub(super) fn stage_desktop_update(
             client,
             version,
             snapshot,
-            &names.archive,
-            &archive_path,
-            MAX_ARCHIVE_BYTES,
-            env.test_cdn_origin.as_deref(),
+            AssetTarget {
+                    name: &names.archive,
+                    destination: &archive_path,
+                    max_bytes: MAX_ARCHIVE_BYTES,
+                    test_cdn_origin: env.test_cdn_origin.as_deref(),
+                },
             progress,
             Some(&|received, total| {
-                let pct = if total > 0 {
-                    ((received.saturating_mul(100)) / total).min(100) as u8
-                } else {
-                    0
-                };
+                let pct = received.saturating_mul(100).checked_div(total).unwrap_or(0).min(100) as u8;
                 progress.set(pct, DownloadStage::Downloading);
             }),
             map.as_ref().filter(|_| env.platform == TargetPlatform::DarwinArm64)
@@ -2476,17 +2459,15 @@ fn stage_appimage(
         client,
         version,
         snapshot,
-        &name,
-        &staged,
-        MAX_ARCHIVE_BYTES,
-        env.test_cdn_origin.as_deref(),
+        AssetTarget {
+                name: &name,
+                destination: &staged,
+                max_bytes: MAX_ARCHIVE_BYTES,
+                test_cdn_origin: env.test_cdn_origin.as_deref(),
+            },
         progress,
         Some(&|received, total| {
-            let pct = if total > 0 {
-                ((received.saturating_mul(100)) / total).min(100) as u8
-            } else {
-                0
-            };
+            let pct = received.saturating_mul(100).checked_div(total).unwrap_or(0).min(100) as u8;
             progress.set(pct, DownloadStage::Downloading);
         }),
         match (&env.target, map) {

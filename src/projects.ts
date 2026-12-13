@@ -616,7 +616,8 @@ export class TotProjects {
       throw new Error(
         "Tot returned a different project registration. Reconcile the saved folder before retrying.",
       );
-    seedProjectContext(this.store, this.rpc.runtime().environmentId, projectId);
+    const environmentId = this.rpc.runtime().environmentId;
+    if (environmentId) seedProjectContext(this.store, environmentId, projectId);
     projects.push(project);
     return project;
   }

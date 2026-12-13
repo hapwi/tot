@@ -7,6 +7,12 @@ export type ChatRun = ChatProjection["runs"][number];
 export type ChatMessage = ChatProjection["messages"][number];
 export type ChatSubagent = ChatProjection["subagents"][number];
 export type ChatTurnItem = ChatProjection["turnItems"][number];
+
+// Forward-compatible RPC events also admit unknown item shapes.
+export function isUserMessageItem(item: ChatTurnItem): item is Extract<ChatTurnItem, { type: "user_message" }> {
+  return item.type === "user_message" && typeof item.messageId === "string" &&
+    typeof item.ordinal === "number";
+}
 type KnownItem<T> = T extends { type: infer K } ? (string extends K ? never : T) : never;
 export function coordinatorTurnItem(value: ChatTurnItem): KnownItem<ChatTurnItem> | null {
   return [

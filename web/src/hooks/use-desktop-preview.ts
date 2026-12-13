@@ -129,7 +129,7 @@ export function usePreviewBounds(
     // Modal overlays cover the page even when their card is off to the side.
     if (
       element.getAttribute("aria-modal") === "true" ||
-      !element.closest(".tot-browser-menu, .tot-terminal-popover")
+      !element.closest(".tot-browser-menu, [data-terminal-popover]")
     )
       return true;
     const page = host.current?.getBoundingClientRect();

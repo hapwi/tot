@@ -224,8 +224,8 @@ impl Browser {
     fn open_custom_viewport(&mut self, tx: &mut Tx) {
         let size = self.tab().and_then(|tab| tab.viewport.dimensions())
             .or_else(|| self.rect.map(|[_, _, w, h]| (w, h))).unwrap_or((1024., 768.));
-        self.viewport_width = TextEdit::new(&format!("{:.0}", size.0));
-        self.viewport_height = TextEdit::new(&format!("{:.0}", size.1));
+        self.viewport_width = TextEdit::new(format!("{:.0}", size.0));
+        self.viewport_height = TextEdit::new(format!("{:.0}", size.1));
         self.panel = Some(Panel::Viewport);
         tx.focus(WIDTH_KEY, true);
     }
@@ -430,7 +430,7 @@ fn tool_track<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &Them
             (AnnotationMode::Draw, "Draw", &crate::icons::ANNOTATE, "Draw freely"),
         ].map(|(mode, label, glyph, hint)| {
             let selected = b.annotation_mode == mode;
-            let node = row().key(&format!("annotate-{label}")).size(28., 26.).center()
+            let node = row().key(format!("annotate-{label}")).size(28., 26.).center()
                 .radius(7.).continuous_corners().role("radio").label(label).help(hint).checked(selected).focusable(true)
                 .child(icon(glyph, 15.).color(if selected { c.text } else { c.secondary }))
                 .on_press(move |s: &mut S| get(s).annotation_tool(mode));
@@ -474,7 +474,7 @@ pub(super) fn annotation_toolbar<S: 'static>(toolbar: El, b: &Browser, get: fn(&
         .child(super::tool("annotation-save", "Save image", &crate::hugeicons::DOWNLOAD, true, c,
             move |s: &mut S| get(s).on_active(|id| Cmd::Screenshot { id })))
         .child(primary("annotation-attach", if b.annotation_pending.is_some() { "Saving…" } else { "Attach" },
-            attachable, c, move |s: &mut S, _| get(s).attach_annotation()).w(74.).help(&format!("Attach to draft · {attach_help}")))
+            attachable, c, move |s: &mut S, _| get(s).attach_annotation()).w(74.).help(format!("Attach to draft · {attach_help}")))
         .child(super::tool("annotation-dismiss", "Done annotating", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel()))
 }
 
@@ -564,7 +564,7 @@ pub(super) fn notice<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c
 
 pub(super) fn viewport_bar<S: 'static>(viewport: Viewport, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let (width, height) = viewport.dimensions().unwrap_or_default();
-    bar(c).child(text(&format!("{} · {width:.0} × {height:.0} max", viewport.label())).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
+    bar(c).child(text(format!("{} · {width:.0} × {height:.0} max", viewport.label())).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
         .child(button("browser-viewport-fit", "Fit work area", true, c, move |s: &mut S, _| get(s).set_viewport(Viewport::Fit)))
 }
 
@@ -591,7 +591,7 @@ fn zoom_control<S: 'static>(zoom: usize, web: bool, get: fn(&mut S) -> &mut Brow
     };
     let percent = format!("{:.0}%", ZOOM[zoom] * 100.);
     let reset = row().key("browser-zoom-reset").grow(1.).min_w(0.).h(28.).center()
-        .radius(7.).continuous_corners().role("button").label(&format!("Page zoom {percent}. Reset to 100%"))
+        .radius(7.).continuous_corners().role("button").label(format!("Page zoom {percent}. Reset to 100%"))
         .disabled(!web || zoom == DEFAULT_ZOOM)
         .child(text(percent).font(FIELD).color(if web { c.text } else { c.muted }).single_line());
     let reset = if web && zoom != DEFAULT_ZOOM {

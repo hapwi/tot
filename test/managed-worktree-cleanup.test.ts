@@ -56,7 +56,7 @@ function fixture(t: test.TestContext) {
     deliveredCommit: "b".repeat(40),
     threadIds: ["thread"],
   };
-  const result = {
+  const result: { entries: Array<{ path: string; outcome: string; reason: string; ownedRemoteRepository?: string }> } = {
     entries: [
       {
         path: target.path,

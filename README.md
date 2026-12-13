@@ -135,6 +135,8 @@ Current source requires **Node.js 24+**, [Vite+](https://viteplus.dev) (`vp`) an
 The current package scripts include:
 
 ```sh
+vp run test           # lint, type checks, Rust Clippy, Node and Rune tests, plus iOS build on Mac
+vp run test:unit      # Node tests only
 vp run build          # companion frontend
 vp run chat:build     # pinned Tot Chat backend
 vp run start         # companion service, default port 4317

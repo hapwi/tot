@@ -20,6 +20,7 @@ import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -523,7 +524,7 @@ const make = (options?: StartupOptions) =>
           const settings = yield* serverSettings.getSettings.pipe(
             Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
           );
-          const nowMs = Date.now();
+          const nowMs = yield* Clock.currentTimeMillis;
           const autoPullRoots = new Set(
             registered
               .filter(
@@ -549,9 +550,10 @@ const make = (options?: StartupOptions) =>
                 inFlight.set(cwd, pending);
                 return pending;
               }).pipe(
-                Effect.tap((outcome) => Effect.sync(() => syncSchedule.record(cwd, Date.now(), outcome))),
+                Effect.tap((outcome) => Clock.currentTimeMillis.pipe(Effect.map((now) => syncSchedule.record(cwd, now, outcome)))),
                 Effect.catch(() =>
-                  Effect.sync(() => syncSchedule.record(cwd, Date.now(), "failed")).pipe(
+                  Clock.currentTimeMillis.pipe(
+                    Effect.map((now) => syncSchedule.record(cwd, now, "failed")),
                     Effect.andThen(Effect.logDebug("Could not refresh default tracking ref", { cwd })),
                   ),
                 ),
@@ -708,5 +710,3 @@ const make = (options?: StartupOptions) =>
 
 export const layerWithOptions = (options?: StartupOptions) =>
   Layer.effect(ServerRuntimeStartup, make(options));
-
-const layer = layerWithOptions();

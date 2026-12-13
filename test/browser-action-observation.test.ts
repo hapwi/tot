@@ -80,6 +80,7 @@ function runner() {
     if (!routeLive) throw Error("Stale device or mismatched tab");
     return {
       tabId: "exact-tab",
+      openPrivateSignIn: async () => assert.fail("Unexpected sign-in"),
       run: async (
         name: string,
         args: Record<string, unknown>,

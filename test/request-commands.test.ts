@@ -44,6 +44,7 @@ test("request and thread commands route to their guarded operations by request o
     { action: "amend", commandId: "c1", changeScope: "Only the logo", evidence: "fix the logo", reason: "User asked" },
     current,
   );
+  assert.ok(amend && "name" in amend);
   assert.equal(amend?.name, "tot_task_activity");
   assert.equal(amend?.args.action, "amend");
   assert.equal(amend?.args.taskId, "A");
@@ -68,7 +69,9 @@ test("request and thread commands route to their guarded operations by request o
     () => translateCommand(s, "tot_requests", { action: "close-out" }, current),
     /stable commandId/,
   );
-  assert.equal(translateCommand(s, "tot_requests", { action: "order" }, current)?.name, "tot_followthrough");
+  const order = translateCommand(s, "tot_requests", { action: "order" }, current);
+  assert.ok(order && "name" in order);
+  assert.equal(order.name, "tot_followthrough");
   assert.equal(requestCommand({ action: "order" }), true);
   assert.equal(requestCommand({ action: "read" }), false);
   // A result report needs the exact run when the turn concerns no single result.

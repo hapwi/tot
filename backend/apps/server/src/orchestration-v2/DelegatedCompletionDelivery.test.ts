@@ -940,7 +940,7 @@ const seedRestartCancelledChild = (input: {
       runId: childRunId,
       ordinal: 1,
       status: input.runStatus ?? "cancelled",
-      providerThreadId: input.providerThreadId,
+      ...(input.providerThreadId !== undefined ? { providerThreadId: input.providerThreadId } : {}),
       now: input.now,
     });
     yield* eventSink.writeWithEffects({

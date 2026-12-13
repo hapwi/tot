@@ -1041,10 +1041,10 @@ test("persona routines run in the persona's one conversation without relaunching
     status: "pending",
     error: null,
   } as const;
-  await threads.routineRunner().start(run);
+  await threads.routineRunner().start(run, () => true);
   await threads.send("fantasy", "Ongoing chat", "chat");
-  await threads.routineRunner().start(run);
-  await threads.routineRunner().start({ ...run, id: "occurrence-two" });
+  await threads.routineRunner().start(run, () => true);
+  await threads.routineRunner().start({ ...run, id: "occurrence-two" }, () => true);
   const dispatches = commands.filter((command) => command.type === "message.dispatch");
   assert.equal(dispatches.length, 3);
   assert.equal(dispatches[0].threadId, dispatches[1].threadId, "a routine run and chat share one conversation");

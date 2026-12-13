@@ -646,6 +646,8 @@ fn team_worker_footer(s: &State, worker: &Worker, status: &str, active: bool, c:
     }
     let lead = if matches!(status, "Starting" | "Working") {
         None
+    } else if matches!(status, "Needs your response" | "Approval needed") {
+        Some(activity::status_slot(&s.activity, status, 13., 14., c))
     } else {
         Some(row().gap(5.).items_center().shrink().min_w(0.)
             .children((status != "Paused").then(|| el().size(6., 6.).radius(3.).fill(c.status(status))))
@@ -887,7 +889,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
     let foreground = if s.show_review { c.text } else { c.secondary };
     let waiting = s.review.waiting();
-    let mut reviews = utility("open-review", if waiting > 0 { "Review" } else { "Review" }, c)
+    let mut reviews = utility("open-review", "Review", c)
         .min_h(row_h)
         .label(if waiting > 0 { format!("Review, {waiting} waiting") } else { "Review".to_owned() })
         .on_press(State::open_review)
@@ -1960,10 +1962,16 @@ fn team_disclosure(s: &State, c: &Colors, title: &str, count: usize, expanded: b
         .child(glyph(if expanded { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13., c.secondary))
 }
 
+struct TeamLayout {
+    dismiss: bool,
+    docked: bool,
+    motion: bool,
+}
+
 /// The split roster is permanent. Only the dismissible inset takes over the conversation.
 fn project_team(
     s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, width: f32,
-    dismiss: bool, docked: bool, motion: bool,
+    TeamLayout { dismiss, docked, motion }: TeamLayout,
 ) -> El {
     let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
     if dismiss {
@@ -2062,7 +2070,8 @@ fn project_team(
         );
     }
     let worker_busy = s.worker_action.is_pending();
-    let mut jobs: Vec<(&crate::host::ProjectJob, Vec<(&Worker, Option<&str>)>)> = Vec::new();
+    type ProjectJobRow<'a> = (&'a crate::host::ProjectJob, Vec<(&'a Worker, Option<&'a str>)>);
+    let mut jobs: Vec<ProjectJobRow<'_>> = Vec::new();
     for (worker, state) in roster.workers.iter().copied() {
         let Some(job) = &worker.job else { continue };
         if let Some((_, members)) = jobs.iter_mut().find(|(saved, _)| saved.id == job.id) {
@@ -2407,8 +2416,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .offset(work_shift, 0.).offset_motion(work_motion)
                 .instant_entrances().frame_motion(work_motion)
                 .children((show_work_tabs || work_lingering).then(|| work_area_view::chrome_tab_bar(
-                    s, &s.marks, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
-                    |s| &s.browser, |s| &mut s.browser,
+                    s, &s.marks, &c, narrow, work_area_view::TabAccess {
+                            get: |s| &s.work_area_state,
+                            get_mut: |s| &mut s.work_area_state,
+                            get_browser: |s| &s.browser,
+                            get_browser_mut: |s| &mut s.browser,
+                        },
                 )));
             window = window.child(el().key("work-area-chrome-viewport").absolute(0., 0.)
                 .size(tabs_end.max(0.), content_y).clip_rounded(0.)
@@ -2627,15 +2640,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
             if work_beside {
-                let team = project_team(s, p, roster, &c, bench_row - bench_width, true, docked, team_motion);
+                let team = project_team(s, p, roster, &c, bench_row - bench_width, TeamLayout { dismiss: true, docked, motion: team_motion });
                 let root = root.child(slot(team));
                 let root = if bench_split { root.child(work_space()) } else { root };
                 return finish(root, None, dock);
             }
-            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, true, docked, team_motion))), None, dock);
+            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, TeamLayout { dismiss: true, docked, motion: team_motion }))), None, dock);
         }
         if split {
-            root = root.child(slot(project_team(s, p, roster, &c, team_width, false, docked, team_motion)));
+            root = root.child(slot(project_team(s, p, roster, &c, team_width, TeamLayout { dismiss: false, docked, motion: team_motion })));
         }
     }
     let in_worker = s.page.is_worker();
@@ -3210,7 +3223,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 if !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
-                    item = item.child(user_text_bubble(s, body, ident, &entry, handoff, bubble_width, &c,
+                    item = item.child(user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
                         message.question_answers.as_deref().filter(|answers| !answers.is_empty())));
                 }
                 if !message.photos.is_empty() {
@@ -3236,7 +3249,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let inset = handoff && overview.is_none() && result.is_none();
                 let shown = overview.map_or(paced_body, |(_, _, body)| body);
                 let shown = result.as_ref().map_or(shown, |result| result.details.as_str());
-                let content = result_cards::markdown(shown, &prose, &c, s, &entry, &palette.id, message, streaming);
+                let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys { entry: &entry, palette: &palette.id }, message, streaming);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
@@ -3349,6 +3362,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             build_entry()
         };
+        // Growth stacks space each direct child uniformly. Keep the tighter
+        // margin for a continuation inside the measured row.
+        let item = if follows_merge || continues_project_reply {
+            col().key(format!("continuation/{entry}")).w(column).child(item)
+        } else { item };
         previous_speaker = Some(speaker_group);
         previous_project_reply = project_reply;
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
@@ -3715,7 +3733,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .px(margin)
                     .pt(if compact { 0. } else { 6. })
-                    .pb(if mini { 10. } else if narrow { 10. } else { 16. })
+                    .pb(if mini || narrow { 10. } else { 16. })
                     .items_center()
                     .child(composer_model::with_model_strip(
                         s,
@@ -4036,8 +4054,13 @@ fn message_bubble(node: El, handoff: bool, c: &Colors) -> El {
             if handoff { c.well_rim } else { c.raised })
 }
 
+struct BubbleKeys<'a> {
+    ident: &'a str,
+    entry: &'a str,
+}
+
 fn user_text_bubble(
-    s: &State, body: &str, ident: &str, entry: &str, handoff: bool, bubble_width: f32, c: &Colors,
+    s: &State, body: &str, BubbleKeys { ident, entry }: BubbleKeys<'_>, handoff: bool, bubble_width: f32, c: &Colors,
     answers: Option<&[crate::transcript::QuestionAnswer]>,
 ) -> El {
     let foldable = if handoff {
@@ -4140,7 +4163,7 @@ fn outgoing_bubble(
     }
     // A message of files alone has no text bubble, only its files.
     if !entry.text.is_empty() {
-        item = item.child(dim(user_text_bubble(s, &entry.text, &entry.id, &key, false, bubble_width, c, None)));
+        item = item.child(dim(user_text_bubble(s, &entry.text, BubbleKeys { ident: &entry.id, entry: &key }, false, bubble_width, c, None)));
     }
     if !entry.attachments.is_empty() {
         item = item.child(dim(composer_files::sent_files(s, &key, &entry.attachments, bubble_width, true, c)));

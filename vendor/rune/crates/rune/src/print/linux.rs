@@ -428,7 +428,7 @@ pub(super) mod live {
                 owned_pdf = pdf::encode_pages(&pages, options)?;
                 &owned_pdf
             }
-            PreparedSource::Html(_) => return Ok(PrintOutcome::Unsupported),
+            PreparedSource::Html(_html) => return Ok(PrintOutcome::Unsupported),
         };
 
         let temp = TempPdfFile::create(pdf_bytes)?;

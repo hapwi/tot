@@ -609,7 +609,7 @@ export class ActAs {
       const originalRequest =
         persona.projectBot && !continuationId && sourceWorkId && evidence &&
         sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId
-          ? this.store.all("work", "id=?", sourceWorkId)[0]?.request
+          ? this.store.statement("SELECT request FROM work WHERE id = ?").get(sourceWorkId)?.request as string | undefined
           : undefined;
       let selectedEvidence: string[] | undefined;
       if (args.userEvidence !== undefined) {
