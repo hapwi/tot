@@ -5,6 +5,7 @@ import {
   isProjectWorkerThread,
   isSupersededWorkerQuestion,
 } from "@t3tools/shared/projectWorkerQuestion";
+import { outcomeWake } from "../../../../packages/shared/src/totOutcome.ts";
 import { verifyTotFactProof } from "../totFact.ts";
 import { checkTotProjectRecovery } from "../totProjectRecovery.ts";
 import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -640,7 +641,8 @@ function delegatedCompletionWakeDetail(
       const title = task.title?.trim().replace(/\s+/g, " ").slice(0, 100) || "Project worker";
       const result = task.result?.trim() || "No written result.";
       const excerpt = result.length > 2_000 ? `${result.slice(0, 2_000)}…` : result;
-      return `${title} (${task.status})\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`;
+      const review = task.status === "completed" ? outcomeWake(task.prompt, task.id) : "";
+      return `${review}${title} (${task.status})\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`;
     });
     const more = reports.length < taskIds.length ? "\n\nUse task_status for additional results if needed." : "";
     return `Worker handoff\n\n${reports.join("\n\n")}${more}${attempts}`;

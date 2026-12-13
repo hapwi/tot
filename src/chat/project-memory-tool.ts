@@ -47,7 +47,9 @@ function humanMessages(projection: ChatProjection) {
     .filter(
       (message) =>
         message.role === "user" &&
-        !message.notification &&
+        (!message.createdBy || message.createdBy === "user") &&
+        !message.delegatedCompletion && !message.scheduledTaskId &&
+        !message.context?.totProjectHandoff && !message.notification &&
         !message.senderThreadId &&
         typeof message.text === "string",
     )

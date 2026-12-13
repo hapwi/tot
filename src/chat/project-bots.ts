@@ -1,3 +1,4 @@
+import { assignedOutcome } from "../../backend/packages/shared/src/totOutcome.ts";
 import { workerDetailKind } from "../shared/project-worker-details.ts";
 import { projectIdentity } from "./specialist-routing.ts";
 import { createHash } from "node:crypto";
@@ -136,7 +137,7 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
         taskId: task.id,
         status: task.status,
         title: task.title,
-        request: task.prompt.slice(0, 400),
+        request: assignedOutcome(task.prompt)?.plan.goal ?? task.prompt.slice(0, 400),
       })),
     };
   });
