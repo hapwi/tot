@@ -189,7 +189,7 @@ export async function stageHostBundle(root: string, output: string) {
  * but the client ships prebuilt, so the host needs none of them. Apple's notary service slows with
  * the number of files it scans, and those libraries were about 39,000 of the Mac app's 43,500.
  */
-export const HOST_DEPENDENCIES = ["@betteroffice/agents", "jszip", "ws", "web-push", "@modelcontextprotocol/client"];
+export const HOST_DEPENDENCIES = ["@betteroffice/agents", "jszip", "json5", "smol-toml", "ws", "web-push", "@modelcontextprotocol/client"];
 // Never loaded at runtime: type declarations, source maps and documentation.
 const UNUSED_FILE = /(?:\.d\.[cm]?ts|\.map|\.md|\.markdown)$/i;
 const KEPT_DOC = /^(?:licen[cs]e|notice|copying)/i;

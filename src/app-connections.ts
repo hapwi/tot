@@ -10,6 +10,7 @@ import {
   type StoredOAuthTokens,
   type Tool,
 } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { appConnectionFetch, appHttpsUrl } from "./app-connection-network.ts";
 import {
   sessionKey,
@@ -17,6 +18,7 @@ import {
   type AppConnectionView,
   type AppSession,
 } from "./shared/app-connections.ts";
+import { discoverMcp, publicMcp, type HostMcp } from "./mcp-discovery.ts";
 import type { Store } from "./store.ts";
 
 type Attempt = {
@@ -30,6 +32,8 @@ type Attempt = {
 };
 type SavedConnection = AppConnectionView & {
   generation: string;
+  command?: string[];
+  sourceId?: string;
   tokens?: StoredOAuthTokens;
   expiresAt?: number;
   client?: StoredOAuthClientInformation;
@@ -45,6 +49,7 @@ export type ConnectionIdentity = Pick<
 type ConnectionHost = {
   store: Pick<Store, "get" | "set">;
   sessions: () => Promise<AppSession[]>;
+  discover?: () => Promise<HostMcp[]>;
   fetch?: typeof fetch;
   now?: () => number;
   changed?: () => void;
@@ -56,7 +61,98 @@ class SignInRequired extends Error {}
 const toolName = (id: string, name: string) =>
   `${TOOL_PREFIX}${id.replaceAll("-", "")}_${name.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 10)}_${createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
 
+type LocalSession = {
+  id: string;
+  session: string;
+  client: Client;
+  ready: Promise<void>;
+  users: number;
+  idle?: NodeJS.Timeout;
+};
 export class AppConnections {
+  private local = new Map<string, LocalSession>();
+  private async stopLocal(id?: string, session?: string) {
+    const closing: Promise<void>[] = [];
+    for (const [key, entry] of this.local) {
+      if ((id && entry.id !== id) || (session && entry.session !== session)) continue;
+      this.local.delete(key);
+      clearTimeout(entry.idle);
+      closing.push(entry.client.close().catch(() => {}));
+    }
+    await Promise.all(closing);
+  }
+  close() {
+    for (const controller of this.active.values()) controller.abort();
+    return this.stopLocal();
+  }
+  private async definition(id: string) {
+    const found = (await (this.host.discover ?? discoverMcp)()).find((item) => item.id === id);
+    if (!found || found.reason)
+      throw new Error("Server settings changed. Refresh and enable the current definition.");
+    return found;
+  }
+  private async localTransport(record: SavedConnection) {
+    if (record.sourceId) {
+      const { stdio, inherit } = await this.definition(record.sourceId);
+      this.assertCurrent(record);
+      if (!stdio) throw new Error("Missing local server.");
+      // Resolve explicitly named host variables only when launching an enabled server.
+      const env: Record<string, string> = Object.create(null);
+      for (const name of inherit ?? [])
+        if (process.env[name] !== undefined) env[name] = process.env[name]!;
+      Object.assign(env, stdio.env);
+      return new StdioClientTransport({ ...stdio, env, stderr: "ignore" });
+    }
+    const [command, ...args] = record.command!;
+    return new StdioClientTransport({ command, args, stderr: "ignore" });
+  }
+  // Server-side handles (for example, an open document) belong to one exact agent session.
+  private async localCall<T>(
+    record: SavedConnection,
+    session: string,
+    operation: (client: Client) => Promise<T>,
+  ) {
+    const key = JSON.stringify([record.id, session]);
+    let entry = this.local.get(key);
+    if (!entry) {
+      if (this.local.size >= 32) throw new Error("Too many active local MCP sessions.");
+      const client = new Client({ name: "tot-connections", version: "1.0.0" });
+
+      client.onclose = () => {
+        if (this.local.get(key)?.client === client) {
+          clearTimeout(this.local.get(key)?.idle);
+          this.local.delete(key);
+        }
+      };
+      const ready = this.localTransport(record).then((transport) => {
+        if (
+          this.local.get(key)?.client !== client ||
+          !this.require(record.id).grants.includes(session)
+        )
+          throw new Error("Access revoked.");
+        return client.connect(transport, { timeout: 15000 });
+      });
+      entry = { id: record.id, session, client, ready, users: 0 };
+      this.local.set(key, entry);
+    }
+    clearTimeout(entry.idle);
+    entry.users++;
+    try {
+      await entry.ready;
+      this.assertCurrent(record);
+      if (this.local.get(key) !== entry) throw new Error("The local server stopped.");
+      const result = await operation(entry.client);
+      this.assertCurrent(record);
+      if (this.local.get(key) !== entry) throw new Error("The local server stopped.");
+      return result;
+    } catch (error) {
+      if (this.local.get(key) === entry) await this.stopLocal(record.id, session);
+      throw error;
+    } finally {
+      if (--entry.users === 0 && this.local.get(key) === entry)
+        entry.idle = setTimeout(() => void this.stopLocal(record.id, session), 300000).unref();
+    }
+  }
   host: ConnectionHost;
   active = new Map<string, AbortController>();
   constructor(host: ConnectionHost) {
@@ -135,6 +231,9 @@ export class AppConnections {
       presetId: record.presetId,
       name: record.name,
       url: record.url,
+      ...(record.local ? { local: true } : {}),
+      ...(record.source ? { source: record.source } : {}),
+      toolNames: status === "connected" ? record.tools.map((t) => t.name) : [],
       status,
       detail,
       checkedAt: record.checkedAt,
@@ -142,7 +241,8 @@ export class AppConnections {
       grants: record.grants,
     };
   }
-  async view(callbackUrl: string): Promise<AppConnectionsView> {
+  async view(callbackUrl: string, scanHost = false): Promise<AppConnectionsView> {
+    const scan = scanHost ? (this.host.discover ?? discoverMcp)() : null;
     let sessions: AppSession[] = [],
       sessionError: string | null = null;
     try {
@@ -150,24 +250,65 @@ export class AppConnections {
     } catch {
       sessionError = "Agent sessions could not be verified. Refresh to grant access.";
     }
+    const found = await scan;
+    const records = this.saved();
+    const discovered = found
+      ?.filter(
+        (item) =>
+          !records.some(
+            (row) =>
+              row.sourceId === item.id ||
+              (item.url && row.url === item.url) ||
+              (item.stdio &&
+                row.command &&
+                JSON.stringify(row.command) ===
+                  JSON.stringify([item.stdio.command, ...item.stdio.args])),
+          ),
+      )
+      .map(publicMcp);
     return {
-      connections: this.saved().map((row) => this.public(row)),
+      ...(discovered ? { discovered } : {}),
+      connections: records.map((row) => this.public(row)),
       presets: [],
       sessions,
       sessionError,
       callbackUrl,
     };
   }
-  create(input: { presetId?: string; name?: string; url?: string }) {
+  create(
+    input: { presetId?: string; name?: string; url?: string; command?: unknown },
+    found?: HostMcp,
+  ) {
     if (input.presetId) throw new Error("Connection shortcuts are gone. Add a service by URL.");
-    const url = appHttpsUrl(input.url ?? "").href;
+    const { command } = input;
+    if (
+      command !== undefined &&
+      (input.url ||
+        !Array.isArray(command) ||
+        !command.length ||
+        command.length > 128 ||
+        command.some((a) => typeof a !== "string" || a.length > 4096 || a.includes("\0")) ||
+        !command[0].trim() ||
+        JSON.stringify(command).length > 16384)
+    )
+      throw new Error("Enter a local executable and its arguments as a JSON array.");
+    const local = !!command || !!found?.stdio;
+    const url = local ? "" : appHttpsUrl(input.url ?? "").href;
     const name = (input.name ?? "").trim();
     if (!name || name.length > 80)
       throw new Error("Give this connection a name of 1 to 80 characters.");
     const records = this.saved();
     if (records.length >= MAX_CONNECTIONS)
       throw new Error("Remove an unused connection before adding another.");
-    if (records.some((row) => row.url === url))
+    if (
+      records.some((row) =>
+        command
+          ? JSON.stringify(row.command) === JSON.stringify(command)
+          : local
+            ? row.sourceId === found?.id
+            : row.url === url,
+      )
+    )
       throw new Error("This service is already listed. Reconnect it instead.");
     const record: SavedConnection = {
       id: randomUUID(),
@@ -175,8 +316,11 @@ export class AppConnections {
       presetId: null,
       name,
       url,
+      ...(command ? { command } : {}),
+      ...(local ? { local: true } : {}),
+      ...(found ? { sourceId: found.id, source: found.source } : {}),
       status: "disconnected",
-      detail: "Ready to set up.",
+      detail: local ? "Local server. Connect to run the command on this host." : "Ready to set up.",
       checkedAt: null,
       toolCount: 0,
       grants: [],
@@ -186,7 +330,32 @@ export class AppConnections {
     this.host.changed?.();
     return this.public(record);
   }
+  async disable(id: string) {
+    const current = this.require(id);
+    this.active.get(id)?.abort();
+    this.active.delete(id);
+    const record: SavedConnection = {
+      ...current,
+      generation: randomUUID(),
+      status: "disconnected",
+      detail: "Off in Tot. Turn on to choose sessions again.",
+      tools: [],
+      grants: [],
+      checkedAt: null,
+    };
+    delete record.tokens;
+    delete record.attempt;
+    delete record.expiresAt;
+    this.host.store.set(
+      KEY,
+      this.saved().map((row) => (row.id === id ? record : row)),
+    );
+    this.host.changed?.();
+    await this.stopLocal(id);
+    return this.public(record);
+  }
   disconnect(id: string) {
+    void this.stopLocal(id);
     this.active.get(id)?.abort();
     this.active.delete(id);
     this.host.store.set(
@@ -212,6 +381,7 @@ export class AppConnections {
       ...new Set([...current.grants.filter((value) => value !== key), ...(allowed ? [key] : [])]),
     ];
     this.write(current, true);
+    if (!allowed && current.local) await this.stopLocal(id, key);
     return this.public(current);
   }
   private provider(record: SavedConnection, interactive: boolean): OAuthClientProvider {
@@ -297,12 +467,14 @@ export class AppConnections {
         ]),
       });
     const client = new Client({ name: "tot-connections", version: "1.0.0" }, { capabilities: {} });
-    const transport = new StreamableHTTPClientTransport(new URL(record.url), {
-      authProvider: provider,
-      fetch: guardedFetch,
-      requestInit: { redirect: "error" },
-    });
     try {
+      const transport = record.local
+        ? await this.localTransport(record)
+        : new StreamableHTTPClientTransport(new URL(record.url), {
+            authProvider: provider,
+            fetch: guardedFetch,
+            requestInit: { redirect: "error" },
+          });
       if (record.expiresAt && record.expiresAt <= this.now()) {
         if (!record.tokens?.refresh_token) throw new SignInRequired();
         if (
@@ -310,13 +482,15 @@ export class AppConnections {
         )
           throw new SignInRequired();
       }
-      await client.connect(transport);
+      controller.signal.addEventListener("abort", () => void client.close().catch(() => {}), {
+        once: true,
+      });
+      await client.connect(transport, { timeout: 15000, signal: controller.signal });
       const result = await operation(client);
       this.assertCurrent(record);
       return result;
     } finally {
       await client.close().catch(() => {});
-      controller.abort();
       if (this.active.get(record.id) === controller) this.active.delete(record.id);
     }
   }
@@ -331,7 +505,13 @@ export class AppConnections {
       ? record.attempt?.authorizationUrl
         ? "Finish signing in in your browser."
         : "Sign in again to continue."
-      : "The service could not be validated. Check its address or OAuth app settings and reconnect.";
+      : record.sourceId &&
+          error instanceof Error &&
+          error.message.startsWith("Server settings changed")
+        ? error.message
+        : record.local
+          ? "Couldn’t start the local MCP server. Check the executable, arguments and installed dependencies."
+          : "The service could not be validated. Check its address or OAuth app settings and reconnect.";
     record.tools = [];
     this.write(record);
   }
@@ -369,7 +549,15 @@ export class AppConnections {
     id: string,
     context: { owner: string; redirect: string; clientId?: string; clientSecret?: string },
   ) {
+    if (id.startsWith("found-")) {
+      if (context.owner !== "host")
+        throw new Error("Enable discovered servers from the host desktop.");
+      const found = await this.definition(id);
+      id = this.create({ name: found.name, url: found.url }, found).id;
+    }
     const current = this.require(id);
+    if (current.local && context.owner !== "host")
+      throw new Error("Start local commands from the host desktop.");
     this.active.get(id)?.abort();
     this.active.delete(id);
     const record = {
@@ -379,6 +567,15 @@ export class AppConnections {
       grants: [],
       tools: [],
     } as SavedConnection;
+    if (record.local) {
+      void this.stopLocal(id);
+      this.host.store.set(
+        KEY,
+        this.saved().map((row) => (row.id === id ? record : row)),
+      );
+      await this.validate(record, false);
+      return { connection: this.public(record), authorizationUrl: null };
+    }
     const redirect = new URL(context.redirect);
     if (
       (redirect.protocol !== "https:" &&
@@ -480,7 +677,6 @@ export class AppConnections {
       record.tools = [];
       this.write(record);
     } finally {
-      controller.abort();
       if (this.active.get(record.id) === controller) this.active.delete(record.id);
     }
     return this.public(record);
@@ -514,19 +710,22 @@ export class AppConnections {
       );
     const tool = record.tools.find((tool) => toolName(record.id, tool.name) === name)!;
     await assertCurrent();
+    const invoke = async (client: Client) => {
+      await assertCurrent();
+      const live = this.require(record.id);
+      if (!live.grants.includes(key)) throw new Error("Access to this connection was removed.");
+      const result = await client.callTool({ name: tool.name, arguments: args });
+      await assertCurrent();
+      if (!this.require(record.id).grants.includes(key))
+        throw new Error("Access to this connection was removed.");
+      return result;
+    };
     try {
-      return await this.exchange(record, false, async (client) => {
-        await assertCurrent();
-        const live = this.require(record.id);
-        if (!live.grants.includes(key)) throw new Error("Access to this connection was removed.");
-        const result = await client.callTool({ name: tool.name, arguments: args });
-        await assertCurrent();
-        if (!this.require(record.id).grants.includes(key))
-          throw new Error("Access to this connection was removed.");
-        return result;
-      });
+      return record.local
+        ? await this.localCall(record, key, invoke)
+        : await this.exchange(record, false, invoke);
     } catch (error) {
-      this.failed(record, error);
+      if (!record.local) this.failed(record, error);
       throw new Error(
         "The service call failed. Check its connection in Apps & connections before retrying.",
       );

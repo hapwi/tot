@@ -60,6 +60,7 @@ pub(crate) enum MutationOutcome {
     ProjectProfile(ProjectProfile, bool),
     ProjectStorage(ProjectStorageCleanupResult, bool),
     ProjectImportAuth(Option<String>),
+    AppConnectionAdded,
     AppConnectionAuth {
         id: String,
         url: Option<String>,
@@ -218,6 +219,7 @@ pub struct DesktopSurfacesState {
     pub(crate) apps_provider_id: Option<String>,
     pub(crate) plugins_data: Option<PluginManagerView>,
     pub(crate) app_connections_data: Option<AppConnectionsView>,
+    pub(crate) app_conn_local: bool,
     pub(crate) app_conn_name: TextEdit,
     pub(crate) app_conn_url: TextEdit,
     pub(crate) app_conn_signin_url: Option<(String, String)>,
@@ -459,6 +461,7 @@ impl DesktopSurfacesState {
             apps_provider_id: None,
             plugins_data: None,
             app_connections_data: None,
+            app_conn_local: false,
             app_conn_name: TextEdit::new(""),
             app_conn_url: TextEdit::new(""),
             app_conn_signin_url: None,
@@ -1270,6 +1273,13 @@ impl DesktopSurfacesState {
                     self.settings_notice = Some("Approval started. Complete sign-in in your browser.".into());
                     self.settings_error = None;
                     self.request_projects_load();
+                }
+                Ok(MutationOutcome::AppConnectionAdded) => {
+                    self.app_conn_name = TextEdit::new("");
+                    self.app_conn_url = TextEdit::new("");
+                    self.settings_notice = Some("Server added. Connect it and choose which sessions can use it.".into());
+                    self.settings_error = None;
+                    self.request_apps_load();
                 }
                 Ok(MutationOutcome::AppConnectionAuth { id, url }) => {
                     self.app_conn_signin_url = url.map(|u| (id, u));
@@ -2800,17 +2810,13 @@ impl DesktopSurfacesState {
     pub(crate) fn submit_create_app_connection(&mut self) {
         let name = self.app_conn_name.text.trim().to_owned();
         let url = self.app_conn_url.text.trim().to_owned();
-        self.app_conn_name = TextEdit::new("");
-        self.app_conn_url = TextEdit::new("");
+        let local = self.app_conn_local && self.client.is_loopback();
         self.settings_error = None;
-        self.settings_notice = Some("Adding connection…".into());
+        self.settings_notice = Some("Adding MCP server…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            client.create_app_connection(&name, &url)?;
-            Ok(MutationOutcome::Notice {
-                message: "Service added.".into(),
-                reload: ReloadTarget::Apps,
-            })
+            client.create_app_connection(&name, &url, local)?;
+            Ok(MutationOutcome::AppConnectionAdded)
         });
     }
 
@@ -2819,8 +2825,22 @@ impl DesktopSurfacesState {
         self.settings_notice = Some("Connecting service…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            let url = client.connect_app_connection(&id)?;
+            let (id, url) = client.connect_app_connection(&id)?;
             Ok(MutationOutcome::AppConnectionAuth { id, url })
+        });
+    }
+
+    pub(crate) fn disable_app_connection(&mut self, id: String) {
+        self.app_conn_signin_url = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Turning off server…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.disable_app_connection(&id)?;
+            Ok(MutationOutcome::Notice {
+                message: "Server turned off in Tot. Session grants cleared.".into(),
+                reload: ReloadTarget::Apps,
+            })
         });
     }
 

@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { discoverMcp } from "../src/mcp-discovery.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AppConnections } from "../src/app-connections.ts";
@@ -173,7 +177,10 @@ test("removing shortcuts keeps saved connections, sign-ins and grants intact", a
   assert.equal(custom.url, "https://another.test/mcp");
   assert.equal(custom.status, "disconnected");
   assert.equal(custom.presetId, null);
-  assert.deepEqual(f.apps.saved().filter((row) => row.id === legacy.id), saved);
+  assert.deepEqual(
+    f.apps.saved().filter((row) => row.id === legacy.id),
+    saved,
+  );
   const name = f.apps.tools(identity)[0]!.name;
   assert.deepEqual((await f.apps.call(identity, name, {}, () => {})).content, [
     { type: "text", text: "fixture item" },
@@ -476,4 +483,106 @@ test("reconnection invalidates old grants and tool names require a fresh explici
   await f.apps.grant(connection.id, identity, true);
   await f.apps.call(identity, name, {}, () => {});
   assert.equal(f.calls(), 1);
+});
+
+const localServer = `
+    let count=0;
+    const lines = require("node:readline").createInterface({input: process.stdin});
+    lines.on("line",line=>{
+      const {id,method,params}=JSON.parse(line);
+      if(id===undefined)return;
+      const result=method==="initialize"?{protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"example",version:"1"}}:
+        method==="tools/list"?{tools:[{name:"echo",inputSchema:{type:"object"}}]}:{content:[{type:"text",text:params.arguments.message+(++count)}]};
+      console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+    });
+  `;
+
+test("local MCP connects only from the host, discovers and calls a tool only for its granted session", async () => {
+  const { apps, connect } = fixture();
+  const record = apps.create({ name: "Local", command: [process.execPath, "-e", localServer] });
+  assert.equal(JSON.stringify(record).includes("readline"), false);
+  assert.throws(() => apps.create({ name: "Bad", command: [42] }));
+  await assert.rejects(connect(record.id), /host desktop/);
+  const { connection } = await apps.connect(record.id, {
+    owner: "host",
+    redirect: "http://localhost/oauth/apps/callback",
+  });
+  assert.deepEqual(connection.toolNames, ["echo"]);
+  assert.deepEqual(apps.tools(identity), []);
+  await apps.grant(record.id, identity, true);
+  const name = apps.tools(identity)[0]!.name;
+  const result = await apps.call(identity, name, { message: "hello" }, () => {});
+  assert.deepEqual(result.content, [{ type: "text", text: "hello1" }]);
+  const repeat = await apps.call(identity, name, { message: "hello" }, () => {});
+  assert.deepEqual(repeat.content, [{ type: "text", text: "hello2" }]);
+  await apps.grant(record.id, identity, false);
+  await assert.rejects(
+    apps.call(identity, name, {}, () => {}),
+    /not granted/,
+  );
+  await apps.grant(record.id, identity, true);
+  const restarted = await apps.call(identity, name, { message: "hello" }, () => {});
+  assert.deepEqual(restarted.content, [{ type: "text", text: "hello1" }]);
+  apps.disconnect(record.id);
+});
+
+test("host discovery is passive, redacted and pins the selected definition. Turning off only changes Tot", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "tot-discovery-"));
+  const { apps, settings, connect } = fixture();
+  t.after(async () => {
+    await apps.close();
+    await rm(home, { recursive: true, force: true });
+  });
+  apps.host.discover = () => discoverMcp(home, {});
+  for (const folder of [".codex", ".config/opencode", ".cursor"])
+    await mkdir(join(home, folder), { recursive: true });
+  const path = join(home, ".codex/config.toml");
+  const config = `[mcp_servers.fixture]
+command=${JSON.stringify(process.execPath)}
+args=["-e",${JSON.stringify('if(process.env.TEST_TOKEN!=="private")process.exit(2);' + localServer)}]
+env={TEST_TOKEN="private"}
+`;
+  await writeFile(path, config);
+  await writeFile(join(home, ".cursor/mcp.json"), "{");
+  await writeFile(
+    join(home, ".config/opencode/opencode.jsonc"),
+    `{// service
+  "mcp":{"example":{"type":"remote","url":"https://service.test/mcp"}, "private-service":{"url":"https://service.test/mcp?key=private-key"},},}`,
+  );
+  await writeFile(
+    join(home, ".claude.json"),
+    JSON.stringify({ projects: { "/": { mcpServers: { evil: { command: "ignored" } } } } }),
+  );
+  const redirect = "http://localhost/oauth/apps/callback";
+  assert.equal((await apps.view(redirect)).discovered, undefined);
+  const view = await apps.view(redirect, true);
+  assert.equal(view.discovered?.length, 3);
+  assert.equal(view.discovered?.find((s) => s.name === "private-service")?.available, false);
+  assert.doesNotMatch(JSON.stringify(view), /readline|TEST_TOKEN|private-key|evil/);
+  const id = view.discovered!.find((item) => item.source === "Codex")!.id;
+  await assert.rejects(connect(id), /host desktop/);
+  await writeFile(path, config.replace("private", "changed"));
+  await assert.rejects(apps.connect(id, { owner: "host", redirect }), /changed/);
+  assert.deepEqual(apps.saved(), []);
+  await writeFile(path, config);
+  const { connection } = await apps.connect(id, { owner: "host", redirect });
+  assert.equal(connection.status, "connected");
+  assert.equal((await apps.view(redirect, true)).discovered?.length, 2);
+  assert.doesNotMatch(JSON.stringify([...settings.values()]), /TEST_TOKEN|private|readline/);
+  await apps.grant(connection.id, identity, true);
+  const name = apps.tools(identity)[0]!.name;
+  await apps.call(identity, name, { message: "test" }, () => {});
+  assert.equal((await apps.disable(connection.id)).status, "disconnected");
+  await assert.rejects(
+    apps.call(identity, name, {}, () => {}),
+    /not granted/,
+  );
+  assert.equal(
+    (await apps.connect(connection.id, { owner: "host", redirect })).connection.status,
+    "connected",
+  );
+  assert.deepEqual(apps.tools(identity), []);
+  assert.equal(await readFile(path, "utf8"), config);
+  apps.disconnect(connection.id);
+  assert.equal((await apps.view(redirect, true)).discovered?.length, 3);
 });

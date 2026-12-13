@@ -155,6 +155,22 @@ pub fn valid_external_url(raw: &str) -> Option<String> {
     Some(parsed.to_string())
 }
 
+pub fn mcp_command(raw: &str) -> Option<Vec<String>> {
+    let raw = raw.trim();
+    let parts: Vec<String> = if raw.starts_with('[') {
+        serde_json::from_str(raw).ok()?
+    } else if raw.starts_with('{') {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Command { command: String, #[serde(default)] args: Vec<String> }
+        let parsed: Command = serde_json::from_str(raw).ok()?;
+        std::iter::once(parsed.command).chain(parsed.args).collect()
+    } else if raw.contains(char::is_whitespace) { return None; }
+    else { vec![raw.to_owned()] };
+    if parts.first()?.trim().is_empty() || parts.len() > 128 || parts.iter().any(|arg| arg.contains('\0') || arg.len() > 4096) { return None; }
+    Some(parts)
+}
+
 /// Validates an HTTPS URL without embedded credentials (used for OAuth sign-in / MCP / remote envs).
 pub fn valid_https_url(raw: &str) -> Option<String> {
     let parsed = Url::parse(raw.trim()).ok()?;
@@ -1271,6 +1287,8 @@ pub struct ProviderExtension {
 #[serde(rename_all = "camelCase")]
 pub struct AppConnectionsView {
     #[serde(default)]
+    pub discovered: Vec<DiscoveredServer>,
+    #[serde(default)]
     pub connections: Vec<AppConnectionView>,
     #[serde(default)]
     pub sessions: Vec<AppSession>,
@@ -1280,7 +1298,24 @@ pub struct AppConnectionsView {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DiscoveredServer {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub detail: String,
+    pub available: bool,
+    pub local: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConnectionView {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub local: bool,
+    #[serde(default)]
+    pub tool_names: Vec<String>,
     pub id: String,
     #[serde(default)]
     pub name: String,
@@ -1803,4 +1838,14 @@ mod lead_model_lock_tests {
         });
         assert!(LeadModelSnapshot::from_state_json(&pending_decision).active_work);
     }
+}
+
+#[test]
+fn local_mcp_parses_executable_and_args_without_shell_expansion() {
+    let expected = vec!["node".to_owned(), "my file.js".to_owned()];
+    assert_eq!(mcp_command(r#"["node","my file.js"]"#).unwrap(), expected);
+    assert_eq!(mcp_command(r#"{"command":"node","args":["my file.js"]}"#).unwrap(), expected);
+    assert!(mcp_command("node my file.js").is_none());
+    assert!(mcp_command(r#"{"command":"server","env":{"TOKEN":"x"}}"#).is_none());
+    assert!(mcp_command("[]").is_none());
 }

@@ -1410,7 +1410,7 @@ pub fn settings_apps_body<S: 'static>(
         ))
         .child(segment(
             "apps-subtab-direct".into(),
-            "Direct connections",
+            "MCP servers",
             s.apps_subtab == AppsSubTab::DirectConnections,
             false,
             c,
@@ -1541,54 +1541,57 @@ pub fn settings_apps_body<S: 'static>(
             }
         }
         AppsSubTab::DirectConnections => {
-            body = body.child(txt(
-                "Connect an HTTPS MCP service.",
-                META,
-                c.secondary,
-            ));
-
-            // Add custom service form
-            let url_ok = valid_https_url(&s.app_conn_url.text).is_some();
+            if let Some(view) = &s.app_connections_data
+                && !view.discovered.is_empty() && s.client.is_loopback()
+            {
+                let mut found = col().w_full().padding(12.).gap(10.)
+                    .child(txt("Found on this host", LABEL, c.text))
+                    .child(txt("Only enable servers you trust. Local commands run with their configured environment. Access is granted separately for each session.", META, c.secondary).w_full().wrap());
+                for server in &view.discovered {
+                    let id = server.id.clone();
+                    found = found.child(row().w_full().gap(10.).items_center()
+                        .child(col().grow(1.).shrink().min_w(0.).gap(2.)
+                            .child(txt(&server.name, LABEL, c.text).w_full().wrap())
+                            .child(txt(&format!("{} · {}", server.source, server.detail), META, c.secondary).w_full().wrap()))
+                        .child(secondary_button(format!("mcp-found-{id}"),
+                            if server.local { "Run and enable" } else { "Enable" }, false,
+                            !can_write || busy || !server.available, c,
+                            move |root: &mut S| write(root).connect_app_connection(id.clone()))));
+                }
+                body = body.child(settings_group(found, c, 10.));
+            }
+            let local = s.app_conn_local && s.client.is_loopback();
+            let valid = if local { super::models::mcp_command(&s.app_conn_url.text).is_some() }
+                else { valid_https_url(&s.app_conn_url.text).is_some() };
+            let transport = segment_track("mcp-transport", c)
+                .child(segment("mcp-https".into(), "HTTPS", !local, busy, c, move |root: &mut S| {
+                    let s = write(root);
+                    if s.app_conn_local { s.app_conn_local = false; s.app_conn_url = rune::TextEdit::new(""); }
+                }))
+                .child(segment("mcp-local".into(), "Local command", local, busy || !s.client.is_loopback(), c, move |root: &mut S| {
+                    let s = write(root);
+                    if !s.app_conn_local { s.app_conn_local = true; s.app_conn_url = rune::TextEdit::new(""); }
+                }));
             body = body.child(settings_group(
-                col()
-                    .w_full()
-                    .padding(12.)
-                    .gap(8.)
-                    .child(txt("CONNECT A CUSTOM SERVICE", SETTINGS_HEADING, c.text))
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(8.)
-                            .items_center()
-                            .child(input_field(
-                                "app-conn-name",
-                                &s.app_conn_name,
-                                "Service name",
-                                "Service name",
-                                c,
-                                move |root: &mut S| &mut write(root).app_conn_name,
-                            ))
-                            .child(input_field(
-                                "app-conn-url",
-                                &s.app_conn_url,
-                                "MCP HTTPS address",
-                                "https://service.example/mcp",
-                                c,
-                                move |root: &mut S| &mut write(root).app_conn_url,
-                            ))
-                            .child(primary_button(
-                                "app-conn-add",
-                                "Add service",
-                                !can_write
-                                    || busy
-                                    || s.app_conn_name.text.trim().is_empty()
-                                    || !url_ok,
-                                c,
-                                move |root: &mut S| write(root).submit_create_app_connection(),
-                            )),
-                    ),
-                c,
-                10.,
+                col().w_full().padding(12.).gap(10.)
+                    .child(row().w_full().flex_wrap().justify_between().items_center().gap(8.)
+                        .child(txt("Add MCP server", LABEL, c.text)).child(transport))
+                    .child(input_field("app-conn-name", &s.app_conn_name, "Server name", "Server name", c,
+                        move |root: &mut S| &mut write(root).app_conn_name))
+                    .child(input_field("app-conn-url", &s.app_conn_url,
+                        if local { "Command and arguments" } else { "MCP HTTPS address" },
+                        if local { r#"["my-server", "--stdio"]"# } else { "https://service.example/mcp" }, c,
+                        move |root: &mut S| &mut write(root).app_conn_url))
+                    .child(txt(if local {
+                        "Paste an executable, JSON array or command and args object. Only run trusted software. Commands run with your host account. Keep secrets out of arguments."
+                    } else if s.client.is_loopback() {
+                        "Use a Streamable HTTP endpoint. Connect to sign in, then grant access by session."
+                    } else { "Use an HTTPS endpoint here. Add local commands from the host desktop." },
+                        META, c.secondary).w_full().wrap())
+                    .child(primary_button("app-conn-add", "Add server",
+                        !can_write || busy || s.app_conn_name.text.trim().is_empty() || !valid,
+                        c, move |root: &mut S| write(root).submit_create_app_connection())),
+                c, 10.,
             ));
 
             if let Some(view) = &s.app_connections_data {
@@ -1598,6 +1601,7 @@ pub fn settings_apps_body<S: 'static>(
                 for conn in &view.connections {
                     let cid = conn.id.clone();
                     let cid_connect = cid.clone();
+                    let enabled = conn.status == "connected";
                     let cid_remove = cid.clone();
                     let confirming_remove =
                         s.app_conn_confirm_remove_id.as_deref() == Some(cid.as_str());
@@ -1622,23 +1626,25 @@ pub fn settings_apps_body<S: 'static>(
                                             row()
                                                 .gap(6.)
                                                 .items_center()
-                                                .child(txt(&conn.name, LABEL, c.text))
+                                                .flex_wrap()
+                                                .child(txt(&conn.name, LABEL, c.text).shrink().wrap())
                                                 .child(badge_pill(&conn.status, c.pill, c.secondary)),
                                         )
-                                        .child(txt(&conn.detail, META, c.secondary).w_full().wrap()),
+                                        .child(txt(&conn.source.as_ref().map(|src| format!("{src} · {}", conn.detail)).unwrap_or_else(|| conn.detail.clone()), META, c.secondary).w_full().wrap()),
                                 )
                                 .child(secondary_button(
                                     format!("app-conn-connect-{}", conn.id),
-                                    if conn.status == "disconnected" {
-                                        "Connect"
+                                    if enabled { "Turn off" } else if conn.local { "Run and enable" } else if conn.status == "disconnected" {
+                                        "Enable"
                                     } else {
                                         "Reconnect"
                                     },
                                     false,
-                                    !can_write || busy,
+                                    !can_write || busy || (!enabled && conn.local && !s.client.is_loopback()),
                                     c,
                                     move |root: &mut S| {
-                                        write(root).connect_app_connection(cid_connect.clone());
+                                        if enabled { write(root).disable_app_connection(cid_connect.clone()); }
+                                        else { write(root).connect_app_connection(cid_connect.clone()); }
                                     },
                                 ))
                                 .child(secondary_button(
@@ -1654,6 +1660,11 @@ pub fn settings_apps_body<S: 'static>(
                                 )),
                         );
 
+                    if !conn.tool_names.is_empty() {
+                        let names = conn.tool_names.iter().take(8).cloned().collect::<Vec<_>>().join(" · ");
+                        let more = if conn.tool_names.len() > 8 { format!(" +{} more", conn.tool_names.len() - 8) } else { String::new() };
+                        card = card.child(txt(&format!("{} tools  ·  {names}{more}", conn.tool_count), META, c.secondary).w_full().wrap());
+                    }
                     if let Some((sign_id, auth_url)) = &s.app_conn_signin_url
                         && sign_id == &conn.id
                     {
@@ -1692,7 +1703,7 @@ pub fn settings_apps_body<S: 'static>(
                         ));
                     }
 
-                    if !view.sessions.is_empty() {
+                    if enabled && !view.sessions.is_empty() {
                         card = card.child(el().w_full().h(1.).fill(c.edge_soft));
                         for session in &view.sessions {
                             let granted = conn.grants.contains(&session.grant_key());
