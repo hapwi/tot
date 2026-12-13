@@ -31,7 +31,7 @@ const text = (maxLength: number) => ({ type: "string", maxLength });
 export const projectEvidenceTool: McpTool = {
   name: "tot_project_evidence",
   description:
-    "Project-scoped feature and verification notes. Recall with a feature name or key on substantive changes. Map a feature from inspected source with its user entry, meaningful state transitions, and repository source/driver path. Record a concrete user correction once using its exact current words and a stable issue key; reuse that key on recurrence. Do not count reminders, retries or status checks as new corrections. Assess a correction as check only when a repository check exists, or judgment with a reason. Notes are not live proof or permission. Avoid secrets and private transcripts.",
+    "Project-scoped feature and verification notes. Recall with a feature name or key on substantive changes. Map a feature from inspected source with its user entry, meaningful state transitions, and repository source/driver path. Record a concrete user correction once using its exact current words and a stable issue key; reuse that key on recurrence. Do not count reminders, retries or status checks as new corrections. On recurrence, distinguish a local constraint from a durable user standard. Save the latter with tot_project_memory and exact supporting words only if it applies across projects. Assess a correction as check only when a repository check exists, or judgment with a reason. Notes are not live proof or permission. Avoid secrets and private transcripts.",
   inputSchema: {
     type: "object",
     properties: {

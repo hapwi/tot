@@ -1,3 +1,4 @@
+import { reviewNotice } from "./outcome-review.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
 import { effortOption } from "../shared/reasoning-effort.ts";
@@ -415,7 +416,7 @@ export class PersonaThreads {
     if (!stopped && !mixed && outcome.status === "completed") {
       const reply = publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
         .at(-1);
-      text = spokenProjectResult(reply?.text);
+      text = reviewNotice(store, environmentId, projection, outcome.id).trim() || spokenProjectResult(reply?.text);
       if (!text) {
         const wake = projection.messages.find((message) =>
           message.id === outcome.userMessageId && message.runId === outcome.id);
@@ -1277,7 +1278,7 @@ export class PersonaThreads {
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
-        ? "For implementation or multi-step investigation, briefly acknowledge the scope first, then steer the unfinished owner or immediately use delegate_task (implementation for edits, research for read-only checks). Let the worker gather evidence. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
+        ? "For implementation or multi-step investigation, briefly acknowledge the scope first, then develop a proportionate outcome brief and steer the unfinished owner or use delegate_task (implementation for edits, research for read-only checks). Inspect substantial results with tot_project_review. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1454,7 +1455,9 @@ export class PersonaThreads {
       ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
         .map((reply) => reply.text.trim()).filter(Boolean).join("\n\n")
       : "";
-    return { state: "done", status: outcome.status, text };
+    const notice = projectBot && outcome.status === "completed"
+      ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, outcome.id) : "";
+    return { state: "done", status: outcome.status, text: notice + text };
   }
 
   async read(id: string, limit = 20, selectedThreadId?: string) {
@@ -1537,6 +1540,7 @@ export class PersonaThreads {
     const mixed = projection.messages.some((message) =>
       message.runId && inputs.has(message.runId) && message.role === "user" && message.id !== inputs.get(message.runId));
     const reply = replies.at(-1)?.text.trim() ?? "";
+    const notice = reviewNotice(store, environmentId, projection, outcome.id);
     const text = mixed || !safeMemoryText(reply) ? "Read the assignment result in the recipient's project conversation."
       : reply || (outcome.status === "completed"
         ? "The recipient finished without a text result." : `The recipient's run ended ${outcome.status}.`);
@@ -1544,7 +1548,7 @@ export class PersonaThreads {
     const resultKey = `act-as-result:${messageId}`;
     const saved = store.get<{ text: string; runId: string; status: string; messageId: string; delivered: boolean }>(resultKey);
     if (saved?.delivered) return true;
-    const result = saved ?? { text, runId: outcome.id, status: outcome.status, messageId: resultId, delivered: false };
+    const result = saved ?? { text: notice + text, runId: outcome.id, status: outcome.status, messageId: resultId, delivered: false };
     if (!saved) store.set(resultKey, result);
     const relayed = await this.main.recordFact({
       messageId: resultId, attempt: 1,
@@ -2266,7 +2270,9 @@ export class PersonaThreads {
           if (!visuals.ready) continue;
           // Earlier commentary is progress, not part of the completed outcome.
           const finalReply = replies.at(-1);
-          const reply = String(finalReply?.text ?? "").trim();
+          const notice = projectBot && !awaitingWorker && run.status === "completed"
+            ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, run.id) : "";
+          const reply = notice + String(finalReply?.text ?? "").trim();
           const hash = createHash("sha256").update(reply).digest("hex");
           const sameReply = projectBot && reply && replies.at(-2)?.text.trim() === reply
             ? replies.at(-2) : undefined;
@@ -2416,7 +2422,8 @@ export class PersonaThreads {
       const { summary: replies, summaryId: messageId } = handoff;
       const delivered = this.workerUpdateDelivered(messageId);
       if (delivered && !settled) continue;
-      const text = replies.at(-1)?.text.trim() ?? "";
+      const text = reviewNotice(this.main.store, session.environmentId, projection, run.id) +
+        (replies.at(-1)?.text.trim() ?? "");
       const attachments = [...new Map(
         replies.flatMap((reply) => reply.attachments.map(
           (attachment) => [attachment.id, attachment] as const,

@@ -35,7 +35,10 @@ for (const scenario of chosen) {
       const busyWork = tot.db
         .prepare("SELECT count(*) AS n FROM work WHERE status IN ('queued','sending','running','waiting_for_workers','recovering')")
         .get() as { n: number };
-      if (projection.runs.some((run) => active(run.status)) || busyWork.n > 0) quietSince = Date.now();
+      const leads = scenario.projectLeads ? await tot.projectLeads() : [];
+      const coordinating = leads.some(lead => lead.runs.some(run => active(run.status)) ||
+        lead.subagents?.some(task => task.origin === "app_owned" && !["completed", "failed", "cancelled", "interrupted"].includes(task.status)));
+      if (coordinating || projection.runs.some((run) => active(run.status)) || busyWork.n > 0) quietSince = Date.now();
       else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) break;
     }
     const projection = await tot.projection();
@@ -43,10 +46,12 @@ for (const scenario of chosen) {
     const backgroundItems = background
       ? (await tot.projection(background).catch(() => ({ turnItems: [] }))).turnItems.map((item) => ({ ...item, lane: "background" }))
       : [];
+    const projectItems = scenario.projectLeads ? (await tot.projectLeads()).flatMap(lead =>
+      lead.turnItems.map(item => ({ ...item, lane: lead.lane }))) : [];
     const t0 = sends[0]!;
     const trace: Trace = {
       sends: sends.map((at) => (at - t0) / 1000),
-      items: [...projection.turnItems, ...backgroundItems]
+      items: [...projection.turnItems, ...backgroundItems, ...projectItems]
         .map((item) => ({
           lane: (item as { lane?: string }).lane ?? "main",
           t: (Date.parse(String(item.startedAt)) - t0) / 1000,

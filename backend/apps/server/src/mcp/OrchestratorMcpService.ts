@@ -3,6 +3,7 @@ import { isWorkerProgressItem, workerProgressDescription, workerProgressDetail }
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
+import { assignedOutcome } from "../../../../packages/shared/src/totOutcome.ts";
 import { workerUserEvidence } from "../../../../packages/shared/src/totProjectGuidance.ts";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
@@ -2145,12 +2146,15 @@ const make = Effect.gen(function* () {
               )
           : undefined;
         const options = resolved.modelSelection.options ?? [];
+        const brief = projectBot ? assignedOutcome(input.task) : null;
+        const requestedEffort = brief?.plan.effort ?? "high";
         const defaultEffort = effort?.type === "select"
-          ? effort.options.find((choice) => choice.id === "high" || /^high$/i.test(choice.label))?.id ??
+          ? effort.options.find((choice) => choice.id === requestedEffort || choice.label?.toLowerCase() === requestedEffort)?.id ??
             effort.options.find((choice) => choice.id === effort.currentValue)?.id ??
             effort.options.find((choice) => choice.isDefault)?.id
           : undefined;
-        const target = defaultEffort && effort && !input.target?.options?.some((option) => option.id === effort.id)
+        const configured = brief ? options : input.target?.options;
+        const target = defaultEffort && effort && !configured?.some((option) => option.id === effort.id)
           ? {
               ...resolved,
               modelSelection: {
