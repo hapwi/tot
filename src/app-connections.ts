@@ -115,7 +115,12 @@ export class AppConnections {
     const key = JSON.stringify([record.id, session]);
     let entry = this.local.get(key);
     if (!entry) {
-      if (this.local.size >= 32) throw new Error("Too many active local MCP sessions.");
+      if (this.local.size >= 32) {
+        // Reuse capacity from the oldest idle session, never an in-flight call.
+        const idle = [...this.local.values()].find((candidate) => candidate.users === 0);
+        if (!idle) throw new Error("Too many active local MCP sessions.");
+        void this.stopLocal(idle.id, idle.session);
+      }
       const client = new Client({ name: "tot-connections", version: "1.0.0" });
 
       client.onclose = () => {
@@ -149,8 +154,14 @@ export class AppConnections {
       if (this.local.get(key) === entry) await this.stopLocal(record.id, session);
       throw error;
     } finally {
-      if (--entry.users === 0 && this.local.get(key) === entry)
-        entry.idle = setTimeout(() => void this.stopLocal(record.id, session), 300000).unref();
+      if (--entry.users === 0 && this.local.get(key) === entry) {
+        this.local.delete(key);
+        this.local.set(key, entry);
+        entry.idle = setTimeout(() => {
+          if (this.local.get(key) === entry && entry.users === 0)
+            void this.stopLocal(record.id, session);
+        }, 120_000).unref();
+      }
     }
   }
   host: ConnectionHost;

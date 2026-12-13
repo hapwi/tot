@@ -27,6 +27,7 @@ struct Tab {
     action: tokio::sync::Mutex<()>,
     url: Mutex<String>,
     native: u64,
+    waking: tokio::sync::watch::Sender<bool>,
 }
 
 #[async_trait]
@@ -100,7 +101,25 @@ struct Page {
     back: bool,
     forward: bool,
     error: Option<String>,
+    idle_since: Option<Instant>,
+    interacted: bool,
 }
+#[derive(Debug, PartialEq)]
+enum IdleAction {
+    Freeze,
+    Hibernate,
+}
+
+fn idle_action(elapsed: Duration, frozen: bool, disposable: bool) -> Option<IdleAction> {
+    if frozen && disposable && elapsed >= Duration::from_secs(15 * 60) {
+        Some(IdleAction::Hibernate)
+    } else if !frozen && elapsed >= Duration::from_secs(2 * 60) {
+        Some(IdleAction::Freeze)
+    } else {
+        None
+    }
+}
+
 struct State {
     host: BrowserHost,
     tabs: HashMap<TabId, Arc<Tab>>,
@@ -109,6 +128,7 @@ struct State {
     artifacts: HashMap<u64, String>,
     rx: Receiver<Work>,
     status: EngineStatus,
+    last_idle_check: Instant,
 }
 pub(super) struct Engine {
     parent: Option<rune::WindowHandle>,
@@ -174,6 +194,7 @@ impl Engine {
                 pending: Default::default(),
                 artifacts: Default::default(),
                 status: EngineStatus::Unchecked,
+                last_idle_check: Instant::now(),
             }),
         })
     }
@@ -260,6 +281,7 @@ impl Engine {
             Arc::new(Tab {
                 id,
                 native,
+                waking: tokio::sync::watch::channel(false).0,
                 cdp,
                 driver,
                 guard,
@@ -326,12 +348,68 @@ impl Engine {
     fn visible(&self, id: TabId) -> bool {
         self.shown.get() == Some(id) || self.floating.get() == Some(id)
     }
+    // Thaw before publishing visibility. The engine drops the Frozen marker
+    // when a tab becomes visible, so reversing this order loses the wake.
+    fn awaken(s: &mut State, id: TabId, focused: bool) {
+        if let Some(page) = s.pages.get_mut(&id) {
+            page.idle_since = None;
+        }
+        if let Some(t) = s.tabs.get(&id) {
+            s.host.freeze_tab(t.native, false);
+            if s.host.wake_tab(t.native, focused) {
+                t.waking.send_replace(true);
+            }
+        }
+    }
+
+    fn trim_hidden(&self, s: &mut State) {
+        if s.last_idle_check.elapsed() < Duration::from_secs(10) || !s.host.engine_tab_hibernation() {
+            return;
+        }
+        let now = Instant::now();
+        s.last_idle_check = now;
+        for (&id, t) in &s.tabs {
+            let Some(meta) = s.pages.get_mut(&id) else { continue };
+            let n = t.native;
+            let Some(page) = s.host.tab(n) else { continue };
+            let residency = page.residency();
+            if residency.inactive_since().is_none() || self.visible(id) || page.loading
+                || !page.engine_confirmed() || page.audible || page.inspecting
+                || !matches!(page.context, ContextKind::Default) || page.prompts.waiting_on_user()
+                || !page.prompts.visit_permissions.is_empty() || page.prompts.agent_auth_required.is_some()
+                || page.files.iter().any(|f| matches!(f.state, browser_pane::protocol::DownloadState::Pending))
+                || s.host.has_download_save_requests() || s.host.has_extension_popup_for(n)
+                || s.host.tab_has_notification_grant(n) || t.action.try_lock().is_err()
+            {
+                meta.idle_since = None;
+                if residency.is_frozen() {
+                    s.host.freeze_tab(n, false);
+                }
+                continue;
+            }
+            let elapsed = now.duration_since(*meta.idle_since.get_or_insert(now));
+            // Full hibernation reloads the URL. Preserve personal tabs, navigation
+            // history and any page that might contain edits in the renderer.
+            let disposable = super::bot_input(id) && !meta.interacted && !page.prompts.doc.document_input
+                && page.prompts.user_takeovers == 0 && !page.can_go_forward
+                && (page.url.starts_with("https://") || page.url.starts_with("http://"));
+            match idle_action(elapsed, residency.is_frozen(), disposable) {
+                Some(IdleAction::Freeze) => { s.host.freeze_tab(n, true); }
+                Some(IdleAction::Hibernate) if s.host.hibernate_tab(n) => {
+                    *t.state.lock().unwrap() = Default::default();
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn visibility(&self, s: &mut State) {
         let mut ids = Vec::new();
         for id in [self.shown.get(), self.floating.get()]
             .into_iter()
             .flatten()
         {
+            Self::awaken(s, id, true);
             if let Some(t) = s.tabs.get(&id)
                 && !ids.contains(&t.native)
             {
@@ -418,12 +496,24 @@ impl Engine {
                 url,
                 guard,
             } => {
+                if guard.live() && super::bot_input(id) {
+                    let mut s = self.state.borrow_mut();
+                    Self::awaken(&mut s, id, false);
+                    if !action.is_read() {
+                        s.pages.entry(id).or_default().interacted = true;
+                    }
+                }
                 let (out, tab) = (self.out.clone(), self.tab(id));
                 self.runtime.spawn(async move {
                     let result = if let Some(tab) = tab {
                         let _lock = tab.action.lock().await;
 
-                        if guard.live() && *tab.url.lock().unwrap() == url {
+                        let mut waking = tab.waking.subscribe();
+                        let ready = !*waking.borrow() || matches!(
+                            tokio::time::timeout(Duration::from_secs(4), waking.wait_for(|v| !*v)).await,
+                            Ok(Ok(_))
+                        );
+                        if ready && guard.live() && *tab.url.lock().unwrap() == url {
                             *tab.guard.lock().unwrap() = Some(guard);
                             let result = tokio::time::timeout(
                                 Duration::from_secs(7),
@@ -459,7 +549,21 @@ impl Engine {
                     super::PageAppearance::System => return,
                 })
             }
-            Cmd::Load { id, url } => self.with_tab(id, |h, n| h.navigate(n, &url)),
+            Cmd::Load { id, url } => {
+                let mut s = self.state.borrow_mut();
+                if let Some(t) = s.tabs.get(&id).cloned() {
+                    let n = t.native;
+                    if s.host.wake_tab_to_url(n, &url, ContextKind::Default, self.visible(id)) {
+                        t.waking.send_replace(true);
+                    } else {
+                        s.host.freeze_tab(n, false);
+                        s.host.navigate(n, &url);
+                    }
+                }
+                if let Some(page) = s.pages.get_mut(&id) {
+                    page.idle_since = None;
+                }
+            }
             Cmd::Back { id } => self.with_tab(id, |h, n| h.back(n)),
             Cmd::Forward { id } => self.with_tab(id, |h, n| h.forward(n)),
             Cmd::Stop { id } => self.with_tab(id, |h, n| h.stop(n)),
@@ -546,7 +650,9 @@ impl Engine {
     }
     fn with_tab(&self, id: u64, f: impl FnOnce(&mut BrowserHost, u64)) {
         if let Some(t) = self.tab(id) {
-            f(&mut self.state.borrow_mut().host, t.native);
+            let mut s = self.state.borrow_mut();
+            Self::awaken(&mut s, id, self.visible(id));
+            f(&mut s.host, t.native);
         }
     }
 
@@ -777,11 +883,19 @@ impl Engine {
             if !page.engine_confirmed() {
                 continue;
             }
+            if !page.loading && *t.waking.borrow() {
+                t.waking.send_replace(false);
+            }
             let old = pages.entry(id).or_insert_with(|| Page {
                 loading: true,
                 ..Default::default()
             });
             let changed = old.url != page.url;
+            // Chromium can report back navigation to its initial blank page.
+            // Preserve real navigation history and any past personal ownership.
+            if !agent || (changed && !old.loading && !old.url.is_empty() && old.url != "about:blank") {
+                old.interacted = true;
+            }
             if changed && !artifacts.contains_key(&n) {
                 *t.url.lock().unwrap() = page.url.clone();
                 self.out.post(Event::Url {
@@ -902,6 +1016,7 @@ impl Engine {
                 wake();
             });
         }
+        self.trim_hidden(&mut s);
         let work = s.rx.try_iter().take(128).collect::<Vec<_>>();
         if work.len() == 128 {
             (self.out.wake)();
@@ -1149,6 +1264,17 @@ async fn rendered_text(ctx: &ToolContext, tab: TabId, url: &str) -> Result<Value
 
 #[cfg(test)]
 #[test]
+fn idle_browser_keeps_protected_pages_in_memory() {
+    use IdleAction::*;
+    assert_eq!(idle_action(Duration::from_secs(119), false, true), None);
+    assert_eq!(idle_action(Duration::from_secs(120), false, false), Some(Freeze));
+    assert_eq!(idle_action(Duration::from_secs(899), true, true), None);
+    assert_eq!(idle_action(Duration::from_secs(900), true, true), Some(Hibernate));
+    assert_eq!(idle_action(Duration::from_secs(3600), true, false), None);
+}
+
+#[cfg(test)]
+#[test]
 #[ignore = "downloads the verified engine and runs Chromium on a desktop"]
 fn cef_managed_smoke() {
     use std::io::{Read, Write};
@@ -1227,6 +1353,45 @@ fn cef_managed_smoke() {
             .get(&id)
             .is_some_and(|p| p.title == "Tot fixture" && !p.loading)
     });
+    // Advance only the residency clock. Exercise the real sidecar and keep
+    // the mock URL, tab identity and browser profile across a cold wake.
+    let hide = || e.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] });
+    let advance_idle = |seconds| {
+        let mut s = e.state.borrow_mut();
+        assert!(s.host.engine_tab_hibernation(), "Engine lacks tab hibernation");
+        s.last_idle_check = Instant::now() - Duration::from_secs(11);
+        s.pages.get_mut(&id).unwrap().idle_since = Some(Instant::now() - Duration::from_secs(seconds));
+        e.trim_hidden(&mut s);
+        s.host.tab(s.tabs[&id].native).unwrap().residency()
+    };
+    hide();
+    assert!(advance_idle(125).is_frozen());
+    assert!(advance_idle(905).is_hibernated());
+    show(800);
+    until(10, &|| !*e.tab(id).unwrap().waking.borrow() && e.state.borrow().pages[&id].title == "Tot fixture");
+    // A remote read must also wake the page while it stays in the background.
+    hide();
+    assert!(advance_idle(125).is_frozen());
+    assert!(advance_idle(905).is_hibernated());
+    e.send(Cmd::DeviceAction {
+        id,
+        request: 42,
+        url: url.clone(),
+        action: PageAction::decode("snapshot", &Default::default()).unwrap(),
+        guard: DeviceCommandGuard {
+            session: Arc::new(AtomicBool::new(true)),
+            binding: Arc::new(AtomicBool::new(true)),
+        },
+    });
+    until(12, &|| events.try_iter().any(|event| match event {
+        Event::DeviceAction { request: 42, result } => {
+            assert!(result.unwrap()["visibleText"].as_str().unwrap().contains("Seattle"));
+            true
+        }
+        _ => false,
+    }));
+    assert!(!e.visible(id));
+    show(800);
     let action = |kind: &str, input: Value| {
         let tab = e.tab(id).unwrap();
         let decoded = PageAction::decode(kind, input.as_object().unwrap()).unwrap();
@@ -1303,6 +1468,12 @@ fn cef_managed_smoke() {
     assert_eq!(snap["layoutViewport"]["widthCssPx"], width - 120);
     assert!(snap["layoutViewport"]["scrollYCssPx"].as_f64().unwrap() > 0.);
     super::set_bot_input(id, false);
+    hide();
+    assert!(advance_idle(125).is_frozen());
+    assert!(advance_idle(905).is_frozen());
+    show(680);
+    e.script(id, "document.title=document.querySelector('#name').value+' retained'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "search result retained");
     e.input(id, json!({"kind":"focus","active":true}));
     // Rune requests a reference, the document returns only a single-use selection key.
     e.script(id, "addEventListener('tot-office-selection',()=>history.replaceState(null,'','#ask-fixture'));document.title='Selection ready'", Reply::Control);

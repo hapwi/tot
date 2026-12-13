@@ -497,7 +497,7 @@ const localServer = `
     });
   `;
 
-test("local MCP connects only from the host, discovers and calls a tool only for its granted session", async () => {
+test("local MCP connects only from the host, discovers and calls a tool only for its granted session", async (t) => {
   const { apps, connect } = fixture();
   const record = apps.create({ name: "Local", command: [process.execPath, "-e", localServer] });
   assert.equal(JSON.stringify(record).includes("readline"), false);
@@ -513,8 +513,16 @@ test("local MCP connects only from the host, discovers and calls a tool only for
   const name = apps.tools(identity)[0]!.name;
   const result = await apps.call(identity, name, { message: "hello" }, () => {});
   assert.deepEqual(result.content, [{ type: "text", text: "hello1" }]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const repeat = await apps.call(identity, name, { message: "hello" }, () => {});
   assert.deepEqual(repeat.content, [{ type: "text", text: "hello2" }]);
+  t.mock.timers.tick(119_000);
+  const warm = await apps.call(identity, name, { message: "hello" }, () => {});
+  assert.deepEqual(warm.content, [{ type: "text", text: "hello3" }]);
+  t.mock.timers.tick(120_000);
+  t.mock.timers.reset();
+  const resumed = await apps.call(identity, name, { message: "hello" }, () => {});
+  assert.deepEqual(resumed.content, [{ type: "text", text: "hello1" }]);
   await apps.grant(record.id, identity, false);
   await assert.rejects(
     apps.call(identity, name, {}, () => {}),

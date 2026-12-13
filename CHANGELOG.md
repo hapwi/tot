@@ -4,6 +4,9 @@
 
 ### Improved
 
+- Tot releases idle Codex, Claude and local MCP processes and lets cold conversation indexes expire. Hidden Chromium tabs can pause in place. Untouched agent pages can release their renderer and reload on demand.
+- Quiet agent web previews can stop after 45 minutes without active project work or connected clients. Ask Tot to start the preview again, or to keep it running.
+
 - Returning to a project within two seconds can reuse its first conversation read. On mobile, the Work area closes when none of its tabs are available.
 
 - Project reviews skip worker logs when Tot needs to see the result directly. Other reviews start with one change and one check, and Tot can use a fresh inspection without a second evidence request.

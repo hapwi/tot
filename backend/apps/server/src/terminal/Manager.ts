@@ -2356,9 +2356,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     threadId: string,
     terminalId: string,
     deleteHistoryOnClose: boolean,
+    expected?: TerminalCloseInput,
   ) {
     const key = toSessionKey(threadId, terminalId);
     const session = yield* getSession(threadId, terminalId);
+    // Compare inside the terminal lock. A delayed idle sweep must not stop
+    // a replacement process or one that produced output during inspection.
+    if (expected?.ifPid !== undefined || expected?.ifUpdatedAt !== undefined) {
+      if (Option.isNone(session) || session.value.pid !== expected.ifPid ||
+        session.value.updatedAt !== expected.ifUpdatedAt) return;
+    }
     const closedEventSequence = Option.isSome(session) ? session.value.eventSequence + 1 : 0;
 
     if (Option.isSome(session)) {
@@ -3090,9 +3097,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       input.threadId,
       Effect.gen(function* () {
         if (input.terminalId) {
-          yield* closeSession(input.threadId, input.terminalId, input.deleteHistory === true);
+          yield* closeSession(input.threadId, input.terminalId, input.deleteHistory === true, input);
           return;
         }
+        if (input.ifPid !== undefined || input.ifUpdatedAt !== undefined) return;
 
         const threadSessions = yield* sessionsForThread(input.threadId);
         yield* Effect.forEach(

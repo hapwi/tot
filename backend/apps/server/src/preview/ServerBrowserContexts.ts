@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Owns Playwright resources outside the Effect runtime.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Owns Playwright resources outside the Effect runtime.
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
 import * as NodeFSP from "node:fs/promises";
@@ -73,6 +73,8 @@ export class ServerBrowserContexts {
   private readonly options: Options;
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
   private readonly clearing = new Map<string, Promise<void>>();
+  private sharedUsers = 0;
+  private retireTimer?: NodeJS.Timeout;
   private browser: Promise<Browser> | undefined;
   private closing: Promise<void> | undefined;
 
@@ -124,6 +126,31 @@ export class ServerBrowserContexts {
     return this.browser;
   }
 
+  // Include pending opens in the lease count. A cold launch and a new context can
+  // both cross the idle deadline. Persistent profiles and desktop CDP are separate.
+  private async acquireContext(options?: Parameters<Browser["newContext"]>[0]) {
+    clearTimeout(this.retireTimer);
+    this.sharedUsers++;
+    const launch = this.sharedBrowser();
+    const release = () => {
+      if (--this.sharedUsers !== 0 || this.closing) return;
+      this.retireTimer = setTimeout(() => {
+        if (this.sharedUsers || this.closing || !this.browser) return;
+        const retiring = this.browser;
+        this.browser = undefined;
+        void retiring.then(browser => browser.close()).catch(constVoid);
+      }, 120_000).unref();
+    };
+    try {
+      const context = await (await launch).newContext(options);
+      context.on("close", release);
+      return context;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   contextFor(profileId: string, isolationKey?: string): Promise<BrowserContext> {
     if (this.closing) return Promise.reject(new Error("The preview browser is closed."));
     const key = JSON.stringify([profileId, isolationKey ?? null]);
@@ -158,8 +185,7 @@ export class ServerBrowserContexts {
       deviceScaleFactor: 2,
     };
     if (isolationKey !== undefined || profileId === INCOGNITO_BROWSER_PROFILE_ID) {
-      const browser = await this.sharedBrowser();
-      return browser.newContext(contextOptions);
+      return this.acquireContext(contextOptions);
     }
     const directory = this.profileDirectory(profileId);
     const options = await this.launchOptions();
@@ -180,8 +206,11 @@ export class ServerBrowserContexts {
 
   async scratchPage() {
     if (this.closing) throw new Error("The preview browser is closed.");
-    const context = await (await this.sharedBrowser()).newContext();
-    const page = await context.newPage();
+    const context = await this.acquireContext();
+    const page = await context.newPage().catch(async (error) => {
+      await context.close().catch(constVoid);
+      throw error;
+    });
     page.once("close", () => void context.close().catch(constVoid));
     return page;
   }
@@ -218,6 +247,7 @@ export class ServerBrowserContexts {
   }
 
   close() {
+    clearTimeout(this.retireTimer);
     this.closing ??= this.dispose();
     return this.closing;
   }

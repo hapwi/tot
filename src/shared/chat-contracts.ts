@@ -5883,6 +5883,8 @@ type ChatRecord348 = {
   threadId: string;
   terminalId?: string | null;
   deleteHistory?: boolean | null;
+  ifPid?: number | null;
+  ifUpdatedAt?: string | null;
 };
 type ChatRecord349 = {
   [key: string]: unknown;

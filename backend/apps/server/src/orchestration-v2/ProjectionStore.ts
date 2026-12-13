@@ -2032,12 +2032,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       readonly runCount: number;
       readonly rolledBackCount: number;
       readonly index: ReadonlyArray<ProjectConversationEntry>;
+      recentlyUsed: boolean;
       readonly prefix: ProjectConversationPrefix | undefined;
       dirty: boolean;
       tailSafe: boolean;
     };
     const PROJECT_CONVERSATION_CACHE_MAX = 16;
     const projectConversationCache = new Map<ThreadId, CachedProjectConversation>();
+    // These are reconstructible paging indexes. Keep hot conversations incremental,
+    // but give cold ones at most two sweeps, even if no other thread is opened.
+    yield* Effect.gen(function* () {
+      yield* Effect.sleep("5 minutes");
+      for (const [id, cached] of projectConversationCache) {
+        if (!cached.recentlyUsed) projectConversationCache.delete(id);
+        else cached.recentlyUsed = false;
+      }
+    }).pipe(Effect.forever, Effect.forkScoped);
     let globalProjectConversationApplyCounter = 0;
 
     const noteProjectConversationEvent = (event: OrchestrationV2DomainEvent) => {
@@ -6201,6 +6211,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           countsMatch
         ) {
           projectConversationCache.delete(threadId);
+          cached.recentlyUsed = true;
           projectConversationCache.set(threadId, cached);
           index = cached.index;
         } else {
@@ -6487,6 +6498,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               runCount: meta.run_count,
               rolledBackCount: meta.rolled_back_count,
               index,
+              recentlyUsed: true,
               prefix: nextPrefix,
               dirty: false,
               tailSafe: nextPrefix !== undefined,

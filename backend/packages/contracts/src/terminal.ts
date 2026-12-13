@@ -89,6 +89,8 @@ export const TerminalCloseInput = Schema.Struct({
   ...TerminalThreadInput.fields,
   terminalId: Schema.optional(TerminalIdSchema),
   deleteHistory: Schema.optional(Schema.Boolean),
+  ifPid: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  ifUpdatedAt: Schema.optional(Schema.String),
 });
 export type TerminalCloseInput = typeof TerminalCloseInput.Type;
 
