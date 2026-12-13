@@ -165,6 +165,8 @@ pub(crate) struct Tab {
     artifact: Option<(String, String)>,
     opener: Option<TabId>,
     private_sign_in: bool,
+    // In-memory only. Never reconstruct a destination from an OAuth query or callback.
+    last_site_origin: Option<String>,
     local_id: uuid::Uuid,
     binding: Option<device::Binding>,
     human_at: Option<std::time::Instant>,
@@ -428,7 +430,7 @@ impl Browser {
         self.tabs.push(Tab {
             id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
-            artifact: None, opener: None, private_sign_in: false, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
+            artifact: None, opener: None, private_sign_in: false, last_site_origin: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
         });
@@ -540,6 +542,7 @@ impl Browser {
         }
         if self.active_blank() { self.park(); }
         let tab = &mut self.tabs[self.active];
+        tab.last_site_origin = None;
         tab.url = url.clone();
         tab.title.clear();
         tab.loading = true;
@@ -861,7 +864,10 @@ impl Browser {
                     false
                 }
             }
-            Event::Committed { id } => find(&mut self.tabs, id).is_some_and(|t| update(&mut t.committed, true)),
+            Event::Committed { id } => find(&mut self.tabs, id).is_some_and(|t| {
+                t.remember_sign_in_site();
+                update(&mut t.committed, true)
+            }),
             Event::Loading { id, loading } => {
                 let changed = find(&mut self.tabs, id).is_some_and(|t| {
                     update(&mut t.loading, loading) | (loading && t.error.take().is_some())
@@ -887,11 +893,13 @@ impl Browser {
                 })
             }
             Event::OpenTab { id, opener, url } => {
-                let private = self.tabs.iter().find(|tab| tab.id == opener)
-                    .is_none_or(|tab| tab.private_sign_in);
+                let parent = self.tabs.iter().find(|tab| tab.id == opener);
+                let private = parent.is_none_or(|tab| tab.private_sign_in);
+                let site = parent.and_then(|tab| tab.last_site_origin.clone());
                 self.opened.push(id);
                 self.insert_tab(id, url);
                 self.tabs[self.active].opener = Some(opener);
+                self.tabs[self.active].last_site_origin = site;
                 self.tabs[self.active].private_sign_in = private;
                 true
             }
@@ -1548,6 +1556,9 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport)) {
         shell = shell.child(controls::inline_panel(b, get, c));
     }
+    if let Some(help) = controls::google_sign_in_help(b, get, c) {
+        shell = shell.child(help);
+    }
     if active.is_some_and(|tab| tab.private_sign_in) {
         shell = shell.child(controls::private_sign_in_status(b, get, c));
     }
@@ -1868,6 +1879,8 @@ mod tests {
             assert!(rt.state.tab().unwrap().private_sign_in);
             assert!(rt.elements().iter().any(|el| el.text.as_deref()
                 == Some("Sign in here. Agents can’t see this page.")));
+            assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("browser-private-external")));
+            assert!(rt.take_url_requests().is_empty());
             rt.state.shortcut(Shortcut::AttachScreenshot(Some(id)), &mut Tx::default());
             assert!(rt.state.annotation_pending.is_none());
             let [x, y, w, h] = rt.elements().iter()

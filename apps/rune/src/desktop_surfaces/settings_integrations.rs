@@ -1772,7 +1772,7 @@ pub fn settings_browser_body<S: 'static>(
     };
 
     let sign_in_detail = if chromium {
-        "Tot does not connect to password vaults."
+        "For passkeys or saved passwords, open the site in your default browser from the browser menu. Sign-in stays in that browser. Tot has no access to its password vault."
     } else if cfg!(target_os = "linux") {
         "Tot does not connect to password vaults. This WebKit browser does not support passkeys or security keys."
     } else {
