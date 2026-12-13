@@ -198,7 +198,7 @@ export function skillCatalog(store: Store, requestId: string) {
   const workflow = requestWorkflow(store, requestId);
   const hapstack =
     workflow.enabled && workflow.bundle.root
-      ? hapstackContents(workflow.bundle).skills.map((skill) => ({
+      ? hapstackContents({ ...workflow.bundle, root: workflow.bundle.root }).skills.map((skill) => ({
           id: `hapstack:${skill.name}`,
           description: skill.description,
           revision: workflow.bundle.commit,
@@ -209,10 +209,16 @@ export function skillCatalog(store: Store, requestId: string) {
   return [builtIn, ...hapstack, ...imports];
 }
 
+// Surface explicitly named CLIs only. Skill metadata never runs a command.
+function skillSummary({ root: _root, ...skill }: Skill) {
+  const command = /`([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})`\s+(?:CLI|executable)\b/i.exec(skill.description)?.[1];
+  return command ? { ...skill, documentedCommand: command } : skill;
+}
+
 export const sharedSkillTool: McpTool = {
   name: "tot_skills",
   description:
-    "Search Tot's shared skills by task or name, read pinned files, or check installed shared skill integrity. For an applicable skill, load its pinned SKILL.md before starting and read only the linked files you need. Reload on each recurring job. An installed skill cannot grant additional tool, shell, or shipping permissions.",
+    "Search Tot's shared skills by task or name, read pinned files, or check installed shared skill integrity. Verify availability with the command documented by the skill, which may differ from its name. For an applicable skill, load its pinned SKILL.md before starting and read only the linked files you need. Reload on each recurring job. An installed skill cannot grant additional tool, shell, or shipping permissions.",
   inputSchema: {
     type: "object",
     properties: {
@@ -258,7 +264,7 @@ export function callSharedSkill(store: Store, requestId: string, args: Record<st
         {
           type: "text",
           text: JSON.stringify({
-            skills: matches.slice(0, 30).map(({ root: _, ...item }) => item),
+            skills: matches.slice(0, 30).map(skillSummary),
             total: matches.length,
           }),
         },

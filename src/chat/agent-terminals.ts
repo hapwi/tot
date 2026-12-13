@@ -356,6 +356,20 @@ export class AgentTerminals {
   private live = new Map<string, AgentTerminalSummary>();
   private ready = false;
   private controller: AbortController | undefined;
+  private inventory?: { until: number; pages: Promise<LivePage[]> };
+
+  // The start page is polled by each client. Share one short-lived discovery
+  // result, but always resolve explicit agent and navigation requests afresh.
+  livePages() {
+    if (this.inventory && Date.now() < this.inventory.until) return this.inventory.pages;
+    const pages = this.pages();
+    this.inventory = { until: Date.now() + 10_000, pages };
+    void pages.catch(() => {
+      if (this.inventory?.pages === pages) this.inventory = undefined;
+    });
+    return pages;
+  }
+
   private pageScan: ReturnType<AgentTerminals["scanPages"]> | undefined;
 
   current() {
@@ -651,6 +665,7 @@ export class AgentTerminals {
       return true;
     };
     const pruneRelays = () => {
+      this.inventory = undefined;
       const activeIds = new Set([...this.live.values()].filter((row) =>
         row.status === "running" || row.status === "starting").map((row) => row.terminalId));
       for (const id of this.previews.keys()) if (!activeIds.has(id)) this.previews.delete(id);
@@ -784,6 +799,7 @@ export class AgentTerminals {
       { mutation: true },
     );
     this.previews.delete(terminalId);
+    this.inventory = undefined;
     return { closed: true };
   }
   private async resolveTerminal(
@@ -889,6 +905,7 @@ export class AgentTerminals {
       typeof command !== "string" ||
       !command.trim() ||
       command.length > 4096 ||
+      // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
       /[\x00-\x1f\x7f]/u.test(command)
     )
       throw new Error("Provide one foreground shell command.");
@@ -923,6 +940,7 @@ export class AgentTerminals {
         );
         guard();
         await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
+        this.inventory = undefined;
         if (preview) this.previews.set(terminalId, preview);
         else this.previews.delete(terminalId);
         return { ...id, status: "restarted" };
@@ -940,19 +958,8 @@ export class AgentTerminals {
       throw new Error("This terminal is starting. List it before retrying.");
     this.starting.add(key);
     if (previewKey) this.starting.add(previewKey);
+    let checkoutKey: string | undefined;
     try {
-      const rows = await this.metadata();
-      guard();
-      const running = rows.filter((t) => t.status === "running" || t.status === "starting");
-
-      const existing = rows.find((t) => t.threadId === target && t.terminalId.startsWith(prefix));
-      if (existing && (existing.status === "starting" || existing.status === "running"))
-        return {
-          threadId: target,
-          terminalId: existing.terminalId,
-          status: existing.status,
-          reused: true,
-        };
       const owner = ownerForScript ?? await targetOwner();
       if (
         owner.id !== target ||
@@ -965,10 +972,32 @@ export class AgentTerminals {
       if (!project) throw new Error("The thread’s project is unavailable.");
       const cwd = owner.worktreePath ?? project.workspaceRoot;
       guard();
+      // Reserve before reading metadata so two project threads cannot both
+      // observe an empty checkout and launch the same development server.
       if (preview) {
-        const same = running.find((row) => row.threadId === target && row.cwd === cwd &&
-          this.previews.get(row.terminalId) === preview);
-        if (same) return { threadId: target, terminalId: same.terminalId, status: same.status, reused: true };
+        const reservation = JSON.stringify(["checkout", owner.projectId, cwd, preview]);
+        if (this.starting.has(reservation))
+          throw new Error("This preview is starting. List it before retrying.");
+        checkoutKey = reservation;
+        this.starting.add(reservation);
+      }
+      const rows = await this.metadata();
+      guard();
+      const running = rows.filter((t) => t.status === "running" || t.status === "starting");
+
+      const existing = rows.find((t) => t.threadId === target && t.terminalId.startsWith(prefix));
+      if (existing && (existing.status === "starting" || existing.status === "running"))
+        return {
+          threadId: target,
+          terminalId: existing.terminalId,
+          status: existing.status,
+          reused: true,
+        };
+      if (preview) {
+        const same = running.find((row) =>
+          (row.threadId === target || projectThreads?.has(row.threadId)) &&
+          row.cwd === cwd && this.previews.get(row.terminalId) === preview);
+        if (same) return { threadId: same.threadId, terminalId: same.terminalId, status: same.status, reused: true };
       }
       const settings = await previewEnvironment(project.workspaceRoot, cwd, command);
       const id = { threadId: target, terminalId: existing?.terminalId ?? prefix + randomUUID() };
@@ -990,9 +1019,11 @@ export class AgentTerminals {
         await this.stop(id.threadId, id.terminalId).catch(() => {});
         throw error;
       }
+      this.inventory = undefined;
       if (preview) this.previews.set(id.terminalId, preview);
       return { ...id, status: "started" };
     } finally {
+      if (checkoutKey) this.starting.delete(checkoutKey);
       if (previewKey) this.starting.delete(previewKey);
       this.starting.delete(key);
     }

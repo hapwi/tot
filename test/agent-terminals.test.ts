@@ -475,6 +475,8 @@ test("a project bot can directly start its checkout server and manage same-proje
   await assert.rejects(invoke(read, "Tot", true), /matches more than one thread/);
   const fromBot = (args: Record<string, unknown>) =>
     service.call(session("project-bot"), args, false, () => {}, "project");
+  assert.deepEqual(await fromBot({ ...start, name: "Shared app" }), renamed);
+  assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
   const bot = session("project-bot");
   bot.thread.worktreePath = null;
   const direct = await service.call(bot, { ...start, name: "Project app" }, false, () => {}, "project");
@@ -574,4 +576,24 @@ test("preview environment fills missing development settings only in the same re
   assert.deepEqual(await previewEnvironment(root, cwd, "cvx && env"), {});
   execFileSync("git", ["init", "-q", cwd]);
   assert.deepEqual(await previewEnvironment(root, cwd, "cvx"), {});
+});
+
+test("passive live-page polling shares work and failures do not poison the cache", async (t) => {
+  const service = new AgentTerminals({} as T3ChatClient);
+  let scans = 0;
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(service, "pages", async () => {
+    if (++scans === 1) throw new Error("offline");
+    return [];
+  });
+  await assert.rejects(service.livePages(), /offline/);
+  await Promise.all([service.livePages(), service.livePages()]);
+  await service.livePages();
+  assert.equal(scans, 2);
+  await service.pages("worker");
+  assert.equal(scans, 3);
+  now += 10_000;
+  await service.livePages();
+  assert.equal(scans, 4);
 });
