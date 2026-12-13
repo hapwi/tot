@@ -1608,7 +1608,7 @@ const server = createServer(async (req, res) => {
             ? mainVoiceChat(chatProvider, voiceThreads, (turns) => {
               if (client.readyState === client.OPEN && client.bufferedAmount < 1024 * 1024)
                 client.send(JSON.stringify({ type: "transcript", turns }));
-            }, mayUseDevice, device && { deviceId: device.deviceId, tokenHash: device.tokenHash }, {
+            }, mayUseDevice, device ? { deviceId: device.deviceId, tokenHash: device.tokenHash } : undefined, {
               ownerKnown: Boolean(identity.caller),
               projectId,
               projectRelease: latestGitHubProjectRelease,
@@ -3977,7 +3977,7 @@ const server = createServer(async (req, res) => {
                   input.requestId === answerId)
               : undefined;
             const attempt = answered ? store.get(`pending-input-attempt:${answered.key}`) : null;
-            const questionAnswers = answered && attempt?.schemaHash === answered.schemaHash && item.text != null
+            const questionAnswers = answered && attempt && attempt.schemaHash === answered.schemaHash && item.text != null
               ? questionAnswerPairs(item.text, answered.questions, attempt.answers) : undefined;
             return {
               ...visible,

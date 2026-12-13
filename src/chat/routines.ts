@@ -60,7 +60,7 @@ export class RoutineChatRunner implements RoutineRunner {
     if (receipt?.workId === run.id && receipt.runId && receipt.sessionId &&
         (work?.status === "waiting" || work?.status === "completed" || work?.status === "running")) {
       const parent = this.chat.store.get(`chat-run:${receipt.sessionId}:${receipt.runId}`);
-      if (parent?.userMessageId === receipt.messageId && parent.status === "completed" &&
+      if (parent && parent.userMessageId === receipt.messageId && parent.status === "completed" &&
           parent.delegatedCompletion?.disposition === "open") {
         let current = parent;
         const seen = new Set<string>();

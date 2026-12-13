@@ -459,7 +459,7 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
             .elements()
             .into_iter()
             .find(|e| e.role == "button" && e.label.as_deref() == Some(label))
-            .unwrap();
+            .unwrap_or_else(|| panic!("no {label} in {:?}", rt.elements().iter().filter_map(|e| e.label.as_ref()).collect::<Vec<_>>()));
         let [x, y, w, h] = button.rect;
         assert!(x >= 0. && x + w <= 390.1 && h >= 44.);
         rt.pointer_down(x + w / 2., y + h / 2.);
@@ -469,11 +469,12 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
     tap(&mut rt, "Open channels");
     assert!(contains(&rt, "main"));
     assert!(!contains(&rt, "work-area"));
-    tap(&mut rt, "Open work in flight");
-    tap(
-        &mut rt,
-        "Check the panel with a long task title · Working · Codex",
-    );
+    tap(&mut rt, "Field Notes");
+    settle(&mut rt);
+    press(&mut rt, "open-team");
+    settle(&mut rt);
+    press(&mut rt, "team/child");
+    settle(&mut rt);
     assert!(matches!(rt.state.page, Page::Worker { .. }));
     assert!(!contains(&rt, "message"));
     tap(&mut rt, "Open project Field Notes");
@@ -776,11 +777,13 @@ fn conversation_column_leaves_room_for_the_sidebar_toggle_in_the_heading() {
             "{width}: message column {left} {size}, composer {x} {w}"
         );
         let [heading_x, heading_y, heading_w, heading_h] = rect("conversation-heading");
+        // Wide project headers use 16 pt margins, while messages have 28.
+        let header_extra = if width >= 720. { 12f32.min((720. - w).max(0.) / 2.) } else { 0. };
         let heading_start = find(&rt, "sidebar-toggle")
             .filter(|toggle| overlaps(*toggle, [x, heading_y, w, heading_h]))
-            .map_or(x, |[dock_x, _, dock_w, _]| dock_x + dock_w + 8.);
+            .map_or(x - header_extra, |[dock_x, _, dock_w, _]| dock_x + dock_w + 8.);
         assert!(
-            (heading_x - heading_start).abs() <= 1. && (heading_x + heading_w - x - w).abs() <= 1.,
+            (heading_x - heading_start).abs() <= 1. && (heading_x + heading_w - x - w - header_extra).abs() <= 1.,
             "{width}: heading {heading_x} {heading_w}, expected {heading_start} to {}", x + w
         );
         let [sx, sy, sw, sh] = rect(if cfg!(target_os = "ios") { "send-button" } else { "dictation-button" });
@@ -1573,7 +1576,7 @@ fn sent_message_shows_at_once_retries_under_its_id_and_yields_to_history() {
     let id = s.outbox.entries(&Page::Main)[0].id.clone();
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.frame(0.);
-    assert!(find(&rt, "outgoing").is_some());
+    assert!(find(&rt, &format!("entry/{id}")).is_some());
     rt.state.outbox.clear_in_flight(&Page::Main);
     rt.state.outbox.apply_result(
         &Page::Main,
@@ -1597,7 +1600,7 @@ fn sent_message_shows_at_once_retries_under_its_id_and_yields_to_history() {
     assert!(rt.state.outbox.is_empty());
     rt.invalidate();
     settle(&mut rt);
-    assert!(find(&rt, "outgoing").is_none() && find(&rt, &format!("entry/{id}")).is_some());
+    assert!(rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref() == Some(&format!("entry/{id}"))).count() == 1);
 }
 
 #[test]
@@ -1671,13 +1674,17 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
     let start = Instant::now();
-    while s.recent.iter().any(|slot| slot.job.is_pending()) {
-        assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(s.recent.iter().any(|slot| slot.foreground.is_some()));
+    s.open(Page::Project("bot-11".into()));
+    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.position.as_ref().map(|position| position.offset)), Some(214.));
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    while !rt.state.history_loaded {
+        assert!(start.elapsed() < Duration::from_secs(3), "the original server only answered once");
+        rt.update(|_, tx| tx.request_poll());
+        rt.frame(start.elapsed().as_secs_f64());
         thread::sleep(Duration::from_millis(2));
     }
-    s.open(Page::Project("bot-11".into()));
-    assert!(s.history_loaded);
-    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.position.as_ref().map(|position| position.offset)), Some(214.));
     server.join().unwrap();
 }
 
@@ -1911,7 +1918,7 @@ fn sidebar_destinations_share_the_project_name_column() {
     settle(&mut rt);
     let elements = rt.elements();
     let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
-    for destination in ["Tot chat", "Work area", "Usage"] {
+    for destination in ["Tot chat", "Personas", "Review", "Usage"] {
         assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
     }
 }
@@ -2090,7 +2097,7 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
             let attention = ["Needs your response", "Approval needed"];
             assert!(
                 !elements.iter().any(|e| e.text.as_deref().is_some_and(|t| attention.contains(&t))),
-                "{page:?} in_flight={in_flight}: visible attention text"
+                "{page:?} in_flight={in_flight}: {:?}", elements.iter().filter_map(|e| e.text.as_ref()).collect::<Vec<_>>()
             );
             let key = if in_flight { "worker/child" } else { "team/child" };
             if let Some(row) = elements.iter().find(|e| e.key.as_deref() == Some(key)) {
@@ -2313,7 +2320,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     if persona_thread.is_none() {
         settle(&mut rt);
-        assert_composer_bot_status(&rt, None);
+        assert_composer_bot_status(&rt, Some("Tot is working"));
     }
 
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
@@ -2331,7 +2338,11 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.state.reconcile();
     assert!(rt.state.outbox.is_empty());
     settle(&mut rt);
-    assert!(find(&rt, "working-indicator").is_none(), "commentary does not prove native execution");
+    // Expire the optimistic cue before testing authoritative host receipts.
+    if let Some(send) = rt.state.send_started.get_mut(&Page::Main) {
+        send.optimistic_until = None;
+    }
+    assert!(!crate::activity::main_bot_is_working(&rt.state), "commentary does not prove native execution");
     let receipt = |id: &str, working: bool| HistoryPage {
         earlier_conversation: None,
         tracked_send: Some(serde_json::from_value(json!({ "id": id, "working": working })).unwrap()),
@@ -2377,6 +2388,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     server.join().unwrap();
 }
 
+#[track_caller]
 fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
     let elements = rt.elements();
     assert!(elements.iter().all(|e| e.exiting || !matches!(
@@ -2621,7 +2633,7 @@ fn embedded_iphone_opens_tot_chat_with_history_send_safe_areas_and_theme() {
                 })
                 .to_string(),
                 "/api/messages" => json!({"ok": true}).to_string(),
-                "/api/state?messages=1" => json!({
+                "/api/state?native=1&messages=1" => json!({
                     "preferences": {
                         "theme": "dark",
                         "lightPalette": "tot-bot",
@@ -4105,8 +4117,9 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
             rt.invalidate();
             settle(rt);
         }
-        warm(&mut rt, &uploads);
+        // Drafts now use local thumbnails. The transcript cache starts on send.
         press(&mut rt, "send-button");
+        warm(&mut rt, &uploads);
         let id = rt.state.outbox.entries(&page)[0].id.clone();
         pump(&mut rt, "project enqueue", |_| fixture.lock().unwrap().sends.len() == 1);
         let slot = |rt: &Runtime<State>, item: &str| {
@@ -5829,7 +5842,7 @@ fn project_chat_opens_while_background_reads_are_held() {
         thread::sleep(Duration::from_millis(5));
     }
     let edit = find(&rt, "composer");
-    let status = rt.elements().iter().any(|e| e.text.as_deref() == Some("Checking workers…"));
+    let status = rt.elements().iter().any(|e| e.key.as_deref() == Some("project-workers-indicator") && e.text.as_deref() == Some("Worker status unavailable"));
     drop(blockers);
     eprintln!("project chat visible={visible}, elapsed={} ms, composer={}, worker status pending={status}",
         start.elapsed().as_millis(), edit.is_some());

@@ -804,11 +804,12 @@ mod tests {
             let [x, y, w, h] = finished;
             assert!(x >= 20. && x + w <= viewport.0 - 20. && y >= 36. && y + h <= viewport.1 - 36.);
             assert!(w <= 744. && h <= 708.);
-            if sharp_thumbnail {
-                let [_, _, w, h] = opening_photo.expect("the thumbnail fits at native resolution");
+            if warm {
+                let [_, _, w, h] = opening_photo.expect("a cached thumbnail appears immediately");
                 assert!(w * scale <= 282. && h * scale <= 352.);
+                if sharp_thumbnail { assert!((h - 340.).abs() < 1.); }
             } else {
-                assert!(opening_photo.is_none(), "show loading until the image can fit without enlarging the thumbnail");
+                assert!(opening_photo.is_none(), "show loading without a cached thumbnail");
             }
             if success {
                 assert_eq!(rt.state.media.viewer.as_ref().unwrap().picture.as_ref().unwrap().size(), Some([1000, 1250]));

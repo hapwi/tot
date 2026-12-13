@@ -1,3 +1,4 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Terminal history filenames use a synchronous SHA-256 digest.
 import { createHash } from "node:crypto";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import {

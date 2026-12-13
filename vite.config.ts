@@ -237,7 +237,7 @@ export default defineConfig({
       "shadcn/require-static-classes": "error",
       "vite-plus/prefer-vite-plus-imports": "error",
     },
-    ignorePatterns: ["out/**", "dist/**", "node_modules/**"],
+    ignorePatterns: ["vendor/**", "out/**", "dist/**", "node_modules/**"],
     settings: {
       shadcn: {
         ui: "@/components/ui",

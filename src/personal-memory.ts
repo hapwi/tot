@@ -780,7 +780,7 @@ export function applyMemoryCandidates(
           throw Error("Choose whether Tot may use this fact for routing.");
         const explicitRouting = userSource && /\b(?:route|routing|match requests)\b/i.test(quote);
         if (candidate.routing === false) {
-          if (!explicitRouting || !/^routing\./.test(candidate.key) ||
+          if (!explicitRouting || !candidate.key.startsWith('routing.') ||
               !/\b(?:remove|revoke|stop|never|don't|do not|forget)\b/i.test(quote))
             throw Error("Removing routing access needs the user's explicit instruction.");
           const update = store.statement(
@@ -792,9 +792,9 @@ export function applyMemoryCandidates(
         }
         if (candidate.routing === true && (
           !explicitRouting || projectId === workspace || category !== "project" ||
-          !/^routing\./.test(candidate.key) || !routingFactText(value) || !quote.includes(value) ||
+          !candidate.key.startsWith('routing.') || !routingFactText(value) || !quote.includes(value) ||
           !/\b(?:use|share|include|remember|index)\b/i.test(quote) ||
-          /\b(?:never|don't|do not|must not)\b/i.test(userSource)
+          /\b(?:never|don't|do not|must not)\b/i.test(userSource ?? "")
         ))
           throw Error("Routing memory needs an explicitly authorized, non-sensitive project topic.");
         const source: MemorySource = {

@@ -1,4 +1,4 @@
-import { RunId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { RunId, ThreadId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { expect, it } from "vite-plus/test";
@@ -9,7 +9,7 @@ import type { ThreadManagementServiceShape } from "./ThreadManagementService.ts"
 
 it.each(["mcp", "server", "question"] as const)(
   "recovers an old project-bot request for a %s worker notification outside bounded history", async (from) => {
-  const threadId = "tot-project-bot:calendar";
+  const threadId = ThreadId.make("tot-project-bot:calendar");
   const now = DateTime.makeUnsafe("2026-11-22T20:00:00Z");
   const message = (id: string, runId: string, fields = {}) =>
     ({ id, runId, threadId, createdAt: now, ...fields }) as OrchestrationV2ThreadProjection["messages"][number];
@@ -20,7 +20,7 @@ it.each(["mcp", "server", "question"] as const)(
   });
   const reply = message("report-reply", "report-run", { role: "assistant", text: "The calendar changes are ready." });
   const parent = { id: "old-parent", ordinal: 1, userMessageId: input.id };
-  const report = { id: "report-run", ordinal: 2, userMessageId: wake.id };
+  const report: Partial<OrchestrationV2ThreadProjection["runs"][number]> = { id: wake.runId!, ordinal: 2, userMessageId: wake.id, threadId };
   const task = { id: "exact-task", runId: parent.id, status: "completed", result: "Verified in the preview." };
   const transfer = {
     id: "result-transfer", sourceThreadId: "calendar-worker", sourcePoint: { runId: "worker-run" },
@@ -48,7 +48,7 @@ it.each(["mcp", "server", "question"] as const)(
       expect(filter.delegatedCompletionParentRunIds).toEqual([parent.id]);
       return Effect.succeed({ ...bounded, messages: [wake] });
     }
-    if (fields.includes("subagents")) {
+    if (fields.some(field => field === "subagents")) {
       expect(filter?.subagentIds).toEqual([task.id]);
       expect(filter?.runIds).toEqual([parent.id, report.id]);
       expect(filter?.subagentResultTargetRunIds).toEqual([parent.id]);
@@ -96,7 +96,7 @@ it.each(["mcp", "server", "question"] as const)(
   });
   const fromInterim = await Effect.runPromise(includeProjectBotCompletions(
     { ...bounded, messages: [interim], runs: [
-      { ...report, id: interim.runId, status: "running" },
+      { ...report, id: interim.runId!, threadId, status: "running" },
     ] as OrchestrationV2ThreadProjection["runs"] },
     { ...bounded, messages: [interim] },
     (id, fields, filter) => {
@@ -141,7 +141,7 @@ it("skips historical handoff reads for an ordinary project-bot tool call", async
 });
 
 it("restores exact ancestor inputs when a live report follows an older report outside bounded history", async () => {
-  const threadId = "tot-project-bot:calendar";
+  const threadId = ThreadId.make("tot-project-bot:calendar");
   const createdAt = DateTime.makeUnsafe("2026-11-22T20:00:00Z");
   const origin = { id: "origin", ordinal: 1, userMessageId: "original-input" };
   const first = { id: "first-report", ordinal: 2, userMessageId: "first-report-input" };
@@ -165,9 +165,9 @@ it("restores exact ancestor inputs when a live report follows an older report ou
   const read: ThreadManagementServiceShape["getThreadRecords"] = (_, fields, filter) =>
     Effect.succeed({
       ...bounded,
-      runs: fields.includes("runs") ? [origin, first, second].filter(row => filter?.runIds?.some(id => id === row.id)) : [],
-      messages: fields.includes("messages") ? messages.filter(row => filter?.messageIds?.some(id => id === row.id)) : [],
-      subagents: fields.includes("subagents") ? tasks.filter(row => filter?.subagentIds?.some(id => id === row.id)) : [],
+      runs: fields.some(field => field === "runs") ? [origin, first, second].filter(row => filter?.runIds?.some(id => id === row.id)) : [],
+      messages: fields.some(field => field === "messages") ? messages.filter(row => filter?.messageIds?.some(id => id === row.id)) : [],
+      subagents: fields.some(field => field === "subagents") ? tasks.filter(row => filter?.subagentIds?.some(id => id === row.id)) : [],
     } as unknown as OrchestrationV2ThreadProjection);
   const recovered = await Effect.runPromise(includeProjectBotCompletions(bounded, bounded, read));
   expect(recovered.runs.map(row => row.id)).toEqual([origin.id, first.id, second.id]);
@@ -200,7 +200,7 @@ it.each(["cross-project", "voice"])("recovers a steer on an exact %s assignment 
         : [];
     if (filter?.messageRunIds && filter.messageRoles?.includes("user"))
       expect(filter.messageLimit).toBe(2);
-    const runs = fields.includes("runs") ? [
+    const runs = fields.some(field => field === "runs") ? [
       { id: input.runId, ordinal: 1, userMessageId: input.id },
       { id: wake.runId, ordinal: 2, userMessageId: wake.id },
     ] : [];

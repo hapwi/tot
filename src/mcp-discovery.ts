@@ -112,6 +112,7 @@ export async function discoverMcp(home = homedir(), env = process.env) {
         const data = path.endsWith(".toml") ? parse(text) : JSON5.parse(text);
         if (!isRecord(data) || !isRecord(data[key])) return found;
         for (const [name, value] of Object.entries(data[key])) {
+          // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
           if (!isRecord(value) || !name.trim() || name.length > 80 || /[\x00-\x1f]/.test(name))
             continue;
           found.push(describe(source, name, value));

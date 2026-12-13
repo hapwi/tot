@@ -196,7 +196,7 @@ pub fn view<S: 'static>(
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
     let wa = get(state);
-    let tab_bar = (!chrome_tabs).then(|| top_tab_bar(wa, get_browser(state), c, narrow, false, project_marks, get_mut, get_browser_mut));
+    let tab_bar = (!chrome_tabs).then(|| top_tab_bar(wa, get_browser(state), c, TabPlacement { narrow, chrome: false }, project_marks, get_mut, get_browser_mut));
 
     let body = if let Some(picker) = wa.picker {
         picker_view(wa, picker, c, narrow, get_mut)
@@ -327,7 +327,7 @@ fn strip_tab<S: 'static>(
         .child(el().size(16., 16.).center().child(marker))
         .child(txt(title, TAB_FONT, fg).truncate().grow(1.).shrink().min_w(0.))
         .child(
-            el().key(&format!("{key}-close"))
+            el().key(format!("{key}-close"))
                 .size(20., 20.)
                 .center()
                 .radius(6.)
@@ -378,6 +378,13 @@ fn header_action<S: 'static>(
     if on { b.fill(c.active) } else { b.hover_fill(c.hover) }
 }
 
+pub struct TabAccess<S> {
+    pub get: fn(&S) -> &WorkAreaState,
+    pub get_mut: fn(&mut S) -> &mut WorkAreaState,
+    pub get_browser: fn(&S) -> &browser::Browser,
+    pub get_browser_mut: fn(&mut S) -> &mut browser::Browser,
+}
+
 /// The Work area's tab bar sized for the window's chrome band, where it shares the traffic
 /// lights' centreline; the workspace frame places it and passes `chrome_tabs` to [`view`].
 pub fn chrome_tab_bar<S: 'static>(
@@ -385,12 +392,14 @@ pub fn chrome_tab_bar<S: 'static>(
     project_marks: &ProjectMarks,
     c: &ThemeColors,
     narrow: bool,
-    get: fn(&S) -> &WorkAreaState,
-    get_mut: fn(&mut S) -> &mut WorkAreaState,
-    get_browser: fn(&S) -> &browser::Browser,
-    get_browser_mut: fn(&mut S) -> &mut browser::Browser,
+    TabAccess { get, get_mut, get_browser, get_browser_mut }: TabAccess<S>,
 ) -> El {
-    top_tab_bar(get(state), get_browser(state), c, narrow, true, project_marks, get_mut, get_browser_mut)
+    top_tab_bar(get(state), get_browser(state), c, TabPlacement { narrow, chrome: true }, project_marks, get_mut, get_browser_mut)
+}
+
+struct TabPlacement {
+    narrow: bool,
+    chrome: bool,
 }
 
 /// One chronological strip for both pages and tools, with a dedicated trailing browser add button.
@@ -398,8 +407,7 @@ fn top_tab_bar<S: 'static>(
     wa: &WorkAreaState,
     b: &browser::Browser,
     c: &ThemeColors,
-    narrow: bool,
-    chrome: bool,
+    TabPlacement { narrow, chrome }: TabPlacement,
     project_marks: &ProjectMarks,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
@@ -661,7 +669,7 @@ fn picker_view<S: 'static>(
                     let press_title = title.clone();
                     list = list.child(
                         row()
-                            .key(&format!("pick-project-{}", p.id))
+                            .key(format!("pick-project-{}", p.id))
                             .w_full()
                             .min_h(40.)
                             .px(10.)
@@ -748,7 +756,7 @@ fn picker_view<S: 'static>(
                             "Project checkout".into()
                         };
                         let mut item = row()
-                            .key(&format!("pick-target-{}", t.id))
+                            .key(format!("pick-target-{}", t.id))
                             .w_full()
                             .min_h(42.)
                             .px(10.)
@@ -870,7 +878,7 @@ fn project_view<S: 'static>(
     };
 
     col()
-        .key(&format!("project-surface-{}", p.project_id))
+        .key(format!("project-surface-{}", p.project_id))
         .padding(if narrow { 6. } else { 12. }).gap(6.)
         .w_full()
         .h_full()
@@ -1005,7 +1013,7 @@ fn files_list_pane<S: 'static>(
             let selected = p.selected_file.as_deref() == Some(entry.path.as_str());
             let target_path = entry.path.clone();
             let mut item = row()
-                .key(&format!("file-entry-{}", entry.path))
+                .key(format!("file-entry-{}", entry.path))
                 .w_full()
                 .min_h(30.)
                 .px(8.)
@@ -1361,7 +1369,7 @@ fn changes_list_pane<S: 'static>(
             };
             let path = ch.path.clone();
             let mut item = row()
-                .key(&format!("change-entry-{}", ch.path))
+                .key(format!("change-entry-{}", ch.path))
                 .w_full()
                 .min_h(32.)
                 .px(8.)
@@ -1711,7 +1719,7 @@ fn record_view<S: 'static>(
                 .gap(2.)
                 .child(txt(&event.title, BODY, c.text))
                 .child(txt(
-                    &[event.status.as_deref(), event.created_at.as_deref()]
+                    [event.status.as_deref(), event.created_at.as_deref()]
                         .into_iter()
                         .flatten()
                         .collect::<Vec<_>>()
@@ -1862,7 +1870,7 @@ fn simulator_view<S: 'static>(
                 let selected = sim.selected_device_id.as_deref() == Some(did.as_str());
                 let meta = format!("{} · {}", dev.runtime, dev.state);
                 let mut item = row()
-                    .key(&format!("sim-device-{}", dev.id))
+                    .key(format!("sim-device-{}", dev.id))
                     .w_full()
                     .min_h(38.)
                     .px(10.)

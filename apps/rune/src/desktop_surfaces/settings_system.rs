@@ -66,10 +66,7 @@ pub fn settings_host_devices_body<S: 'static>(
                     write,
                     c,
                     host,
-                    can_manage_host,
-                    remote_ready,
-                    host_label,
-                    busy,
+                    NetworkStatus { can_manage_host, remote_ready, host_label, busy },
                 ));
             }
 
@@ -127,11 +124,7 @@ pub fn settings_host_devices_body<S: 'static>(
             if active_devices.is_empty() {
                 card = card.child(
                     txt(
-                        if remote_ready {
-                            "No paired devices."
-                        } else {
-                            "No paired devices."
-                        },
+                        "No paired devices.",
                         META,
                         c.secondary,
                     )
@@ -214,13 +207,15 @@ pub fn settings_host_devices_body<S: 'static>(
                         };
                         card = card.child(confirm_bar(
                             &format!("device-revoke-confirm-{}", device.device_id),
-                            &prompt,
-                            if is_mine {
+                            super::ui::ConfirmText {
+                                    prompt: &prompt,
+                                    confirm_label: if is_mine {
                                 "Unpair device"
                             } else {
                                 "Revoke device"
                             },
-                            if is_mine { "Keep paired" } else { "Cancel" },
+                                    cancel_label: if is_mine { "Keep paired" } else { "Cancel" },
+                                },
                             true,
                             busy,
                             c,
@@ -423,9 +418,11 @@ pub fn settings_host_devices_body<S: 'static>(
                     let slot_go = env.key.clone();
                     card = card.child(confirm_bar(
                         &format!("env-remove-confirm-{}", env.key),
-                        &format!("Remove remote environment \"{}\"?", env.label),
-                        "Remove",
-                        "Cancel",
+                        super::ui::ConfirmText {
+                                prompt: &format!("Remove remote environment \"{}\"?", env.label),
+                                confirm_label: "Remove",
+                                cancel_label: "Cancel",
+                            },
                         true,
                         busy,
                         c,
@@ -496,9 +493,11 @@ pub fn settings_host_devices_body<S: 'static>(
                         let hid_go = host.id.clone();
                         links_card = links_card.child(confirm_bar(
                             &format!("host-link-remove-confirm-{}", host.id),
-                            &format!("Remove linked Tot host \"{}\"?", host.label),
-                            "Remove",
-                            "Keep",
+                            super::ui::ConfirmText {
+                                    prompt: &format!("Remove linked Tot host \"{}\"?", host.label),
+                                    confirm_label: "Remove",
+                                    cancel_label: "Keep",
+                                },
                             true,
                             busy,
                             c,
@@ -585,15 +584,19 @@ fn paired_ago(at_ms: u64, now_ms: u64) -> String {
     }
 }
 
+struct NetworkStatus<'a> {
+    can_manage_host: bool,
+    remote_ready: bool,
+    host_label: &'a str,
+    busy: bool,
+}
+
 fn host_network_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     host: &HostMachineInfo,
-    can_manage_host: bool,
-    remote_ready: bool,
-    host_label: &str,
-    busy: bool,
+    NetworkStatus { can_manage_host, remote_ready, host_label, busy }: NetworkStatus<'_>,
 ) -> El {
     let mut card = col()
         .key("host-network-card")
@@ -1409,7 +1412,7 @@ fn client_self_update_section<S: 'static>(
         .child(row().w_full().flex_wrap().gap(12.).items_start().instant_changes()
             .child(update_glyph(&crate::hugeicons::LAPTOP, c))
             .child(col().grow(1.).min_w(160.).gap(6.)
-                .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
+                .child(txt(&heading, LABEL, c.secondary).w_full().wrap().help(env.verification_summary.clone()))
                 .child(desktop_update_status(s, c).w_full()))
             .children(action.map(|action| action.self_center())));
 
@@ -1437,9 +1440,11 @@ fn client_self_update_section<S: 'static>(
         };
         Some(confirm_bar(
             "client-updates-install-confirm",
-            &prompt,
-            "Install & relaunch",
-            "Cancel",
+            super::ui::ConfirmText {
+                    prompt: &prompt,
+                    confirm_label: "Install & relaunch",
+                    cancel_label: "Cancel",
+                },
             false,
             false,
             c,
@@ -1729,8 +1734,11 @@ pub fn settings_updates_body<S: 'static>(
             "Update and restart these devices?\n{targets}\n{}",
             super::fleet::NO_REMOTE_CLIENT_CONTROLLER_NOTE
         );
-        body = body.child(confirm_bar("updates-install", &prompt,
-            "Update and restart", "Cancel", false, working, c,
+        body = body.child(confirm_bar("updates-install", super::ui::ConfirmText {
+                prompt: &prompt,
+                confirm_label: "Update and restart",
+                cancel_label: "Cancel",
+            }, false, working, c,
             move |root: &mut S| write(root).fleet.confirm = None, move |root: &mut S| write(root).confirm_plan()));
     }
     if let Some(run) = &s.fleet.run {
@@ -1866,7 +1874,7 @@ pub fn settings_updates_body<S: 'static>(
             else if needs_update { ("Update available", c.action) }
             else { ("Up to date", c.working) };
         let info = col().grow(1.).min_w(160.).gap(6.)
-            .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
+            .child(txt(heading, LABEL, c.secondary).w_full().wrap())
             .child(col().w_full().gap(2.)
                 .child(row().w_full().gap(7.).items_center()
                     .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())

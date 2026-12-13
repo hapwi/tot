@@ -135,11 +135,13 @@ test(
     const firstAt = await Promise.race([first, outcome]);
     assert.equal(typeof firstAt, "number", "the host waits for readiness");
     const secondAt = await engine.probe();
+    const thirdAt = await engine.probe();
     t.diagnostic(`offline retry interval: ${Math.round(secondAt - Number(firstAt))} ms`);
-    assert.ok(secondAt - Number(firstAt) >= 225, "the next probe respects backoff");
+    assert.ok(secondAt - Number(firstAt) >= 90, "the first retry waits 100ms");
+    assert.ok(thirdAt - secondAt >= 190, "the next probe respects exponential backoff");
     engine.stop();
     assert.equal(await outcome, "AbortError");
-    assert.deepEqual(engine.counts(), { starts: 1, probes: 2 });
+    assert.deepEqual(engine.counts(), { starts: 1, probes: 3 });
   },
 );
 

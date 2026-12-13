@@ -2,6 +2,8 @@
 //!
 //! Displays full-control account quotas and confirms reset-credit redemption.
 
+type PinnedMeter<'a> = (&'a str, &'a str, Option<f32>, String, Option<String>);
+
 use super::DesktopSurfacesState;
 use super::models::{UsageAccount, UsageNotice};
 use super::ui::{
@@ -134,7 +136,7 @@ impl DesktopSurfacesState {
             self.usage.as_ref().is_some_and(|u| u.accounts.iter().any(|a| a.id == instance))
     }
 
-    pub(crate) fn pinned_usage_meters(&self) -> Vec<(&str, &str, Option<f32>, String, Option<String>)> {
+    pub(crate) fn pinned_usage_meters(&self) -> Vec<PinnedMeter<'_>> {
         let now = crate::work_area_project::models::now_secs();
         self.usage_pinned.iter().filter_map(|id| {
             let account = self.usage.as_ref().and_then(|u| u.accounts.iter().find(|a| &a.id == id));
@@ -615,9 +617,11 @@ fn usage_account_card<S: 'static>(
                     .child(txt(&credit_summary, META, c.secondary))
                     .child(confirm_bar(
                         &format!("usage-redeem-{}", account.id),
-                        "Redeem one credit and clear this account’s current windows? This cannot be undone.",
-                        "Use credit",
-                        "Cancel",
+                        super::ui::ConfirmText {
+                                prompt: "Redeem one credit and clear this account’s current windows? This cannot be undone.",
+                                confirm_label: "Use credit",
+                                cancel_label: "Cancel",
+                            },
                         true,
                         busy,
                         c,

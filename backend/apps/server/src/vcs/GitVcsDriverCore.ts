@@ -1,7 +1,7 @@
 import {
-  readManagedWorktreeOwner,
+  readManagedWorktreeOwner as readManagedWorktreeOwnerEffect,
   unpublishedOrigin,
-  writeManagedWorktreeOwner,
+  writeManagedWorktreeOwner as writeManagedWorktreeOwnerEffect,
 } from "../workspace/managedWorktreeOwner.ts";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
@@ -498,7 +498,7 @@ function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
     .filter(
       (line) =>
         GIT_DIAGNOSTIC_LINE_PATTERN.test(line) ||
-        (!/^remote:/.test(line) && SSH_TRANSPORT_REFUSAL_PATTERN.test(line)),
+        (!line.startsWith('remote:') && SSH_TRANSPORT_REFUSAL_PATTERN.test(line)),
     )
     .join("\n");
   if (diagnostics.length === 0) return null;
@@ -929,6 +929,10 @@ export const windowsLongPathConfigEnv = (
 export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const readManagedWorktreeOwner = (...args: Parameters<typeof readManagedWorktreeOwnerEffect>) =>
+    readManagedWorktreeOwnerEffect(...args).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem), Effect.provideService(Path.Path, path));
+  const writeManagedWorktreeOwner = (...args: Parameters<typeof writeManagedWorktreeOwnerEffect>) =>
+    writeManagedWorktreeOwnerEffect(...args).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem), Effect.provideService(Path.Path, path));
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { worktreesDir } = yield* ServerConfig.ServerConfig;
   const crypto = yield* Crypto.Crypto;

@@ -168,7 +168,7 @@ test("a silent worker reconnects from its cursor despite another target failing"
   const start = Date.now();
   t.mock.method(Date, "now", () => start - 100_000);
   const subscribe = stream.subscribe.bind(stream);
-  t.mock.method(stream, "subscribe", async (target, auth) => {
+  t.mock.method(stream, "subscribe", async (...[target, auth]: Parameters<typeof subscribe>) => {
     if (target.key === "broken") throw new Error("unavailable");
     return subscribe(target, auth);
   });

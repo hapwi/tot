@@ -107,6 +107,7 @@ describe("ThreadLiveEventCoalescer", () => {
           ...base.event,
           payload: {
             ...base.event.payload,
+            providerThreadId: base.event.payload.providerThreadId ?? null,
             id: TurnItemId.make(id),
             type: "assistant_message",
             messageId: MessageId.make(id),

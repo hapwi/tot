@@ -287,7 +287,7 @@ export class WorkerMcp {
       return this.catalog.tools;
     const key = hash(clients.map(({ identity }) => identity));
     if (this.refreshing?.key === key) return this.refreshing.promise;
-    const promise: Promise<McpTool[]> = (async () => {
+    const discover = async (): Promise<McpTool[]> => {
       let failure: unknown = new Error("Regular T3 did not advertise its MCP tools.");
       for (const candidate of clients) {
         const { client, identity } = candidate;
@@ -322,7 +322,8 @@ export class WorkerMcp {
         }
       }
       throw failure;
-    })().finally(() => {
+    };
+    const promise = discover().finally(() => {
       if (this.refreshing?.promise === promise) this.refreshing = null;
     });
     this.refreshing = { key, promise };

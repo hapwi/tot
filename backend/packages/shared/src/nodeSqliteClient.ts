@@ -660,7 +660,7 @@ const makeReader = Effect.fnUntraced(function* (filename: string, pool: { unavai
               Effect.andThen(
                 permanent ? Effect.void : Effect.forkIn(recover(READER_RETRY_DELAY), scope),
               ),
-              Effect.updateContext((_: Context.Context<never>) => context),
+              Effect.updateContext((_unused: Context.Context<never>) => context),
               Effect.as(undefined),
             );
           }),

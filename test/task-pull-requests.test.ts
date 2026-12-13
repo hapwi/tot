@@ -59,6 +59,7 @@ test("linking names exactly one task, records the pull request on Tot's thread o
   const result = await f.run({ action: "link", taskId: "first", url: url(7) });
   assert.deepEqual(f.linked, [url(7)]);
   assert.deepEqual(f.synced, ["first"]);
+  assert.ok("tasks" in result && "guidance" in result);
   assert.deepEqual(result.tasks, ["first"]);
   assert.match(String(result.guidance), /never authority to merge/);
   await f.run({ action: "link", taskId: "first", url: url(7) });

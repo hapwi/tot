@@ -26,7 +26,7 @@ test("thread updates wake idle readers immediately and coalesce the rest of a bu
     write(frame: string) {
       frames.push(frame);
     },
-    end() {
+    end(this: EventEmitter) {
       this.emit("close");
     },
   });
@@ -566,7 +566,7 @@ test("prompt suggestions share a scoped stream and only reach opted-in readers",
       writableLength: 0,
       writeHead() {},
       write(frame: string) { frames.push(frame); },
-      end() { this.emit("close"); },
+      end(this: EventEmitter) { this.emit("close"); },
     });
     feed.open("local", "project", {
       response: response as unknown as ServerResponse, authorized: () => true, suggestions,

@@ -1,8 +1,11 @@
+import * as Schema from "effect/Schema";
 import { type MessageId, type OrchestrationV2ThreadProjection, RunId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 import type { ThreadManagementServiceShape } from "./ThreadManagementService.ts";
+
+const encodeAssignment = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const maxAssignmentRuns = 768;
 const maxAssignmentInputs = 1024;
@@ -159,16 +162,16 @@ const includeActiveOrigins = Effect.fnUntraced(function* (
     if (!["preparing", "starting", "running", "waiting"].includes(active.status)) continue;
     let run: typeof active | undefined = active;
     while (run) {
-      const messageId = run.userMessageId;
-      const input = messageId === null ? undefined : messages.get(messageId) ?? availableMessages.get(messageId) ??
+      const messageId: MessageId | null = run.userMessageId;
+      const input: OrchestrationV2ThreadProjection["messages"][number] | undefined = messageId === null ? undefined : messages.get(messageId) ?? availableMessages.get(messageId) ??
         (yield* readRecords(threadId, ["messages"], { messageIds: [messageId] })).messages
           .find((message) => message.id === messageId);
       if (input) messages.set(input.id, input);
 
-      let parentId = input?.delegatedCompletion?.parentRunId ?? run.restartContinuationOfRunId;
-      const report = parentId == null ? workerReportSource(input) : undefined;
+      let parentId: RunId | null | undefined = input?.delegatedCompletion?.parentRunId ?? run.restartContinuationOfRunId;
+      const report: ReturnType<typeof workerReportSource> = parentId == null ? workerReportSource(input) : undefined;
       if (report) {
-        const task = tasks.get(report.taskId) ?? (yield* readRecords(threadId, ["subagents"], {
+        const task: OrchestrationV2ThreadProjection["subagents"][number] | undefined = tasks.get(report.taskId) ?? (yield* readRecords(threadId, ["subagents"], {
           subagentIds: [report.taskId],
         })).subagents.find((candidate) => candidate.id === report.taskId);
         if (task?.origin === "app_owned" && task.threadId === threadId &&
@@ -237,7 +240,7 @@ export const includeProjectBotAssignmentInputs = Effect.fn("includeProjectBotAss
   const throughRun = inputs.runs.find((run) => run.id === throughRunId);
   if (!throughRun || !activeAssignmentRun(throughRun) || inputs.runs.length !== rows.length ||
       messages.length > maxAssignmentInputs || turnItems.length > maxAssignmentInputs ||
-      Buffer.byteLength(JSON.stringify([messages, turnItems])) > maxAssignmentBytes)
+      Buffer.byteLength(encodeAssignment([messages, turnItems])) > maxAssignmentBytes)
     return projection;
   const merge = <T extends { readonly id: string }>(recent: readonly T[], canonical: readonly T[]) =>
     [...new Map([...recent, ...canonical].map((row) => [row.id, row])).values()];

@@ -568,24 +568,12 @@ pub(crate) fn github_avatar_bytes(url: Url) -> Option<Vec<u8>> {
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchCapabilities {
     #[serde(default)]
-    pub files: String,
-    #[serde(default)]
-    pub changes: String,
-    #[serde(default)]
     pub pull_requests: bool,
-    #[serde(default)]
-    pub preview: String,
-    #[serde(default)]
-    pub limits: String,
-    #[serde(default)]
-    pub authorized_project_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectsResponse {
-    #[serde(default)]
-    pub ready: bool,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -606,8 +594,6 @@ pub struct HostProject {
 pub struct TargetsResponse {
     #[serde(default)]
     pub targets: Vec<WorkspaceTarget>,
-    #[serde(default)]
-    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -629,8 +615,6 @@ pub struct WorkspaceTarget {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilesResponse {
-    #[serde(default)]
-    pub path: String,
     #[serde(default)]
     pub entries: Vec<FileEntry>,
     #[serde(default)]
@@ -670,10 +654,6 @@ pub struct FileResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ChangesResponse {
     #[serde(default)]
-    pub target: String,
-    #[serde(default)]
-    pub scope: String,
-    #[serde(default)]
     pub branch: String,
     #[serde(default)]
     pub base_ref: Option<String>,
@@ -705,8 +685,6 @@ pub struct ChangeFile {
 pub struct ChangelogsResponse {
     #[serde(default)]
     pub files: Vec<String>,
-    #[serde(default)]
-    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -714,12 +692,6 @@ pub struct ChangelogsResponse {
 pub struct ServersResponse {
     #[serde(default)]
     pub servers: Vec<LocalPreview>,
-    #[serde(default)]
-    pub incomplete: bool,
-    #[serde(default)]
-    pub unavailable: Option<String>,
-    #[serde(default)]
-    pub notice: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 import { verifyTotFactProof } from "./totFact.ts";
-import { TextGenerationError } from "@t3tools/contracts";
+import { TextGenerationError, type OrchestrationV2ThreadStreamItem } from "@t3tools/contracts";
 import { isRetiredTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { OrchestrationDispatchCommandError, ServerSettingsError } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
@@ -11,14 +11,14 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
+
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
+
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -101,7 +101,9 @@ import {
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
-  WsRpcGroup,
+  HostRpcGroup,
+  ProjectRpcGroup,
+  WorkspaceRpcGroup,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import {
@@ -110,7 +112,7 @@ import {
   HttpServerRespondable,
   HttpServerResponse,
 } from "effect/http";
-import { RpcSerialization, RpcServer } from "effect/rpc";
+import { type RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as ServerConfig from "./config.ts";
@@ -551,7 +553,10 @@ function projectFileFailureContext(
 const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 
 // Middleware added later wraps middleware added earlier, so instrumentation wraps authorization.
-const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation);
+const hostRpc = HostRpcGroup.middleware(RpcInstrumentation);
+const projectRpc = ProjectRpcGroup.middleware(RpcInstrumentation);
+const workspaceRpc = WorkspaceRpcGroup.middleware(RpcInstrumentation);
+const ServerWsRpcGroup = hostRpc.merge(projectRpc, workspaceRpc);
 // Replaying each intervening event costs a shell refetch; past this gap a
 // single O(active-threads) snapshot is cheaper and bounded.
 const SHELL_RESUME_MAX_GAP = 1_000;
@@ -797,7 +802,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               }),
           ),
         );
-        const snapshotItem = {
+        const snapshotItem: OrchestrationV2ThreadStreamItem = {
           kind: "snapshot" as const,
           snapshotSequence,
           projection: {
@@ -845,7 +850,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         ),
       );
       const { snapshotSequence } = snapshot;
-      const snapshotItem = useBoundedSnapshot
+      const snapshotItem: OrchestrationV2ThreadStreamItem = useBoundedSnapshot
         ? buildBoundedThreadStreamSnapshot({
             ...snapshot,
             compactTurnItems: input.acceptCompactTurnItems === true,
@@ -1052,6 +1057,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         Stream.groupedWithin(512, Duration.millis(50)),
         Stream.mapEffect((events) => projectShellItems(Array.from(events))),
         Stream.flatMap(Stream.fromIterable),
+        Stream.filter((item): item is NonNullable<typeof item> => item !== null),
         skipUnchangedThreadShells,
       );
 
@@ -1231,7 +1237,7 @@ const layerWsRpc = (
   previewAutomationBroker: PreviewAutomationBroker.PreviewAutomationBroker["Service"],
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
 ) =>
-  ServerWsRpcGroup.toLayer(
+  Layer.unwrap(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
@@ -1280,7 +1286,7 @@ const layerWsRpc = (
             );
       const usage = yield* UsageService.UsageService;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
-      const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+      yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
       const repositoryIdentityResolver =
@@ -1882,11 +1888,11 @@ const layerWsRpc = (
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
                     const exactQueueCancel = command.type === "queued-run.cancel" && command.expectedMessageId !== undefined;
-                    const detail = exactQueueCancel && cause instanceof Orchestrator.OrchestratorCommandPreviouslyRejectedError
+                    const detail = exactQueueCancel && Schema.is(Orchestrator.OrchestratorCommandPreviouslyRejectedError)(cause)
                       ? cause.detail : userFacingDispatchErrorMessage(cause);
                     const rejectedBeforeCommit = (command.type === "thread.delete" || exactQueueCancel) && (
-                      cause instanceof Orchestrator.OrchestratorCommandRejectedError ||
-                      cause instanceof Orchestrator.OrchestratorCommandPreviouslyRejectedError
+                      Schema.is(Orchestrator.OrchestratorCommandRejectedError)(cause) ||
+                      Schema.is(Orchestrator.OrchestratorCommandPreviouslyRejectedError)(cause)
                     );
                     return new OrchestrationV2DispatchCommandError({
                       commandId: command.commandId,
@@ -3295,7 +3301,12 @@ const layerWsRpc = (
             ),
           ),
       });
-      return handlers;
+      type For<Group> = Pick<typeof handlers, RpcGroup.Rpcs<Group>["_tag"] & keyof typeof handlers>;
+      return Layer.mergeAll(
+        hostRpc.toLayer<For<typeof hostRpc>>(handlers),
+        projectRpc.toLayer<For<typeof projectRpc>>(handlers),
+        workspaceRpc.toLayer<For<typeof workspaceRpc>>(handlers),
+      );
     }),
   );
 

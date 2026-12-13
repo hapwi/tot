@@ -130,7 +130,7 @@ export function parseTotResultCard(raw: string): TotResultCard | null {
       if (!record(entry)) return null;
       const event = parseTotResultCard(JSON.stringify({ ...entry, type: "event", timeZone: value.timeZone, source: value.source }));
       if (event?.type !== "event") return null;
-      const { type, timeZone, source, ...normalized } = event;
+      const { type: _type, timeZone: _timeZone, source: _source, ...normalized } = event;
       events.push(normalized);
     }
     return { ...value, events } as TotResultCard;

@@ -1104,7 +1104,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const timed = <A, E, R>(name: string, job: Effect.Effect<A, E, R>) => Effect.gen(function* () {
         const start = performance.now();
         const result = yield* job;
-        if (process.env.TOT_WORKER_HISTORY_ROWS) console.log(`${name} ${(performance.now() - start).toFixed(2)} ms`);
+        if (process.env.TOT_WORKER_HISTORY_ROWS) yield* Effect.logInfo(`${name} ${(performance.now() - start).toFixed(2)} ms`);
         return result;
       });
       const rune = process.env.TOT_WORKER_HISTORY_RUNE_BIN;
@@ -1246,7 +1246,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const start = performance.now();
         const result = yield* job;
         if (process.env.TOT_BOUNDED_HISTORY_ROWS)
-          console.log(JSON.stringify({ name, ms: performance.now() - start, bytes: Buffer.byteLength(JSON.stringify(result)) }));
+          yield* Effect.logInfo(JSON.stringify({ name, ms: performance.now() - start, bytes: Buffer.byteLength(JSON.stringify(result)) }));
         return result;
       });
       for (let trial = 0; trial < (process.env.TOT_BOUNDED_HISTORY_ROWS ? 6 : 1); trial++) {
@@ -1424,7 +1424,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.equal(reopened.position, reasoningPage.items[0]?.position);
       assert.equal(reopened.item.type === "reasoning" ? reopened.item.text : undefined, "Confirmed the item order.");
       const messages = yield* store.getTimelinePage(threadId, { view: "messages", recent: true, limit: 10 });
-      assert.notInclude(messages.items.map((row) => row.sourceItemId), "worker-retry");
+      assert.notInclude(messages.items.map((row) => String(row.sourceItemId)), "worker-retry");
     }),
   );
 
@@ -1460,7 +1460,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         payload: queued,
       });
       const append = (
-        run: typeof active, role: "user" | "assistant", second: number, ordinal?: number,
+        run: typeof active | typeof queued, role: "user" | "assistant", second: number, ordinal?: number,
         partial?: { text: string; status: "running" | "interrupted" | "completed" }, persistedAt = second,
         assistantId = "late-reply",
       ) =>
@@ -1769,7 +1769,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const threadId = yield* addRolledBackRecoveryCandidate("project-conversation-cache");
       const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
       const at = (index: number) =>
-        DateTime.makeUnsafe(new Date(Date.UTC(2026, 11, 4, 22, 0, index)).toISOString());
+        DateTime.makeUnsafe(Date.UTC(2026, 11, 4, 22, 0, index));
 
       for (let i = 1; i <= 25; i++) {
         const runId = RunId.make(`cache-run-${i}`);
@@ -1963,8 +1963,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         limit: 2,
       });
       assert.equal(streamed.totalItems, 51);
+      const lastItem = streamed.items.at(-1)?.item;
       assert.equal(
-        streamed.items.at(-1)?.item.type === "assistant_message" && streamed.items.at(-1)?.item.text,
+        lastItem?.type === "assistant_message" && lastItem.text,
         "streaming partial reply",
       );
 
@@ -1992,11 +1993,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       assert.equal(afterRollback.totalItems, 49);
       assert.notInclude(
-        afterRollback.items.map((row) => row.sourceItemId),
+        afterRollback.items.map((row) => String(row.sourceItemId)),
         "turn-item:message:cache-u-3",
       );
       assert.notInclude(
-        afterRollback.items.map((row) => row.sourceItemId),
+        afterRollback.items.map((row) => String(row.sourceItemId)),
         "turn-item:message:cache-a-3",
       );
     }),

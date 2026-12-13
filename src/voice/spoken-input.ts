@@ -1,4 +1,4 @@
-const nonSpeech = /\[[^\[\]\r\n]*(?:\]|$)|\((?:sigh(?:s|ing)?|coughs?|coughing|background noise|noise|music|laughs?|laughter|inaudible|silence)\)/giu;
+const nonSpeech = /\[[^[\]\r\n]*(?:\]|$)|\((?:sigh(?:s|ing)?|coughs?|coughing|background noise|noise|music|laughs?|laughter|inaudible|silence)\)/giu;
 const BACKCHANNEL =
   /^(?:m{2,}|m+-?h+m+|m+ ?h+m+|uh-?huh|okay|ok|sure|right|yeah|yep|yes|got it|i see|go on|go ahead|alright|all right|mhm|i'm listening|take your time|no rush|hmm+)$/;
 

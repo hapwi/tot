@@ -54,7 +54,7 @@ export async function githubBranchInUse(
   )
     throw new Error("Branch protection or PR inventory could not be verified.");
   if (head.length || base.length) return "an open pull request uses this branch";
-  if (rules.length || (protection && "protected" in protection && protection.protected !== false))
+  if (rules.length || (typeof protection === "object" && protection && "protected" in protection && protection.protected !== false))
     return "remote branch is protected";
   return null;
 }

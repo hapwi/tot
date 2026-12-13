@@ -86,7 +86,7 @@ describe("Tot coordinator Claude isolation", () => {
       let finish!: () => void;
       const held = new Promise<void>(resolve => { finish = resolve; });
       const runtime = query({
-        prompt: (async function* () { await held; })(),
+        prompt: (async function* () { await held; yield* []; })(),
         options: ClaudeAdapterV2.makeClaudeQueryOptions({
           modelSelection: MODEL, nativeThreadId: "16210dc4-f7a2-41ee-a350-924251110f70", resume: false,
           cwd: path.join(root, "workspace"), threadId: "tot-chat:fixture",

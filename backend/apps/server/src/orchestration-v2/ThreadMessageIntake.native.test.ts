@@ -1,3 +1,5 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ServerConfig from "../config.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -55,6 +57,9 @@ it.effect(
           delivery: mode === "queue" ? "queued" : "steered",
         });
       }
-    }).pipe(Effect.provide(service));
+    }).pipe(Effect.provide(
+      Layer.merge(service, ServerConfig.layerTest(process.cwd(), { prefix: "tot-message-intake-" }))
+        .pipe(Layer.provideMerge(NodeServices.layer)),
+    ));
   },
 );

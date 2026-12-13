@@ -1861,7 +1861,7 @@ async function start() {
   const channels = runeWorkspace(origin, (busy) => {
     for (const item of channelMenuItems) item.enabled = !busy;
   }, (page) => {
-    if (window.isDestroyed() || URL.parse(window.webContents.getURL())?.origin !== origin) return;
+    if (!window || window.isDestroyed() || URL.parse(window.webContents.getURL())?.origin !== origin) return;
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();

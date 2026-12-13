@@ -935,6 +935,7 @@ const wheelSettled = `new Promise((resolve) => {
 
 async function scrollTargetFrame(locator: Locator) {
   const element = await locator.elementHandle({ timeout: 500 });
+  if (!element) return null;
   try {
     return await element.ownerFrame();
   } finally {

@@ -119,7 +119,7 @@ export function voiceIntroduction(assistant: string) {
  * requests. The caller's name comes only from the host's saved profile, where a preferred name wins.
  */
 export function conversationalReply(text: string, identity?: VoiceIdentity) {
-  const cue = text.toLowerCase().replace(/[’‘]/g, "'").replace(/[,!?…\.]/g, "").replace(/\s+/g, " ").trim();
+  const cue = text.toLowerCase().replace(/[’‘]/g, "'").replace(/[,!?….]/g, "").replace(/\s+/g, " ").trim();
   const names = new Set(["tot", identity?.assistant.toLowerCase()]);
   const caller = identity?.caller && identity.caller.length <= 40 ? identity.caller : null;
   const greeting = caller ? `Hey ${caller}, I’m here.` : "I’m here.";
@@ -1980,7 +1980,7 @@ export class VoiceCall {
   }
 
   private nextResult() {
-    for (const turn of [...this.watches]) {
+    for (const turn of Array.from(this.watches)) {
       const ready = this.unreadHandoffs(turn)[0];
       if (ready) turn.results.add(ready.handoff.id);
       if (!this.handoffs(turn).some((handoff) => handoff.result === null) && !this.unreadHandoffs(turn).length)

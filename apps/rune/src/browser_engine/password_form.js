@@ -1,3 +1,4 @@
+/* oxlint-disable-next-line no-unused-expressions -- Passed as a function to Chromium. */
 ({ origin, href, operation, ticket, credential }) => {
   if (window.top !== window || !window.isSecureContext ||
       location.origin !== origin || location.href !== href) return null;

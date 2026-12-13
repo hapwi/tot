@@ -862,11 +862,11 @@ test("project bots and workers can use the request browser and workers can attac
     facts.push(input);
     return {};
   });
-  const inspection = await call("tot_browser_snapshot", { tabId: "preview" });
+  const inspection: import("../src/shared/worker-mcp.ts").McpResult = await call("tot_browser_snapshot", { tabId: "preview" });
   assert.notEqual(inspection.isError, true);
   assert.equal(upload.mock.callCount(), 0);
   const screenshot = { tabId: "preview", caption: "Payments" };
-  const published = await call("tot_browser_screenshot", screenshot);
+  const published: import("../src/shared/worker-mcp.ts").McpResult = await call("tot_browser_screenshot", screenshot);
   assert.equal(
     published.structuredContent?.attached,
     true,
@@ -876,7 +876,7 @@ test("project bots and workers can use the request browser and workers can attac
   assert.equal(facts[0].threadId, f.session.threadId);
   assert.equal(facts[0].text, "Payments");
   assert.deepEqual(facts[0].attachments, [attachment]);
-  assert.equal(published.structuredContent.messageId, facts[0].messageId);
+  assert.equal(published.structuredContent?.messageId, facts[0].messageId);
 
   stopDuringCapture = true;
   await assert.rejects(call("tot_browser_screenshot", screenshot), /stopped/);
@@ -970,23 +970,33 @@ test("chat and voice share the running project activity feed without opening a s
   const f = fixture(t, "tot-chat:session");
   const feed = f.chat.projectWorkFeed = new ProjectWorkFeed();
   const source = {};
-  const project = { id: "tot-source", title: "Tot" };
+  type FeedSnapshot = Extract<Parameters<typeof feed.update>[2], { kind: "snapshot" }>;
+  type Activity = { availability: string; activeCount: number | null; active: { kind: string }[] };
+  const project = {
+    id: "tot-source", title: "Tot", workspaceRoot: "/tot", defaultModelSelection: null, scripts: [],
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  };
+  const shell = {
+    status: "running", activityRunStatus: "running", pendingRuntimeRequest: null,
+    latestVisibleMessage: null, latestUserMessageAt: null, hasActionableProposedPlan: false,
+    itemCount: 0, visibleItemCount: 0, settledOverride: null, settledAt: null,
+  } as const;
   const worker = {
     ...nativeThread("worker-running", { projectId: project.id, title: "Compare Hermes", status: "running" }),
-    activeRunId: "worker-run", activityRunStatus: "running",
+    ...shell, latestRunId: "worker-run", activeRunId: "worker-run",
   };
   const bot = {
     ...nativeThread("tot-project-bot:fixture", { projectId: project.id, title: "Tot project bot", status: "running" }),
-    activeRunId: "bot-run", activityRunStatus: "running",
+    ...shell, latestRunId: "bot-run", activeRunId: "bot-run",
   };
-  feed.update(source, "native", { kind: "snapshot", snapshot: { projects: [project], threads: [worker, bot] } });
+  feed.update(source, "native", { kind: "snapshot", snapshot: { schemaVersion: 1, snapshotSequence: 1, archivedThreads: [], projects: [project], threads: [worker, bot] } } satisfies FeedSnapshot);
   feed.update(source, "native", { kind: "snapshot", resolvedRepositoryIdentityRoots: ["/somewhere"],
-    snapshot: { projects: [project], threads: [] } });
+    snapshot: { schemaVersion: 1, snapshotSequence: 1, archivedThreads: [], projects: [project], threads: [] } } satisfies FeedSnapshot);
   feed.update(source, "native", { kind: "snapshot", snapshot: { threads: [] } } as never);
   const fetch = t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
     throw new Error("Another status lookup should be unnecessary");
   });
-  const activity = await f.chat.tool("session", "tot_context", { kind: "active-workers" });
+  const activity = await f.chat.tool("session", "tot_context", { kind: "active-workers" }) as Activity;
   assert.equal(activity.availability, "live");
   assert.equal(activity.activeCount, 2);
   assert.deepEqual(activity.active.map((row) => row.kind).sort(), ["project-bot", "worker"]);
@@ -996,14 +1006,14 @@ test("chat and voice share the running project activity feed without opening a s
 
   // A lost socket cannot turn a positive inventory into an idle answer.
   feed.disconnect(source);
-  const stale = await f.chat.tool("session", "tot_context", { kind: "active-workers" });
+  const stale = await f.chat.tool("session", "tot_context", { kind: "active-workers" }) as Activity;
   assert.equal(stale.availability, "last-observed");
   assert.equal(stale.activeCount, null);
   assert.equal(stale.active.length, 2);
   assert.match(await voice.runningWork!(), /last host update showed Compare Hermes/);
 
   // A replacement stream replaces (rather than merges with) the disconnected inventory.
-  feed.update({}, "native", { kind: "snapshot", snapshot: { projects: [project], threads: [] } });
+  feed.update({}, "native", { kind: "snapshot", snapshot: { schemaVersion: 1, snapshotSequence: 1, archivedThreads: [], projects: [project], threads: [] } } satisfies FeedSnapshot);
   assert.match(await voice.runningWork!(), /no project work running/);
   assert.equal(feed.view("other-environment"), null);
 });
@@ -1047,7 +1057,7 @@ test("Live Voice distinguishes a named project's completed run from active work 
     title: "Mark the current week", projectId: "pickem", status: "completed",
     activeRunId: null, latestRunId: "done",
     latestRunCompletedAt: "2026-12-04T09:00:00.000Z",
-    lineage: { parentThreadId: "tot-project-bot:pickem", relationshipToParent: "subagent" },
+    lineage: { rootThreadId: "tot-project-bot:pickem", parentThreadId: "tot-project-bot:pickem", relationshipToParent: "subagent" },
   });
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: [{ id: "pickem", title: "NFL Pick'em" }, { id: "other", title: "Other work" }],
@@ -1970,7 +1980,7 @@ test("voice overview keeps safe sections and never posts rejected lines or provi
   const f = fixture(t, "tot-chat:session");
   f.store.set("chat-t3-runtime", { environmentId: "native" });
   const facts: string[] = [];
-  t.mock.method(f.chat, "recordFact", async ({ text, messageId }) => { facts.push(text); return { messageId }; });
+  t.mock.method(f.chat, "recordFact", async ({ text, messageId }: Parameters<typeof f.chat.recordFact>[0]) => { facts.push(text); return { messageId }; });
   const caller = "Please find the latest published build and confirm which devices can install it.";
   for (const scenario of ["partial", "invalid", "timeout"]) {
     const threads = voiceThreads(f.chat, async () => {
@@ -1994,7 +2004,7 @@ test("voice exchanges stay local until End and only one passive overview survive
   const facts = new Map<string, string>();
   const attempts: string[] = [];
   let responseLost = true;
-  t.mock.method(f.chat, "recordFact", async ({ messageId, text, role }, _guard, threadId) => {
+  t.mock.method(f.chat, "recordFact", async (...[{ messageId, text, role }, _guard, threadId]: Parameters<typeof f.chat.recordFact>) => {
     assert.equal(threadId, f.session.threadId);
     assert.equal(role, undefined);
     attempts.push(messageId);
@@ -2073,7 +2083,7 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   const followSend = commands.find((command) => command.messageId === "voice-atlas-follow");
   assert.equal(followSend?.text, follow);
   assert.equal(f.chat.work("voice-atlas-follow")?.request, follow);
-  assert.deepEqual(followSend?.context?.totVoiceContext, earlier);
+  assert.deepEqual((followSend?.context as { totVoiceContext?: unknown } | undefined)?.totVoiceContext, earlier);
   const named = "What was the latest in the Atlas project?";
   await voice.submit(named, "voice-atlas-named");
   const namedSend = commands.find((command) => command.messageId === "voice-atlas-named");
@@ -2090,7 +2100,7 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   const lostSends = commands.filter((command) => command.type === "message.dispatch" && command.messageId === lostId);
   assert.equal(lostSends.length, 1);
   assert.equal(lostSends[0]!.text, lostText);
-  assert.deepEqual(lostSends[0]!.context?.totVoiceContext, { caller: "The iOS permission prompt is the topic." });
+  assert.deepEqual((lostSends[0]!.context as { totVoiceContext?: unknown } | undefined)?.totVoiceContext, { caller: "The iOS permission prompt is the topic." });
   assert.equal(voice.reply(lostId)?.status, "recovering");
   assert.match(voice.reply(lostId)?.messages[0]?.text ?? "", /hasn’t confirmed delivery.*won’t send/);
 });
@@ -2116,8 +2126,9 @@ test("a natural voice project question can use Main tools but its call transcrip
   f.projections.set(projectThread, project);
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({ threads: [f.parent.thread, project.thread] }));
   t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
-  actAs.delivery = new PersonaThreads(f.chat, actAs);
-  t.after(() => actAs.delivery?.close());
+  const delivery = new PersonaThreads(f.chat, actAs);
+  actAs.delivery = delivery;
+  t.after(() => delivery.close());
   const commands: ChatCommand[] = [];
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
     commands.push(command);
@@ -2176,7 +2187,7 @@ test("a natural voice project question can use Main tools but its call transcrip
   assert.notEqual(handoff.result.isError, true, handoff.result.content[0].text);
   assert.equal(commands[1]?.type, "message.dispatch");
   assert.equal(commands[1].threadId, projectThread);
-  assert.equal(commands[1].context?.totProjectHandoff?.userEvidence, question);
+  assert.equal((commands[1].context?.totProjectHandoff as { userEvidence?: string } | undefined)?.userEvidence, question);
   assert.equal(voice.reply(id)?.handoffs?.[0]?.bot, "Calendar");
 
   const claims = { threadId: "tot-voice-call:legacy", runtimeProviderSessionId: "voice-session" };
@@ -2689,12 +2700,12 @@ test("a project bot delegates in its project and keeps authority when the native
   );
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { message: string }).message, "Keep the date visible on small screens.");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string })?.mode, "auto");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { message: string })?.message, "Keep the date visible on small screens.");
   const decision = "Keep the PR open and apply the agreed credit rule.";
   const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
   assert.ok(!steered.result.isError);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string})?.message, decision);
   assert.equal(usage().workerCount, 0, "steering does not inject or count unused workflow text");
   const countBeforeRefusal = usage();
   const refuse = t.mock.method(f.chat.nativeMcp, "client", () => ({
@@ -2714,7 +2725,7 @@ test("a project bot delegates in its project and keeps authority when the native
   }
   f.store.set("preferences", { hapstack: false });
   await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Follow up with Hapstack off." }, claims);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, "Follow up with Hapstack off.");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string})?.message, "Follow up with Hapstack off.");
   assert.deepEqual(usage(), countBeforeRefusal, "Off neither emits a supplied receipt nor erases past delivery");
   f.store.set("preferences", { hapstack: true });
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
@@ -3254,7 +3265,7 @@ function workerQuestionFixture(t: test.TestContext) {
       const result = await client.rpc(...params);
       if (params[0] === "tools/list")
         return nativeRespondAvailable ? result : {
-          ...result, tools: result.tools.filter((tool: { name: string }) => tool.name !== "t3_pending_request_respond"),
+          ...result, tools: result.tools?.filter((tool: { name: string }) => tool.name !== "t3_pending_request_respond"),
         };
       const operation = isRecord(params[1]) ? params[1].name : undefined;
       if (operation === "t3_pending_request_read")
@@ -3586,7 +3597,7 @@ test("a project worker can classify an exact note without bypassing its request'
   const send = () => f.invoke("t3_thread_send", args, claims);
   assert.ok(!(await send()).result.isError);
   const sent = f.nativeCalls.at(-1);
-  assert.deepEqual(sent?.arguments, { ...args, clientRequestId: (sent?.arguments as Record<string, unknown>).clientRequestId });
+  assert.deepEqual(sent?.arguments, { ...args, clientRequestId: (sent?.arguments as Record<string, unknown> | undefined)?.clientRequestId });
   assert.ok(!(await send()).result.isError);
   assert.deepEqual(f.nativeCalls.at(-1)?.arguments, sent?.arguments);
   const before = f.nativeCalls.length;
@@ -3634,7 +3645,7 @@ test("a later project-bot worker report can steer and stop only its owned, unhel
   assert.ok(!(await steer()).result.isError);
   const sends = f.nativeCalls.filter((call) => call.name === "t3_thread_send").slice(beforeSteer);
   assert.deepEqual(sends.map((call) => (call.arguments as { threadId?: string }).threadId), [workerId]);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string })?.mode, "auto");
   assert.ok(!(await stop()).result.isError);
   assert.equal(f.nativeCalls.at(-1)?.name, "task_cancel");
   bindActingFor(f.store, {
@@ -4185,8 +4196,9 @@ test("exact queue cancellation trusts a committed receipt even when bounded hist
   });
   assert.equal(commands.length, 2);
   assert.deepEqual(commands[0], commands[1]);
-  assert.equal((await controlProjectWorker(f.chat, { action: "read", threadId }))
-    .queue?.map((entry) => entry.runId).join(), neighbor.id);
+  const view = await controlProjectWorker(f.chat, { action: "read", threadId });
+  assert.ok("queue" in view && Array.isArray(view.queue));
+  assert.equal(view.queue.map((entry) => entry.runId).join(), neighbor.id);
 });
 
 test("an exact settled cancellation is inspectable but cannot be resumed", async (t) => {
@@ -4549,7 +4561,7 @@ test("missing worktree recovery requires the user and preserves worker holds and
   worker.runs.push(nativeRun("held-message", threadId, "queued", { queueHeld: true }));
   await assert.rejects(fromClient(), /no longer has/);
   worker.runs.pop();
-  assert.deepEqual(commands, []);
+  assert.equal(commands.length, 0);
 
   assert.equal((await fromClient()).status, "confirmed");
   assert.equal(commands.length, 1);
@@ -4607,7 +4619,7 @@ test("settling a paused worker preserves its transcript and refuses queued or ne
   await assert.rejects(settle(), /queued messages/);
   queued.status = "cancelled";
   await assert.rejects(settle("stale-run"), /worker changed/i);
-  assert.deepEqual(commands, []);
+  assert.equal(commands.length, 0);
   assert.equal((await settle()).status, "confirmed");
   assert.equal((await settle()).status, "confirmed");
   assert.deepEqual(commands.map((x) => x.type), ["thread.auto-settle"]);
@@ -4876,7 +4888,7 @@ test("a second request continues an existing private child and owns only that ch
     mode: "queue",
   });
   assert.notEqual(sent.result.isError, true, sent.result.content?.[0]?.text);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string }).mode, "auto");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string })?.mode, "auto");
   const { actingFor } = await import("../src/acting-for.ts");
   // No refocus was needed: the new run acts for the second request; the original delegation keeps its own.
   assert.equal(
@@ -5479,7 +5491,7 @@ test("isolated project bots coordinate an assignment through owned work and retu
   f.store.set("stopped-run:site-run", true);
   await failure(send, /no longer active/);
   f.store.delete("stopped-run:site-run");
-  assert.deepEqual(commands, []);
+  assert.equal(commands.length, 0);
 
   const first = await call();
   assert.equal(first.structuredContent?.status, "unconfirmed", first.content[0].text);
@@ -5551,7 +5563,7 @@ test("isolated project bots coordinate an assignment through owned work and retu
   const followup = (await f.invoke("t3_thread_send", reply, recipientClaims)).result;
   assert.equal(followup.structuredContent?.threadId, "child", followup.content?.[0]?.text);
   assert.equal(followup.structuredContent?.delivery, "started");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as typeof reply).message, reply.message);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as typeof reply)?.message, reply.message);
   const progress = (await f.invoke("tot_message_tot", {
     kind: "update", message: "The local download page is in progress and the store button remains disabled.",
   }, recipientClaims)).result;
@@ -5891,7 +5903,7 @@ test("a contextual cross-project assignment uses the original request and the li
   recipient.thread.heldQueueCount = 1;
   assert.match((await send(quotes)).content[0].text, /stopped or has held work/);
   recipient.thread.heldQueueCount = undefined;
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
   const first = await send(quotes);
   assert.equal(first.structuredContent?.status, "queued", first.content[0].text);
   const assignmentId = first.structuredContent.assignmentId;
@@ -5921,7 +5933,7 @@ test("a contextual cross-project assignment uses the original request and the li
   await actAs.command({
     action: "send", id: sender.id, message: "Plan the test page work with Studio Services.", evidence: excerpt,
   }, "input");
-  assert.equal(source.messages.at(-1)?.context?.totProjectHandoff?.userEvidence, excerpt);
+  assert.equal((source.messages.at(-1)?.context?.totProjectHandoff as { userEvidence?: string } | undefined)?.userEvidence, excerpt);
   assert.match((await send(excerpt)).content[0].text, /complete, exact user instruction/);
   const forwardedStart = "Start the Studio Services work.";
   steer();
@@ -5978,7 +5990,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
     const ids = new Set(runs.map((run) => run.id));
     return { ...projection, runs,
       messages: projection.messages.filter((message) => message.runId && ids.has(message.runId)),
-      turnItems: projection.turnItems.filter((item) => item.runId && ids.has(item.runId)),
+      turnItems: projection.turnItems.filter((item) => typeof item.runId === "string" && ids.has(item.runId)),
     };
   });
   const quotes = [request, preference, earlierStart, start];
@@ -5993,7 +6005,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
   f.store.set("stop:limit", true);
   assert.match((await send(quotes)).content[0].text, /stopped or held/);
   f.store.delete("stop:limit");
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
   const result = await send();
   assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
@@ -6035,7 +6047,7 @@ test("a named request to get work started preserves the local handoff and its pa
   current.text = "Do we need the Studio Services work started?";
   const question = await send([request, contact, packaging, local, current.text]);
   current.text = start;
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
 
   const result = await send(quotes);
   assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
@@ -6080,7 +6092,7 @@ test("a cross-project start steer survives a later unrelated steer in the same r
     assert.equal(held.isError, true, held.content[0].text);
   }
   projected.text = "The send button is slow.";
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
 
   const sent = await send();
   assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
@@ -6118,7 +6130,7 @@ test("a coordinator reply resumes only its verified cross-project handoff", asyn
   assert.equal(note.result.structuredContent?.queued, true, note.result.content?.[0]?.text);
   await post("unrelated", "The send button is slow.");
 
-  t.mock.method(f.chat, "dispatch", async (work) => {
+  t.mock.method(f.chat, "dispatch", async (work: Parameters<typeof f.chat.dispatch>[0]) => {
     f.store.set("chat-session:session", { ...f.session, activeInputId: work.id });
     f.store.set(`provider-input:${work.id}`, {
       ...f.store.get("provider-input:input"), id: work.id, workId: work.id, messageId: work.id, kind: "notification",
@@ -6161,7 +6173,7 @@ test("a coordinator reply resumes only its verified cross-project handoff", asyn
     assert.equal((await send(quotes)).isError, true);
   }
   other.text = "The send button is slow.";
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
   const sent = await send();
   assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
   const { assignmentId } = sent.structuredContent;
@@ -6655,16 +6667,20 @@ test(
   },
   async (t) => {
     const f = fixture(t);
-    const { rolldown } = await import("rolldown");
+    const { build } = await import("vite-plus");
     const { DesktopBrowsers } = await import("../src/desktop-browser.ts");
-    const bundle = await rolldown({
-      input: "test/fixtures/device-tab-management-electron.ts",
-      platform: "node",
-      external: ["electron", /^node:/],
-    });
     const entry = join(f.directory, "device.mjs");
-    await bundle.write({ file: entry, format: "esm" });
-    await bundle.close();
+    await build({
+      configFile: false,
+      logLevel: "error",
+      build: {
+        outDir: f.directory,
+        emptyOutDir: false,
+        copyPublicDir: false,
+        ssr: "test/fixtures/device-tab-management-electron.ts",
+        rolldownOptions: { external: ["electron", /^node:/], output: { entryFileNames: "device.mjs" } },
+      },
+    });
     const electron = spawn("node_modules/electron/dist/electron", ["--no-sandbox", entry], {
       env: { ...process.env, TOT_TAB_CHECK_DIR: join(f.directory, "electron-profile") },
       stdio: ["pipe", "pipe", "pipe"],
@@ -7815,7 +7831,7 @@ test("public conversation facts backfill after upgrade and retry without dispatc
     streaming: false,
     text: "[[act-as:fantasy]]\n\nExisting team review",
   });
-  t.mock.method(f.chat.rpc, "request", async (method: string, { after }) => {
+  t.mock.method(f.chat.rpc, "request", async (method: string, { after }: { after: string | null }) => {
     assert.equal(
       method,
       "orchestration.mainPublicFacts",
@@ -7869,7 +7885,7 @@ test("assistant images survive the iPhone feed and are fetched only for their pu
   const endpoint = `http://127.0.0.1:${address.port}`;
   t.mock.method(f.chat.rpc, "runtime", () => ({ endpoint, environmentId: "native" }));
   let grants = 0;
-  t.mock.method(f.chat.rpc, "request", async (method, input) => {
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
     if (method === "orchestration.mainPublicFacts") return ({ threadId: "thread", messages: [fact], next: null });
     assert.equal(method, "assets.createUrl");
     assert.deepEqual(input.resource, {

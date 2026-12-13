@@ -78,9 +78,11 @@ impl<T: Clone + 'static> Cache<T> {
     }
 }
 
+type FilterState<T> = (bool, Rc<Vec<String>>, Cache<T>);
+
 /// The current native policy and at most one compiled variant per window. Updates
 /// re-resolve outstanding navigation callbacks against the newest preferences.
-pub(super) struct Preferences<T>(Rc<RefCell<(bool, Rc<Vec<String>>, Cache<T>)>>);
+pub(super) struct Preferences<T>(Rc<RefCell<FilterState<T>>>);
 impl<T> Clone for Preferences<T> {
     fn clone(&self) -> Self { Self(self.0.clone()) }
 }

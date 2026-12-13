@@ -150,7 +150,7 @@ fn chart<S: 'static>(
         })
         .collect();
     let peak = values.iter().flatten().map(|v| v.unsigned_abs()).max();
-    let mut body = col().w_full().gap(6.).child(head);
+    let body = col().w_full().gap(6.).child(head);
     let Some(peak) = peak else {
         return body.child(txt("No readings reported.", BODY, c.muted));
     };

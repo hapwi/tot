@@ -2687,7 +2687,6 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_fails_host(
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -2709,7 +2708,6 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_fails_host(
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -2853,7 +2851,6 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -3080,7 +3077,6 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -3103,7 +3099,6 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
                 backend_version: "0.80.0".into(),
                 app_version: Some("0.80.0".into()),
                 available: true,
-                reason: None,
                 request: None,
                 ..HostUpdateView::default()
             }),
@@ -3120,7 +3115,6 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
                 backend_version: "0.80.0".into(),
                 app_version: Some("0.80.0".into()),
                 available: true,
-                reason: None,
                 request: None,
                 ..HostUpdateView::default()
             }),
@@ -3209,7 +3203,6 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),

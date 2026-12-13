@@ -257,7 +257,7 @@ it.effect.each(
             assert.equal(queued?.status, "queued");
             assert.equal(queued?.queueHeld === true, startup.boundary === "stop");
             assert.deepEqual(unsent.messages.filter((message) => message.id === "message:startup-follow-up")
-              .map((message) => message.runId), [queued?.id]);
+              .map((message) => message.runId), [queued!.id]);
             assert.equal(steerCalls, 0);
             if (startup.boundary === "timeout") {
               yield* worker.drain();

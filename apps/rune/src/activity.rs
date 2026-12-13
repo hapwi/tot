@@ -578,8 +578,8 @@ pub(crate) fn paint_tapered_sweep(
                 } else {
                     (-vert * 0.5 + 0.5) * rim_alpha * track_cov
                 };
-                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, track_rgb[0], track_rgb[1], track_rgb[2], a);
-                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, rim_rgb[0], rim_rgb[1], rim_rgb[2], rim);
+                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, [track_rgb[0], track_rgb[1], track_rgb[2], a]);
+                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, [rim_rgb[0], rim_rgb[1], rim_rgb[2], rim]);
             }
 
             // 2. Restrained tapered sweep arc with fading tail.
@@ -616,7 +616,7 @@ pub(crate) fn paint_tapered_sweep(
                 let highlight = smoothstep(0.72, 1.0, sweep_t);
                 let col = sweep_base.mix(tip_color, highlight);
                 let alpha = sweep_cov * (if c.dark { 0.96 } else { 0.94 });
-                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, col.r, col.g, col.b, alpha);
+                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, [col.r, col.g, col.b, alpha]);
             }
 
             let idx = (y * n + x) * 4;
@@ -645,7 +645,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 #[inline]
-fn blend_over(dr: &mut f32, dg: &mut f32, db: &mut f32, da: &mut f32, sr: f32, sg: f32, sb: f32, sa: f32) {
+fn blend_over(dr: &mut f32, dg: &mut f32, db: &mut f32, da: &mut f32, [sr, sg, sb, sa]: [f32; 4]) {
     let inv = 1.0 - sa;
     *dr = sr * sa + *dr * inv;
     *dg = sg * sa + *dg * inv;
@@ -744,10 +744,7 @@ fn paint_update_ring(c: &ThemeColors, progress: Option<u8>, phase: f32, moving: 
                     &mut pg,
                     &mut pb,
                     &mut pa,
-                    accent.r,
-                    accent.g,
-                    accent.b,
-                    track_cov * track_alpha,
+                    [accent.r, accent.g, accent.b, track_cov * track_alpha],
                 );
             }
 
@@ -809,10 +806,7 @@ fn paint_update_ring(c: &ThemeColors, progress: Option<u8>, phase: f32, moving: 
                     &mut pg,
                     &mut pb,
                     &mut pa,
-                    col.r,
-                    col.g,
-                    col.b,
-                    arc_cov * 0.96,
+                    [col.r, col.g, col.b, arc_cov * 0.96],
                 );
             }
 
@@ -868,11 +862,6 @@ pub fn status_slot(
         .center()
         .help(status.to_owned())
         .child(icon(shape, size).color(c.status(status)))
-}
-
-/// Reserves the exact same trailing icon slot on idle rows to prevent layout shift.
-pub fn empty_status_slot(slot: f32) -> El {
-    el().size(slot, slot)
 }
 
 #[cfg(test)]

@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { totFactProof } from "../totFact.ts";
 import { readMainPublicFacts } from "./MainPublicFacts.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -190,7 +189,7 @@ it.effect("recovers only the exact failed missing worktree without replaying the
     assert.notEqual(next.id, run!.id);
     assert.equal(next.status, "starting");
     assert.equal(next.userMessageId, "message:workspace-recovery-follow-up");
-  }).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(NodeServices.layer)))),
 );
 
 it.effect("rejects a late message to a settled worker without changing its history", () =>
@@ -582,7 +581,7 @@ it.effect("a guarded delete preserves held messages and replays its rejection", 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("cancelling one held input does not start a different parked input", () =>
+it.live("cancelling one held input does not start a different parked input", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -618,7 +617,7 @@ it.effect("cancelling one held input does not start a different parked input", (
       type: "queued-run.cancel", commandId: CommandId.make("held-cancel-only"),
       threadId, runId: selected!.id, expectedMessageId: selected!.userMessageId!,
     });
-    yield* Effect.promise(() => delay(100));
+    yield* Effect.sleep(100);
     const after = yield* projections.getThreadProjection(threadId);
     assert.deepEqual(after.thread, before.thread);
     assert.deepEqual(after.runs.filter((run) => run.id !== selected!.id),
@@ -1027,13 +1026,13 @@ it.effect.each(process.env.TOT_QUEUE_PROMOTION_TIMING === "compare"
     `;
     const read = projections.getThreadRecords;
     let obsoleteInputs = 0;
-    const reads = vi.spyOn(projections, "getThreadRecords").mockImplementation((id, fields, filter) =>
-      read(id, fields, mode === "legacy" && filter?.sinceLastCompaction !== undefined
-        ? { ...filter, sinceLastCompaction: undefined }
-        : filter).pipe(Effect.tap((records) => Effect.sync(() => {
+    const reads = vi.spyOn(projections, "getThreadRecords").mockImplementation((id, fields, filter) => {
+      const options = filter && { ...filter };
+      if (mode === "legacy" && options) delete options.sinceLastCompaction;
+      return read(id, fields, options).pipe(Effect.tap((records) => Effect.sync(() => {
         obsoleteInputs += records.messages.filter((row) => row.id.startsWith("obsolete-")).length;
-      }))),
-    );
+      })));
+    });
     const started = performance.now();
     try {
       assert.equal(yield* orchestrator.resumeQueuedRuns, 1);
@@ -1156,7 +1155,7 @@ it.effect("worker notes and progress are replayable without creating lead runs",
     ]);
     const search = yield* orchestrator.searchThread({ threadId, query: "exact retry returned" });
     assert.equal(search.totalMatches, 1);
-    if (process.env.TOT_WAKE_MEASUREMENT) console.log(JSON.stringify({ type: "project", oldMeasurements, noteMeasurements }));
+    if (process.env.TOT_WAKE_MEASUREMENT) yield* Effect.logInfo(JSON.stringify({ type: "project", oldMeasurements, noteMeasurements }));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1256,12 +1255,12 @@ it.effect.each(["tot-chat:diagnostic-fixture", "tot-project-bot:diagnostic-fixtu
     const persisted = final.subagents.find((row) => row.id === task.id)?.nativeFailureEvidence;
     assert.deepEqual(persisted, {
       runId: run.id, total: 6, items: [
-        { itemId: "command-nonzero", kind: "command", exitCode: 2 },
-        { itemId: "tool-failed", kind: "tool" },
-        { itemId: "decline-item", kind: "approval-declined", requestId },
-        { itemId: "retry-recovered", kind: "provider", status: "retry-recovered" },
-        { itemId: "provider-failed", kind: "provider", status: "failed" },
-        { itemId: "safe-tool-name", kind: "tool", tool: "Read" },
+        { itemId: TurnItemId.make("command-nonzero"), kind: "command", exitCode: 2 },
+        { itemId: TurnItemId.make("tool-failed"), kind: "tool" },
+        { itemId: TurnItemId.make("decline-item"), kind: "approval-declined", requestId },
+        { itemId: TurnItemId.make("retry-recovered"), kind: "provider", status: "retry-recovered" },
+        { itemId: TurnItemId.make("provider-failed"), kind: "provider", status: "failed" },
+        { itemId: TurnItemId.make("safe-tool-name"), kind: "tool", tool: "Read" },
       ],
     });
     const wakes = final.messages.filter((message) => message.delegatedCompletion);
@@ -1321,15 +1320,15 @@ it.effect("retains exact native attempt receipts mid-turn through duplicate, rew
     const read = orchestrator.getNativeAttemptObservations(threadId, run!.id);
     const result = yield* read;
     assert.deepEqual(result, { total: 2, items: [
-      { itemId: "one", action: "tool", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now) },
-      { itemId: "two", action: "command", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now), exitCode: 2 },
+      { itemId: TurnItemId.make("one"), action: "tool", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now) },
+      { itemId: TurnItemId.make("two"), action: "command", outcome: "failed", source: "codex-completion", observedAt: DateTime.formatIso(now), exitCode: 2 },
     ] });
     assert.notInclude(JSON.stringify(result), "secret");
     assert.notInclude(JSON.stringify(result), "private-native-reference");
     assert.deepEqual(yield* orchestrator.getNativeAttemptObservations(threadId, RunId.make("other-run")), { total: 0, items: [] });
     assert.includeDeepMembers(
       [...((yield* projection.getNativeFailureEvidence(threadId, run!.id))?.items ?? [])],
-      [{ itemId: "one", kind: "tool" }, { itemId: "two", kind: "command", exitCode: 2 }],
+      [{ itemId: TurnItemId.make("one"), kind: "tool" }, { itemId: TurnItemId.make("two"), kind: "command", exitCode: 2 }],
     );
 
     assert.lengthOf((yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages, 1);
@@ -1808,6 +1807,6 @@ it.effect("signed Main acknowledgment and voice cue facts commit once without re
     const { messages } = yield* readMainPublicFacts(sql, { threadId, after: null });
     assert.deepEqual(messages.map(({ text, role, runId }) => [role, runId, text]),
       [["assistant", null, acknowledgment.text], ["user", null, claim.text], ["assistant", null, claim.context.totVoiceCue]]);
-    assert.equal(messages.find(({ id }) => id === claim.messageId)?.context?.totVoiceCue, undefined);
-  })).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer)),
+    assert.notProperty(messages.find(({ id }) => id === claim.messageId)!, "context");
+  })).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(NodeServices.layer)))),
 );

@@ -102,7 +102,9 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     let composer = find(&rt, "composer").unwrap();
     assert_eq!(running.role, "button");
     assert_eq!(running.label.as_deref(), Some("2 workers running. Open project team"));
-    assert!(running.rect[1] >= transcript[1] + transcript[3] - 0.5);
+    let backdrop = find(&rt, "composer-activity-backdrop").unwrap();
+    assert!(running.rect[1] >= backdrop[1] && running.rect[1] >= transcript[1]);
+    assert!(running.rect[1] + running.rect[3] <= backdrop[1] + backdrop[3] + 0.5);
     assert!(running.rect[1] + running.rect[3] <= composer[1] + 0.5);
     assert!(find(&rt, "working-indicator").is_none(), "the project bot is not replying");
     assert!(rt.state.has_visible_working_indicator(), "existing motion clock drives the cue");
@@ -412,7 +414,11 @@ fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
             // Timer stays inside the card right edge even with subagent metadata shown.
             for id in ["w-one", "w-many"] {
                 let card = find(&rt, &format!("{prefix}/{id}")).unwrap();
-                let time = find(&rt, &format!("elapsed/{id}")).unwrap();
+                // The same worker may also appear in the team behind this panel.
+                let key = format!("elapsed/{id}");
+                let time = rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some(&key)
+                    && e.rect[1] >= card[1] && e.rect[1] + e.rect[3] <= card[1] + card[3])
+                    .expect("timer inside the visible card").rect;
                 assert!(
                     time[0] + time[2] <= card[0] + card[2] - 6.,
                     "{prefix}/{id} at {width}: timer {time:?} overflows card {card:?}"

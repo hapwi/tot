@@ -34,17 +34,7 @@ import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/CodexAd
 import { ServerActivation } from "./serverActivation.ts";
 import { writeManagedWorktreeOwner } from "./workspace/managedWorktreeOwner.ts";
 import { describe, expect, it } from "@effect/vitest";
-import {
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSessionId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, ProviderSessionId, RunId, RuntimeRequestId, ThreadId, type OrchestrationV2DomainEvent, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
   storageCleanupActivityAt,
@@ -53,6 +43,7 @@ import {
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1_000;
+const encodeDeletedOwner = Schema.encodeSync(OrchestrationV2AppThreadJson);
 const decodeCleanupReport = Schema.decodeSync(StorageCleanupReport);
 
 function at(offsetMs: number): DateTime.Utc {
@@ -327,7 +318,7 @@ const cleanupFixture = (
       Effect.provideService(SqlClient.SqlClient, ((strings: TemplateStringsArray) =>
         Effect.sync(() =>
           strings.join("").includes("WHERE t.deleted_at IS NOT NULL") && deletedOwner
-            ? [{ payload_json: JSON.stringify(Schema.encodeSync(OrchestrationV2AppThreadJson)(deletedOwner)), workspaceRoot: repo }]
+            ? [{ payload_json: JSON.stringify(encodeDeletedOwner({ ...deletedOwner, lastVisitedAt: deletedOwner.lastVisitedAt ?? null })), workspaceRoot: repo }]
             : strings.join("").includes("FROM orchestration_v2_effect_outbox") && deletionPending ? [{}]
             : openSessionCwd !== null && strings.join("").includes("projection_provider_sessions")
             ? [

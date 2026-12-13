@@ -179,12 +179,5 @@ pub const PHONE: Icon = hugeicons::CALL;
 /// Hung-up handset for ending a Live Voice call.
 pub const PHONE_OFF: Icon = hugeicons::CALL_END;
 
-/// Ascending signal bars for a connected Live Voice call.
-pub const VOICE_SIGNAL: Icon = Icon {
-    name: "voice-signal",
-    view: 16.0,
-    body: r#"<path d="M3.5 12.5V9.8M8 12.5V6.6M12.5 12.5V3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
-};
-
 /// Six-dot drag handle for the movable Live Voice overlay.
 pub const GRIP: Icon = hugeicons::DRAG_DROP_VERTICAL;

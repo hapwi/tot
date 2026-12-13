@@ -95,9 +95,8 @@ pub fn settings_projects_body<S: 'static>(
                     .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 22., c))
                     .child(txt(&project.title, BODY, c.text).grow(1.).min_w(0.).truncate())
                     .child(toggle_pill(format!("group-repo-{id}"), &project.title, checked, !can_manage || busy, c,
-                        move |root: &mut S| if let Some(set) = &mut write(root).group_members {
-                            if !set.remove(&id) { set.insert(id.clone()); }
-                        })));
+                        move |root: &mut S| if let Some(set) = &mut write(root).group_members
+                            && !set.remove(&id) { set.insert(id.clone()); })));
             }
             picker = picker.child(well_box(choices, c, 8.)).child(primary_button("create-group", "Create group",
                 !can_manage || busy || s.group_name.text.trim().is_empty() || !(2..=32).contains(&selected.len()), c,
@@ -551,7 +550,7 @@ fn persona_card<S: 'static>(
         ))
         .child(icon_button(
             format!("persona-delete-{}", persona.id), &crate::hugeicons::DELETE,
-            &format!("Delete {}", persona.name), confirming, true, !can_write || busy, c,
+            &format!("Delete {}", persona.name), super::ui::IconState { on: confirming, danger: true, disabled: !can_write || busy }, c,
             move |root: &mut S| write(root).persona_confirm_delete_id = Some(pid_del.clone()),
         ));
     let head = if narrow {
@@ -566,9 +565,11 @@ fn persona_card<S: 'static>(
         let pid_go = persona.id.clone();
         card = card.child(confirm_bar(
             &format!("persona-delete-confirm-{}", persona.id),
-            &format!("Delete persona \"{}\"? This cannot be undone.", persona.name),
-            "Delete",
-            "Cancel",
+            super::ui::ConfirmText {
+                    prompt: &format!("Delete persona \"{}\"? This cannot be undone.", persona.name),
+                    confirm_label: "Delete",
+                    cancel_label: "Cancel",
+                },
             true,
             busy,
             c,
@@ -810,7 +811,7 @@ pub fn settings_routines_body<S: 'static>(
             .child(icon_button(
                 format!("routine-delete-{}", routine.id),
                 &crate::hugeicons::DELETE, &format!("Delete {}", routine.title),
-                is_confirming_del, true, !can_write || busy, c,
+                super::ui::IconState { on: is_confirming_del, danger: true, disabled: !can_write || busy }, c,
                 move |root: &mut S| write(root).routine_confirm_delete_id = Some(rid_del.clone()),
             ));
         let head = if narrow {
@@ -881,9 +882,11 @@ pub fn settings_routines_body<S: 'static>(
             let rid_go = routine.id.clone();
             card = card.child(confirm_bar(
                 &format!("routine-delete-confirm-{}", routine.id),
-                &format!("Delete routine \"{}\"? This cannot be undone.", routine.title),
-                "Delete",
-                "Cancel",
+                super::ui::ConfirmText {
+                        prompt: &format!("Delete routine \"{}\"? This cannot be undone.", routine.title),
+                        confirm_label: "Delete",
+                        cancel_label: "Cancel",
+                    },
                 true,
                 busy,
                 c,

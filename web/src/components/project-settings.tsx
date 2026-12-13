@@ -209,7 +209,7 @@ export function ProjectSettings({
   const Row = compact ? PhoneProjectRow : SettingsRow;
   const projectsSection = (
     <SettingsSection
-      className={compact ? "phone-project-list" : undefined}
+      data-phone-project={compact ? "list" : undefined}
       bare={onboarding}
       title={
         onboarding
@@ -392,7 +392,7 @@ export function ProjectSettings({
     <>
       {projectsSection}
       {compact ? (
-        <details className="phone-project-import">
+        <details data-phone-project="import">
           <summary>
             <DownloadIcon aria-hidden />
             <span>Import from T3 Code</span>
@@ -443,10 +443,10 @@ function PhoneProjectRow({
   children?: ReactNode;
 }) {
   return (
-    <div className="phone-project-row">
-      <div className="phone-project-identity">{title}</div>
+    <div data-phone-project="row">
+      <div data-phone-project="identity">{title}</div>
       {control}
-      {children && <div className="phone-project-detail">{children}</div>}
+      {children && <div data-phone-project="detail">{children}</div>}
     </div>
   );
 }

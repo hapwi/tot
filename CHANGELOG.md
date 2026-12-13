@@ -4,6 +4,8 @@
 
 ### Improved
 
+- Returning to a project within two seconds can reuse its first conversation read. On mobile, the Work area closes when none of its tabs are available.
+
 - Project bots check the command documented by a skill before reporting whether it is available. The browser start page shares recent live-page checks across devices.
 
 - Project bots reuse a matching development server in the same checkout. The terminal badge checks just the running count while the menu is closed.

@@ -177,7 +177,7 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
       return {};
     });
 
-  return {
+  return yield* Effect.succeed<AcpMcpOverAcpBridge>({
     connect: (request) =>
       Effect.gen(function* () {
         if (request.serverId !== (options.serverName ?? "t3-code")) {
@@ -236,5 +236,5 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
         { discard: true },
       ),
     ),
-  };
+  });
 });

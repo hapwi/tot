@@ -1768,7 +1768,7 @@ test("Main Tot finds its finished turn's tab without borrowing a live task or us
         : { nativePreview: false });
     };
     const call = async (workId: string, name: string, args: Record<string, unknown> = {}) =>
-      (await native.call({ workId, coordinatorRunId: `run-${workId}` }, {}, name, args)).structuredContent as
+      (await native.call({ workId, coordinatorRunId: `run-${workId}` }, {}, name, args) as { structuredContent: unknown }).structuredContent as
         { tabId: string; tabs: { tabId: string }[] };
     work("first", "running");
     const original = await call("first", "tot_browser_open", { url });

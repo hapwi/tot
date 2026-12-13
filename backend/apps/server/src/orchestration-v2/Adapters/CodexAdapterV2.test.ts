@@ -727,7 +727,6 @@ describe("CodexAdapterV2 process spawning", () => {
       });
     }
     const disabled = CodexAdapterV2.codexThreadRuntimeParams({
-      threadId: ThreadId.make("tot-chat:test"),
       mcpSession: undefined,
     });
     assert.equal(disabled.config.mcp_servers, undefined);

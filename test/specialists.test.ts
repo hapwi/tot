@@ -117,7 +117,7 @@ test("specialist changes require current user authority and are unavailable to r
   await tool({ ...profile, evidence: work.request });
   assert.equal(verified, 1);
   store.set(`work-kind:${work.id}`, "routine-control");
-  await assert.rejects(tool({ ...profile, evidence: work.request }), /current user's/);
+  await assert.rejects(tool({ ...profile, evidence: work.request }), /background turn cannot authorize/);
   assert.deepEqual(await tool({ action: "get", id: profile.id }), specialist(store, profile.id));
 });
 

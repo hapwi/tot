@@ -270,16 +270,6 @@ pub(crate) enum SidebarCapsuleAction {
     RestartDesktop,
 }
 
-impl SidebarCapsuleAction {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Retry => "Retry",
-            Self::Dismiss => "Dismiss",
-            Self::RestartDesktop => "Restart",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SidebarUpdateCapsule {
     pub tone: SidebarUpdateTone,
@@ -1186,42 +1176,6 @@ impl DesktopSurfacesState {
         }
     }
 
-    pub(crate) fn run_sidebar_capsule_action(&mut self) {
-        let Some(action) = self.sidebar_update_capsule().and_then(|c| c.action) else {
-            return;
-        };
-        if self.fleet.run.is_some() {
-            match action {
-                SidebarCapsuleAction::Retry => self.retry_failed_fleet_updates(),
-                SidebarCapsuleAction::Dismiss => self.dismiss_fleet_run(),
-                SidebarCapsuleAction::RestartDesktop => self.restart_ready_desktop_from_fleet(),
-            }
-            return;
-        }
-        match action {
-            SidebarCapsuleAction::Retry => self.request_client_update_download(),
-            SidebarCapsuleAction::RestartDesktop => {
-                if self.update_check_pending() || self.update_controls_locked() {
-                    return;
-                }
-                if matches!(&self.client_update_phase, self_update::ClientUpdatePhase::Ready { offer, .. }
-                    if offer.returning_to_stable)
-                {
-                    self.client_update_confirm_install = true;
-                    self.open_updates();
-                } else {
-                    self.confirm_client_update_install();
-                }
-            }
-            SidebarCapsuleAction::Dismiss => {
-                if matches!(self.client_update_phase, ClientUpdatePhase::Error { .. }) {
-                    self.client_update_phase = ClientUpdatePhase::Idle;
-                }
-            }
-        }
-    }
-
-    /// Settings › Updates, freshly checked.
     pub(crate) fn open_updates(&mut self) {
         self.fleet.sidebar_open = false;
         self.settings_tab = SettingsTab::Updates;
@@ -1967,15 +1921,14 @@ impl DesktopSurfacesState {
         } = &self.client_update_phase
         {
             let msg = message.clone();
-            if let Some(run) = self.fleet.run.as_mut() {
-                if let Some(desktop) = run.desktop.as_mut() {
+            if let Some(run) = self.fleet.run.as_mut()
+                && let Some(desktop) = run.desktop.as_mut() {
                     desktop.status = StepStatus::Failed(msg);
                     desktop.install_dispatched = false;
                     if desktop.coordinates_local_host {
                         run.connected_host = None;
                     }
                 }
-            }
             clear_saved_run(&self.client_update_env.work_dir);
         }
     }
@@ -2031,14 +1984,13 @@ impl DesktopSurfacesState {
                         persist_needed = !desktop_failed_sync;
                         clear_saved_needed = desktop_failed_sync;
                     }
-                    ClientUpdatePhase::Ready { staged, .. } if staged.version == desktop.version => {
-                        if !desktop.install_dispatched
+                    ClientUpdatePhase::Ready { staged, .. } if staged.version == desktop.version
+                        && !desktop.install_dispatched
                             && matches!(desktop.status, StepStatus::Running { .. })
-                        {
+                        => {
                             desktop.status = StepStatus::Waiting;
                             changed = true;
                         }
-                    }
                     _ => {}
                 }
             }

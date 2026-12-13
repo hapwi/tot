@@ -1,3 +1,4 @@
+import { isUserMessageItem } from "./contracts.ts";
 import { createHash } from "node:crypto";
 import { actingFor, type ActingFor } from "../acting-for.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
@@ -125,7 +126,7 @@ function verifyEvidence(
   const { id: threadId, projectId } = projection.thread;
   const exact = { environmentId: session.environmentId, threadId };
   const messages = projection.messages.filter((message) => message.role === "user" && message.threadId === threadId);
-  const userItems = projection.turnItems.filter((item) => item.type === "user_message");
+  const userItems = projection.turnItems.filter((item) => isUserMessageItem(item));
   const current = projection.runs.find((run) => run.id === runId && run.threadId === threadId);
   const origins: EvidenceOrigin[] = [];
   const verified: string[] = [];

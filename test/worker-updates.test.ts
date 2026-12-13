@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
-import { workSummary } from "../src/work-summary.ts";
+
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";

@@ -85,7 +85,7 @@ export async function createRepositoryGroup(baseDir: string, environment: string
     await mkdir(project);
     for (const e of entries) await checkout(project, e, "HEAD");
     await writeFile(join(stage, "members.json"), JSON.stringify({
-      environment, members: entries.map(({ origin: _, ...member }) => member),
+      environment, members: entries.map(({ origin: _omitted, ...member }) => member),
     }), { mode: 0o600 });
   });
   const saved = await readGroup(root);

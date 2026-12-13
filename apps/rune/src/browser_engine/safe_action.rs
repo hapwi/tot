@@ -58,10 +58,9 @@ impl PageAction {
             _ => false,
         };
         if !valid { return None; }
-        if let Some(confirm) = input.get("confirm") {
-            if !confirm.as_array().is_some_and(|v| v.len() <= 16
+        if let Some(confirm) = input.get("confirm")
+            && !confirm.as_array().is_some_and(|v| v.len() <= 16
                 && v.iter().all(|s| s.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256))) { return None; }
-        }
         Some(Self { kind, input: Value::Object(input.clone()), scope: None })
     }
 

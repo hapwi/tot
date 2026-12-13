@@ -148,13 +148,13 @@ export default function Office({ ticket }: { ticket: string }) {
       ? Slides
       : Word;
   return (
-    <main className="office" data-active={working || updated}>
+    <main data-office="" data-active={working || updated}>
       {!native && (
         <header>
           <strong title={file?.path}>{file?.path.split("/").pop() ?? "Opening document…"}</strong>
           <span role="status">{status}</span>
           <button
-            className="primary"
+            data-primary=""
             disabled={!ready || !!offline}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void ask().catch(failure)}

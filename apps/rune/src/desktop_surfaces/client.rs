@@ -476,19 +476,6 @@ impl DesktopClient {
         Ok(())
     }
 
-    pub fn clean_project_storage(
-        &self,
-        project_id: &str,
-    ) -> Result<ProjectStorageCleanupResult, String> {
-        if !self.scopes.can_manage_limits {
-            return Err("Cleaning project storage requires full control access.".into());
-        }
-        self.post_json(
-            "/api/projects/clean-storage",
-            &json!({ "projectId": project_id }),
-        )
-    }
-
     pub fn import_projects(&self) -> Result<(), String> {
         if !self.scopes.can_manage_limits {
             return Err("Importing projects requires full control access.".into());
@@ -754,6 +741,7 @@ impl DesktopClient {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn select_lead_model(
         &self,
         provider_id: &str,

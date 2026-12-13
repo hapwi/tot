@@ -67,11 +67,7 @@ export async function withSmokeScratch(run: (directory: string, start: Start) =>
   };
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
-  try {
-    await run(directory, start);
-  } catch (error) {
-    if (!cancelled) throw error;
-  } finally {
+  const cleanup = async () => {
     try {
       if (await (stopping ?? stop())) {
         const current = await lstat(directory);
@@ -89,5 +85,12 @@ export async function withSmokeScratch(run: (directory: string, start: Start) =>
       process.off("SIGTERM", cancel);
       if (cancelled) process.exitCode = cancelled === "SIGINT" ? 130 : 143;
     }
+  };
+  try {
+    await run(directory, start);
+  } catch (error) {
+    if (!cancelled) throw error;
+  } finally {
+    await cleanup();
   }
 }

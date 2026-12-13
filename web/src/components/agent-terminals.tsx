@@ -51,7 +51,8 @@ function HostTerminalsMenu() {
       <PopoverContent
         align="end"
         aria-label="Agent terminals"
-        className="tot-terminal-popover w-80 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
+        data-terminal-popover=""
+        className="w-80 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
       >
         <div className="flex h-10 items-center justify-between border-b px-3">
           <span className="text-sm font-medium">Terminals</span>

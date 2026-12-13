@@ -469,7 +469,7 @@ describe("PullRequestSyncReactor", () => {
             },
           ]);
           assert.deepStrictEqual(
-            (yield* Ref.get(fixture.syncCommands)).map(({ commandId: _, ...rest }) => rest),
+            (yield* Ref.get(fixture.syncCommands)).map(({ commandId: _omitted, ...rest }) => rest),
             [
               {
                 type: "thread.pull-request-link.sync",
@@ -928,7 +928,7 @@ describe("PullRequestSyncReactor", () => {
             ],
           );
           assert.deepStrictEqual(
-            (yield* Ref.get(fixture.linkCommands)).map(({ commandId: _, ...rest }) => rest),
+            (yield* Ref.get(fixture.linkCommands)).map(({ commandId: _omitted, ...rest }) => rest),
             [
               {
                 type: "thread.pull-request.link",

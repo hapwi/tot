@@ -348,7 +348,7 @@ export async function buildRune({
   await writeRuneNotices(root, rust, resources);
 
   const baseIdentity = {
-    shell: SHELL,
+    shell: SHELL as typeof SHELL,
     product: "Tot" as const,
     version,
     platform,

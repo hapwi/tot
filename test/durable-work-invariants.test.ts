@@ -130,11 +130,11 @@ test("one due wake keeps its exact accepted owner under 72 gate, retirement and 
             );
             assert.deepEqual(
               [
-                saved?.event.workId,
-                saved?.event.environmentId,
-                saved?.event.threadId,
-                saved?.event.runId,
-                saved?.event.wakeKey,
+                saved?.event?.workId,
+                saved?.event?.environmentId,
+                saved?.event?.threadId,
+                saved?.event?.runId,
+                saved?.event?.wakeKey,
               ],
               ["task", "env", "thread", "run", wake.key],
             );

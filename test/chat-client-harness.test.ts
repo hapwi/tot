@@ -10,7 +10,7 @@ import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { prepareDeveloperBrief, trackedQuestionText } from "../src/chat/developer-brief.ts";
 import { NativeMcp } from "../src/chat/native-mcp.ts";
 import { NativeWebClient } from "../src/chat/web-client.ts";
-import { nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
+import { nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
 
 test("brief compiler combines accepted feedback, selects independent subsets and rejects unrelated sources, and keeps concrete criteria", (t) => {
@@ -141,7 +141,7 @@ test("project bots can dispatch a scoped subagent when native tool discovery fai
     runtimeProviderSessionId: "parent-session", nativeAuthorizationHeader: "fixture",
   };
   const projection = nativeProjection({
-    thread: { id: threadId },
+    thread: nativeThread(threadId),
     providerThreads: [{
       id: "provider-thread", providerInstanceId: claims.providerInstanceId,
       providerSessionId: claims.runtimeProviderSessionId,
@@ -174,8 +174,9 @@ test("project bots can dispatch a scoped subagent when native tool discovery fai
     assert.equal(available.filter((tool) => tool.name === name).length, 1);
   assert.ok(!available.some((tool) => tool.name === "t3_thread_launch"));
   const schema = available.find((tool) => tool.name === "delegate_task")?.inputSchema;
-  assert.ok(schema?.properties?.worktreeBase);
-  assert.ok(schema?.properties?.userEvidence);
+  const properties = schema?.properties as Record<string, unknown>;
+  assert.ok(properties?.worktreeBase);
+  assert.ok(properties?.userEvidence);
   assert.equal(lists, 1);
   const invocation = { claims, projection, assertCurrent: () => {} };
   const target = { providerInstanceId: "judge", model: "judge-model", options: { effort: "medium" } };
@@ -186,6 +187,7 @@ test("project bots can dispatch a scoped subagent when native tool discovery fai
   };
   await bridge.childCall(claims, "orchestrator_capabilities", {}, invocation);
   const result = await bridge.childCall(claims, "delegate_task", args, invocation);
+  assert.ok("structuredContent" in result);
   assert.equal((result.structuredContent as { taskId: string }).taskId, "eval-task");
   assert.deepEqual(calls.map((call) => call.name), ["orchestrator_capabilities", "delegate_task"]);
   const forwarded = calls[1].arguments as typeof args;

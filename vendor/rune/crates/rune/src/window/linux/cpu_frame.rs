@@ -178,7 +178,7 @@ impl Host {
                 wayland_present: (self.wayland && self.frame_presented.wanted())
                     .then(|| crate::platform::wayland::presentation::SurfacePresentation::for_window(&window))
                     .flatten(),
-                wayland_transient,
+                _wayland_transient: wayland_transient,
                 float_on_open: crate::window::chrome::float_on_open::State::new(self.float_on_open),
                 ..Default::default()
             },

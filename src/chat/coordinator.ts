@@ -1868,7 +1868,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                         row.sourceThreadId === item.projection.thread?.id) &&
                       row.item != null,
                   )
-                  .map((row: { item: unknown }) => row.item),
+                  .map((row) => row.item),
                 ...(item.projection.turnItems ?? []),
               ],
             },
@@ -1922,7 +1922,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.settleProjection(snapshotProjection);
       } else {
         if (
-          item.event.type === "provider-turn.updated" &&
+          item.kind === "event" && item.event.type === "provider-turn.updated" &&
           item.event.threadId === session.threadId &&
           typeof item.event.runId === "string"
         )
@@ -3600,7 +3600,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       do {
         if (identity(this.session()) !== key)
           throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
-        const page = await this.rpc.request("orchestration.mainPublicFacts", {
+        const page: import("./t3-client.ts").NativeMethods["orchestration.mainPublicFacts"]["output"] = await this.rpc.request("orchestration.mainPublicFacts", {
           threadId: session.threadId,
           after,
         });
@@ -4452,7 +4452,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       }
       let nativeImageThread: string | undefined;
       if (projectBot && childProjection && body.method === "tools/call") {
-        const args = body.params?.arguments;
+        const args = isRecord(body.params?.arguments) ? body.params.arguments : undefined;
         const tool = body.params?.name;
         const resultRead = tool === "task_status" && isRecord(args);
         const workerRead = (tool==="tot_project_dev_server" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
@@ -4466,7 +4466,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           throw new Error("This project question is read-only. Answer from your own files, evidence or pull requests.");
         if (tool === projectFilesTool.name && args?.action === "write") {
           const ref = childProjection.providerThreads.find(thread => thread.id === owner.run.providerThreadId)?.nativeThreadRef;
-          if (ref?.driver === "codex" && ref.strength === "strong") nativeImageThread = ref.nativeId;
+          if (ref?.driver === "codex" && ref.strength === "strong" && typeof ref.nativeId === "string") nativeImageThread = ref.nativeId;
         }
         const monitor = prWatchNotice(childProjection.messages.find((message) =>
           message.id === owner.run.userMessageId));

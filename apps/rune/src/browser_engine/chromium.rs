@@ -422,7 +422,8 @@ impl Engine {
                 self.runtime.spawn(async move {
                     let result = if let Some(tab) = tab {
                         let _lock = tab.action.lock().await;
-                        let result = if guard.live() && *tab.url.lock().unwrap() == url {
+
+                        if guard.live() && *tab.url.lock().unwrap() == url {
                             *tab.guard.lock().unwrap() = Some(guard);
                             let result = tokio::time::timeout(
                                 Duration::from_secs(7),
@@ -435,8 +436,7 @@ impl Engine {
                             result
                         } else {
                             None
-                        };
-                        result
+                        }
                     } else {
                         None
                     };

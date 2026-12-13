@@ -78,7 +78,7 @@ fn spawn_scripted_server(
             }
             let req_body = String::from_utf8(req_body).unwrap_or_default();
             // Background reads this test doesn't script (update checks, artwork) get a 404.
-            if method == "GET" && path != expected_path {
+            if (method == "GET" || path == "/api/review") && path != expected_path {
                 let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 continue;
             }

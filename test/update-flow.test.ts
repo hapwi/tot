@@ -102,5 +102,9 @@ test("update polls stay on the faster intervals", async () => {
   assert.match(client, /hostReconnectWaitMs/);
   assert.match(installer, /\/api\/machines\?identity=1/);
   assert.match(installer, /\/api\/host-update-boundary/);
-  assert.doesNotMatch(installer, /\/api\/state\?messages=1/);
+  // A legacy host may need one fallback after the identity route returns 404.
+  const fallback = installer.indexOf("/api/state?messages=1");
+  assert.ok(fallback > 0);
+  assert.match(installer.slice(fallback - 150, fallback), /if \(status.status === 404\)/);
+  assert.equal(installer.lastIndexOf("/api/state?messages=1"), fallback);
 });

@@ -123,17 +123,17 @@ export type ThreadManagementTerminalRunStatus = Extract<
 export interface ThreadManagementSendInput {
   readonly targetRunId?: RunId | undefined;
   readonly resumeRunId?: RunId | undefined;
-  readonly resumeQueuedRunIds?: ReadonlyArray<RunId>;
+  readonly resumeQueuedRunIds?: ReadonlyArray<RunId> | undefined;
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
-  readonly scheduledTaskId?: ScheduledTaskId;
-  readonly senderThreadId?: ThreadId;
-  readonly notification?: OrchestrationV2Notification;
+  readonly scheduledTaskId?: ScheduledTaskId | undefined;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly notification?: OrchestrationV2Notification | undefined;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
-  readonly modelSelection?: ModelSelection;
+  readonly modelSelection?: ModelSelection | undefined;
   readonly mode: ThreadManagementSendMode;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;

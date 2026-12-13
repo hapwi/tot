@@ -34,7 +34,7 @@ test("an internal project follow-through does not appear as foreground work", ()
       summary: "Calendar follow-through",
     },
   });
-  const projection = nativeProjection({ runs: [run], messages: [input] });
+  const projection = nativeProjection({ runs: [run], messages: [input] }) as NonNullable<Parameters<typeof foregroundChatRun>[0]>;
   assert.equal(foregroundChatRun(projection), null);
   const followup = nativeMessage("steered", { runId: run.id, role: "user", createdBy: "user" });
   assert.equal(foregroundChatRun({ ...projection, messages: [input, followup] }), run);

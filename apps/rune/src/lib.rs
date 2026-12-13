@@ -155,6 +155,7 @@ struct CachedHistory {
     worker_segments: Vec<worker_history::ActivitySegment>,
     cursor: Option<HistoryCursor>,
     job: Latest<Result<HistoryPage, HistoryError>>,
+    foreground: Option<(Instant, worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>)>,
     prefetch_started_at: Option<Arc<OnceLock<Instant>>>,
     loaded: bool,
     position: Option<TranscriptPosition>,
@@ -707,7 +708,7 @@ impl State {
             earlier_conversation: None,
             worker_page_seams: HashSet::new(),
             worker_segments: Vec::new(),
-            position: None, expanded: HashSet::new(), job,
+            position: None, expanded: HashSet::new(), job, foreground: None,
             prefetch_started_at: Some(prefetch_started_at),
         });
     }
@@ -1101,11 +1102,11 @@ impl State {
         }
         let (key, last) = (key.into_owned(), last.to_owned());
         self.post_persona_read(&last);
-        if let Some(store) = &self.read_receipt_store {
-            match store.record_if_current(&key, self.read_receipts.get(&key).map(String::as_str), &last) {
-                Ok(Some(receipts)) => { self.read_receipts = receipts; return true; }
-                Ok(None) | Err(_) => {}
-            }
+        if let Some(store) = &self.read_receipt_store
+            && let Ok(Some(receipts)) = store.record_if_current(&key, self.read_receipts.get(&key).map(String::as_str), &last)
+        {
+            self.read_receipts = receipts;
+            return true;
         }
         self.read_receipts.insert(key, last);
         if let Some(cache) = &self.startup_cache { cache.write_receipts(&self.read_receipts); }
@@ -1388,6 +1389,7 @@ impl State {
         })
     }
 
+    #[cfg(test)]
     fn jump_to_latest(&mut self, tx: &mut Tx) {
         self.away_from_latest = false;
         if let Some(mut scroll) = self.transcript_scroll.get() {
@@ -1434,7 +1436,16 @@ impl State {
                 .unwrap_or_else(|| "Worker".into());
         }
         if matches!(self.target(), History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) {
+            // Keep at most one cold project read across a quick switch. A pending
+            // send receipt or a worker read always stays on its original path.
+            let foreground = if matches!(self.target(), History::Thread(_)) && !self.history_loaded
+                && self.worker_history.is_pending() && self.history_tracking().is_none()
+            {
+                for slot in &mut self.recent { slot.foreground = None; }
+                Some((Instant::now(), std::mem::take(&mut self.worker_history)))
+            } else { None };
             self.recent.push_back(CachedHistory {
+                foreground,
                 target: self.target(),
                 messages: std::mem::take(&mut self.messages),
                 earlier: std::mem::take(&mut self.older_messages),
@@ -1480,6 +1491,11 @@ impl State {
         self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
+            if let Some((left, read)) = cached.foreground
+                && left.elapsed() < Duration::from_secs(2) && self.history_tracking().is_none()
+            {
+                self.worker_history = read;
+            }
             self.away_from_latest = cached.position.is_some();
             let mut opening = TranscriptOpening::new(cached.position, true);
             opening.cached = cached.loaded;
@@ -1498,7 +1514,9 @@ impl State {
         // A project may have finished loading while another tab was in front.
         // Consume that result before the first frame of this conversation.
         let prefetch_running = fresh_prefetch && self.history.is_pending();
-        let prefetched = self.history.take();
+        let resumed = self.worker_history.take(|| Err(HistoryError::Other("The project read stopped.".into())));
+        let resumed_ok = matches!(resumed, Some(Ok(_)));
+        let prefetched = resumed.or_else(|| self.history.take());
         let awaiting_prefetch = prefetch_running && prefetched.is_none();
         let used_prefetch = if let Some(Ok(page)) = prefetched {
             self.recent_loaded(page);
@@ -1509,7 +1527,7 @@ impl State {
         if matches!(target, History::Thread(_)) && !awaiting_prefetch {
             self.history.cancel();
         }
-        if !awaiting_prefetch && !(used_prefetch && fresh_prefetch) && !self.history_pending() { self.load(); }
+        if !awaiting_prefetch && !(used_prefetch && (fresh_prefetch || resumed_ok)) && !self.history_pending() { self.load(); }
     }
     fn composed_text(&self) -> String {
         std::iter::once(self.editor.text.trim())
@@ -1801,10 +1819,7 @@ impl State {
         }
         let send = self.send_started.get(&Page::Main)?;
         let entry = self.outbox.entries(&Page::Main).iter().find(|entry| entry.id == send.id);
-        match entry.map(|entry| &entry.status) {
-            Some(EntryStatus::Failed(_) | EntryStatus::Queued | EntryStatus::Held) => return None,
-            _ => {}
-        }
+        if let Some(EntryStatus::Failed(_) | EntryStatus::Queued | EntryStatus::Held) = entry.map(|entry| &entry.status) { return None }
         if send.receipt_phase == Some(SendPhase::Unconfirmed) {
             return Some(SendPhase::Unconfirmed);
         }
@@ -2086,8 +2101,8 @@ impl State {
             self.terminals_menu.open = false;
         } else if self.changes_menu.open {
             self.changes_menu.open = false;
-        } else if self.pins.close_menu() {
-        } else if self.surfaces.close() {
+        } else if self.pins.close_menu() || self.surfaces.close() {
+            // Escape was consumed by the topmost menu.
         } else if self.narrow.get() && self.sidebar {
             self.sidebar = false;
         } else if self.show_team {
@@ -2624,14 +2639,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if let Some(ev) = s.browser.take_workspace_shortcut() {
             changed |= on_key(s, &ev, tx);
         }
-        if let Some(forward) = s.browser.take_cycle() {
-            if work_area::cycle(&mut s.work_area_state, &mut s.browser, forward) {
+        if let Some(forward) = s.browser.take_cycle()
+            && work_area::cycle(&mut s.work_area_state, &mut s.browser, forward) {
                 changed = true;
                 if let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
                     tx.scroll_into_view_in("work-area-strip", key);
                 }
             }
-        }
     }
     changed |= workspace_view::voice_strip::poll(s, tx);
     #[cfg(not(target_os = "ios"))]
@@ -3008,16 +3022,20 @@ impl rune::Compositor<State> for ChromiumCompositor {
     fn draws_own(&self) -> bool { false }
 }
 
+struct WorkspaceAccess {
+    can_chat: bool,
+    can_operate: bool,
+    desktop_navigation: bool,
+    hosting_here: bool,
+}
+
 fn workspace(
     host: Host,
     client: desktop_surfaces::DesktopClient,
     work_area_client: work_area_client::WorkAreaClient,
     can_answer: bool,
     phone_host: Option<PhoneHost>,
-    can_chat: bool,
-    can_operate: bool,
-    desktop_navigation: bool,
-    hosting_here: bool,
+    WorkspaceAccess { can_chat, can_operate, desktop_navigation, hosting_here }: WorkspaceAccess,
     startup: Option<local_startup::Startup>,
 ) -> App<State> {
     let embedded = phone_host.is_some();
@@ -3280,7 +3298,12 @@ pub fn run(connection: Connection) -> Result<(), String> {
         None,
     )?;
     let can_answer = decisions::can_answer_from_scopes(None, !connection.access_token.is_empty());
-    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, None, true, true, false, false, None).run();
+    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, None, WorkspaceAccess {
+            can_chat: true,
+            can_operate: true,
+            desktop_navigation: false,
+            hosting_here: false,
+        }, None).run();
     Ok(())
 }
 
@@ -3388,7 +3411,7 @@ fn run_desktop_window(
     if let Some(startup) = &mut startup {
         startup.start();
     }
-    let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here, startup);
+    let app = workspace(host, client, work_area_client, can_answer, None, WorkspaceAccess { can_chat, can_operate, desktop_navigation: navigation, hosting_here }, startup);
     if hosting_here && !rune::is_headless() {
         run_hosting_window(app, quit)
     } else {
@@ -3485,12 +3508,8 @@ pub fn device_theme_colors(system_dark: bool) -> ThemeColors {
 /// Tot's canonical animated orb for a window without a workspace (the setup window). It
 /// follows the same reduced-motion and active-window rules, and shows work only while the
 /// window is doing some.
+#[derive(Default)]
 pub struct SetupOrb(orb::OrbController);
-impl Default for SetupOrb {
-    fn default() -> Self {
-        Self(orb::OrbController::new())
-    }
-}
 impl SetupOrb {
     /// Call at the start of the view with Rune's system reduced-motion setting.
     pub fn begin_view(&self, system_reduced_motion: bool) {
@@ -3573,7 +3592,7 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
                 open: Box::new(move |destination| open_destination(context, destination as u8)),
                 initial_page,
             };
-            workspace(host, client, work_area_client, can_answer, Some(phone), can_chat, can_operate, false, false, None)
+            workspace(host, client, work_area_client, can_answer, Some(phone), WorkspaceAccess { can_chat, can_operate, desktop_navigation: false, hosting_here: false }, None)
         })
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())

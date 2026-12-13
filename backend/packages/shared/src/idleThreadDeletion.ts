@@ -1,5 +1,5 @@
 type DeletionState = {
-  runs: readonly { id: string; status: string; queueHeld?: boolean | null }[];
+  runs: readonly { id: string; status: string; queueHeld?: boolean | null | undefined }[];
   runtimeRequests: readonly { status: string }[];
   subagents: readonly { status: string }[];
 };

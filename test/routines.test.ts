@@ -300,10 +300,10 @@ test("deleting one due routine while another starts does not strand the next due
   const deleted = f.scheduler.command({ ...f.input, clientRequestId: "deleted" }, "user-source") as Routine;
   const next = f.scheduler.command({ ...f.input, clientRequestId: "next" }, "user-source") as Routine;
   const start = f.runner.start;
-  f.runner.start = async (run) => {
+  f.runner.start = async (run, mayDispatch) => {
     if (run.routineId === first.id)
       f.scheduler.command({ action: "delete", id: deleted.id }, "user-source");
-    await start(run);
+    await start(run, mayDispatch);
   };
   f.now("2026-10-21T16:00:00Z");
   await f.scheduler.tick();
