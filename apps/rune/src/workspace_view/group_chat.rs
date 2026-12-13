@@ -39,6 +39,7 @@ struct Transcript {
 #[derive(Default)]
 struct Creator {
     name: TextEdit,
+    goal: TextEdit,
     members: BTreeSet<String>,
     /// The project bot whose project the chat is about.
     project: Option<String>,
@@ -49,6 +50,7 @@ enum Done {
     Read(String, Vec<Message>),
     Opened(String),
     Saved,
+    GoalSaved(String),
     Deleted,
 }
 
@@ -69,6 +71,8 @@ pub(crate) struct Panel {
     details: bool,
     adding: Option<BTreeSet<String>>,
     rename: Option<TextEdit>,
+    goal: Option<TextEdit>,
+    show_closed: bool,
     confirm_delete: bool,
     error: Option<String>,
     job: Latest<Result<Done, String>>,
@@ -93,6 +97,8 @@ impl Panel {
     /// Something above the room list is open: the creator, a room's details or (narrow) a room.
     pub(crate) fn back(&mut self) -> bool {
         if self.creator.take().is_some() { return true; }
+        if self.confirm_delete { self.confirm_delete = false; return true; }
+        if self.goal.take().is_some() { return true; }
         if self.adding.take().is_some() || self.rename.take().is_some() { return true; }
         if self.details { self.details = false; return true; }
         if self.single_pane.get() && self.room.is_some() { self.leave_room(); return true; }
@@ -101,6 +107,10 @@ impl Panel {
 
     fn leave_room(&mut self) {
         self.room = None;
+        self.details = false;
+        self.goal = None;
+        self.rename = None;
+        self.adding = None;
         self.messages.clear();
         self.loaded = false;
         self.seen = None;
@@ -142,6 +152,9 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 s.group_chat.seen = None;
                 s.group_chat.adding = None;
                 s.group_chat.rename = None;
+            }
+            Ok(Done::GoalSaved(id)) => {
+                if s.group_chat.room.as_ref() == Some(&id) { s.group_chat.goal = None; }
             }
             Ok(Done::Deleted) => {
                 s.group_chat.leave_room();
@@ -185,17 +198,19 @@ fn open(s: &mut State, id: String) {
     panel.rename = None;
 }
 
-fn send(s: &mut State) {
+fn send(s: &mut State, tx: &mut Tx) {
+    tx.focus_when_shown("group-input", false);
     let found = suggestions(s);
     if !found.is_empty() {
         let pick = s.group_chat.mention_pick.min(found.len() - 1);
         complete(s, &found[pick].1);
         return;
     }
-    let Some(id) = s.group_chat.room.clone() else { return };
+    let Some(id) = room(s).filter(|room| !room.closed).map(|room| room.id.clone()) else { return };
     let text = s.group_chat.draft.text.trim().to_owned();
     if text.is_empty() || s.group_chat.job.is_pending() { return; }
     s.group_chat.draft = TextEdit::default();
+    s.group_chat.draft.focused = true;
     let message_id = uuid::Uuid::new_v4().to_string();
     // Show the post at once; the reread replaces it with the saved one.
     s.group_chat.messages.push(Message {
@@ -224,7 +239,8 @@ fn create(s: &mut State) {
     let members = creator.members.iter().cloned().collect::<Vec<_>>();
     let name = creator.name.text.trim().to_owned();
     let project = creator.project.clone();
-    run(s, json!({"action": "create", "name": name, "memberIds": members, "projectBotId": project}), |value| {
+    let goal = creator.goal.text.trim().to_owned();
+    run(s, json!({"action": "create", "name": name, "goal": goal, "memberIds": members, "projectBotId": project}), |value| {
         value.get("id").and_then(Value::as_str).map(|id| Done::Opened(id.to_owned()))
             .ok_or_else(|| "The chat was not created.".into())
     });
@@ -443,12 +459,21 @@ fn room_list(s: &State, c: &Colors, docked: bool) -> El {
             tx.focus_when_shown("group-create-name", true);
         }));
     let mut rooms = s.catalog.groups.iter().collect::<Vec<_>>();
-    rooms.sort_by(|a, b| (a.working.is_empty(), &b.updated_at).cmp(&(b.working.is_empty(), &a.updated_at)));
+    rooms.sort_by(|a, b| (a.closed, a.working.is_empty(), &b.updated_at).cmp(&(b.closed, b.working.is_empty(), &a.updated_at)));
     let mut list = col().w_full().px(8.).py(8.).gap(2.);
     if rooms.is_empty() {
         list = list.child(label("No chats yet", META, c.muted).px(8.).pt(10.));
     }
+    let closed_count = rooms.iter().filter(|room| room.closed).count();
+    let mut closed_header = false;
     for room in rooms {
+        if room.closed && !closed_header {
+            closed_header = true;
+            let open = s.group_chat.show_closed;
+            list = list.child(quiet_button("group-closed", &format!("{} closed chats ({closed_count})", if open { "Hide" } else { "Show" }), c.secondary, c)
+                .expanded(open).on_press(|s: &mut State| s.group_chat.show_closed = !s.group_chat.show_closed));
+            if !open { break; }
+        }
         let id = room.id.clone();
         let selected = s.group_chat.room.as_ref() == Some(&room.id) && s.group_chat.creator.is_none();
         let line = if room.working.is_empty() {
@@ -515,6 +540,10 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
                 .color(c.text).placeholder("Chat name", c.muted).max_len(60)
                 .on_edit(|s: &mut State| &mut s.group_chat.creator.get_or_insert_default().name)
                 .on_submit(|s: &mut State, _| create(s))))
+        .child(well(col(), c, 9.).w_full().px(12.).py(10.).child(rune::auto_grow(
+            text_input(&creator.goal, NAV_ITEM).w_full().wrap_anywhere().key("group-create-goal")
+                .label("Chat goal").color(c.text).placeholder("What should this group accomplish? (optional)", c.muted)
+                .max_len(500).on_edit(|s: &mut State| &mut s.group_chat.creator.get_or_insert_default().goal), 1, 4)))
         .child(picker)
         .child(label("Members", SECTION, c.muted).pt(4.))
         .child(choices)
@@ -600,35 +629,34 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
     let stamp = |m: &Message| crate::work_area_project::models::parse_timestamp(&m.created_at);
     let continued = previous.is_some_and(|p| p.author == message.author &&
         match (stamp(p), stamp(message)) { (Some(a), Some(b)) => b - a < GROUP_SECONDS, _ => message.created_at.is_empty() });
+    let Author::Bot { id, name } = &message.author else {
+        let chips = mention_ranges(&message.text, &room_names(s, room)).into_iter()
+            .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>();
+        let content = label(&message.text, BUBBLE_BODY, c.prose).spans(chips)
+            .wrap_anywhere().selectable(true).max_w(544.);
+        let bubble = message_bubble(col(), false, c).key(format!("group-bubble/{}", message.id))
+            .max_w(572.).shrink().items_start().child(content);
+        return row().w_full().justify_end().pl(46.).pt(if continued { 0. } else { 6. })
+            .help(when(&message.created_at, now)).child(bubble);
+    };
     let body = message_body(s, message, c);
     if continued {
         return row().w_full().pl(46.).child(col().grow(1.).min_w(0.).child(body));
     }
-    let (avatar, name) = match &message.author {
-        Author::User => (identity_mark("You", None, None, 34., c), "You".to_owned()),
-        Author::Bot { id, name } => {
-            let name = room.members.iter().find(|m| &m.id == id).map_or(name.clone(), |m| m.name.clone());
-            (member_mark(s, id, &name, 34., c), name)
-        }
-        Author::System => unreachable!(),
-    };
+    let name = room.members.iter().find(|m| &m.id == id).map_or(name, |m| &m.name);
+    let avatar = member_mark(s, id, name, 34., c);
     row().w_full().gap(12.).items_start().pt(6.)
         .child(el().size(34., 34.).child(avatar))
         .child(col().grow(1.).shrink().min_w(0.).gap(2.)
             .child(row().gap(8.).items_center()
-                .child(label(&name, LABEL, c.text))
+                .child(label(name, LABEL, c.text))
                 .child(label(&when(&message.created_at, now), META, c.muted)))
             .child(body))
 }
 
-/// A member's words as Markdown, flowing in while the stream pacer reveals them. The user's own
-/// words stay plain text.
+/// A member's words as Markdown, flowing in while the stream pacer reveals them.
 fn message_body(s: &State, message: &Message, c: &Colors) -> El {
     let names = room(s).map(|room| room_names(s, room)).unwrap_or_default();
-    if let Author::User = message.author {
-        let chips = mention_ranges(&message.text, &names).into_iter().map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>();
-        return label(&message.text, BUBBLE_BODY, c.prose).spans(chips).w_full().wrap_anywhere().selectable(true);
-    }
     let paced = s.stream_reveal.shown(&message.id);
     let text = paced_slice(&message.text, &message.text, paced);
     let accent = c.accent;
@@ -650,7 +678,7 @@ fn message_body(s: &State, message: &Message, c: &Colors) -> El {
 
 fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
     let panel = &s.group_chat;
-    let can_send = !panel.draft.text.trim().is_empty();
+    let can_send = !panel.draft.text.trim().is_empty() && !panel.job.is_pending();
     let found = suggestions(s);
     let mut stack = col().w_full().gap(6.);
     if !found.is_empty() {
@@ -689,12 +717,12 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
             .on_edit(|s: &mut State| &mut s.group_chat.draft)
             .on_input_change(|s: &mut State, _| super::automatic_period(&mut s.group_chat.draft, &mut s.previous_space))
             .on_input_key(mention_key)
-            .on_submit(|s: &mut State, _| send(s)), 1, 8).grow(1.).min_w(0.))
+            .on_submit(send), 1, 8).grow(1.).min_w(0.))
         .child(el().key("group-send").size(34., 34.).center().radius(17.).self_end()
             .fill(if can_send { c.accent } else { c.well_hover }).role("button").label("Send")
             .disabled(!can_send).focusable(true).press_on_return().cursor(Cursor::Pointer)
             .child(glyph(&icons::ARROW_UP, 15., if can_send { c.card } else { c.muted }))
-            .on_press(send)))
+            .on_press_tx(send)))
 }
 
 fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool) -> El {
@@ -708,15 +736,18 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
         .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
         .expanded(panel.details).label(format!("{people}. Show chat details")).help("Members and chat details")
         .child(glyph(&crate::hugeicons::USER_MULTIPLE, 15., c.secondary).a11y_hidden())
-        .child(label(&people, META, c.text).a11y_hidden())
+        .child(label(&format!("Details · {}", room.members.len()), META, c.text).a11y_hidden())
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.group_chat.confirm_delete = false;
             s.group_chat.details = !s.group_chat.details;
             if s.group_chat.details { tx.focus_when_shown("group-details-close", tx.by_keys()); }
         });
     header = header
         .child(col().grow(1.).min_w(0.).gap(1.)
             .child(label(&room.name, LABEL, c.text).max_lines(1))
-            .children(room.project.as_ref().map(|p| label(&format!("About {}", p.name), META, c.muted).max_lines(1))))
+            .children(if room.goal.is_empty() {
+                room.project.as_ref().map(|p| label(&format!("About {}", p.name), META, c.muted).max_lines(1))
+            } else { Some(label(&room.goal, META, c.muted).max_lines(1).help(room.goal.clone())) }))
         .child(if panel.details { selected_fill(details, c) } else { details });
 
     // Keyed by room: opening another chat lands its messages at once instead of growing them in.
@@ -726,7 +757,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
         transcript = transcript.child(col().w_full().gap(8.).pt(24.).pb(12.)
             .child(faces(s, room, 34., c))
             .child(label(&format!("This is the start of {}", room.name), TITLE, c.text))
-            .child(label("@mention someone to ask them, or @everyone to ask the whole chat. Members can @mention each other to hand off.",
+            .child(label("Ask a question, name a member or use @everyone to hear from the whole chat.",
                 META, c.muted).max_w(460.).wrap()));
     }
     let mut previous: Option<&Message> = None;
@@ -756,14 +787,28 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
             .items_center().scroll(ScrollSpec { stick_bottom: true }).child(transcript))
         .child(col().w_full().px(16.).pb(12.).gap(4.).items_center()
             .child(row().w_full().max_w(760.).h(20.).px(4.).children(typing))
-            .child(col().w_full().max_w(760.).child(composer(s, room, c))))
+            .child(if room.closed {
+                row().w_full().max_w(760.).items_center().justify_center().gap(10.)
+                    .child(label("Chat closed", LABEL, c.muted))
+                    .child(quiet_button("group-reopen", "Reopen chat", c.accent, c)
+                        .disabled(panel.job.is_pending()).on_press(|s: &mut State| update(s, json!({"closed": false}))))
+            } else { col().w_full().max_w(760.).child(composer(s, room, c)) }))
+}
+
+fn save_goal(s: &mut State) {
+    let Some(id) = s.group_chat.room.clone() else { return };
+    let Some(goal) = s.group_chat.goal.as_ref().map(|edit| edit.text.trim().to_owned()) else { return };
+    if !s.group_chat.job.is_pending() {
+        run(s, json!({"action":"update", "id":id, "goal":goal}), move |_| Ok(Done::GoalSaved(id)));
+    }
 }
 
 /// The details panel: members (add, remove), the chat's name and deleting it.
 fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
     let panel = &s.group_chat;
     let busy = panel.job.is_pending();
-    let mut body = col().w_full().gap(14.).px(14.).py(12.);
+    let mut body = col().w_full().gap(14.).px(14.).py(12.)
+        .children(panel.error.as_ref().map(|error| label(error, META, c.error).wrap().role("alert")));
     // Name.
     body = body.child(match &panel.rename {
         Some(edit) => col().w_full().gap(6.)
@@ -792,6 +837,29 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
                 }))
         }
     });
+    let goal = room.goal.clone();
+    let mut section = col().w_full().gap(4.)
+        .child(row().w_full().items_center().child(label("Goal", META, c.muted).grow(1.))
+            .children(panel.goal.is_none().then(|| icon_button("group-edit-goal", "Edit goal", &crate::hugeicons::PEN_LINE, c)
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    s.group_chat.goal = Some(TextEdit::new(&goal));
+                    tx.focus_when_shown("group-goal", true);
+                }))));
+    if let Some(edit) = &panel.goal {
+        section = section.child(well(col(), c, 8.).w_full().px(10.).py(8.).child(rune::auto_grow(
+            text_input(edit, NAV_ITEM).key("group-goal").label("Chat goal").color(c.text)
+                .placeholder("What should this group accomplish?", c.muted).w_full().wrap_anywhere().max_len(500)
+                .on_edit(|s: &mut State| s.group_chat.goal.get_or_insert_default())
+                .on_submit(|s: &mut State, _| save_goal(s)), 2, 6)))
+            .child(row().w_full().justify_end().gap(4.)
+                .child(quiet_button("group-goal-cancel", "Cancel", c.secondary, c).on_press(|s: &mut State| s.group_chat.goal = None))
+                .child(quiet_button("group-goal-save", "Save", c.accent, c).disabled(busy).on_press(save_goal)));
+    } else {
+        section = section.child(if room.goal.is_empty() {
+            label("Add a goal to guide everyone’s replies.", NAV_ITEM, c.muted).wrap()
+        } else { label(&room.goal, NAV_ITEM, c.text).wrap_anywhere().selectable(true) });
+    }
+    body = body.child(section);
     if let Some(project) = &room.project {
         body = body.child(col().w_full().gap(2.)
             .child(label("Project", META, c.muted))
@@ -847,6 +915,16 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
             .child(icon_button("group-add-cancel", "Cancel", &crate::hugeicons::CANCEL, c).on_press(|s: &mut State| s.group_chat.adding = None))
             .child(add)));
     }
+    let closed = room.closed;
+    body = body.child(col().w_full().gap(6.).items_start()
+        .child(quiet_button("group-toggle-closed", if closed { "Reopen chat" } else { "Close chat" }, c.text, c)
+            .disabled(busy).on_press(move |s: &mut State| {
+                s.group_chat.confirm_delete = false;
+                update(s, json!({"closed": !closed}));
+            }))
+        .child(label(if closed { "Reopen to send messages." } else { "Keep the history and stop new replies. Work already running can finish." }, META, c.muted).wrap())
+        .child(quiet_button("group-delete", "Delete chat", c.error, c).disabled(busy)
+            .on_press(|s: &mut State| s.group_chat.confirm_delete = true)));
     let id = room.id.clone();
     let confirm = panel.confirm_delete.then(|| row().w_full().h(44.).px(14.).gap(6.).items_center().fill(c.error.alpha(0.08)).role("alert")
             .child(label("Delete this chat?", NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
@@ -857,10 +935,8 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
     col().key("group-details-panel").w_full().h_full().min_h(0.)
         .child(header(docked, c)
             .child(label("Details", LABEL, c.text).grow(1.))
-            .child(icon_button("group-delete", "Delete chat", &crate::hugeicons::DELETE, c)
-                .on_press(|s: &mut State| s.group_chat.confirm_delete = true))
             .child(icon_button("group-details-close", "Close details", &crate::hugeicons::CANCEL, c)
-                .on_press(|s: &mut State| s.group_chat.details = false)))
+                .on_press(|s: &mut State| { s.group_chat.details = false; s.group_chat.confirm_delete = false; })))
         .children(confirm)
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
@@ -887,7 +963,7 @@ fn welcome(s: &State, c: &Colors, docked: bool) -> El {
         .child(label("Put project bots, personas and Tot in one conversation so they can plan together, then each one takes its part back to its own project.",
             META, c.muted).w_full().wrap())
         .child(col().w_full().gap(8.).py(6.).px(4.)
-            .child(point("@mention someone to ask them, or @everyone to ask the whole chat."))
+            .child(point("Ask a question, name a member or use @everyone to hear from everyone."))
             .child(point("Bots @mention each other to hand off, and pause after a few turns until you reply."))
             .child(point("Add Tot when you want your lead in the room too.")))
         .child(primary_button("group-start", "Start a chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -970,6 +1046,82 @@ mod tests {
             "latest": {"text": "Ready", "at": "2026-12-09T10:00:00Z", "author": bot.name},
         }])).unwrap();
         s
+    }
+
+    #[test]
+    fn group_send_keeps_the_next_draft_focused() {
+        for click in [false, true] {
+            let mut s = room_state();
+            super::show_for_test(&mut s, "g1", json!([]));
+            let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
+            rt.on_key = Some(on_key);
+            settle(&mut rt);
+            press(&mut rt, "group-input");
+            rt.key(KeyEvent { key: Key::Text("First".into()), mods: Default::default() });
+            settle(&mut rt);
+            if click {
+                press(&mut rt, "group-send");
+            } else {
+                rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            }
+            settle(&mut rt);
+            assert_eq!(rt.state.group_chat.messages.len(), 1);
+            assert!(rt.state.group_chat.draft.focused, "click={click}");
+            rt.key(KeyEvent { key: Key::Text("Next".into()), mods: Default::default() });
+            rt.frame(0.);
+            assert_eq!(rt.state.group_chat.draft.text, "Next");
+        }
+    }
+
+    #[test]
+    fn group_user_messages_hug_the_right_edge_and_wrap() {
+        for width in [390., 1100.] {
+            let mut s = room_state();
+            super::show_for_test(&mut s, "g1", json!([
+                {"id":"short","author":{"kind":"user"},"text":"Hi","createdAt":""},
+                {"id":"long","author":{"kind":"user"},"text":"@Tot check this ".repeat(15),"createdAt":""}
+            ]));
+            let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+            settle(&mut rt);
+            let [x, _, w, _] = find(&rt, "group-rows/g1").unwrap();
+            for id in ["short", "long"] {
+                let [left, _, bw, _] = find(&rt, &format!("group-bubble/{id}")).unwrap();
+                assert!(left > x + 40. && (x + w - left - bw - 4.).abs() < 2., "{width} {id} {x} {w} {left} {bw}");
+                if id == "short" { assert!(bw < 90.); }
+            }
+            assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("You")));
+        }
+    }
+
+    #[test]
+    fn group_details_edit_goal_confirm_delete_and_reopen_closed_chats() {
+        let mut s = room_state();
+        s.catalog.groups[0].goal = "Check hosting".into();
+        super::show_for_test(&mut s, "g1", json!([]));
+        let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "group-details");
+        settle(&mut rt);
+        press(&mut rt, "group-edit-goal");
+        settle(&mut rt);
+        assert_eq!(rt.state.group_chat.goal.as_ref().unwrap().text, "Check hosting");
+        press(&mut rt, "group-goal-cancel");
+        settle(&mut rt);
+        assert!(find(&rt, "group-toggle-closed").is_some());
+        press(&mut rt, "group-delete");
+        settle(&mut rt);
+        assert!(find(&rt, "group-delete-confirm").is_some());
+        press(&mut rt, "group-delete-cancel");
+        press(&mut rt, "group-details-close");
+        rt.state.catalog.groups[0].closed = true;
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(find(&rt, "group-input").is_none());
+        assert!(find(&rt, "group-reopen").is_some());
+        assert!(find(&rt, "group/g1").is_none());
+        press(&mut rt, "group-closed");
+        settle(&mut rt);
+        assert!(find(&rt, "group/g1").is_some());
     }
 
     #[test]

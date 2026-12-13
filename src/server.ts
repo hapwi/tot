@@ -536,7 +536,8 @@ const groupRooms = new GroupRooms({
   totName: () => botName(store),
   members: () => [...actAs.list(), ...actAs.projectBots()].map(({ id, name, description, projectBot }) =>
     ({ id, name, description, projectBot: Boolean(projectBot) })),
-  send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true }),
+  send: (id, text, sourceId, room, mayDispatch) =>
+    personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true, room, mayDispatch }),
   replyTo: (threadId, messageId) => personaThreads.replyTo(threadId, messageId),
   async submitToTot(text, id, room) {
     const session = chatProvider.session();
@@ -1751,9 +1752,9 @@ const server = createServer(async (req, res) => {
         try {
           if (action === "list") return json(res, 200, { groups: groupRooms.list() });
           if (action === "read" && typeof id === "string") return json(res, 200, groupRooms.read(id));
-          if (action === "create") return json(res, 200, groupRooms.create(input.name, input.memberIds, input.projectBotId));
+          if (action === "create") return json(res, 200, groupRooms.create(input.name, input.memberIds, input.projectBotId, input.goal));
           if (action === "update" && typeof id === "string")
-            return json(res, 200, groupRooms.update(id, { name: input.name, memberIds: input.memberIds, projectBotId: input.projectBotId }));
+            return json(res, 200, groupRooms.update(id, { name: input.name, memberIds: input.memberIds, projectBotId: input.projectBotId, goal: input.goal, closed: input.closed }));
           if (action === "delete" && typeof id === "string") return json(res, 200, groupRooms.delete(id));
           if (action === "stop" && typeof id === "string") return json(res, 200, groupRooms.stop(id));
           if (action === "post" && typeof id === "string") {

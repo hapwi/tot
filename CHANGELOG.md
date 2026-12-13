@@ -2,8 +2,18 @@
 
 ## Unreleased
 
+### New
+
+- Set a shared goal when creating a group chat or edit it in Details. Close finished chats and reopen them from the chat list, or choose Delete chat and confirm.
+
+### Changed
+
+- Project bots and personas now keep separate conversations for each group. Follow-ups can reach the last speaker without an @mention. A teammate can ask another member for help once per turn, and busy members receive follow-ups in order.
+- Your group messages appear on the right in chat bubbles without an avatar.
+
 ### Fixed
 
+- The group composer keeps focus after pressing Enter or clicking Send.
 - If you send a request to the wrong project bot, tell it which project the request is for. It can pass the request, attachments and limits directly to that bot without asking you to repeat them or going through the main Tot chat.
 
 ## 2.24.0 - 2026-12-13

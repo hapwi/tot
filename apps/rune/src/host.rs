@@ -453,6 +453,10 @@ pub struct GroupLatest {
 #[serde(rename_all = "camelCase")]
 pub struct GroupRoom {
     pub id: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub closed: bool,
     pub name: String,
     #[serde(default)]
     pub members: Vec<GroupMember>,

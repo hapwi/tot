@@ -6081,6 +6081,7 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
     pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
     settle(&mut rt);
     capture(&mut rt, "pending");
+    assert!(rt.state.editor.focused, "composer lost focus on send");
     assert_eq!(status(&rt, "Sending…"), 0, "no text below the sending bubble");
     assert!(find(&rt, &format!("{key}/delivery-status")).is_none());
 
@@ -6125,6 +6126,7 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
         });
         settle(&mut rt);
         capture(&mut rt, if label.is_empty() { "delivered" } else { label });
+        assert!(rt.state.editor.focused, "composer lost focus on delivery");
         assert_eq!(status(&rt, "Check the project."), 1);
         assert_eq!(status(&rt, "Queued") + status(&rt, "Held"), 0);
         assert_eq!(find(&rt, &key), Some(before), "queue state must not move or resize the row");
