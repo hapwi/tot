@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.24.0
+
+## 2.24.0 - 2026-12-13
 
 ### New
 
@@ -25,6 +26,11 @@ Candidate: 2.24.0
 - The browser refreshes previews after terminal changes even when discovery is already underway.
 - Dictation captures the start of a sentence while the model loads and stops accepting audio when you press Finish. Suggested replies skip internal task notices and repeated attachment prompts.
 - On mobile, the Work area closes when none of its tabs are available.
+
+<!--
+Verified published Stable release 480347899 (2026-12-13), source 60091113ea2b52a912d1397829f770afc5ef3b7c, 13 assets.
+Verified public downloads release 480350386 (hapwi/tot-releases, v2.24.0), 10 matching assets.
+-->
 
 ## 2.23.0 - 2026-12-13
 
