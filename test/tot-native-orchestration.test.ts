@@ -8591,3 +8591,44 @@ test("a child result keeps the request's browser profile and checks it before bl
   });
   assert.equal((await f.call("tot_requests", blocked)).status, "blocked");
 });
+
+test("private secret requests bind the live card to its originating run and never return the value", async t => {
+  const f = fixture(t);
+  const { nativeMcp } = f.chat;
+  const threadId = f.parent.thread.id;
+  const waiting = Promise.withResolvers<void>();
+  const shown = Promise.withResolvers<void>();
+  t.mock.method(f.chat, "notify", () => {
+    if (nativeMcp.privateCards().length) shown.resolve();
+  });
+  t.mock.method(f.chat.rpc, "request", async (tag: string, args: any) => {
+    if (tag === "secrets.answerRequest") {
+      assert.deepEqual(args, { threadId, turnItemId: "item", answer: { type: "save", secret: "fixture-value" } });
+      waiting.resolve();
+    }
+    return f.parent;
+  });
+  t.mock.method(nativeMcp, "client", () => ({
+    rpc: async (method: string) => {
+      if (method === "tools/list") return { tools: [{ name: "request_secret", inputSchema: { type: "object" } }] };
+      f.parent.turnItems.push({ type: "secret_request", threadId, id: "item", runId: "run",
+        secretStatus: "pending", label: "API key", reason: "Configure a test" });
+      await waiting.promise;
+      return { structuredContent: { status: "saved", secretRef: "one-use-reference" }, content: [] };
+    },
+  }) as never);
+  const call = f.invoke("request_secret", { label: "API key", reason: "Configure a test" });
+  await Promise.race([shown.promise, call.then(r => assert.fail(JSON.stringify(r)))]);
+  const [card] = nativeMcp.privateCards();
+  assert.equal(card.main, true);
+  assert.equal(card.id, "item");
+  const input = { id: card.id, threadId, action: "save", secret: "fixture-value" };
+  await assert.rejects(nativeMcp.answerSecret({ ...input, threadId: "other" }, () => {}));
+  await assert.rejects(nativeMcp.answerSecret(input, () => { throw Error("revoked"); }));
+  await nativeMcp.answerSecret(input, () => {});
+  const reply = await call;
+  assert.ok(!JSON.stringify(reply).includes("fixture-value"));
+  assert.equal(reply.result.structuredContent.secretRef, "one-use-reference");
+  assert.deepEqual(nativeMcp.privateCards(), []);
+  await assert.rejects(nativeMcp.answerSecret(input, () => {}));
+});

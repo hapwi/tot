@@ -343,8 +343,8 @@ impl Engine {
         self.chromium.as_ref()?.surface(id)
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-    pub(crate) fn chromium_key(&self,id:TabId, ev:&rune::KeyEvent)->bool {
-        self.chromium.as_ref().is_some_and(|e|e.key(id,ev))
+    pub(crate) fn chromium_key(&self,id:TabId, ev:&rune::KeyEvent, down:bool)->bool {
+        self.chromium.as_ref().is_some_and(|e|e.key(id,ev,down))
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     pub(crate) fn private_open(&self,id:TabId,url:String){

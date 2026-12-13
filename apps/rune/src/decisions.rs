@@ -229,7 +229,11 @@ pub struct DecisionState {
     host: Host,
     pub can_answer: bool,
     wake: Option<Waker>,
-    refresh_job: Latest<DecisionsSnapshot>,
+    refresh_job: Latest<(DecisionsSnapshot, Vec<crate::host::PrivateRequest>)>,
+    private_requests: Vec<crate::host::PrivateRequest>,
+    private_fields: HashMap<String, [TextEdit; 2]>,
+    private_job: Latest<(String, bool)>,
+    private_error: Option<String>,
     submissions: HashMap<DecisionId, Latest<SubmissionResult>>,
     pub items: Vec<DecisionCard>,
     drafts: HashMap<DecisionId, DecisionDraft>,
@@ -254,6 +258,10 @@ impl DecisionState {
             can_answer,
             wake: None,
             refresh_job: Latest::default(),
+            private_requests: Vec::new(),
+            private_fields: HashMap::new(),
+            private_job: Latest::default(),
+            private_error: None,
             submissions: HashMap::new(),
             items: Vec::new(),
             drafts: HashMap::new(),
@@ -274,6 +282,7 @@ impl DecisionState {
 
     pub fn set_waker(&mut self, wake: Waker) {
         self.refresh_job.set_waker(wake.clone());
+        self.private_job.set_waker(wake.clone());
         for job in self.submissions.values() {
             job.set_waker(wake.clone());
         }
@@ -300,8 +309,23 @@ impl DecisionState {
     /// Returns `true` when UI state changed.
     pub fn poll(&mut self, catalog: &Catalog) -> bool {
         let mut changed = false;
-        if let Some(snapshot) = self.refresh_job.take() {
+        if let Some((snapshot, private)) = self.refresh_job.take() {
+            self.private_fields.retain(|id, _| private.iter().any(|r| &r.id == id));
+            for request in &private {
+                self.private_fields.entry(request.id.clone()).or_insert_with(private_fields);
+            }
+            self.private_requests = private;
             self.apply_snapshot(snapshot, catalog);
+            changed = true;
+        }
+        if let Some((id, ok)) = self.private_job.take() {
+            if ok {
+                self.private_requests.retain(|r| r.id != id);
+                self.private_fields.remove(&id);
+            } else {
+                self.private_error = Some(id);
+            }
+            self.refresh();
             changed = true;
         }
         let finished: Vec<_> = self
@@ -1371,6 +1395,71 @@ fn lbl(value: &str, font: TextStyle, color: Color) -> El {
 
 fn glyph(i: &'static rune::Icon, size: f32, color: Color) -> El {
     icon(i, size).color(color)
+}
+
+fn private_fields() -> [TextEdit; 2] {
+    [TextEdit::new("").secure(), TextEdit::new("").secure()]
+}
+
+impl DecisionState {
+    fn answer_private(&mut self, id: &str, decline: bool) {
+        if !self.can_answer || self.private_job.is_pending() { return; }
+        let Some(card) = self.private_requests.iter().find(|r| r.id == id).cloned() else { return; };
+        let Some(fields) = self.private_fields.get_mut(id) else { return; };
+        if !decline && !card.handoff && (fields[1].text.is_empty() ||
+            (card.username && fields[0].text.is_empty())) { return; }
+        let [mut user, mut value] = std::mem::replace(fields, private_fields());
+        let username = std::mem::take(&mut user.text);
+        let secret = std::mem::take(&mut value.text);
+        self.private_error = None;
+        let host = self.host.clone();
+        self.private_job.request((), move |_| {
+            let ok = host.answer_private(&card, decline, username, secret);
+            (card.id, ok)
+        });
+    }
+}
+
+pub fn private_card<S: 'static>(
+    state: &DecisionState, main: bool, thread: Option<&str>, width: f32, c: &ThemeColors,
+    access: impl Fn(&mut S) -> &mut DecisionState + Copy + 'static,
+) -> Option<El> {
+    if !state.can_answer { return None; }
+    let card = state.private_requests.iter().find(|r|
+        (main && r.main) || thread == Some(r.thread_id.as_str()))?;
+    let fields = state.private_fields.get(&card.id)?;
+    let busy = state.private_job.is_pending();
+    let title = if card.kind == "secret" { card.title.clone() } else { format!("Sign in to {}", card.origin) };
+    let detail = if card.handoff { "Enter details privately in the browser, then hand the tab back to Tot." }
+        else if card.kind == "secret" { &card.reason } else { "Send once to this site. Your details stay out of chat." };
+    let mut body = col().key(format!("private/{}", card.id)).w(width).px(12.).py(12.).gap(8.)
+        .fill(c.panel).radius(12.).border(1., c.edge)
+        .child(lbl(&title, TITLE, c.text).wrap_anywhere())
+        .child(lbl(detail, META, c.muted).wrap_anywhere());
+    if !card.handoff {
+        for index in (if card.username { 0 } else { 1 })..2 {
+            let hint = if index == 0 { "Username or email" } else if card.kind == "code" { "One-time code" }
+                else if card.kind == "secret" { "Private value" } else { "Password" };
+            let edit = card.id.clone();
+            let submit = edit.clone();
+            body = body.child(text_input(&fields[index], BODY).single_line().secure()
+                .key(format!("private/{edit}/{index}")).label(hint).placeholder(hint, c.muted)
+                .color(c.text).w_full().max_len(if index == 0 { 254 } else { 2048 }).disabled(busy)
+                .on_edit(move |s: &mut S| &mut access(s).private_fields.entry(edit.clone()).or_insert_with(private_fields)[index])
+                .on_submit(move |s: &mut S, _| access(s).answer_private(&submit, false)));
+        }
+    }
+    if state.private_error.as_ref() == Some(&card.id) {
+        body = body.child(lbl("Couldn’t confirm this request. Check the page and try again.", META, c.muted));
+    }
+    let cancel = card.id.clone();
+    let send = cancel.clone();
+    let action = if card.handoff { "Open privately" } else if card.kind == "secret" { "Save once" } else { "Sign in" };
+    Some(body.child(row().gap(6.)
+        .child(secondary_button("private-cancel", "Decline", "Decline request", 28., busy, c,
+            move |s| access(s).answer_private(&cancel, true)))
+        .child(secondary_button("private-submit", action, action, 28., busy, c,
+            move |s| access(s).answer_private(&send, false)))))
 }
 
 fn secondary_button<S>(

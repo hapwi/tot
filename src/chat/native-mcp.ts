@@ -91,6 +91,7 @@ export const isNativeUiTool = (name: string) => /^(preview_|html_)/.test(name);
 // Covers the app's own link retries (about 3.5 s of backoff) after a slow first attempt.
 const INPUT_LINK_WAIT_MS = 6_000;
 const nativeTimeout = (args: Record<string, unknown>, tool?: string) =>
+  tool === "request_secret" && args.timeoutMs === undefined ? 310_000 :
   tool === "device_open" || tool === "device_list" ? 240_000 :
   typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs >= 0
     ? Math.max(60000, Math.min(args.timeoutMs, 3600000) + 10000)
@@ -263,6 +264,72 @@ export class NativeMcp {
     );
   }
   readonly browserSignIns = new BrowserSignInRequests(() => this.chat.notify(["pendingInputs"]));
+  private readonly pendingSecrets = new Map<string, {
+    id: string; threadId: string; title: string; reason: string; kind: "secret";
+  }>();
+  private readonly waitingForSecret = new Map<string, symbol>();
+
+  private async withSecretCard<T>(threadId: string, runId: string | undefined, call: () => Promise<T>) {
+    if (!runId || this.waitingForSecret.has(threadId))
+      throw new Error("A private request needs an active run with no other pending secret.");
+    const key = Symbol();
+    this.waitingForSecret.set(threadId, key);
+    // The backend owns the request and its one-use reference. Only project its metadata.
+    let finished = false;
+    const discover = async () => {
+      for (let delay = 300; !finished; delay = Math.min(delay * 2, 5000)) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (finished) return;
+        const projection = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId, includeRunId: runId }).catch(() => null);
+        if (finished) return;
+        const item = projection?.turnItems.findLast(row => row.type === "secret_request" &&
+          row.secretStatus === "pending" && row.runId === runId && row.threadId === threadId);
+        if (item?.type !== "secret_request" || typeof item.id !== "string" ||
+            typeof item.label !== "string" || typeof item.reason !== "string") continue;
+        this.pendingSecrets.set(threadId, {
+          id: item.id, threadId, title: item.label, reason: item.reason, kind: "secret",
+        });
+        this.chat.notify(["pendingInputs"]);
+        return;
+      }
+    };
+    try {
+      const result = call();
+      void discover();
+      return await result;
+    } finally {
+      finished = true;
+      this.waitingForSecret.delete(threadId);
+      if (this.pendingSecrets.delete(threadId)) this.chat.notify(["pendingInputs"]);
+    }
+  }
+
+  privateCards() {
+    const main = this.chat.session()?.threadId;
+    return [...this.browserSignIns.desktopCards(), ...this.pendingSecrets.values()]
+      .map(card => ({ ...card, main: card.threadId === main }));
+  }
+
+  async answerSecret(input: Record<string, unknown>, assertAccess: () => void) {
+    const card = typeof input.threadId === "string" && this.pendingSecrets.get(input.threadId);
+    if (!card || card.id !== input.id || !(input.action === "decline" ||
+        (input.action === "save" && typeof input.secret === "string" && input.secret.length && input.secret.length <= 4096)))
+      throw new Error("Private request unavailable.");
+    assertAccess();
+    const key = this.waitingForSecret.get(card.threadId);
+    this.pendingSecrets.delete(card.threadId);
+    try {
+      await this.chat.rpc.request("secrets.answerRequest", {
+        threadId: card.threadId, turnItemId: card.id,
+        answer: input.action === "decline" ? { type: "decline" } : { type: "save", secret: String(input.secret) },
+      }, { mutation: true });
+      return { status: "answered" };
+    } catch {
+      if (key && this.waitingForSecret.get(card.threadId) === key) this.pendingSecrets.set(card.threadId, card);
+      throw new Error("Private request unavailable.");
+    }
+  }
+
   client(claims: unknown): Pick<T3, "rpc"> {
     const runtime = this.chat.rpc.runtime();
     if (
@@ -454,7 +521,7 @@ export class NativeMcp {
         ? BROWSER_SCREENSHOT
         : null;
     if (name === BROWSER_SIGN_IN)
-      return (await this.tools(claims)).some((tool) => tool.name === "preview_evaluate")
+      return (await this.tools(claims)).some((tool) => tool.name === "preview_evaluate" || tool.name === "preview_open")
         ? BROWSER_SIGN_IN : null;
     if (name === BROWSER_ACT)
       return browserActionTool(await this.tools(claims)) ? BROWSER_ACT : null;
@@ -1380,6 +1447,11 @@ export class NativeMcp {
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
+    if (operation === "request_secret") {
+      assertCurrent();
+      return this.withSecretCard(projection.thread.id, activeRun ? activeRun.id : undefined, () =>
+        this.client(claims).rpc("tools/call", { name: operation, arguments: args }, nativeTimeout(args, operation)));
+    }
     if (!browserOperation(operation) && operation !== BROWSER_ACT) {
       const isProjectBot = projection.thread.id.startsWith("tot-project-bot:") && isRecord(claims);
       const delegate = isProjectBot && name === "delegate_task";
@@ -1985,7 +2057,7 @@ export class NativeMcp {
       typeof value === "string" && value.trim().length > 0 && value.length <= 256;
     if (
       typeof tabId !== "string" || !tabId ||
-      (kind !== "password" && kind !== "code") || !selector(secretSelector) ||
+      (kind !== undefined && kind !== "password" && kind !== "code") ||
       (usernameSelector !== undefined && !selector(usernameSelector)) ||
       Object.keys(args).some((key) => !["tabId", "kind", "secretSelector", "usernameSelector"].includes(key))
     ) throw new Error("Choose one owned tab and supply the sign-in field selectors.");
@@ -2010,6 +2082,26 @@ export class NativeMcp {
       return !result.isError && isRecord(result.structuredContent) ? result.structuredContent : null;
     };
     const status = await onTab("preview_status", {});
+    if (lease.openPrivateSignIn) {
+      if (!status || typeof status.url !== "string" || status.loading)
+        throw new Error("Wait for the sign-in page to finish loading.");
+      const url = new URL(status.url);
+      if (url.protocol !== "https:" || url.username || url.password)
+        throw new Error("Open the secure sign-in page first.");
+      const open = lease.openPrivateSignIn;
+      const result = await this.browserSignIns.ask(threadId, {
+        origin: url.origin, title: projection.thread.title, kind: kind ?? "password", username: false, handoff: true,
+      }, async (_, assertAccess) => {
+        const latest = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId });
+        if (!latest.runs.some(item => item.id === run.id && active(item))) return false;
+        assertCurrent();
+        assertAccess();
+        return open(url.href);
+      });
+      return { content: [{ type: "text" as const, text: JSON.stringify({ status: result }) }] };
+    }
+    if (!kind || !selector(secretSelector))
+      throw new Error("Supply the sign-in kind and secure form selector for this browser.");
     const control = status && isRecord(status.control) ? status.control : null;
     if (!status || typeof status.url !== "string" || control?.owner !== "agent" ||
       !control.ownedByCaller || typeof control.generation !== "number" || status.loading)
@@ -2349,6 +2441,8 @@ export class NativeMcp {
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, route);
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input, tool));
+    if (operation === "request_secret")
+      return this.withSecretCard(sessionThread, binding.coordinatorRunId, () => invoke(operation, forwarded));
     if (name === CATALOG_TOOL)
       return this.catalogs.read(
         `native:${isRecord(claims) ? `${claims.environmentId}:${claims.mcpCredentialId}` : ""}`,

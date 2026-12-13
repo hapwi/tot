@@ -73,3 +73,19 @@ test("a rejected browser handoff returns a generic status and drops the answer",
   assert.equal(await result, "unavailable");
   assert.deepEqual(requests.view(), []);
 });
+
+test("native sign-in asks for a private handoff without collecting credentials", async () => {
+  const requests = new BrowserSignInRequests(() => {});
+  const pending = requests.ask("worker", { ...card, username: false, handoff: true }, async (values, current) => {
+    current();
+    assert.equal(values.secret, "");
+    return true;
+  });
+  assert.deepEqual(requests.view(), []);
+  const [request] = requests.desktopCards();
+  assert.equal(request.threadId, "worker");
+  await assert.rejects(requests.answer({ id: request.id, action: "submit", secret: "test" }, () => {}));
+  await requests.answer({ id: request.id, action: "open" }, () => {});
+  assert.equal(await pending, "waitingForUser");
+  assert.deepEqual(requests.desktopCards(), []);
+});

@@ -1642,7 +1642,7 @@ const server = createServer(async (req, res) => {
           return json(res, 400, { error: "Choose GPT-Realtime 2.1 or the host default." });
         return json(res, 200, voiceSettings.save(selection));
       }
-      if (url.pathname === "/api/browser-sign-in/answer") {
+      if (url.pathname === "/api/browser-sign-in/answer" || url.pathname === "/api/secret/answer") {
         res.setHeader("Cache-Control", "no-store");
         const assertAccess = () => {
           if (hostControls) return;
@@ -1653,6 +1653,8 @@ const server = createServer(async (req, res) => {
         try {
           assertAccess();
           const input = await body(req, 8192);
+          if (url.pathname === "/api/secret/answer")
+            return json(res, 200, await chatProvider.nativeMcp.answerSecret(input, assertAccess));
           return json(res, 200, await chatProvider.nativeMcp.browserSignIns.answer(input, assertAccess));
         } catch {
           // Never propagate a JSON parser or browser error that may contain a submitted value.
@@ -3542,7 +3544,12 @@ const server = createServer(async (req, res) => {
       }
       if (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 5000)
         void refreshAgents().catch(() => {});
-      return json(res, 200, readPendingInputCollection(pendingInputs));
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, {
+        ...readPendingInputCollection(pendingInputs),
+        ...(hostControls || access.device?.scopes.includes("approvals:answer")
+          ? { privateRequests: chatProvider.nativeMcp.privateCards() } : {}),
+      });
     }
     if (url.pathname === "/api/workbench/result-preview")
       return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));

@@ -288,6 +288,34 @@ export class DesktopBrowsers {
       );
     return clients.values().next().value;
   }
+  // Derive supervision from the host, never a thread name, shared project or tool argument.
+  private async supervisedThreads(threadId: string) {
+    const owned = new Set<string>();
+    if (!this.chat.rpc.shellSnapshot) return owned;
+    const snapshot = await this.chat.rpc.shellSnapshot(undefined, 2500).catch(() => null);
+    if (!snapshot) return owned;
+    const children = new Map<string, string[]>();
+    const main = this.chat.session?.()?.threadId === threadId;
+    for (const thread of snapshot.threads) {
+      if (thread.deletedAt || thread.id === threadId) continue;
+      const parent = main && this.chat.actAs?.ownsThread(thread.id)
+        ? threadId
+        : thread.lineage?.relationshipToParent === "subagent" && thread.lineage.parentThreadId;
+      if (!parent) continue;
+      const group = children.get(parent) ?? [];
+      group.push(thread.id);
+      children.set(parent, group);
+    }
+    const queue = [threadId];
+    for (const parent of queue) {
+      for (const id of children.get(parent) ?? []) {
+        if (owned.has(id)) continue;
+        owned.add(id);
+        queue.push(id);
+      }
+    }
+    return owned;
+  }
   private browserThreads() {
     const owners = new Set<string>();
     for (const tab of this.tabs.values()) if (!tab.closed && tab.claimed) owners.add(tab.threadId);
@@ -917,6 +945,7 @@ export class DesktopBrowsers {
         failed: "The desktop could not confirm the operation. List again before acting.",
         "resize-failed": "The desktop could not apply the requested viewport.",
         unsupported: "This browser action or option is unavailable in Rune. No script or debugger command was run.",
+        "verification-required": "Google requires human verification. Pause and ask the user to take control. Do not retry the search.",
         unavailable: "The native page is not ready. Check this tab's status before continuing.",
         "load-failed": "The page could not load. Its tab stayed in the background.",
       };
@@ -1032,6 +1061,10 @@ export class DesktopBrowsers {
           await this.confirmBinding(tab);
         }
       }
+      const supervised = [...this.tabs.values()].some((tab) =>
+        tab.clientId === clientId && tab.agentCreated && tab.threadId !== threadId && !tab.closed)
+        ? await this.supervisedThreads(threadId) : new Set<string>();
+      current();
       const tabs = rows.map((row) => {
         const tabRef = randomUUID();
         this.tabReferences.set(tabRef, {
@@ -1052,6 +1085,9 @@ export class DesktopBrowsers {
         return {
           tabRef,
           site: tabSite(row.url),
+          ...(owner?.agentCreated && supervised.has(owner.threadId) && {
+            managedByYou: true, workerThreadId: owner.threadId,
+          }),
           ...(creator && {
             openedBy: creator === threadId ? "this conversation" : creator,
           }),
@@ -1154,7 +1190,13 @@ export class DesktopBrowsers {
         throw new Error("Another claim is already pending for this tab.");
       this.claims.add(claimKey);
       try {
-        if (old.claimed && old.threadId !== threadId) {
+        const supervised = old.agentCreated && old.threadId !== threadId &&
+          (await this.supervisedThreads(threadId)).has(old.threadId);
+        current();
+        if (old.closed || old.claimPending || old.pendingRelease || old.controlledBy === "you" ||
+            this.tabs.get(desktopBrowserKey(old)) !== old)
+          throw new BrowserTabRejected("This tab changed or is in use. Wait and list again.");
+        if (old.claimed && old.threadId !== threadId && !supervised) {
           const owner = await this.chat.rpc.request("orchestration.getThreadProjection", {
             threadId: old.threadId,
           });
@@ -1193,6 +1235,12 @@ export class DesktopBrowsers {
           true,
           ownerId,
         );
+        // Only a verified supervisor inherits management of a worker-created page.
+        // The device still rejects pending actions, recent input and user takeovers.
+        if (supervised) {
+          tab.agentCreated = true;
+          tab.keepOpen = old.keepOpen;
+        }
         tab.claimPending = true;
         let attempted = false;
         try {
@@ -1237,7 +1285,7 @@ export class DesktopBrowsers {
           item.tabId === args.tabId &&
           !item.closed,
       );
-      if (!tab?.agentCreated || !tab.claimed || !tab.localTabId)
+      if (!tab?.agentCreated || !tab.claimed || !tab.localTabId || (ownerId && tab.ownerId !== ownerId))
         throw new Error(
           "Only a tab created and still owned by this thread can be closed without a user-authorized tabRef.",
         );
@@ -2103,8 +2151,19 @@ export class DesktopBrowsers {
         throw new Error("The browser tab or connection changed. The action was not replayed.");
     };
     assertCurrent();
+    const revision = "controlRevision" in tab ? tab.controlRevision : undefined;
     return {
       tabId: tab.tabId,
+      openPrivateSignIn: client?.engine && clientId && channel ? async (expectedUrl: string) => {
+        assertCurrent();
+        if (!("localTabId" in tab) || typeof tab.localTabId !== "string" || !tab.agentCreated ||
+            tab.controlledBy !== "tot" || typeof revision !== "number" || revision !== tab.controlRevision) return false;
+        const reply = await this.requestTab(clientId, channel, assertCurrent, {
+          operation: "sign-in", localTabId: tab.localTabId, expectedUrl, revision,
+          binding: { threadId, tabId: tab.tabId },
+        });
+        return reply.status === "revealed";
+      } : undefined,
       run: async (
         operation: string,
         args: Record<string, unknown>,

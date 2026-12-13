@@ -152,6 +152,12 @@ impl Browser {
     pub fn poll_device_browser(&mut self, window_visible: bool) -> bool {
         let mut changed = false;
         let now = Instant::now();
+        // Keep a completed read even when Chromium stalls on the optional PNG.
+        while let Some(id) = self.device.pending.iter().find(|pending|
+            pending.observation.is_some() && pending.deadline <= now + Duration::from_millis(400)
+        ).map(|pending| pending.request) {
+            self.finish_device_capture(id, Err("Image capture timed out".into()));
+        }
         self.device.pending.retain(|pending| {
             if !pending.session.live() { return false; }
             if now >= pending.deadline {
@@ -208,6 +214,18 @@ impl Browser {
         }
         let Some(key) = Key::from_json(message) else { return false; };
         let bound = self.tabs.iter().position(|tab| tab.binding.as_ref().is_some_and(|b| b.key == key));
+        if let Some(index) = bound.filter(|i| self.tabs[*i].private_sign_in) {
+            let tab = &mut self.tabs[index];
+            let binding = tab.binding.as_mut().unwrap();
+            if message["type"] == "open" {
+                session.send(binding.report("attached", tab.local_id));
+            } else if message["type"] == "release-control" {
+                binding.change_control(Control::Idle);
+                session.send(binding.report("control-changed", tab.local_id));
+                session.send(json!({"type":"control-released", "threadId":key.thread_id, "tabId":key.tab_id, "releaseId":message["releaseId"]}));
+            }
+            return false;
+        }
         if message["type"] == "open" {
             return self.open_device_tab(session, message, key, bound);
         }
@@ -305,6 +323,23 @@ impl Browser {
                 self.close_tab(index);
                 (json!({ "status": "closed" }), true)
             }
+            "sign-in" => {
+                if busy || !window_visible || !tab.committed || tab.loading || tab.error.is_some() ||
+                    binding.is_none_or(|b| b.control != Control::Tot ||
+                        Some(&b.key) != Key::from_json(&message["binding"]).as_ref() ||
+                        Some(b.revision) != message["revision"].as_u64()) {
+                    return (fail("busy"), false);
+                }
+                let url = page_url(tab);
+                if !url.starts_with("https://") || message["expectedUrl"].as_str() != Some(url.as_str()) {
+                    return (fail("changed"), false);
+                }
+                let id = tab.id;
+                self.select(index);
+                self.privatize_sign_in(id);
+                self.device.reveal = true;
+                (json!({ "status": "revealed" }), true)
+            }
             "reveal" | "resize" => {
                 if binding.is_none_or(|b| Some(&b.key) != Key::from_json(&message["binding"]).as_ref()) {
                     return (fail("changed"), false);
@@ -383,7 +418,7 @@ impl Browser {
 
     fn device_action(&mut self, session: &Session, request: &str, message: &Value) {
         let Some(index) = local_id(&message["localTabId"]).and_then(|id| self.tabs.iter()
-            .position(|t| t.local_id == id && t.shareable())) else {
+            .position(|t| t.local_id == id)) else {
             return reply(session, request, fail("changed"));
         };
         let tab = &self.tabs[index];
@@ -391,10 +426,23 @@ impl Browser {
             return reply(session, request, fail("changed"));
         };
         let op = message["action"].as_str().unwrap_or_default();
+        if !tab.shareable() {
+            if tab.private_sign_in && op == "status" {
+                return reply(session, request, json!({"status":"acted","data":{
+                    "tabId":binding.key.tab_id,"privateSignIn":true,
+                    "controlNote":"Wait for the user to hand back this tab. Do not open another tab."
+                }}));
+            }
+            return reply(session, request, fail("busy"));
+        }
         let Some(args) = message["input"].as_object() else { return reply(session, request, fail("failed")); };
         let readonly = matches!(op, "status" | "snapshot" | "wait_for");
         if !readonly && (binding.control != Control::Tot || tab.floating) {
             return reply(session, request, fail("busy"));
+        }
+        if op != "status" && reqwest::Url::parse(&page_url(tab)).is_ok_and(|url|
+            matches!(url.host_str(), Some("www.google.com" | "google.com")) && url.path().starts_with("/sorry/")) {
+            return reply(session, request, fail("verification-required"));
         }
         if op == "status" {
             return reply(session, request, json!({ "status": "acted", "data": self.device_status(index) }));
@@ -500,7 +548,8 @@ impl Browser {
         let Some(pending) = self.device.pending.iter_mut().find(|p| p.request == request) else { return; };
         let Some((url, mut observation)) = pending.observation.take() else { return; };
         let current = self.tabs.iter().find(|t| t.id == pending.id).is_some_and(|t| page_url(t) == url);
-        if let Ok(bytes) = bytes && current && bytes.len() <= 2 * 1024 * 1024 {
+        if !current { return self.finish_device_action(request, None); }
+        if let Ok(bytes) = bytes && bytes.len() <= 2 * 1024 * 1024 {
             observation["image"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
         } else {
             observation["omitted"] = json!("Rune could not capture a current, size-bounded image of this tab.");
@@ -511,7 +560,10 @@ impl Browser {
     pub(super) fn finish_device_action(&mut self, request: u64, observation: Option<Value>) {
         let Some(position) = self.device.pending.iter().position(|p| p.request == request) else { return; };
         let mut pending = self.device.pending.swap_remove(position);
-        if !pending.session.live() || Instant::now() >= pending.deadline { return; }
+        if !pending.session.live() { return; }
+        if Instant::now() >= pending.deadline {
+            return reply(&pending.session, &pending.request_id, fail("failed"));
+        }
         let Some(index) = self.tabs.iter().position(|t| t.id == pending.id && t.binding.as_ref()
             .is_some_and(|b| b.key == pending.key && b.revision == pending.revision)) else {
             return reply(&pending.session, &pending.request_id, fail("changed"));
@@ -519,7 +571,8 @@ impl Browser {
         let Some(Value::Object(mut observed)) = observation else { return reply(&pending.session, &pending.request_id, fail("failed")); };
         if let Some(url) = pending.capture.take() {
             let tab = &self.tabs[index];
-            if tab.binding.as_ref().is_some_and(|b| b.control == Control::Tot) && !tab.floating && url == page_url(tab) {
+            if url != page_url(tab) { return reply(&pending.session, &pending.request_id, fail("changed")); }
+            if tab.binding.as_ref().is_some_and(|b| b.control == Control::Tot) && !tab.floating {
                 let id = tab.id;
                 pending.observation = Some((url.clone(), Value::Object(observed)));
                 self.device.pending.push(pending);
@@ -527,6 +580,9 @@ impl Browser {
                 return;
             }
             observed.insert("omitted".into(), json!("The tab changed or the user is controlling the page. No image was captured."));
+        }
+        if observed.get("imageOnly") == Some(&Value::Bool(true)) && !observed.contains_key("image") {
+            return reply(&pending.session, &pending.request_id, fail("failed"));
         }
         if observed.contains_key("image") && self.tabs[index].binding.as_ref().is_none_or(|b| b.control != Control::Tot) {
             return reply(&pending.session, &pending.request_id, fail("changed"));
@@ -552,10 +608,21 @@ impl Browser {
 
     pub(super) fn privatize_sign_in(&mut self, id: TabId) {
         let Some(tab) = self.tabs.get_mut(self.active).filter(|tab| tab.id == id) else { return; };
-        if tab.private_sign_in || tab.bot_controlled() || tab.floating || !tab.shareable() { return; }
+        if tab.floating || !tab.shareable() { return; }
+        // Keep a paused agent binding so Hand back resumes the exact page. Private
+        // pages are omitted from inventory and reject all page reads and actions.
+        if let Some(binding) = tab.binding.as_mut().filter(|b| b.control != Control::Idle) {
+            binding.change_control(Control::You);
+            binding.invalidate_observation();
+            if let Some(session) = &self.device.session {
+                session.send(binding.report("control-changed", tab.local_id));
+            }
+        } else {
+            self.device.tab_closed(tab);
+            tab.binding.take();
+        }
+        tab.agent_disposable = false;
         tab.private_sign_in = true;
-        self.device.tab_closed(tab);
-        tab.binding.take();
         self.device.pending.retain(|pending| {
             if pending.id != id { return true; }
             reply(&pending.session, &pending.request_id, fail("protected"));
@@ -584,13 +651,24 @@ impl Browser {
         }
     }
     pub(super) fn device_control_label(&self) -> Option<&'static str> {
+        self.tab()?.shareable().then_some(())?;
         self.tab()?.binding.as_ref().and_then(|binding| match binding.control {
             Control::Tot => Some("Take control"),
             Control::You => Some("Hand back"),
             Control::Idle => None,
         })
     }
+    pub(super) fn finish_private_sign_in(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.private_sign_in) else { return; };
+        tab.private_sign_in = false;
+        tab.human_at = Some(Instant::now());
+        if tab.binding.as_ref().is_some_and(|b| b.control == Control::You && b.release.is_none()) {
+            self.set_device_control(self.active, Control::Tot);
+        }
+        self.settle_control_notice();
+    }
     pub(super) fn toggle_device_control(&mut self) {
+        if self.tab().is_some_and(|t| t.private_sign_in) { return; }
         match self.tab().and_then(|t| t.binding.as_ref()).map(|b| b.control) {
             Some(Control::Tot) => self.set_device_control(self.active, Control::You),
             Some(Control::You) => self.set_device_control(self.active, Control::Tot),
@@ -705,6 +783,45 @@ mod tests {
         assert_eq!(browser.manage_device_tabs(&session, &cleanup, true).0["status"], "closed");
         assert_eq!(browser.tabs.len(), 1);
         assert_eq!(browser.tabs[0].local_id, id);
+    }
+
+    #[test]
+    fn private_sign_in_card_returns_the_same_tab_and_revokes_old_reads() {
+        let (session, outgoing) = Session::fixture();
+        let mut browser = Browser::new();
+        browser.device.session = Some(session.clone());
+        let url = "https://sign-in.example/";
+        let open = json!({"threadId":"worker","tabId":"owned","type":"open","url":url});
+        browser.device_command(&session, &open, true);
+        let tab = browser.tabs.iter_mut().find(|t| t.binding.is_some()).unwrap();
+        tab.committed = true;
+        tab.loading = false;
+        let binding = tab.binding.as_mut().unwrap();
+        binding.change_control(Control::Tot);
+        let guard = binding.command_guard(&session);
+        let mut request = json!({"operation":"sign-in","localTabId":tab.local_id.to_string(),
+            "binding": binding.key, "revision":binding.revision, "expectedUrl":"https://wrong.example/"});
+        assert_eq!(browser.manage_device_tabs(&session, &request, true).0, fail("changed"));
+        request["expectedUrl"] = json!(url);
+        assert!(browser.manage_device_tabs(&session, &request, true).1);
+        assert!(!guard.live());
+        assert!(!browser.tab().unwrap().shareable());
+        while outgoing.try_recv().is_ok() {}
+        request["action"] = json!("status");
+        browser.device_action(&session, "private-status", &request);
+        let status: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(status["result"]["data"]["privateSignIn"], true);
+        assert!(!status.to_string().contains("sign-in.example"));
+        request["action"] = json!("snapshot");
+        browser.device_action(&session, "private-read", &request);
+        let blocked: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(blocked["result"], fail("busy"));
+        browser.finish_private_sign_in();
+        let tab = browser.tab().unwrap();
+        assert!(tab.shareable());
+        let binding = tab.binding.as_ref().unwrap();
+        assert_eq!(binding.key.tab_id, "owned");
+        assert!(binding.control == Control::Tot && binding.returned);
     }
 
     #[test]

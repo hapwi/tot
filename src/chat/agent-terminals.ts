@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { readlink } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { lstat, readFile, readlink } from "node:fs/promises";
+import { join, isAbsolute, relative, sep } from "node:path";
 import { networkInterfaces } from "node:os";
 import { isIP, isIPv4 } from "node:net";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { parseEnv, promisify, stripVTControlCharacters } from "node:util";
 import type { DiscoveredServers, T3ChatClient } from "./t3-client.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { AgentTerminalSummary } from "../shared/agent-terminal-summary.ts";
@@ -33,6 +33,36 @@ function previewScript(command: string) {
   const flags = normalized.slice(runner[0].length);
   if (/^(?: --)?(?: --(?:host(?:name)?(?:(?: |=)[a-zA-Z0-9.:-]+)?|port(?: |=)\d+)| -p \d+)*$/.test(flags))
     return runner[1];
+}
+
+const convexDev = /^(?:cvx|(?:(?:npx|bunx|pnpm) )?convex dev)(?: --once)?$/;
+
+// Keep saved development settings out of command text, output and worktree files.
+export async function previewEnvironment(root: string, cwd: string, command: string) {
+  if (root === cwd || (!previewScript(command) &&
+      !convexDev.test(command.trim()))) return {};
+  const common = async (dir: string) => (await exec("git", [
+    "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir",
+  ], { timeout: 2000 })).stdout.trim();
+  const dirs = await Promise.all([common(root), common(cwd)]).catch(() => null);
+  if (!dirs?.[0] || dirs[0] !== dirs[1]) return {};
+  const read = async (dir: string, name: string) => {
+    const path = join(dir, name);
+    const file = await lstat(path).catch(() => null);
+    if (!file?.isFile() || file.size > 262144) return {};
+    return parseEnv(await readFile(path, "utf8"));
+  };
+  const local = [".env.local", ".env.development.local"];
+  const saved = Object.assign(Object.create(null), ...await Promise.all(local.map(name => read(root, name))));
+  const overrides = Object.assign(Object.create(null), ...await Promise.all(
+    [...local, ".env.development", ".env"].map(name => read(cwd, name))));
+  if (saved.CONVEX_DEPLOYMENT?.startsWith("prod:")) return {};
+  // Only pass application settings. Never change the shell, loader, deployment or package manager.
+  const env = Object.fromEntries(Object.entries(saved as Record<string, string>).filter(([key, value]) =>
+    /^(?:CONVEX_(?:DEPLOYMENT|URL|SITE_URL)|(?:NEXT_PUBLIC_|VITE_|PUBLIC_|EXPO_PUBLIC_|REACT_APP_)[A-Za-z0-9_]+)$/.test(key) &&
+    key.length <= 128 && value.length <= 8192 && !value.includes("\0") &&
+    !Object.hasOwn(overrides, key)));
+  return Object.keys(env).length ? { env } : {};
 }
 
 export function isHostPreviewAddress(url: URL) {
@@ -822,11 +852,11 @@ export class AgentTerminals {
       return state;
     }
     const restart = args.action === "restart";
-    const targetOwner = async () => {
-      const owner = target === thread.id ? thread
-        : (await this.rpc.request("orchestration.getThreadProjection", { threadId: target })).thread;
+    const targetOwner = async (threadId = target) => {
+      const owner = threadId === thread.id ? thread
+        : (await this.rpc.request("orchestration.getThreadProjection", { threadId })).thread;
       guard();
-      if (owner.id !== target || owner.deletedAt || owner.archivedAt || (projectId && owner.projectId !== projectId))
+      if (owner.id !== threadId || owner.deletedAt || owner.archivedAt || (projectId && owner.projectId !== projectId))
         throw new Error("Choose an active thread in the authorized project.");
       return owner;
     };
@@ -862,7 +892,7 @@ export class AgentTerminals {
       /[\x00-\x1f\x7f]/u.test(command)
     )
       throw new Error("Provide one foreground shell command.");
-    const shell = args.interactiveShell === true ? '"$SHELL" -ic' : "/bin/sh -c";
+    const shell = args.interactiveShell === true || /^cvx(?: --once)?$/.test(command.trim()) ? '"$SHELL" -ic' : "/bin/sh -c";
     const preview = previewScript(command);
     const dnsName = (await this.network?.previewRoutes())?.dnsName;
     const env = dnsName && /^[a-z0-9.-]+\.ts\.net$/i.test(dnsName) ? `env __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${dnsName} ` : "";
@@ -878,10 +908,17 @@ export class AgentTerminals {
       try {
         const row = await this.resolveTerminal(terminalId, terminalThread, projectThreads);
         const id = { threadId: row.threadId, terminalId };
+        let settings = {};
+        if (row.worktreePath && row.worktreePath === row.cwd && (preview || convexDev.test(command.trim()))) {
+          const owner = await targetOwner(row.threadId);
+          const project = (await this.rpc.projectSnapshot()).find(p => p.id === owner.projectId && !p.deletedAt);
+          if (project && owner.worktreePath === row.cwd && owner.runtimeMode === "full-access" && owner.interactionMode !== "plan")
+            settings = await previewEnvironment(project.workspaceRoot, row.cwd, command);
+        }
         guard();
         await this.rpc.request(
           "terminal.restart",
-          { ...id, cwd: row.cwd, worktreePath: row.worktreePath, cols: 100, rows: 30 },
+          { ...id, ...settings, cwd: row.cwd, worktreePath: row.worktreePath, cols: 100, rows: 30 },
           { mutation: true },
         );
         guard();
@@ -933,6 +970,7 @@ export class AgentTerminals {
           this.previews.get(row.terminalId) === preview);
         if (same) return { threadId: target, terminalId: same.terminalId, status: same.status, reused: true };
       }
+      const settings = await previewEnvironment(project.workspaceRoot, cwd, command);
       const id = { threadId: target, terminalId: existing?.terminalId ?? prefix + randomUUID() };
       guard();
       await this.rpc.request(
@@ -940,7 +978,7 @@ export class AgentTerminals {
         {
           ...id,
           cols: 100, rows: 30,
-          cwd: owner.worktreePath ?? project.workspaceRoot,
+          ...settings, cwd,
           worktreePath: owner.worktreePath,
         },
         { mutation: true },

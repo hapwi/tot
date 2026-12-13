@@ -33,7 +33,7 @@ const managementTools: (McpTool & {
   {
     name: "tot_browser_claim",
     description:
-      "Claim an existing Tot tab using its fresh tabRef from tot_browser_list. Use your own tab for routine browsing, even when the user has the same page open. For a tab the user opened, pass userAuthorized=true only when the user explicitly asks to share that exact tab. Claiming preserves the page, login and foreground tab. Use the returned tabId for the requested work, then release it. Active owners and recent human input are protected. Ask if the target is ambiguous.",
+      "Claim an existing Tot tab using its fresh tabRef from tot_browser_list. Use your own tab for routine browsing, even when the user has the same page open. For a tab the user opened, pass userAuthorized=true only when the user explicitly asks to share that exact tab. Claiming preserves the page, login and foreground tab. Use the returned tabId for the requested work, then release it. For managedByYou tabs you can take over from your worker between actions. Snapshot the returned tabId before acting. Other active owners and recent input are protected. Ask if the target is ambiguous.",
     inputSchema: {
       type: "object",
       properties: { tabRef: { type: "string" }, userAuthorized: { type: "boolean", const: true } },
@@ -57,7 +57,7 @@ const managementTools: (McpTool & {
   {
     name: "tot_browser_list",
     description:
-      "List tabs on the requesting desktop when the user explicitly asks you to use an existing tab. selected=true marks the selected browser tab. If the user asks you to use their exact tab, claim its fresh tabRef with userAuthorized=true, then use the returned tabId and release it when done. Ask if the target is ambiguous. Use openedBy to distinguish tabs even at the same URL. Your own agent-created tabs include their tabId across turns. Listing grants no authority to claim or close a user tab.",
+      "List tabs on the requesting desktop to inspect your workers’ pages or find a requested tab. For managedByYou tabs use tot_browser_claim with tabRef to take over without opening a duplicate. selected=true marks the selected browser tab. If the user asks you to use their exact tab, claim its fresh tabRef with userAuthorized=true, then use the returned tabId and release it when done. Ask if the target is ambiguous. Use openedBy to distinguish tabs even at the same URL. Your own agent-created tabs include their tabId across turns. Listing grants no authority to claim or close a user tab.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
@@ -131,7 +131,7 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
   const compound = browserActionTool(tools);
   return [
     ...(tools.some((tool) => tool.name === "preview_open") ? managementTools : []),
-    ...(tools.some((tool) => tool.name === "preview_evaluate") ? [browserSignInTool] : []),
+    ...(tools.some((tool) => tool.name === "preview_evaluate" || tool.name === "preview_open") ? [browserSignInTool] : []),
     ...(tools.some((tool) => tool.name === "preview_snapshot") ? [screenshotTool] : []),
     ...(compound ? [compound] : []),
     ...tools
