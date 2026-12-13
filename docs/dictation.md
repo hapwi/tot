@@ -12,7 +12,7 @@ The desktop app includes [transcribe.cpp](https://github.com/handy-computer/tran
 
 On macOS, allow Tot to use the microphone under **System Settings › Privacy & Security › Microphone**. On Linux, Tot uses your default PipeWire or PulseAudio input, with ALSA as a fallback. The workspace keeps the existing chat and microphone permissions. Transcription itself does not require an internet connection after setup.
 
-**Trim leading hesitations** is off by default. Turn it on to remove an opening "um" or "uh" when the model marks it as a pause. Tot does not rewrite sentences, remove interior words like "like" or "you know", or edit text already in the draft. Names, quoted text and transcription mistakes can still need a manual edit.
+**Remove filler words** is off by default. Turn it on in **Settings › General › Dictation** to clean up English dictation on this device. If you enabled **Trim leading hesitations**, the same switch now covers the whole recording. The live preview stays verbatim. On Finish, “Um, can you uh check that?” becomes “Can you check that?” Tot leaves your existing draft alone and keeps phrases such as “like” and “you know”. Turn cleanup off for literal transcription, especially when dictating names or code.
 
 ## Set up on iPhone
 

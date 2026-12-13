@@ -293,9 +293,9 @@ fn dictation_preference<S: 'static>(
     content
         .child(action)
         .child(preference_row(
-            "Trim leading hesitations",
-            "Remove an opening “um” or “uh” when it looks like a pause. Keep the rest of the transcript.",
-            toggle_pill("settings-dictation-cleanup", "Trim leading hesitations", state.cleanup,
+            "Remove filler words",
+            "Remove pauses like “um” and “uh” throughout English dictation when you finish.",
+            toggle_pill("settings-dictation-cleanup", "Remove filler words", state.cleanup,
                 state.directory.is_none(), c, move |root: &mut S| {
                     let s = write(root);
                     if let Some(setting) = &mut s.dictation_settings

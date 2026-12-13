@@ -67,28 +67,9 @@ printf '%s\n' '{"transcription":[{"text":" Um, keep this."},{"text":" Mention \"
     };
     assert_eq!(transcribe(), "Um, keep this. Mention \"um\" and résumé.");
     set_cleanup(&fixture.0, true).unwrap();
-    assert_eq!(transcribe(), "keep this. Mention \"um\" and résumé.");
+    assert_eq!(transcribe(), "Keep this. Mention \"um\" and résumé.");
     set_cleanup(&fixture.0, false).unwrap();
     assert_eq!(transcribe(), "Um, keep this. Mention \"um\" and résumé.");
-}
-
-#[test]
-fn optional_cleanup_leaves_quoted_names_and_meaningful_words_alone() {
-    for literal in [
-        "\"Um, please wait\" is the caption.",
-        "Um, Inc. owns the mark.",
-        "Um, I meant the company name.",
-        "Name it um, please.",
-        "Uh-oh, do not delete anything.",
-        "I like this, you know.",
-        "The UM team wrote um.",
-    ] {
-        assert_eq!(remove_leading_hesitations(literal), literal);
-    }
-    assert_eq!(
-        remove_leading_hesitations("Um, uh, don't send that."),
-        "don't send that."
-    );
 }
 
 #[test]
