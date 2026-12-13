@@ -10,6 +10,7 @@ const interval = 150;
 type Reader = {
   response: ServerResponse;
   authorized: () => boolean;
+  suggestions?: boolean;
   content?: {
     load: () => Promise<unknown>;
     compact?: boolean;
@@ -24,6 +25,8 @@ type Subscription = {
   abort: AbortController;
   sequence: number;
   ready: boolean;
+  suggestionFrame?: string;
+  followingSuggestions?: boolean;
   cooldown?: { timer: ReturnType<typeof setTimeout>; dirty: boolean };
 };
 
@@ -68,7 +71,30 @@ export class ThreadUpdates {
     });
     if (start) this.follow(key, threadId, current);
     else if (current.ready) this.refresh(reader, current.sequence);
+    if (reader.suggestions) {
+      if (current.suggestionFrame) this.write(reader, current.suggestionFrame);
+      if (!current.followingSuggestions) this.followSuggestions(threadId, current);
+    }
     return true;
+  }
+
+  // Share one optional stream across desktop readers. Older hosts may only support history.
+  private followSuggestions(threadId: string, current: Subscription) {
+    current.followingSuggestions = true;
+    void this.rpc.request("orchestration.subscribePromptSuggestion", { threadId }, {
+      signal: current.abort.signal,
+      onItem: (item) => {
+        if (current.abort.signal.aborted) return;
+        const hint = item?.text.trim() ? { threadId, runId: item.runId, text: item.text.trim() } : null;
+        const frame = `event: prompt-suggestion\ndata: ${JSON.stringify(hint)}\n\n`;
+        current.suggestionFrame = frame;
+        for (const reader of current.readers)
+          if (reader.suggestions) this.write(reader, frame);
+      },
+    }).catch(() => {}).finally(() => {
+      current.followingSuggestions = false;
+      current.suggestionFrame = undefined;
+    });
   }
 
   heartbeat() {

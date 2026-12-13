@@ -23,6 +23,7 @@ pub(crate) mod composer_dictation;
 mod composer_files;
 pub(crate) mod document_preview;
 pub(crate) mod composer_commands;
+mod composer_suggestion;
 pub(crate) mod chat_media;
 mod chat_media_cache;
 mod composer_model;
@@ -3612,6 +3613,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     { None::<El> }
                 })
                 .children(action.as_ref().map(|_| el().size(44., 44.).a11y_hidden()));
+            let suggestion = composer_suggestion::current(s);
             let input_row = row()
                 .key("composer-input-row")
                 .w_full()
@@ -3640,7 +3642,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })
                         .label(format!("Message {composer_title}"))
                         .color(c.text)
-                        .placeholder(format!("Message {composer_title}"), c.muted)
+                        .placeholder(suggestion.as_ref().map_or_else(|| format!("Message {composer_title}"), |hint| hint.text.clone()), c.muted)
                         .on_edit(|s: &mut State| &mut s.editor)
                         .on_input_paste(composer_files::paste)
                         .on_input_change(|s: &mut State, _| automatic_period(&mut s.editor, &mut s.previous_space))
@@ -3650,6 +3652,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 return true;
                             }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
+                            if composer_suggestion::on_key(s, ev, tx) { return true; }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
                                 return true;
@@ -3673,6 +3676,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.)
                         .min_w(0.),
                 )
+                .children(suggestion.as_ref().map(|hint| composer_suggestion::badge(hint, &c)))
                 .child(actions)
                 // Anchor Send to the composer, not to the row that widens to make room for it.
                 .children(action.map(|button| button.pin(None, None, Some(4.), Some(0.))));

@@ -2757,6 +2757,7 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
         DecisionsSnapshot {
             pending_inputs: Ok(vec![]),
             coordinator: Ok(host::CoordinatorStatus {
+                prompt_suggestion: None,
                 backend: Some("tot-t3".into()),
                 session: Some(host::CoordinatorSession {
                     id: "sess-1".into(),

@@ -11,10 +11,12 @@ pub(crate) const PROJECTS: u8 = 2;
 pub(crate) const THREADS: u8 = 4;
 pub(crate) const ACTIVITY: u8 = 8;
 pub(crate) const MAIN_STATUS: u8 = 16;
+pub(crate) const SUGGESTION: u8 = 32;
 
 #[derive(Default)]
 struct Pending {
     flags: AtomicU8,
+    suggestion: Mutex<Option<super::PromptSuggestion>>,
     content_live: AtomicBool,
     /// The event stream is open. Each (re)connect starts with a full `ready` signal.
     connected: AtomicBool,
@@ -118,6 +120,7 @@ impl ChatUpdates {
                         request.query(&[("environmentId", environment)])
                     } else {
                         let request = if *messages_first { request.query(&[("detail", "messages")]) } else { request };
+                        let request = if *project { request.query(&[("suggestions", "1")]) } else { request };
                         request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
@@ -151,6 +154,7 @@ impl ChatUpdates {
                     let mut compact = ScopedHistory::default();
                     let mut history_data = None;
                     let mut thread_event = false;
+                    let mut suggestion_event = false;
                     'stream: loop {
                         let chunk = match runtime.block_on(response.chunk()) {
                             Ok(Some(bytes)) => bytes,
@@ -166,6 +170,19 @@ impl ChatUpdates {
                             let line = line.trim_end_matches(['\n', '\r']);
                             if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
                                 history_data = Some(data.to_owned());
+                                continue;
+                            }
+                            if line == "event: prompt-suggestion" {
+                                suggestion_event = true;
+                                continue;
+                            }
+                            if suggestion_event {
+                                if let Some(data) = line.strip_prefix("data: ") {
+                                    *pending.suggestion.lock().unwrap() = serde_json::from_str(data).ok();
+                                    pending.flags.fetch_or(SUGGESTION, Ordering::AcqRel);
+                                    wake();
+                                }
+                                if line.is_empty() { suggestion_event = false; }
                                 continue;
                             }
                             if scope.is_none() && line == "event: thread" {
@@ -239,6 +256,10 @@ impl ChatUpdates {
                 }
                 if let Some(pending) = owner.upgrade() { pending.connected.store(false, Ordering::Release); }
                 if let Some(pending) = owner.upgrade() && scope.is_some() {
+                    if pending.suggestion.lock().unwrap().take().is_some() {
+                        pending.flags.fetch_or(SUGGESTION, Ordering::AcqRel);
+                        wake();
+                    }
                     pending.history.lock().unwrap().0 = None;
                     pending.content_live.store(false, Ordering::Release);
                     if pending.flags.fetch_or(THREADS, Ordering::AcqRel) & THREADS == 0 { wake(); }
@@ -254,11 +275,18 @@ impl ChatUpdates {
     pub(crate) fn take(&self, flag: u8) -> bool {
         self.0.flags.fetch_and(!flag, Ordering::AcqRel) & flag != 0
     }
+    pub(crate) fn suggestion(&self) -> Option<super::PromptSuggestion> {
+        self.0.suggestion.lock().unwrap().clone()
+    }
     pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.0.history.lock().unwrap()) }
     /// Live thread frames received since the last call, oldest first.
     pub(crate) fn live_frames(&self) -> Vec<String> { std::mem::take(&mut *self.0.live.lock().unwrap()) }
     pub(crate) fn content_live(&self) -> bool { self.0.content_live.load(Ordering::Acquire) }
     pub(crate) fn connected(&self) -> bool { self.0.connected.load(Ordering::Acquire) }
+    #[cfg(test)]
+    pub(crate) fn set_suggestion_for_test(&self, hint: Option<super::PromptSuggestion>) {
+        *self.0.suggestion.lock().unwrap() = hint;
+    }
     #[cfg(test)]
     pub(crate) fn detached_for_test(connected: bool) -> Self {
         let pending = Pending::default();

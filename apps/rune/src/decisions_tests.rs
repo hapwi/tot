@@ -105,6 +105,7 @@ fn worker_question_request(status: &str, schema_hash: Option<&str>) -> PendingIn
 
 fn coordinator_approval_status(status: &str, live: bool) -> CoordinatorStatus {
     CoordinatorStatus {
+        prompt_suggestion: None,
         backend: Some("tot-t3".into()),
         session: Some(CoordinatorSession {
             id: "sess-1".into(),
@@ -489,6 +490,7 @@ fn decision_section_and_drawer_render_and_collapse_cleanly_in_rune() {
 
 fn host_responding_stubs(count: usize) -> CoordinatorStatus {
     CoordinatorStatus {
+        prompt_suggestion: None,
         backend: Some("tot-t3".into()),
         session: Some(CoordinatorSession {
             id: "sess-1".into(),
@@ -1123,6 +1125,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
         DecisionsSnapshot {
             pending_inputs: Ok(vec![]),
             coordinator: Ok(CoordinatorStatus {
+                prompt_suggestion: None,
                 backend: Some("tot-t3".into()),
                 session: Some(CoordinatorSession {
                     id: "sess-1".into(),

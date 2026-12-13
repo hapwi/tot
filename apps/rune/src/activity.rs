@@ -299,6 +299,7 @@ pub struct ActivityState {
     animating: bool,
     coordinator_job: Latest<Result<CoordinatorStatus, String>>,
     coordinator_session: Option<CoordinatorSession>,
+    pub(crate) prompt_suggestion: Option<crate::host::PromptSuggestion>,
     startup: Option<StartupWatch>,
 }
 
@@ -335,6 +336,7 @@ impl ActivityState {
             animating: false,
             coordinator_job: Latest::default(),
             coordinator_session: None,
+            prompt_suggestion: None,
             startup: None,
         }
     }
@@ -439,7 +441,13 @@ impl ActivityState {
     ) -> (bool, Option<Duration>) {
         let mut changed = false;
         if let Some(result) = self.coordinator_job.take() {
-            let session = result.ok().and_then(|status| status.session);
+            let status = result.unwrap_or_default();
+            let session = status.session;
+            let hint = status.prompt_suggestion.filter(|_| status.backend.as_deref() != Some("paused"));
+            if self.prompt_suggestion != hint {
+                self.prompt_suggestion = hint;
+                changed = true;
+            }
             if self.coordinator_session != session {
                 self.coordinator_session = session;
                 changed = true;
@@ -969,6 +977,7 @@ mod tests {
                 DecisionsSnapshot {
                     pending_inputs: Ok(vec![]),
                     coordinator: Ok(CoordinatorStatus {
+                        prompt_suggestion: None,
                         backend: Some("tot-t3".into()),
                         session: Some(session.clone()),
                         pending: vec![CoordinatorPendingRequest {
