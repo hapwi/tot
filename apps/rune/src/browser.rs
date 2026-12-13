@@ -1377,7 +1377,9 @@ fn chromium_surface<S: 'static>(
         .on_focus_change(move |s: &mut S, focused, _| {
             send(s, json!({"kind":"focus","active":focused}));
         })
-        .on_key(move |s: &mut S, ev, tx| {
+        // The focused page owns Return and Tab before Rune tries a default button
+        // or moves focus to another desktop control.
+        .on_key_preview(move |s: &mut S, ev, tx| {
             let b = get(s);
             if b.tab().is_some_and(|t|t.id==id) && b.on_key(ev, tx) { return true; }
             if b.tabs.iter().find(|t|t.id==id).is_none_or(|tab| tab.bot_controlled()) { return false; }
@@ -1389,7 +1391,13 @@ fn chromium_surface<S: 'static>(
                 });
                 return true;
             }
-            if !b.tabs.iter().position(|t|t.id==id).is_some_and(|i|b.user_input(i)) || !b.engine.as_ref().is_some_and(|e|e.chromium_key(id,ev)) { return false; }
+            if !b.tabs.iter().position(|t|t.id==id).is_some_and(|i|b.user_input(i)) || !b.engine.as_ref().is_some_and(|e|e.chromium_key(id,ev,true)) { return false; }
+            tx.live_only();
+            true
+        })
+        .on_key_up(move |s: &mut S, ev, tx| {
+            let b = get(s);
+            if !b.engine.as_ref().is_some_and(|e| e.chromium_key(id, ev, false)) { return false; }
             tx.live_only();
             true
         })
@@ -1541,7 +1549,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         shell = shell.child(controls::inline_panel(b, get, c));
     }
     if active.is_some_and(|tab| tab.private_sign_in) {
-        shell = shell.child(controls::private_sign_in_status(c));
+        shell = shell.child(controls::private_sign_in_status(b, get, c));
     }
     if let Some(progress) = &b.engine_progress {
         shell = shell.child(text(progress).font(NOTE).color(c.secondary).single_line().px(8.).py(5.));
@@ -1859,9 +1867,17 @@ mod tests {
             assert_eq!(rt.state.tab().unwrap().id, id);
             assert!(rt.state.tab().unwrap().private_sign_in);
             assert!(rt.elements().iter().any(|el| el.text.as_deref()
-                == Some("Private sign-in. Hidden from Tot’s browser tools. Close this tab when you’re done.")));
+                == Some("Sign in here. Agents can’t see this page.")));
             rt.state.shortcut(Shortcut::AttachScreenshot(Some(id)), &mut Tx::default());
             assert!(rt.state.annotation_pending.is_none());
+            let [x, y, w, h] = rt.elements().iter()
+                .find(|el| el.key.as_deref() == Some("browser-finish-sign-in")).unwrap().rect;
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            rt.frame(1. / 60.);
+            assert_eq!(rt.state.tab().unwrap().id, id);
+            assert!(rt.state.tab().unwrap().shareable());
+            assert!(!rt.state.tab().unwrap().bot_controlled());
         }
     }
 

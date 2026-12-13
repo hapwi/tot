@@ -66,6 +66,10 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
     if (failNext && message.action === failNext) {
       failNext = undefined;
       respond({ error: "failed" });
+    } else if (message.operation === "sign-in") {
+      assert.equal(message.expectedUrl, url);
+      assert.equal(message.revision, 0);
+      respond({ status: "revealed" });
     } else if (message.operation === "reveal") {
       respond({ status: "revealed" });
     } else if (message.operation === "resize") {
@@ -144,12 +148,16 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       const status = await call("preview_status", { tabId });
       assert.equal(status.structuredContent?.controlledBy, controlledBy);
     };
+    const lease = await browsers.pin(clientId, "thread", tabId, "request");
+    assert.ok(url);
+    assert.equal(await lease.openPrivateSignIn?.(url), true);
     await changeControl("you", 1);
     const beforeTakeover = commands.length;
     const held = await press();
     assert.match(String(held.structuredContent?.guidance), /user is using this tab/);
     assert.equal(commands.length, beforeTakeover);
     await changeControl("tot", 2);
+    assert.equal(await lease.openPrivateSignIn?.(url), false, "a stale approval cannot reopen the tab");
     await assert.rejects(call("preview_press", { tabId, key: "Enter" }), /fresh snapshot/);
     await call("preview_snapshot", { tabId });
     assert.equal((await press({ key: "Enter", modifiers: [] })).isError, false);
@@ -1538,7 +1546,7 @@ test("idle project workers keep their own development tabs across turns", async 
   const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
   t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: Record<string, unknown>) =>
     name === "orchestration.getThreadProjection"
-      ? { thread: { id: input.threadId, projectId }, runs: [], runtimeRequests: [] }
+      ? { thread: { id: input.threadId, projectId }, runs: input.threadId === "worker-one" ? [{status:"running"}] : [], runtimeRequests: [] }
       : rpc(name as never, input as never)) as typeof browsers.chat.rpc.request);
   const open = browsers.open.bind(browsers);
   t.mock.method(browsers, "open", async (...args: Parameters<typeof open>) => {
@@ -1611,6 +1619,22 @@ test("idle project workers keep their own development tabs across turns", async 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(pages.get(samePage)?.binding.tabId, first);
   assert.equal(pages.size, 2, "settlement closes only that worker's temporary tab");
+  Object.assign(browsers.chat.rpc, { shellSnapshot: async () => ({ threads: [
+    { id: "worker-one", lineage: { relationshipToParent: "subagent", parentThreadId: "lead" } },
+  ] }) });
+  const manage = (id: string, op: string, args: Record<string, unknown> = {}) =>
+    browsers.manage(device.clientId, id, op, args, () => {}, "run");
+  for (const id of ["peer", "lead"]) {
+    const result = await manage(id, "preview_list");
+    const { tabs } = result.structuredContent as { tabs: { openedBy: string; tabRef: string; managedByYou?: boolean }[] };
+    const row = tabs.find(item => item.openedBy === "worker-one")!;
+    assert.equal(!!row.managedByYou, id === "lead");
+    const claim = manage(id, "preview_claim", { tabRef: row.tabRef });
+    if (id === "peer") await assert.rejects(claim);
+    else await claim;
+  }
+  assert.equal(pages.get(samePage)?.binding.threadId, "lead");
+  assert.equal(pages.size, 2);
 });
 
 test("Main Tot finds its finished turn's tab without borrowing a live task or user tab", async (t) => {

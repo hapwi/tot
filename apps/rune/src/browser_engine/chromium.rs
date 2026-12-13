@@ -264,7 +264,7 @@ impl Engine {
         let s = self.state.borrow();
         Some(s.host.tab(s.tabs.get(&id)?.native)?.surface.clone())
     }
-    pub(super) fn key(&self, id: TabId, ev: &rune::KeyEvent) -> bool {
+    pub(super) fn key(&self, id: TabId, ev: &rune::KeyEvent, down: bool) -> bool {
         if !self.visible(id) || super::bot_input(id) {
             return false;
         }
@@ -272,8 +272,14 @@ impl Engine {
             return false;
         };
         let mut s = self.state.borrow_mut();
-        let result = s.host.embed_key(tab.native, ev, true);
-        s.host.embed_key(tab.native, ev, false);
+        let enter;
+        let ev = if matches!(&ev.key, rune::Key::Text(t) if t == "\r" || t == "\n") {
+            enter = rune::KeyEvent { key: rune::Key::Enter, mods: ev.mods };
+            &enter
+        } else {
+            ev
+        };
+        let result = s.host.embed_key(tab.native, ev, down);
         result == browser_pane::EmbedKeyOutcome::Handled
     }
     pub(super) fn input(&self, id: TabId, v: Value) {
@@ -957,6 +963,7 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     } else {
         kind
     };
+    let wants_image = args["includeImage"] == true;
     let options = args.as_object_mut().unwrap();
     if let Some(locator) = options
         .remove("locator")
@@ -995,40 +1002,39 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
         browser: tab.clone(),
         file_roots: vec![],
     };
-    let result = tool.call(ctx.clone(), args).await?;
-    if result.is_error {
-        let reason = result.content.iter().find_map(|item| match item {
-            Content::Text { text } => Some(text.chars().take(360).collect::<String>()),
-            _ => None,
-        });
-        return Ok(
-            json!({"browserError":reason.unwrap_or_else(|| "Browse could not complete this action".into())}),
-        );
-    }
-    if let Some(value) = result.structured_content {
-        return Ok(value);
-    }
-    let text = result
-        .content
-        .into_iter()
-        .find_map(|item| match item {
-            Content::Text { text } => Some(text),
-            _ => None,
-        })
-        .unwrap_or_default();
     if kind == "snapshot" {
-        let tree = text.chars().take(10000).collect::<String>();
-        let mut result =
-            json!({"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
-        // The device drops the entire observation after seven seconds. Keep the
-        // accessibility tree even when a busy renderer stalls optional CDP reads.
-        let deadline = (started + Duration::from_millis(6400))
-            .min(tokio::time::Instant::now() + Duration::from_millis(1300));
-        let (rendered, tables, metrics) = tokio::join!(
-            tokio::time::timeout_at(deadline, rendered_text(&ctx, tab.id, url)),
-            tokio::time::timeout_at(deadline, browse_page::managed_tables(&ctx, tab.id as i64)),
-            tokio::time::timeout_at(deadline, tab.cdp.send("Page.getLayoutMetrics", json!({}), None)),
+        // A slow accessibility walk (or a frame detaching during a redirect) must
+        // not consume the budget for independent reads or a requested screenshot.
+        let outline = async {
+            let result = tool.call(ctx.clone(), args).await.ok()?;
+            if result.is_error { return None; }
+            result.content.into_iter().find_map(|item| match item {
+                Content::Text { text } if !text.trim().is_empty() =>
+                    Some(text.chars().take(10000).collect::<String>()),
+                _ => None,
+            })
+        };
+        let deadline = started + Duration::from_millis(4800);
+        let extra = started + Duration::from_millis(2400);
+        let (tree, rendered, tables, metrics) = tokio::join!(
+            tokio::time::timeout_at(deadline, outline),
+            tokio::time::timeout_at(extra, rendered_text(&ctx, tab.id, url)),
+            tokio::time::timeout_at(extra, browse_page::managed_tables(&ctx, tab.id as i64)),
+            tokio::time::timeout_at(extra, tab.cdp.send("Page.getLayoutMetrics", json!({}), None)),
         );
+        if *tab.url.lock().unwrap() != url {
+            bail!("The page navigated during inspection");
+        }
+        let mut result = json!({"browserEngine":"chromium","automation":"tot-browse"});
+        if let Ok(Some(tree)) = tree {
+            result["accessibilityTree"] = json!(tree);
+        } else {
+            // The previous refs must never be used after an incomplete snapshot.
+            tab.state.lock().unwrap().1 = Arc::new(TabState::default());
+            result["accessibilityTree"] = json!("");
+            result["outlineUnavailable"] = json!(true);
+            result["inspectionNote"] = json!("No element refs. Use the current text, tables or screenshot. Take a new snapshot before using refs.");
+        }
         match rendered {
             Ok(Ok(observation)) if observation.is_object() => {
                 result["visibleText"] = observation["text"].clone();
@@ -1054,14 +1060,40 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
             let viewport = &metrics["cssLayoutViewport"];
             result["layoutViewport"] = json!({"widthCssPx":viewport["clientWidth"],"heightCssPx":viewport["clientHeight"],"scrollXCssPx":viewport["pageX"],"scrollYCssPx":viewport["pageY"]});
         }
-        Ok(result)
-    } else {
-        let mut data = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
-        if kind == "wait_for" {
-            data["matched"] = json!(data["ok"] == true);
+        if result["outlineUnavailable"] == true && result["renderedTables"].is_null()
+            && result["visibleText"].as_str().is_none_or(|text| text.trim().is_empty())
+        {
+            if !wants_image { bail!("No page content was available"); }
+            result["imageOnly"] = json!(true);
         }
-        Ok(data)
+        return Ok(result);
     }
+    let result = tool.call(ctx, args).await?;
+    if result.is_error {
+        let reason = result.content.iter().find_map(|item| match item {
+            Content::Text { text } => Some(text.chars().take(360).collect::<String>()),
+            _ => None,
+        });
+        return Ok(
+            json!({"browserError":reason.unwrap_or_else(|| "Browse could not complete this action".into())}),
+        );
+    }
+    if let Some(value) = result.structured_content {
+        return Ok(value);
+    }
+    let text = result
+        .content
+        .into_iter()
+        .find_map(|item| match item {
+            Content::Text { text } => Some(text),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut data = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
+    if kind == "wait_for" {
+        data["matched"] = json!(data["ok"] == true);
+    }
+    Ok(data)
 }
 
 async fn rendered_text(ctx: &ToolContext, tab: TabId, url: &str) -> Result<Value> {
@@ -1099,7 +1131,7 @@ fn cef_managed_smoke() {
             if stream.read(&mut b).is_err() {
                 continue;
             }
-            let _=stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<!doctype html><title>Tot fixture</title><button id='inspect' onclick=\"document.title='Inspected';this.textContent='Inspected'\">Box score</button><input id='name'><div style='height:1600px'></div><table><tr><th>Team</th><th>Yards</th></tr><tr><td>Seattle</td><td>234</td></tr></table>");
+            let _=stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<!doctype html><title>Tot fixture</title><button id='inspect' onclick=\"document.title='Inspected';this.textContent='Inspected'\">Box score</button><form onsubmit='event.preventDefault();document.title=String(++window.searches)'><input id='name'></form><script>window.searches=0</script><div style='height:1600px'></div><table><tr><th>Team</th><th>Yards</th></tr><tr><td>Seattle</td><td>234</td></tr></table>");
         }
     });
     let (send, events) = mpsc::channel();
@@ -1178,7 +1210,8 @@ fn cef_managed_smoke() {
     let snap = action("snapshot", json!({}));
     assert_eq!(snap["automation"], "tot-browse");
     let width = snap["layoutViewport"]["widthCssPx"].as_u64().unwrap();
-    assert!(snap.to_string().contains("Seattle"));
+    assert!(snap["visibleText"].as_str().unwrap().contains("Seattle"));
+    assert!(snap["accessibilityTree"].as_str().unwrap().contains("Box score"));
     action("click", json!({"selector":"#inspect"}));
     until(5, &|| e.state.borrow().pages[&id].title == "Inspected");
     action("type", json!({"selector":"#name","text":"Tot"}));
@@ -1190,6 +1223,17 @@ fn cef_managed_smoke() {
     assert_eq!(snap["layoutViewport"]["widthCssPx"], width - 120);
     assert!(snap["layoutViewport"]["scrollYCssPx"].as_f64().unwrap() > 0.);
     super::set_bot_input(id, false);
+    e.input(id, json!({"kind":"focus","active":true}));
+    e.script(id, "document.querySelector('#name').focus();document.title='Ready'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Ready");
+    let enter = rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() };
+    assert!(e.key(id, &enter, true));
+    assert!(e.key(id, &enter, false));
+    until(5, &|| e.state.borrow().pages[&id].title == "1");
+    let carriage_return = rune::KeyEvent { key: rune::Key::Text("\r".into()), mods: Default::default() };
+    assert!(e.key(id, &carriage_return, true));
+    assert!(e.key(id, &carriage_return, false));
+    until(5, &|| e.state.borrow().pages[&id].title == "2");
     e.send(Cmd::Annotate {
         id,
         mode: super::AnnotationMode::Region,

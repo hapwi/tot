@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:net";
 import { createServer as httpServer } from "node:http";
-import { spawn } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdir, writeFile, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openTerminalPreviewRelay } from "../src/chat/terminal-preview-relay.ts";
 import { once } from "node:events";
-import { AgentTerminals } from "../src/chat/agent-terminals.ts";
+import { AgentTerminals, previewEnvironment } from "../src/chat/agent-terminals.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatMethods } from "../src/shared/chat-contracts.ts";
 import { previewRoutes } from "../src/private-network.ts";
@@ -559,4 +559,19 @@ test("a saved script starts in the exact worker checkout and Plan never runs it"
   assert.equal(stdout, "ok:" + worktree);
   thread.interactionMode = "plan";
   await assert.rejects(terminal.call(projection, { action: "start", scriptId: "check" }, false, () => {}), /full-access execution/);
+});
+
+test("preview environment fills missing development settings only in the same repo", async t => {
+  const root = await mkdtemp(join(tmpdir(), "tot-env-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  const cwd = join(root, "preview");
+  await mkdir(cwd);
+  await writeFile(join(root, ".env.local"), "CONVEX_DEPLOYMENT=dev:test\nNEXT_PUBLIC_CONVEX_URL=https://test\nPATH=bad\nCONVEX_DEPLOY_KEY=private");
+  await writeFile(join(cwd, ".env.local"), "NEXT_PUBLIC_CONVEX_URL=https://override");
+  for (const command of ["cvx", "npm run dev", "npx convex dev"])
+    assert.deepEqual(await previewEnvironment(root, cwd, command), { env: { CONVEX_DEPLOYMENT: "dev:test" } });
+  assert.deepEqual(await previewEnvironment(root, cwd, "cvx && env"), {});
+  execFileSync("git", ["init", "-q", cwd]);
+  assert.deepEqual(await previewEnvironment(root, cwd, "cvx"), {});
 });

@@ -599,8 +599,28 @@ fn persona_status(attention: Option<&str>, working: bool) -> Option<&'static str
         _ => None,
     }
 }
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateRequest {
+    pub id: String,
+    pub thread_id: String,
+    pub main: bool,
+    pub title: String,
+    pub kind: String,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub handoff: bool,
+    #[serde(default)]
+    pub username: bool,
+}
+
 #[derive(Deserialize)]
 struct PendingInputsEnvelope {
+    #[serde(default, rename = "privateRequests")]
+    private_requests: Vec<PrivateRequest>,
     #[serde(default)]
     requests: Vec<PendingInputRequest>,
 }
@@ -1384,12 +1404,15 @@ impl Host {
         )?;
         Ok(())
     }
-    pub fn pending_inputs(&self) -> Result<Vec<PendingInputRequest>, String> {
+    #[cfg(test)]
+    fn pending_inputs(&self) -> Result<Vec<PendingInputRequest>, String> {
+        self.input_envelope().map(|envelope| envelope.requests)
+    }
+    fn input_envelope(&self) -> Result<PendingInputsEnvelope, String> {
         self.execute::<PendingInputsEnvelope>(
             self.client
                 .get(self.origin.join("/api/pending-input").unwrap()),
         )
-        .map(|envelope| envelope.requests)
     }
     pub fn coordinator_status(&self) -> Result<CoordinatorStatus, String> {
         self.execute::<CoordinatorStatus>(
@@ -1397,11 +1420,25 @@ impl Host {
                 .get(self.origin.join("/api/coordinator/status").unwrap()),
         )
     }
-    pub fn decisions_snapshot(&self) -> DecisionsSnapshot {
-        DecisionsSnapshot {
-            pending_inputs: self.pending_inputs(),
-            coordinator: self.coordinator_status(),
+    pub fn decisions_snapshot(&self) -> (DecisionsSnapshot, Vec<PrivateRequest>) {
+        let mut private = Vec::new();
+        let pending_inputs = self.input_envelope().map(|envelope| {
+            private = envelope.private_requests;
+            envelope.requests
+        });
+        (DecisionsSnapshot { pending_inputs, coordinator: self.coordinator_status() }, private)
+    }
+    pub fn answer_private(&self, card: &PrivateRequest, decline: bool, username: String, value: String) -> bool {
+        let generic = card.kind == "secret";
+        let endpoint = if generic { "/api/secret/answer" } else { "/api/browser-sign-in/answer" };
+        let action = if decline { "decline" } else if generic { "save" } else if card.handoff { "open" } else { "submit" };
+        let mut input = serde_json::json!({"id":card.id, "threadId":card.thread_id, "action":action});
+        if !decline && !card.handoff {
+            input["secret"] = Value::String(value);
+            if card.username { input["username"] = Value::String(username); }
         }
+        self.execute::<Value>(self.client.post(self.origin.join(endpoint).unwrap()).json(&input))
+            .is_ok_and(|reply| matches!(reply["status"].as_str(), Some("answered" | "submitted" | "declined" | "waitingForUser")))
     }
     pub fn answer_pending_input(
         &self,

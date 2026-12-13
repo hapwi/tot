@@ -47,7 +47,7 @@ impl Browser {
         let tab = self.tab()?;
         let url = reqwest::Url::parse(&tab.url).ok()?;
         (tab.artifact.is_none() && tab.committed && !tab.loading && tab.error.is_none()
-            && !tab.floating && !tab.bot_controlled() && url.scheme() == "https"
+            && !tab.floating && url.scheme() == "https"
             && url.has_host() && url.username().is_empty() && url.password().is_none())
             .then_some((tab.id, url))
     }
@@ -495,9 +495,12 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
         .child(close)
 }
 
-pub(super) fn private_sign_in_status(c: &ThemeColors) -> El {
-    bar(c).child(text("Private sign-in. Hidden from Tot’s browser tools. Close this tab when you’re done.")
-        .font(NOTE).color(c.secondary).w_full().wrap().role("status"))
+pub(super) fn private_sign_in_status<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let paused = b.tab().is_some_and(|tab| tab.binding.is_some());
+    bar(c).child(text("Sign in here. Agents can’t see this page.")
+        .font(NOTE).color(c.secondary).grow(1.).min_w(0.).wrap().role("status"))
+        .child(button("browser-finish-sign-in", if paused { "Hand back to Tot" } else { "Done" },
+            true, c, move |s: &mut S, _| get(s).finish_private_sign_in()))
 }
 
 pub(super) fn notice<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {

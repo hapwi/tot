@@ -3520,6 +3520,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             environment_id: environment_id.clone(),
         }),
     };
+    let private_thread = match &s.page {
+        Page::Worker { thread, .. } => Some(thread.as_str()),
+        Page::Project(_) => project.and_then(|p| p.thread_id.as_deref()),
+        Page::Persona { .. } => persona_thread.or_else(|| persona.and_then(|p| p.thread_id.as_deref())),
+        _ => None,
+    };
+    if let Some(card) = decisions::private_card(&s.decisions, s.page == Page::Main, private_thread,
+        column, &c, |s: &mut State| &mut s.decisions) {
+        body = body.child(col().w_full().px(margin).pt(6.).items_center().child(card));
+    }
     if let Some(drawer) = scope.filter(|_| !compact).and_then(|scope| {
         decisions::decision_drawer_themed(
             &s.decisions,

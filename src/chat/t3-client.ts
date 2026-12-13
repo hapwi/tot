@@ -18,6 +18,11 @@ export type DiscoveredServers = {
   }[];
 };
 type NativeMethods = ChatMethods & {
+  "secrets.answerRequest": {
+    input: { threadId: string; turnItemId: string; answer: { type: "decline" } | { type: "save"; secret: string } };
+    output: unknown;
+    event: never;
+  };
   "server.generateVoiceOverview": {
     input: { threadId: string; callId: string; transcript: string; proof: string };
     output: unknown;

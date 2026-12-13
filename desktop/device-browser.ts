@@ -725,6 +725,7 @@ export class DeviceBrowser {
     connection?: AbortController,
   ): Promise<BrowserTabReply> {
     if (connection !== this.connection || connection?.signal.aborted) return { error: "failed" };
+    if (command.operation === "sign-in" || command.operation === "action") return { error: "unsupported" };
     if (command.operation === "list") {
       const pages = this.pages().filter((page) => !page.wc.isDestroyed());
       if (pages.length > 128) return { error: "failed" };
