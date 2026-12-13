@@ -562,9 +562,79 @@ pub(super) fn notice<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c
         .child(super::tool("browser-notice-close", "Dismiss notice", &CLOSE, true, c, move |s: &mut S| get(s).notice = None))
 }
 
+fn resized(size: Viewport, dx: f32, dy: f32) -> Viewport {
+    let Some((w, h)) = size.dimensions() else { return size };
+    let dimension = |value: f32| value.round().clamp(100., 3840.) as u16;
+    let (width, height) = (dimension(w + dx), dimension(h + dy));
+    if (width as f32, height as f32) == (w, h) { size } else { Viewport::Custom(width, height) }
+}
+
+pub(super) fn device_frame<S: 'static>(
+    tab: &super::Tab, page: El, width: f32, height: f32, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
+) -> El {
+    let id = tab.id;
+    let mut frame = col().aspect_fit(width / height).max_w(width).max_h(height)
+        .frame_motion(rune::Anim::INSTANT).child(page);
+    if !tab.bot_controlled() {
+        for (edge, x, y) in [
+            ("left", -1., 0.), ("right", 1., 0.), ("top", 0., -1.), ("bottom", 0., 1.),
+            ("top-left", -1., -1.), ("top-right", 1., -1.),
+            ("bottom-left", -1., 1.), ("bottom-right", 1., 1.),
+        ] {
+            let (cursor, w, h) = if x == 0. { (Cursor::ResizeNs, 26., 3.) }
+                else if y == 0. { (Cursor::ResizeEw, 3., 26.) }
+                else if x == y { (Cursor::ResizeNwse, 5., 5.) }
+                else { (Cursor::ResizeNesw, 5., 5.) };
+            // Keep the hit area in the gutter, including the corners. Never cover page controls.
+            let inset = |axis: f32| if axis > 0. { None } else if axis < 0. { Some(-14.) } else { Some(0.) };
+            let mut handle = el().key(format!("browser-resize-{edge}"))
+                .pin(inset(x), inset(y), inset(-x), inset(-y));
+            if x != 0. { handle = handle.w(14.); }
+            if y != 0. { handle = handle.h(14.); }
+            frame = frame.child(handle.center().cursor(cursor).focusable(true)
+                .role("separator").label(format!("Resize viewport {edge} with arrow keys"))
+                .hover_fill(c.well_hover).radius(4.).frame_motion(rune::Anim::INSTANT)
+                .child(el().size(w, h).radius(2.).fill(c.muted).inert())
+                .on_drag(move |s: &mut S, d, _| {
+                    let b = get(s);
+                    let Some(tab) = b.tab().filter(|t| t.id == id && !t.bot_controlled()) else { return };
+                    if d.phase == rune::Phase::Down {
+                        let [_, _, w, h] = b.drawn.get();
+                        let scale = (width / w.max(1.)).min(height / h.max(1.));
+                        b.viewport_drag = Some((id, tab.viewport, scale));
+                        return;
+                    }
+                    let Some((owner, original, scale)) = b.viewport_drag else { return };
+                    if owner != id { return; }
+                    if d.phase == rune::Phase::Up { b.viewport_drag = None; }
+                    // The page stays centered. Use the initial scale throughout the gesture.
+                    b.set_viewport(if d.cancelled() { original } else {
+                        resized(original, 2. * scale * x * d.dx, 2. * scale * y * d.dy)
+                    });
+                })
+                .on_key(move |s: &mut S, ev, _| {
+                    let by = if ev.mods.shift { 10. } else { 1. };
+                    let (dx, dy) = match ev.key {
+                        rune::Key::Left if x != 0. => (-by * x, 0.),
+                        rune::Key::Right if x != 0. => (by * x, 0.),
+                        rune::Key::Up if y != 0. => (0., -by * y),
+                        rune::Key::Down if y != 0. => (0., by * y),
+                        _ => return false,
+                    };
+                    let b = get(s);
+                    let Some(tab) = b.tab().filter(|t| t.id == id && !t.bot_controlled()) else { return false };
+                    b.set_viewport(resized(tab.viewport, dx, dy));
+                    true
+                }));
+        }
+    }
+    col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(14.).child(frame)
+}
+
 pub(super) fn viewport_bar<S: 'static>(viewport: Viewport, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let (width, height) = viewport.dimensions().unwrap_or_default();
-    bar(c).child(text(format!("{} · {width:.0} × {height:.0} max", viewport.label())).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
+    let suffix = if crate::browser_engine::chromium_requested() { "" } else { " max" };
+    bar(c).child(text(format!("{} · {width:.0} × {height:.0}{suffix}", viewport.label())).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
         .child(button("browser-viewport-fit", "Fit work area", true, c, move |s: &mut S, _| get(s).set_viewport(Viewport::Fit)))
 }
 

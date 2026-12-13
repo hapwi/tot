@@ -16,6 +16,17 @@ use std::{
     time::Duration,
 };
 
+// Already in the UI process. Preserve Rune's button, click sequence and fractional
+// movement all the way to the browser transport, without a JSON round trip.
+pub(crate) enum Input {
+    Focus,
+    Paste(String),
+    OfficeSelection,
+    Move { x: f32, y: f32, mods: rune::Mods, leave: bool },
+    Button { x: f32, y: f32, button: rune::PointerButton, up: bool, clicks: u32, mods: rune::Mods },
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: rune::Mods },
+}
+
 struct Tab {
     id: TabId,
     cdp: Arc<EmbeddedCdp>,
@@ -95,6 +106,7 @@ enum Work {
 }
 #[derive(Default, PartialEq)]
 struct Page {
+    cursor: rune::Cursor,
     url: String,
     title: String,
     loading: bool,
@@ -138,6 +150,7 @@ pub(super) struct Engine {
     runtime: tokio::runtime::Runtime,
     shown: Cell<Option<TabId>>,
     floating: Cell<Option<TabId>>,
+    frame_wake: std::cell::OnceCell<rune::Waker>,
 }
 fn browser_dirs() -> Option<rune::dirs::AppDirs> {
     if let Some(root) = crate::development_directory() {
@@ -186,6 +199,7 @@ impl Engine {
             runtime,
             shown: Cell::new(None),
             floating: Cell::new(None),
+            frame_wake: Default::default(),
             state: RefCell::new(State {
                 host,
                 rx,
@@ -291,6 +305,16 @@ impl Engine {
             }),
         );
     }
+    // Page pixels can go directly to the window's redraw path. The control
+    // channel still wakes the application for navigation, dialogs and CDP.
+    pub(super) fn connect_frames(&self, hz: Option<f64>, wake: impl FnOnce() -> rune::Waker) {
+        if let Some(hz) = hz { self.state.borrow().host.set_display_hz(hz); }
+        self.frame_wake.get_or_init(|| {
+            let wake = wake();
+            self.state.borrow_mut().host.set_waker(wake.clone());
+            wake
+        });
+    }
     pub(super) fn surface(&self, id: TabId) -> Option<browser_pane::TabSurface> {
         let s = self.state.borrow();
         Some(s.host.tab(s.tabs.get(&id)?.native)?.surface.clone())
@@ -313,36 +337,25 @@ impl Engine {
         let result = s.host.embed_key(tab.native, ev, down);
         result == browser_pane::EmbedKeyOutcome::Handled
     }
-    pub(super) fn input(&self, id: TabId, v: Value) {
+    pub(super) fn input(&self, id: TabId, input: Input) {
         if !self.visible(id) || super::bot_input(id) {
             return;
         }
-        let Some(tab) = self.tab(id) else { return };
-        if v["kind"] == "officeSelection" {
+        if matches!(input, Input::OfficeSelection) {
             self.script(id, "window.dispatchEvent(new Event('tot-office-selection'))", Reply::Control);
             return;
         }
-        let n = tab.native;
-        let h = &mut self.state.borrow_mut().host;
-        let f = |k: &str| v[k].as_f64().unwrap_or_default() as f32;
-        let (x, y) = (f("x"), f("y"));
-        match v["kind"].as_str() {
-            Some("mouse") if v["phase"] == "move" || v["phase"] == "leave" => {
-                h.embed_mouse_move(n, x, y, Default::default(), v["phase"] == "leave")
-            }
-            Some("mouse") => h.embed_mouse_button(
-                n,
-                x,
-                y,
-                rune::PointerButton::Primary,
-                v["phase"] == "up",
-                1,
-                Default::default(),
-            ),
-            Some("wheel") => h.embed_wheel(n, x, y, f("dx"), f("dy"), Default::default()),
-            Some("focus") if v["active"] == true => h.focus_embed_tab(n),
-            Some("text") => h.paste_host_clipboard(n, v["text"].as_str().unwrap_or_default()),
-            _ => {}
+        let mut state = self.state.borrow_mut();
+        let Some(n) = state.tabs.get(&id).map(|t| t.native) else { return };
+        let host = &mut state.host;
+        match input {
+            Input::Move { x, y, mods, leave } => host.embed_mouse_move(n, x, y, mods, leave),
+            Input::Button { x, y, button, up, clicks, mods } =>
+                host.embed_mouse_button(n, x, y, button, up, clicks, mods),
+            Input::Wheel { x, y, dx, dy, mods } => host.embed_wheel(n, x, y, dx, dy, mods),
+            Input::Focus => host.focus_embed_tab(n),
+            Input::Paste(text) => host.paste_host_clipboard(n, &text),
+            Input::OfficeSelection => unreachable!(),
         }
     }
     fn visible(&self, id: TabId) -> bool {
@@ -457,12 +470,19 @@ impl Engine {
             Cmd::Show {
                 id,
                 rect: [_, _, w, h],
+                viewport,
                 ..
             } => {
                 let mut s = self.state.borrow_mut();
                 let n = id.and_then(|id| s.tabs.get(&id).map(|t| t.native));
                 if let Some(n) = n {
-                    self.resize(&mut s.host, n, w, h);
+                    if let Some((width, height)) = viewport {
+                        // Fit the backing bitmap to the display without shrinking the CSS page.
+                        let scale = (w as f32 / width).min(h as f32 / height).clamp(1., 3.);
+                        s.host.embed_resize(n, width, height, scale);
+                    } else {
+                        self.resize(&mut s.host, n, w, h);
+                    }
                 }
                 if self.shown.replace(id) != id {
                     self.visibility(&mut s);
@@ -478,7 +498,7 @@ impl Engine {
                     self.resize(&mut self.state.borrow_mut().host, t.native, w, h);
                 }
             }
-            Cmd::Focus { id } => self.input(id, json!({"kind":"focus","active":true})),
+            Cmd::Focus { id } => self.input(id, Input::Focus),
             Cmd::FocusParent => {}
             Cmd::DeviceNavigate { id, url, guard } => {
                 if guard.live() && super::bot_input(id) {
@@ -634,6 +654,11 @@ impl Engine {
                     ));
                     self.send(Cmd::ClearFloatVideo { id });
                     return;
+                }
+                // A floating window does not share the main window's live frame latch.
+                if let Some(surface) = self.surface(id) {
+                    let wake = if active { &self.out.wake } else { self.frame_wake.get().unwrap_or(&self.out.wake) };
+                    surface.set_waker(wake.clone());
                 }
                 self.floating.set(active.then_some(id));
                 self.visibility(&mut self.state.borrow_mut());
@@ -796,6 +821,10 @@ impl Engine {
     pub(super) fn poll(&self) {
         let mut s = self.state.borrow_mut();
         s.host.poll();
+        let now = rune::time::Instant::now();
+        if s.host.scroll_cursor_wake_at().is_some_and(|at| at <= now) {
+            s.host.tick_prompts(now);
+        }
         for text in s.host.drain_copied_texts() {
             self.out.post(Event::CopyText(text));
         }
@@ -806,7 +835,6 @@ impl Engine {
                     .post(Event::Notice("Copied element selector".into()));
             }
         }
-        s.host.tick_extensions(rune::time::Instant::now());
         if s.host.drain_extension_integrity_failures().next().is_some() {
             self.out.post(Event::Notice(
                 "Chromium could not verify its content filter.".into(),
@@ -883,13 +911,26 @@ impl Engine {
             if !page.engine_confirmed() {
                 continue;
             }
-            if !page.loading && *t.waking.borrow() {
-                t.waking.send_replace(false);
+            if *t.waking.borrow() {
+                // A restored renderer can report its initial blank document as loaded.
+                // It is neither the requested page nor an intervening user navigation.
+                if matches!(page.url.as_str(), "" | "about:blank")
+                    && page.load_error.is_none() && page.refusal.is_none()
+                {
+                    continue;
+                }
+                if !page.loading { t.waking.send_replace(false); }
             }
             let old = pages.entry(id).or_insert_with(|| Page {
                 loading: true,
                 ..Default::default()
             });
+            let cursor = page.cursor.to_rune();
+            if self.visible(id) && old.cursor != cursor {
+                old.cursor = cursor;
+                // Already polling on the UI thread. Do not request a second frame.
+                let _ = self.out.send.send(Event::ChromiumCursor { id, cursor });
+            }
             let changed = old.url != page.url;
             // Chromium can report back navigation to its initial blank page.
             // Preserve real navigation history and any past personal ownership.
@@ -1307,6 +1348,9 @@ fn cef_managed_smoke() {
         rune::dirs::AppDirs::rooted(root, "tot.smoke"),
     )
     .unwrap();
+    let mut rt = rune::Runtime::new((), |_, _| rune::el(), (320., 200.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    e.connect_frames(Some(60.), || rt.surface_waker());
     let id = super::next_tab_id();
     super::set_bot_input(id, true);
     e.blocker(true, vec![], None);
@@ -1316,6 +1360,7 @@ fn cef_managed_smoke() {
             id: Some(id),
             rect: [0, 0, w, 600],
             cuts: [None; 5],
+            viewport: None,
         })
     };
     show(800);
@@ -1355,7 +1400,7 @@ fn cef_managed_smoke() {
     });
     // Advance only the residency clock. Exercise the real sidecar and keep
     // the mock URL, tab identity and browser profile across a cold wake.
-    let hide = || e.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] });
+    let hide = || e.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None });
     let advance_idle = |seconds| {
         let mut s = e.state.borrow_mut();
         assert!(s.host.engine_tab_hibernation(), "Engine lacks tab hibernation");
@@ -1368,7 +1413,12 @@ fn cef_managed_smoke() {
     assert!(advance_idle(125).is_frozen());
     assert!(advance_idle(905).is_hibernated());
     show(800);
-    until(10, &|| !*e.tab(id).unwrap().waking.borrow() && e.state.borrow().pages[&id].title == "Tot fixture");
+    until(10, &|| {
+        let state = e.state.borrow();
+        let page = state.host.tab(state.tabs[&id].native).unwrap();
+        page.engine_confirmed() && !page.loading && !*state.tabs[&id].waking.borrow()
+            && page.title == "Tot fixture"
+    });
     // A remote read must also wake the page while it stays in the background.
     hide();
     assert!(advance_idle(125).is_frozen());
@@ -1474,11 +1524,43 @@ fn cef_managed_smoke() {
     show(680);
     e.script(id, "document.title=document.querySelector('#name').value+' retained'", Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "search result retained");
-    e.input(id, json!({"kind":"focus","active":true}));
+    e.input(id, Input::Focus);
+    // A narrow work area must leave the requested CSS size intact. Check that real
+    // Chromium selection uses the second press, rather than a synthetic dblclick.
+    e.send(Cmd::Show {
+        id: Some(id), rect: [0, 0, 320, 200], cuts: [None; 5], viewport: Some((1280., 800.)),
+    });
+    e.script(id, r#"
+        const field = document.querySelector('#name');
+        field.style = 'position:fixed;top:40px;left:40px;font:20px monospace';
+        field.addEventListener('dblclick', () => {
+            document.title = field.value.slice(field.selectionStart,field.selectionEnd).trim();
+        }, {once:true});
+        const ready = () => {
+            if (innerWidth === 1280 && innerHeight === 800) document.title = 'Desktop ready';
+            else requestAnimationFrame(ready);
+        };
+        ready();
+    "#, Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Desktop ready");
+    until(5, &|| e.surface(id).unwrap().latest().is_some_and(|f| f.size == [1280, 800]));
+    rt.frame(1.);
+    let input_at = Instant::now();
+    for clicks in [1, 2] {
+        for up in [false, true] {
+            e.input(id, Input::Button {
+                x: 70., y: 50., button: rune::PointerButton::Primary, up, clicks, mods: Default::default(),
+            });
+        }
+    }
+    until(5, &|| e.state.borrow().pages[&id].title == "search" && rt.live_pending());
+    eprintln!("Native selection and frame wake in {:?}", input_at.elapsed());
+    show(680);
+    e.script(id, "document.querySelector('#name').removeAttribute('style')", Reply::Control);
     // Rune requests a reference, the document returns only a single-use selection key.
     e.script(id, "addEventListener('tot-office-selection',()=>history.replaceState(null,'','#ask-fixture'));document.title='Selection ready'", Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Selection ready");
-    e.input(id, json!({"kind":"officeSelection"}));
+    e.input(id, Input::OfficeSelection);
     until(5, &|| e.state.borrow().pages[&id].url.ends_with("#ask-fixture"));
     e.script(id, "history.replaceState(null,'',location.pathname);document.querySelector('#name').focus();document.title='Ready'", Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Ready");
@@ -1498,9 +1580,20 @@ fn cef_managed_smoke() {
     e.script(id, "if (window.__tot_browser_annotation__?.mode === 'region') document.title = 'Marking'", Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Marking");
     for (phase, x, y) in [("down", 50, 60), ("move", 180, 140), ("up", 180, 140)] {
-        e.input(id, json!({"kind":"mouse", "phase":phase, "x":x, "y":y}));
+        let (x, y, mods) = (x as f32, y as f32, rune::Mods::default());
+        e.input(id, if phase == "move" {
+            Input::Move { x, y, mods, leave: false }
+        } else {
+            Input::Button { x, y, button: rune::PointerButton::Primary, up: phase == "up", clicks: 1, mods }
+        });
     }
-    e.script(id, "if (window.__tot_browser_annotation__.marks[0]?.rect[2] === 130) document.title = 'Marked'", Reply::Control);
+    e.script(id, r#"
+        const marked = () => {
+            if (window.__tot_browser_annotation__.marks[0]?.rect[2] === 130) document.title = 'Marked';
+            else requestAnimationFrame(marked);
+        };
+        marked();
+    "#, Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Marked");
     e.capture(id, url, Some(99));
     until(10, &|| {
@@ -1531,6 +1624,16 @@ fn cef_managed_smoke() {
     assert_eq!(e.floating.get(), Some(id));
     e.send(Cmd::Float { id, active: false });
     assert_eq!(e.floating.get(), None);
-    e.send(Cmd::Close { id });
-    assert!(e.tab(id).is_none());
+    // Drive the scaled page through the same Rune drag handlers used in the workspace.
+    e.script(id, r#"
+        const box = document.createElement('input');
+        box.value = 'hello browser';
+        box.style = 'position:fixed;top:350px;left:900px;font:20px monospace;z-index:100';
+        box.ondblclick = () => document.title = 'Selected ' +
+            box.value.slice(box.selectionStart, box.selectionEnd).trim();
+        document.body.appendChild(box);
+        document.title = 'Scaled input';
+    "#, Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Scaled input");
+    crate::browser::scaled_page_input(super::Engine { events, imp: None, chromium: Some(e) }, id);
 }

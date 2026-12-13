@@ -152,7 +152,7 @@ pub(crate) enum Cmd {
     PrepareFloatVideo { id: TabId },
     ClearFloatVideo { id: TabId },
     /// Physical bounds and cutouts for overlapping Rune controls, relative to the child.
-    Show { id: Option<TabId>, rect: [i32; 4], cuts: ViewportCuts },
+    Show { id: Option<TabId>, rect: [i32; 4], cuts: ViewportCuts, viewport: Option<(f32, f32)> },
     ParkSize { id: TabId, size: [i32; 2] },
     DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, guard: DeviceCommandGuard },
     DeviceNavigate { id: TabId, url: Option<String>, guard: DeviceCommandGuard },
@@ -192,6 +192,8 @@ pub(crate) enum Event {
     CopyText(String),
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     ChromiumPointer { id: TabId, point: Option<[f32; 2]> },
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    ChromiumCursor { id: TabId, cursor: rune::Cursor },
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
     Loading { id: TabId, loading: bool },
@@ -336,6 +338,10 @@ impl Engine {
         if let Some(imp) = &self.imp { imp.send(cmd); }
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn connect_frames(&self, hz: Option<f64>, wake: impl FnOnce() -> rune::Waker) {
+        if let Some(engine) = &self.chromium { engine.connect_frames(hz, wake); }
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     pub(crate) fn chromium_scheme(&self,dark:bool) {
         if let Some(engine)=&self.chromium {engine.scheme(dark);}
     }
@@ -356,7 +362,7 @@ impl Engine {
         if let Some(engine)=&self.chromium {engine.open(id,url,true,None);}
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-    pub(crate) fn chromium_input(&self, id: TabId, input: serde_json::Value) {
+    pub(crate) fn chromium_input(&self, id: TabId, input: chromium::Input) {
         if let Some(engine) = &self.chromium { engine.input(id, input); }
     }
     #[cfg(target_os = "macos")]
@@ -1267,7 +1273,7 @@ mod imp {
                 if active { float(t, id); }
                 else if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
             }
-            Cmd::Show { id, rect, cuts } => {
+            Cmd::Show { id, rect, cuts, .. } => {
                 let previous = t.shown;
                 t.shown = id;
                 if previous != id { t.password_epoch.set(t.password_epoch.get().wrapping_add(1)); }
@@ -1520,9 +1526,9 @@ mod imp {
         assert!(act("type", json!({"selector":"#search","text":"blocked"})).is_none());
         assert!(act("press", json!({"key":"Enter"})).is_none());
         assert!(!is_visible(), "page actions must not reveal the background tab");
-        engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 5] });
+        engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 5], viewport: None });
         assert!(is_visible(), "the committed page must be visible");
-        engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] });
+        engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None });
         assert!(!is_visible(), "closing must park the native window immediately");
         gtk::glib::idle_add_once(move || {
             GTK.with(|gtk| {
@@ -1912,7 +1918,7 @@ mod imp {
                         }
                     }
                 }
-                Cmd::Show { id, rect, cuts } => {
+                Cmd::Show { id, rect, cuts, .. } => {
                     use objc2_quartz_core::CATransaction;
                     let previous = self.shown.replace(id);
                     let floating = self.floating.borrow().as_ref().map(|window| window.id);
