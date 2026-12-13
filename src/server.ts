@@ -536,6 +536,13 @@ const groupRooms = new GroupRooms({
   totName: () => botName(store),
   members: () => [...actAs.list(), ...actAs.projectBots()].map(({ id, name, description, projectBot }) =>
     ({ id, name, description, projectBot: Boolean(projectBot) })),
+  async classify(messageId, context) {
+    const threadId = chatProvider.session()?.threadId;
+    if (!threadId || !chatProvider.active()) return null;
+    const secret = (await readFile(chatProvider.rpc.runtime().secretFile, "utf8")).trim();
+    const proof = totFactProof({ threadId: `group-intent:${threadId}`, messageId, text: context }, secret);
+    return chatProvider.rpc.request("server.groupIntent", { threadId, messageId, context, proof }, { timeoutMs: 9_000 });
+  },
   send: (id, text, sourceId, room, mayDispatch) =>
     personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true, room, mayDispatch }),
   replyTo: (threadId, messageId) => personaThreads.replyTo(threadId, messageId),

@@ -313,6 +313,27 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     ),
   );
 
+  it.effect("selects a room speaker for group intent without tools or persistent state", () => {
+    const output = { intent: "answer", recipients: ["m1"] };
+    return withFakeCodexEnv(
+      {
+        output: JSON.stringify(output),
+        mcpServers: [{ name: "workspace", enabled: true }],
+        requireArg: '--config mcp_servers={"workspace"={enabled=false}} --config web_search="disabled" --disable shell_tool --disable unified_exec --disable multi_agent --disable multi_agent_v2 --disable remote_plugin --ephemeral',
+        requireReasoningEffort: "low",
+        stdinMustContain: "Who owns the download page?",
+      },
+      (textGeneration) => Effect.gen(function* () {
+        const result = yield* textGeneration.groupIntent!({
+          cwd: process.cwd(),
+          context: '{"post":"Who owns the download page?"}',
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        });
+        expect(result).toEqual(output);
+      }),
+    );
+  });
+
   it.effect("synthesizes a voice overview without Codex tools or persistent session state", () => {
     const output = {
       summary: "The rollout was limited to a staging trial.",

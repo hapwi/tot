@@ -23,6 +23,11 @@ export type NativeMethods = ChatMethods & {
     output: unknown;
     event: never;
   };
+  "server.groupIntent": {
+    input: { threadId: string; messageId: string; context: string; proof: string };
+    output: unknown;
+    event: never;
+  };
   "server.generateVoiceOverview": {
     input: { threadId: string; callId: string; transcript: string; proof: string };
     output: unknown;
