@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot Browse clicks and types faster in Chromium. Agents can replace existing field text and wait for the requested page URL.
+
 - Enter and Return submit searches inside Chromium pages. Slow pages can return current text, tables or a requested screenshot when the page outline stalls. Google verification pages pause browser automation.
 - Tot and project leads can take over tabs opened by their own workers. Private sign-in keeps agents out until you hand back the same tab. Private requests appear in the desktop conversation and keep passwords and one-use secrets out of chat.
 - Local previews and Convex dev commands can use missing development deployment and public frontend settings from the registered checkout. Settings in the working checkout take priority.
