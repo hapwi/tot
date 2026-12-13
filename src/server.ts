@@ -1760,7 +1760,8 @@ const server = createServer(async (req, res) => {
           return json(res, 403, { error: "Group chats require access to chat." });
         try {
           if (action === "list") return json(res, 200, { groups: groupRooms.list() });
-          if (action === "read" && typeof id === "string") return json(res, 200, groupRooms.read(id));
+          if (action === "read" && typeof id === "string")
+            return json(res, 200, groupRooms.read(id, input.includeHistory === true ? Infinity : undefined));
           if (action === "create") return json(res, 200, groupRooms.create(input.name, input.memberIds, input.projectBotId, input.goal));
           if (action === "update" && typeof id === "string")
             return json(res, 200, groupRooms.update(id, { name: input.name, memberIds: input.memberIds, projectBotId: input.projectBotId, goal: input.goal, closed: input.closed }));

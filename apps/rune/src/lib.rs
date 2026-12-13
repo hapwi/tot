@@ -2264,7 +2264,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= in_flight::poll(s, now);
     changed |= s.project_context.poll();
-    changed |= workspace_view::group_chat::poll(s);
+    changed |= workspace_view::group_chat::poll(s, tx);
     changed |= workspace_view::review::poll(s);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
