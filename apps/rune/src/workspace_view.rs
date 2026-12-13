@@ -807,6 +807,13 @@ fn shows_sidebar_footer(s: &State) -> bool {
     !s.embedded
 }
 
+fn unread_divider(c: &Colors) -> El {
+    let line = || el().grow(1.).h(1.).fill(c.accent.alpha(0.32));
+    row().key("unread-divider").min_h(18.)
+        .items_center().gap(10.).role("separator").label("New messages")
+        .child(line()).child(label("New messages", META, c.prose)).child(line())
+}
+
 fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<El> {
     let reply = reply?;
     (s.reply_is_unread(key, reply) && !s.reading_latest(key)).then(||
@@ -3160,10 +3167,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             continue;
         };
         if unread_before.is_some_and(|id| message.matches_reply(id)) {
-            let line = || el().grow(1.).h(1.).fill(c.accent.alpha(0.32));
-            transcript = transcript.child(row().key("unread-divider").w(column).min_h(18.)
-                .items_center().gap(10.).role("separator").label("New messages")
-                .child(line()).child(label("New messages", META, c.prose)).child(line()));
+            transcript = transcript.child(unread_divider(&c).w(column));
             unread_before = None;
             previous_speaker = None;
             previous_project_reply = None;

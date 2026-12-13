@@ -61,6 +61,9 @@ pub(crate) struct Panel {
     messages: Vec<Message>,
     /// The open room's messages have been read once, so later ones are new arrivals.
     loaded: bool,
+    visiting: bool,
+    unread_before: Option<String>,
+    at_end: std::rc::Rc<std::cell::Cell<bool>>,
     /// The catalog state the transcript was read at: its latest message and who was replying.
     seen: Option<String>,
     draft: TextEdit,
@@ -113,6 +116,9 @@ impl Panel {
         self.adding = None;
         self.messages.clear();
         self.loaded = false;
+        self.visiting = false;
+        self.unread_before = None;
+        self.at_end = Default::default();
         self.seen = None;
         self.confirm_delete = false;
         self.error = None;
@@ -127,21 +133,47 @@ pub(super) fn unread(s: &State, group: &GroupRoom) -> bool {
     !group.closed && group.latest_reply_id.as_deref().is_some_and(|id| s.reply_is_unread(&group.id, id))
 }
 
-fn mark_room_read(s: &mut State) -> bool {
+fn update_unread(s: &mut State, tx: &mut Tx) -> bool {
     let panel = &s.group_chat;
     if !s.show_groups || !s.window_focused || !s.window_actions.visible ||
         s.surfaces.is_open() || (s.work_area && !s.work_area_state.bench.split()) ||
         (s.narrow.get() && (s.sidebar || s.show_team)) ||
         s.phone_host.as_ref().is_some_and(|host| !(host.visible)()) ||
-        panel.creator.is_some() || (panel.single_pane.get() && panel.details) { return false; }
-    let Some(group) = room(s).filter(|group| unread(s, group)) else { return false };
-    let Some(reply) = panel.messages.iter().rev().find(|m| matches!(m.author, Author::Bot { .. })) else { return false };
-    if group.latest_reply_id.as_ref() != Some(&reply.id) { return false; }
-    s.record_reply_read(group.id.clone(), reply.id.clone())
+        panel.creator.is_some() || (panel.single_pane.get() && panel.details) {
+        s.group_chat.visiting = false;
+        return s.group_chat.unread_before.take().is_some();
+    }
+    let Some(group) = room(s) else { return false };
+    if !panel.loaded { return false; }
+    let reply = panel.messages.iter().rev().find(|m| matches!(m.author, Author::Bot { .. }));
+    // Wait for the same reply in the catalog and the transcript before landing.
+    if group.latest_reply_id.as_ref() != reply.map(|m| &m.id) { return false; }
+    let opening = !panel.visiting;
+    let at_end = panel.at_end.get();
+    if unread(s, group) && panel.unread_before.is_none() && (opening || !at_end) {
+        let after = s.read_receipts.get(&group.id)
+            .and_then(|id| panel.messages.iter().position(|m| &m.id == id))
+            .map_or(0, |index| index + 1);
+        if let Some(first) = panel.messages[after..].iter().find(|m| matches!(m.author, Author::Bot { .. })) {
+            s.group_chat.unread_before = Some(first.id.clone());
+            s.group_chat.visiting = true;
+            if opening {
+                tx.instant();
+                tx.scroll_key_to("unread-divider", 16.);
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+            return true;
+        }
+    }
+    if at_end && !opening && unread(s, group) && let Some(reply) = reply {
+        return s.record_reply_read(group.id.clone(), reply.id.clone());
+    }
+    s.group_chat.visiting = true;
+    false
 }
 
 /// Applies finished requests and rereads the open room when the catalog says it changed.
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(result) = s.group_chat.job.take() {
         changed = true;
@@ -187,7 +219,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             read(s, id);
         }
     }
-    changed |= mark_room_read(s);
+    changed |= update_unread(s, tx);
     changed
 }
 
@@ -199,7 +231,9 @@ fn run(s: &mut State, body: Value, done: impl FnOnce(Value) -> Result<Done, Stri
 }
 
 fn read(s: &mut State, id: String) {
-    run(s, json!({"action": "read", "id": id}), move |value| {
+    // The unread boundary can precede the default page. Keep the divider mounted on refresh.
+    let history = s.group_chat.unread_before.is_some() || room(s).is_some_and(|g| unread(s, g));
+    run(s, json!({"action": "read", "id": id, "includeHistory": history}), move |value| {
         let transcript: Transcript = serde_json::from_value(value).map_err(|e| e.to_string())?;
         Ok(Done::Read(id, transcript.messages))
     });
@@ -784,6 +818,10 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
     }
     let mut previous: Option<&Message> = None;
     for message in &panel.messages {
+        if panel.unread_before.as_ref() == Some(&message.id) {
+            transcript = transcript.child(unread_divider(c).w_full());
+            previous = None;
+        }
         let view = message_view(s, message, previous, room, now, c).key(format!("group-message/{}", message.id));
         let arriving = s.stream_reveal.shown(&message.id).is_some();
         transcript = transcript.child(if arriving { view.streaming(true) } else { view.arrives_whole() });
@@ -803,10 +841,13 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool
     if let Some(error) = &panel.error {
         transcript = transcript.child(label(error, META, c.error).wrap().role("alert"));
     }
+    let at_end = panel.at_end.clone();
     col().key("group-room").w_full().h_full().min_h(0.)
         .child(header)
         .child(col().key("group-transcript").w_full().grow(1.).shrink().min_h(0.).px(16.).pt(12.).pb(8.)
-            .items_center().scroll(ScrollSpec { stick_bottom: true }).child(transcript))
+            .items_center().scroll(ScrollSpec { stick_bottom: true })
+            .on_scroll_offset(move |pos| at_end.set(pos.offset[1] + 1. >= pos.max[1]))
+            .child(transcript))
         .child(col().w_full().px(16.).pb(12.).gap(4.).items_center()
             .child(row().w_full().max_w(760.).h(20.).px(4.).children(typing))
             .child(if room.closed {
@@ -1046,6 +1087,7 @@ pub(crate) fn show_for_test(s: &mut State, room: &str, messages: Value) {
     s.show_groups = true;
     open(s, room.to_owned());
     s.group_chat.messages = serde_json::from_value(messages).unwrap();
+    s.group_chat.loaded = true;
     s.group_chat.seen = s.catalog.groups.iter().find(|r| r.id == room).map(signature);
 }
 
@@ -1081,17 +1123,45 @@ mod tests {
         s.show_groups = false;
         s.window_focused = true;
         s.window_actions.visible = true;
-        assert!(!super::mark_room_read(&mut s));
+
         let mut rt = Runtime::new(s, view, (1300., 760.), Env::new(true, 1.));
         settle(&mut rt);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-unread/groups")));
         rt.state.open_groups();
-        assert!(super::mark_room_read(&mut rt.state));
+        rt.poll = Some(|s, _, tx| super::update_unread(s, tx));
         rt.invalidate();
         settle(&mut rt);
         assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-unread/groups")));
         rt.state.catalog.groups[0].latest_reply_id = Some("new".into());
-        assert!(!super::mark_room_read(&mut rt.state));
+        settle(&mut rt);
+        assert_eq!(rt.state.read_receipts["g1"], "reply");
+    }
+
+    #[test]
+    fn group_opens_at_first_unread_and_waits_for_the_bottom() {
+        let mut s = room_state();
+        s.window_focused = true;
+        s.window_actions.visible = true;
+        s.catalog.groups[0].latest_reply_id = Some("reply-39".into());
+        s.read_receipts.insert("g1".into(), "reply-10".into());
+        super::show_for_test(&mut s, "g1", json!((0..40).map(|i| json!({
+            "id": format!("reply-{i}"), "author": {"kind": "bot", "id": "tot", "name": "Tot"},
+            "text": format!("Reply {i}"), "createdAt": "2026-12-09T10:00:00Z"
+        })).collect::<Vec<_>>()));
+        let mut rt = Runtime::new(s, view, (1300., 600.), Env::new(true, 1.));
+        rt.poll = Some(|s, _, tx| super::update_unread(s, tx));
+        settle(&mut rt);
+        let [_, top, _, height] = find(&rt, "group-transcript").unwrap();
+        let [_, line, _, h] = find(&rt, "unread-divider").unwrap();
+        let [_, first, ..] = find(&rt, "group-message/reply-11").unwrap();
+        assert!(line >= top && line + h <= top + height && line + h <= first);
+        assert_eq!(rt.state.read_receipts["g1"], "reply-10");
+        assert!(find(&rt, "group-unread/g1").is_some());
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("group-transcript"));
+        settle(&mut rt);
+        assert_eq!(rt.state.read_receipts["g1"], "reply-39");
+        assert!(find(&rt, "group-unread/g1").is_none());
+        assert!(find(&rt, "unread-divider").is_some());
     }
 
     #[test]
