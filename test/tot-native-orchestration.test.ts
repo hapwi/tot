@@ -6711,6 +6711,24 @@ test("registered personas have native browser tools with exact per-request devic
     "linux-host",
     "the same persona request retains its chosen background browser",
   );
+  // A recurring background request can outlive the desktop registration it cached.
+  f.store.set(`persona-request-kind:${threadId}:persona-message`, "routine");
+  let connected = true;
+  Object.assign(f.chat.nativeMcp.browsers!, {
+    available: (id: string) => id === "linux-host" && connected,
+    backgroundClientId: (hostOnly: boolean) => {
+      assert.equal(hostOnly, true);
+      return "replacement-host";
+    },
+  });
+  assert.notEqual((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+  assert.equal(routed.at(-1)?.[0], "linux-host");
+  connected = false;
+  await f.invoke("tot_browser_open", { url: "https://example.test" }, claims);
+  assert.equal(routed.at(-1)?.[0], "replacement-host");
+  assert.deepEqual(f.store.get("background-browser-route:input"), { binding: "device", clientId: "replacement-host" });
+  f.store.set(`persona-request-kind:${threadId}:persona-message`, "user");
+  Object.assign(f.chat.nativeMcp.browsers!, { available: () => true });
   // Missing provenance fails closed; a late input link repairs this same request without a restart.
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "late-input");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
@@ -7330,6 +7348,14 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
   assert.deepEqual(await readWorker({ search: "fixture" }), { providers: ["regular"], revision: "r2" });
   assert.deepEqual(regular.seen.at(-1), { search: "fixture" });
   assert.equal(lists - beforeSearch, 0, "search reuses the already verified current backend schema");
+});
+
+test("Main cannot infer persona browser availability from an unbound notification", async (t) => {
+  const f = fixture(t);
+  f.chat.nativeMcp.browsers = new DesktopBrowsers(f.store, f.chat, true);
+  f.store.set("work-kind:input", "persona-message");
+  const status = await f.invoke("tot_browser_open", {});
+  assert.match(status.result.content[0].text, /notification has no browser of its own/);
 });
 
 test("main-chat routine browsing uses the creation device until a future occurrence is explicitly rebound", async (t) => {

@@ -930,7 +930,14 @@ export class NativeMcp {
     if (route.binding === "background") {
       const key = `background-browser-route:${route.sourceWorkId}`;
       const saved = this.storedRoute(this.chat.store.get(key));
-      if (saved?.binding === "device") return saved.clientId;
+      if (saved?.binding === "device") {
+        // Scheduled work may reuse this choice across desktop replacements. Apply
+        // the same host-only recovery as a direct device route, then keep that choice.
+        const current = this.browserClient(saved);
+        if (current && current !== saved.clientId)
+          this.chat.store.set(key, { binding: "device", clientId: current });
+        return current;
+      }
       if (saved?.binding === "host") return null;
       // Throws without saving while the host browser is offline, so a later call can retry.
       const clientId = this.browsers?.backgroundClientId?.(route.hostOnly === true) ?? null;
@@ -2558,6 +2565,9 @@ export class NativeMcp {
     const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);
     if (usesBrowser) await this.awaitRequestLink(sourceWorkId, assertCurrent);
     const route = this.browserRoute(sourceWorkId, binding.workId);
+    if (usesBrowser && route.binding === "unresolved" &&
+        this.chat.store.get(`work-kind:${sourceWorkId}`) === "persona-message")
+      throw new Error("This notification has no browser of its own. Have the persona retry in its original thread. The notification cannot determine whether the persona’s browser is connected.");
     const browserId = usesBrowser ? this.browserClient(route) : null;
     const sessionThread = this.chat.requireSession().threadId;
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, route);
