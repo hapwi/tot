@@ -4,6 +4,8 @@
 
 ### Improved
 
+- Tot sets quality criteria for substantial project work, checks the result against them and can send up to two focused corrections to the same worker. It carries relevant saved preferences into assignments and keeps small edits brief.
+
 - Project bots check the command documented by a skill before reporting whether it is available. The browser start page shares recent live-page checks across devices.
 
 - Project bots reuse a matching development server in the same checkout. The terminal badge checks just the running count while the menu is closed.

@@ -236,3 +236,24 @@ test("review dates apply to project direction while enduring preferences remain 
   assert.equal(page().length,0);
   assert.ok(memoryPage(store,new URLSearchParams({ view:"current" })).entries.find(e => e.key === "project")?.source?.confirmedAt);
 });
+
+test("quality standards follow the user while local corrections and automated handoffs stay scoped", t => {
+  const store = fixture(t);
+  store.set("discovery", { projects: [{ id: "p", title: "Billing" }, { id: "q", title: "Reports" }],
+    providers: [], environmentId: "env" });
+  const general = "For every product demo I want real interactions.";
+  const local = "Use the teal demo theme for Billing.";
+  const save = (projection: ChatProjection, value: string, scope: string) => projectMemory(store, projection, {
+    action: "remember", category: "preference", key: "style.demo." + scope, preferenceScope: scope,
+    value, evidence: value,
+  });
+  const wake = said(general);
+  wake.messages[0]!.createdBy = "agent";
+  assert.throws(() => save(wake, general, "user"), /exact words/);
+  save(said(general), general, "user");
+  save(said(local), local, "project");
+  assert.match(workerMemoryBrief(store, "p", "product demo"), /teal/);
+  const next = workerMemoryBrief(store, "q", "product demo");
+  assert.match(next, /real interactions/);
+  assert.doesNotMatch(next, /teal|Billing/);
+});

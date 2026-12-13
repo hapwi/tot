@@ -1,3 +1,5 @@
+import { reviewNotice } from "../src/chat/outcome-review.ts";
+import { outcomeWake } from "../backend/packages/shared/src/totOutcome.ts";
 import { nativeTotToolName, totToolName } from "../backend/packages/shared/src/totToolNames.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -8647,4 +8649,87 @@ test("private secret requests bind the live card to its originating run and neve
   assert.equal(reply.result.structuredContent.secretRef, "one-use-reference");
   assert.deepEqual(nativeMcp.privateCards(), []);
   await assert.rejects(nativeMcp.answerSecret(input, () => {}));
+});
+
+test("outcome reviews inspect the exact native result, correct twice and require direct proof", async t => {
+  const f = signedWorkerFixture(t);
+  const threadId = f.botId;
+  const lead = f.projections.get(threadId)!;
+  const claims = { threadId, runtimeProviderSessionId: "bot-session" };
+  const call = async (name: string, args: Record<string, unknown>) => (await f.call(name, args)).result;
+  const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_review"));
+  assert.ok(tools.find((tool: { name: string }) => tool.name === "delegate_task").inputSchema.required.includes("outcome"));
+  const outcome = { goal: "Show how the app works", context: "Use the real app", criteria: ["Real interaction", "Readable at phone size"],
+    inspect: "Watch the demo on mobile", risk: "Slideshow", effort: "high", proof: "direct" };
+  rememberFact(f.store, { projectId: "__workspace__", key: "style.demo", category: "preference",
+    value: "Use realistic demo interactions", source: { kind: "user", reference: "original" } });
+  const launch = await call("delegate_task", { task: "Make a launch demo", clientRequestId: "film", outcome });
+  assert.ok(!launch.isError, JSON.stringify(launch));
+  const sent = f.nativeCalls.at(-1)!.arguments as { task: string };
+  assert.equal("outcome" in sent, false);
+  assert.match(sent.task, /Use realistic demo interactions/);
+  assert.match(outcomeWake(sent.task, "task"), /tot_project_review/);
+  assert.equal(outcomeWake("Edit button text", "quick"), "");
+  const worker = nativeProjection({ thread: nativeThread("child", { projectId: "project" }) });
+  worker.thread.lineage.parentThreadId = threadId;
+  worker.thread.lineage.relationshipToParent = "subagent";
+  f.projections.set("child", worker);
+  let prompt = sent.task;
+  for (let i = 0; i <= 2; i++) {
+    const taskId = i ? "task" + i : "task";
+    const runId = "run" + i;
+    const owner = lead.runs.at(-1)!;
+    owner.status = "completed";
+    lead.subagents.push({ id: taskId, threadId, childThreadId: "child", runId: owner.id, origin: "app_owned",
+      prompt, status: "completed", result: "Looks perfect.", startedAt: String(i) } as ChatSubagent);
+    const wake = "wake" + i;
+    lead.runs.push(nativeRun(wake, threadId, "running", { ordinal: i + 2, userMessageId: wake, providerThreadId: "bot-provider" }));
+    lead.messages.push(nativeMessage(wake, { threadId, runId: wake, createdBy: "agent", creationSource: "server",
+      delegatedCompletion: { parentRunId: owner.id, generation: 1, taskIds: [taskId] } }));
+    worker.runs.push(nativeRun(runId, "child", "completed", { ordinal: i + 1, delegatedTaskId: taskId }));
+    worker.turnItems.push(...[
+      { type: "command_execution", id: "probe" + i, input: "probe demo", output: "25 seconds", exitCode: 0 },
+      { type: "command_execution", id: "private", input: "config", output: "password=hidden", exitCode: 0 },
+    ].map(item => ({ ...item, status: "completed", threadId: "child", runId })) as ChatProjection["turnItems"]);
+    const review = (action: string, args = {}) => call("tot_project_review", { action, taskId, runId, ...args });
+    assert.match(reviewNotice(f.store, "native", lead, wake), /needs verification/);
+    if (!i) {
+      worker.thread.lineage.parentThreadId = "different-lead";
+      assert.equal((await review("inspect")).isError, true);
+      worker.thread.lineage.parentThreadId = threadId;
+      assert.equal((await review("accept", { evidenceIds: ["probe0"], findings: ["yes", "yes"] })).isError, true);
+    }
+    const inspect = await review("inspect");
+    assert.ok(!inspect.isError, JSON.stringify(inspect));
+    assert.deepEqual(inspect.structuredContent.plan, outcome);
+    assert.equal(inspect.structuredContent.remaining, 2 - i);
+    assert.doesNotMatch(JSON.stringify(inspect), /Looks perfect|password|hidden/);
+    const findings = ["Saw the form submit.", "Text fits at 375px."];
+    assert.equal((await review("accept", { findings, evidenceIds: ["probe" + i] })).isError, true);
+    assert.equal((await call("tot_thread_send", { threadId: "child", message: "Try again" })).isError, true);
+    const reason = "The composer is static. Animate the send and replay at phone width.";
+    assert.equal((await review("revise", { reason, runId: "stale" })).isError, true);
+    f.store.set(`stopped-run:${runId}`, true);
+    assert.equal((await review("revise", { reason })).isError, true);
+    f.store.delete(`stopped-run:${runId}`);
+    const revise = await review("revise", { reason });
+    if (i < 2) {
+      assert.ok(!revise.isError, JSON.stringify(revise));
+      const last = f.nativeCalls.at(-1)!;
+      assert.equal(last.name, "t3_thread_send");
+      const correction = last.arguments as { message: string; threadId: string };
+      assert.equal(correction.threadId, "child");
+      assert.ok(correction.message.includes(reason));
+      prompt = correction.message;
+    } else {
+      assert.match(JSON.stringify(revise), /two correction rounds/);
+      lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "browser", threadId, runId: wake,
+        toolName: "tot_browser_snapshot" } as ChatProjection["turnItems"][number]);
+      await review("inspect");
+      assert.equal((await review("accept", { findings, evidenceIds: ["browser"] })).structuredContent.action, "accept");
+      assert.equal(reviewNotice(f.store, "native", lead, wake), "");
+    }
+  }
+  assert.equal(f.nativeCalls.filter(item => item.name === "t3_thread_send").length, 2);
 });
