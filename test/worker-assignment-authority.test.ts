@@ -23,6 +23,7 @@ test("the project worker guidance distinguishes approved deployment effects from
   const bot = totChatApplicationInstructions("/fixture/project", "tot-project-bot:fixture");
   assert.match(bot, /Do not add holds or ask for approval already given/);
   assert.match(bot, /Name only the unresolved action and its actual blocker/);
+  assert.match(bot, /Check the executable it documents on the target host/);
 });
 
 test("prepared briefs carry the selected user's exact authority and constraints without repeating unrelated context", (t) => {

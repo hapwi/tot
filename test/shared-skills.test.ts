@@ -20,7 +20,7 @@ test("shared skills keep versioned instructions, references and runnable files i
   mkdirSync(join(source, "scripts"));
   writeFileSync(
     join(source, "SKILL.md"),
-    "---\nname: fixture-skill\ndescription: >-\n  Read the project fixture.\n  Use its helper.\n---\nRead references/check.md and run scripts/check.mjs.\n",
+    "---\nname: fixture-skill\ndescription: >-\n  Read the project fixture.\n  Use its helper (the `fx` CLI).\n---\nRead references/check.md and run scripts/check.mjs.\n",
   );
   writeFileSync(join(source, "references/check.md"), "original rules");
   writeFileSync(
@@ -38,6 +38,7 @@ test("shared skills keep versioned instructions, references and runnable files i
   const read = (request: string, file?: string, id = first.id) =>
     callSharedSkill(store, request, { action: "read", id, file });
   assert.equal(search("request", "fixture helper")[0].revision, first.revision);
+  assert.equal(search("request", "fixture-skill")[0].documentedCommand, "fx");
   assert.equal(search("request", "shadcn")[0].id, "builtin:shadcn");
   assert.match(read("request", undefined, "builtin:shadcn").content[1]!.text, /shadcn/i);
   assert.match(
@@ -48,7 +49,8 @@ test("shared skills keep versioned instructions, references and runnable files i
   assert.throws(() => read("request", "../SKILL.md"));
   assert.equal(read("request", "references/check.md").content[1]!.text, "original rules");
   const script = read("request", "scripts/check.mjs");
-  assert.equal(script.structuredContent?.revision, first.revision);
+  assert.ok(script.structuredContent && "revision" in script.structuredContent);
+  assert.equal(script.structuredContent.revision, first.revision);
   const cli = fileURLToPath(new URL("../src/shared-skills-cli.ts", import.meta.url));
   const args = [cli, "run", first.revision, "scripts/check.mjs", "--", "argument with spaces"];
   const options = {

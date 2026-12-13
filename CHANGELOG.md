@@ -4,6 +4,10 @@
 
 ### Improved
 
+- Project bots check the command documented by a skill before reporting whether it is available. The browser start page shares recent live-page checks across devices.
+
+- Project bots reuse a matching development server in the same checkout. The terminal badge checks just the running count while the menu is closed.
+
 - The running terminal count sits centered in its badge, including when the count reaches two digits.
 - Find MCP servers already configured on your host under **Settings → Apps & connections → MCP servers**, or add a local command or HTTPS endpoint. Choose which agent sessions can use each server. Turning it off clears access in Tot and leaves the original app’s settings alone.
 
