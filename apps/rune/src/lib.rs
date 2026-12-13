@@ -2564,6 +2564,33 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     browser_changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     changed |= s.browser.release_composer_focus(tx);
+    let address = s.browser.tabs.get(s.browser.active)
+        .filter(|_| browser_visible && s.accepts_attachments())
+        .map(|tab| tab.url.as_str()).unwrap_or_default();
+    s.browser.office_tab = s.browser.tabs.get(s.browser.active)
+        .filter(|tab| s.work_area_state.native_document(&tab.url)).map(|tab| tab.id);
+    if let Some((page, result)) = s.work_area_state.document_selection(address, &s.page) {
+        match result {
+            Ok(text) if s.page == page => {
+                let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
+                s.editor.set_caret(s.editor.text.len());
+                s.editor.insert(&format!("{prefix}{text}\n"));
+                if s.work_area_state.bench.overlay() && !s.narrow.get() {
+                    s.work_area_state.mini_chat.open = true;
+                } else if s.narrow.get() {
+                    s.close_work_area();
+                }
+                tx.focus_when_shown("message", false);
+            }
+            Ok(text) => {
+                let draft = s.drafts.entry(page).or_default();
+                if !draft.trim().is_empty() { draft.push_str("\n\n"); }
+                draft.push_str(&text);
+            }
+            Err(message) => s.attachment_note = Some((page, message)),
+        }
+        changed = true;
+    }
     if let Some((capture, bytes)) = s.browser.take_annotation_image() {
         let page = capture.target.clone();
         let context = &capture.context;

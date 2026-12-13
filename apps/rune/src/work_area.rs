@@ -331,6 +331,9 @@ pub struct WorkAreaState {
     pub context_project_id: Option<String>,
     pending_worker: Option<RecordWorker>,
     pending_open_url: Option<String>,
+    selection_job: Latest<(crate::Page, Result<String, String>)>,
+    last_selection: std::collections::HashSet<String>,
+    office_job: Latest<(u64, Result<String, String>)>,
     project_visits: Vec<String>,
     pending_simulator_capture: Option<Vec<u8>>,
     /// The header's Close action; the app closes the Work area and keeps its tabs as they are.
@@ -687,6 +690,9 @@ impl WorkAreaState {
             context_project_id: None,
             pending_worker: None,
             pending_open_url: None,
+            office_job: Latest::default(),
+            selection_job: Latest::default(),
+            last_selection: Default::default(),
             project_visits: Vec::new(),
             pending_simulator_capture: None,
             close_requested: false,
@@ -718,6 +724,8 @@ impl WorkAreaState {
     }
 
     pub fn set_waker(&mut self, wake: rune::Waker) {
+        self.selection_job.set_waker(wake.clone());
+        self.office_job.set_waker(wake.clone());
         self.capabilities_job.set_waker(wake.clone());
         self.project_jobs.set_waker(wake.clone());
         for tab in self.tabs.iter().chain(&self.inset_pulls) {
@@ -956,7 +964,36 @@ impl WorkAreaState {
         self.load_live_pages();
     }
 
+    pub(super) fn native_document(&self, address: &str) -> bool {
+        address.contains("/office.html?rune") && self.client.is_office_viewer(address)
+    }
+
+    pub(super) fn document_selection(&mut self, address: &str, page: &crate::Page) -> Option<(crate::Page, Result<String, String>)> {
+        let result = self.selection_job.take();
+        if let Some(key) = self.client.selection_key(address)
+            && self.last_selection.insert(key.to_owned())
+        {
+            let client = self.client.clone();
+            self.selection_job.request((page.clone(), key.to_owned()), move |(page, key)| {
+                (page, client.office_selection(&key))
+            });
+        }
+        result
+    }
+
+    fn open_office(&mut self, tab_id: u64, path: &str) -> bool {
+        if !crate::work_area_client::office_file(path) { return false; }
+        let Some(p) = self.project_tab_mut(tab_id) else { return false; };
+        let args = (p.project_id.clone(), path.to_owned(), p.target.clone());
+        let client = self.client.clone();
+        self.office_job.request(args, move |(project, path, target)| {
+            (tab_id, client.office(&project, &path, &target))
+        });
+        true
+    }
+
     pub fn open_file_tab(&mut self, tab_id: u64, path: &str) {
+        if self.open_office(tab_id, path) { return; }
         let Some(project) = self.project_tab_mut(tab_id) else { return };
         let (project_id, project_title, target) = (
             project.project_id.clone(), project.project_title.clone(), project.target.clone()
@@ -1098,7 +1135,7 @@ impl WorkAreaState {
     }
 
     pub fn open_file(&mut self, tab_id: u64, file_path: &str) {
-        self.request_file(tab_id, file_path, true);
+        if !self.open_office(tab_id, file_path) { self.request_file(tab_id, file_path, true); }
     }
 
     fn request_file(&mut self, tab_id: u64, file_path: &str, replace: bool) {
@@ -1704,6 +1741,13 @@ impl WorkAreaState {
 
     pub fn poll(&mut self, catalog: &Catalog, open: bool) -> bool {
         let mut changed = self.poll_project_views(open);
+        if let Some((id, result)) = self.office_job.take() && self.project_tab_mut(id).is_some() {
+            match result {
+                Ok(url) => self.request_open_url_in_browser(url),
+                Err(error) => if let Some(p) = self.project_tab_mut(id) { p.file_error = Some(error); },
+            }
+            changed = true;
+        }
         let active = self.active.filter(|_| open && self.picker.is_none());
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
             if let WorkTabKind::Record(r) = &mut tab.kind { changed |= r.poll(&self.host, active == Some(idx)); }

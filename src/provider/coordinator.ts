@@ -1,3 +1,4 @@
+import { officeTool } from "../office-tool.ts";
 import { groupRoomsTool } from "../chat/group-rooms.ts";
 import { resultTool } from "../request-command-schema.ts";
 import { issueTools } from "../task-issues.ts";
@@ -81,6 +82,7 @@ const focusSchema = schema(
   ["key", "files", "integrationOwnerWorkId", "dependsOn"],
 );
 const tools = [
+  officeTool,
   ...issueTools,
   ...routineTools,
   ...actAsTools,

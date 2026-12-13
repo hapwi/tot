@@ -215,6 +215,44 @@ impl WorkAreaClient {
         self.get_json("/api/workbench/files", &query)
     }
 
+    pub fn is_office_viewer(&self, address: &str) -> bool {
+        address.contains("/office.html") && Url::parse(address).is_ok_and(|url|
+            url.origin() == self.origin.origin() && url.path() == "/office.html")
+    }
+
+    pub fn selection_key<'a>(&self, address: &'a str) -> Option<&'a str> {
+        let (base, key) = address.split_once("#ask-")?;
+        if key.len() != 43 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return None;
+        }
+        self.is_office_viewer(base).then_some(key)
+    }
+
+    pub fn office_selection(&self, key: &str) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Selection { text: String }
+        let url = self.url("/api/workbench/office-selection", &[])?;
+        let item: Selection = self.response(self.client.post(url).header("x-tot-request", "1")
+            .header("x-tot-selection", key))?.json().map_err(|_| "Select that content again.")?;
+        Ok(item.text)
+    }
+
+    pub fn office(&self, project: &str, path: &str, target: &str) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Ticket { token: String }
+        let url = self.url("/api/workbench/office", &[("projectId", project), ("path", path), ("target", target)])?;
+        let ticket: Ticket = self.response(self.client.post(url).header("x-tot-request", "1"))?
+            .json().map_err(|_| "Invalid document response.")?;
+        if ticket.token.len() != 43 || !ticket.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err("Invalid document ticket.".into());
+        }
+        let mut url = self.origin.clone();
+        url.set_path("/office.html");
+        url.set_query(Some(if crate::browser_engine::chromium_requested() { "rune" } else { "in-app" }));
+        url.set_fragment(Some(&ticket.token));
+        Ok(url.to_string())
+    }
+
     pub fn file(&self, project_id: &str, path: &str, target: &str) -> Result<FileResponse, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
@@ -975,4 +1013,8 @@ fn capture_local_macos_screenshot(device_id: &str) -> Result<Vec<u8>, String> {
     };
     let _ = std::fs::remove_file(&tmp);
     result
+}
+
+pub(crate) fn office_file(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "docx" | "xlsx" | "pptx"))
 }

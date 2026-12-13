@@ -120,6 +120,8 @@ const writes: Record<string, string> = {
   "/api/coordinator/handoff/cancel": "work:manage",
   "/api/coordinator/handoff/rollback": "work:manage",
   "/api/coordinator/handoff/resume": "work:manage",
+  "/api/workbench/office": "work:manage",
+  "/api/workbench/office-selection": "work:manage",
   "/api/workbench/client": "chat:write",
   "/api/workbench/github/pull-request/action": "work:manage",
   "/api/workbench/simulator": "work:manage",

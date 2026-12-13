@@ -38,6 +38,7 @@ pub(super) struct Page {
 impl Page {
     pub fn new(url: &str, title: &str) -> Option<Self> {
         let parsed = reqwest::Url::parse(url).ok()?;
+        if parsed.path() == "/office.html" { return None; }
         if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
             return None;
         }

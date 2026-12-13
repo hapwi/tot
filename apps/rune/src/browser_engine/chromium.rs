@@ -296,6 +296,10 @@ impl Engine {
             return;
         }
         let Some(tab) = self.tab(id) else { return };
+        if v["kind"] == "officeSelection" {
+            self.script(id, "window.dispatchEvent(new Event('tot-office-selection'))", Reply::Control);
+            return;
+        }
         let n = tab.native;
         let h = &mut self.state.borrow_mut().host;
         let f = |k: &str| v[k].as_f64().unwrap_or_default() as f32;
@@ -1300,7 +1304,12 @@ fn cef_managed_smoke() {
     assert!(snap["layoutViewport"]["scrollYCssPx"].as_f64().unwrap() > 0.);
     super::set_bot_input(id, false);
     e.input(id, json!({"kind":"focus","active":true}));
-    e.script(id, "document.querySelector('#name').focus();document.title='Ready'", Reply::Control);
+    // Rune requests a reference, the document returns only a single-use selection key.
+    e.script(id, "addEventListener('tot-office-selection',()=>history.replaceState(null,'','#ask-fixture'));document.title='Selection ready'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Selection ready");
+    e.input(id, json!({"kind":"officeSelection"}));
+    until(5, &|| e.state.borrow().pages[&id].url.ends_with("#ask-fixture"));
+    e.script(id, "history.replaceState(null,'',location.pathname);document.querySelector('#name').focus();document.title='Ready'", Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Ready");
     let enter = rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() };
     assert!(e.key(id, &enter, true));

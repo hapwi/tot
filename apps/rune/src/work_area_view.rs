@@ -196,7 +196,7 @@ pub fn view<S: 'static>(
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
     let wa = get(state);
-    let tab_bar = (!chrome_tabs).then(|| top_tab_bar(wa, get_browser(state), c, narrow, false, get_mut, get_browser_mut));
+    let tab_bar = (!chrome_tabs).then(|| top_tab_bar(wa, get_browser(state), c, narrow, false, project_marks, get_mut, get_browser_mut));
 
     let body = if let Some(picker) = wa.picker {
         picker_view(wa, picker, c, narrow, get_mut)
@@ -205,7 +205,7 @@ pub fn view<S: 'static>(
             None => launcher_view(wa, project_marks, c, narrow, get_mut),
             Some(tab) => match &tab.kind {
                 WorkTabKind::Browser => {
-                    browser::view(get_browser(state), get_browser_mut, &live_pages(wa), c)
+                    browser::view(get_browser(state), get_browser_mut, &live_pages(wa, project_marks), c)
                 }
                 WorkTabKind::Project(project) => {
                     project_view(wa, tab.id, project, c, compact_pane(wa, narrow), get_mut)
@@ -242,10 +242,12 @@ pub fn mini_chat_shown(wa: &WorkAreaState, narrow: bool) -> bool {
 }
 
 /// Dev servers detected for open projects, offered on a blank browser page.
-fn live_pages(wa: &WorkAreaState) -> Vec<browser::LivePage> {
+type ProjectMarks = std::collections::HashMap<String, Option<rune::Image>>;
+fn live_pages(wa: &WorkAreaState, marks: &ProjectMarks) -> Vec<browser::LivePage> {
     let mut pages: Vec<browser::LivePage> = wa.project_jobs.live_pages.iter()
         .filter(|page| reqwest::Url::parse(&page.url).ok().is_some_and(|url| matches!(url.scheme(), "http" | "https")))
-        .map(|page| browser::LivePage { title: page.name.clone(), url: page.url.clone() })
+        .map(|page| browser::LivePage { title: page.name.clone(), url: page.url.clone(),
+            project: page.project_id.clone(), image: page.project_id.as_ref().and_then(|id| marks.get(id)).cloned().flatten() })
         .collect();
     for tab in &wa.tabs {
         if let WorkTabKind::Project(p) = &tab.kind {
@@ -256,7 +258,7 @@ fn live_pages(wa: &WorkAreaState) -> Vec<browser::LivePage> {
                     } else {
                         srv.title.clone()
                     };
-                    pages.push(browser::LivePage { title, url: srv.url.clone() });
+                    pages.push(browser::LivePage { title, url: srv.url.clone(), project: Some(p.project_id.clone()), image: marks.get(&p.project_id).cloned().flatten() });
                 }
             }
         }
@@ -275,6 +277,7 @@ fn strip_tab<S: 'static>(
     key: String,
     title: &str,
     glyph: &'static Icon,
+    project: Option<&browser::LivePage>,
     selected: bool,
     busy: bool,
     agent: bool,
@@ -288,6 +291,8 @@ fn strip_tab<S: 'static>(
     let accessible = if agent { format!("{title}, agent controlled") } else { title.to_owned() };
     let marker = if agent {
         icon(&AGENT_TAB, 16.).key(format!("{key}-agent")).color(browser::agent_blue(c))
+    } else if let Some(page) = project {
+        crate::workspace_view::identity_mark(&page.title, page.image.as_ref(), None, 15., c)
     } else {
         icon(glyph, 13.).color(if busy { c.working } else if selected { c.text } else { c.muted })
     };
@@ -377,6 +382,7 @@ fn header_action<S: 'static>(
 /// lights' centreline; the workspace frame places it and passes `chrome_tabs` to [`view`].
 pub fn chrome_tab_bar<S: 'static>(
     state: &S,
+    project_marks: &ProjectMarks,
     c: &ThemeColors,
     narrow: bool,
     get: fn(&S) -> &WorkAreaState,
@@ -384,7 +390,7 @@ pub fn chrome_tab_bar<S: 'static>(
     get_browser: fn(&S) -> &browser::Browser,
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
-    top_tab_bar(get(state), get_browser(state), c, narrow, true, get_mut, get_browser_mut)
+    top_tab_bar(get(state), get_browser(state), c, narrow, true, project_marks, get_mut, get_browser_mut)
 }
 
 /// One chronological strip for both pages and tools, with a dedicated trailing browser add button.
@@ -394,6 +400,7 @@ fn top_tab_bar<S: 'static>(
     c: &ThemeColors,
     narrow: bool,
     chrome: bool,
+    project_marks: &ProjectMarks,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
@@ -404,6 +411,7 @@ fn top_tab_bar<S: 'static>(
         .gap(2.)
         .items_center();
     let stops = super::work_area::stops(wa, b);
+    let live = live_pages(wa, project_marks);
     let tab_count = stops.len();
     let tab_w = strip_tab_max_w(tab_count, narrow);
     for stop in stops {
@@ -413,8 +421,10 @@ fn top_tab_bar<S: 'static>(
                 if let Some(page) = pages.get(p) {
                     strip = strip.child(strip_tab(
                         format!("work-area-page-{}", page.id),
-                        &page.label(),
+                        &if b.office_tab == Some(page.id) { page.title.rsplit_once(" · ").map(|(name,_)| name.to_owned()).unwrap_or_else(|| "Document".into()) } else { page.label() },
                         &browser::GLOBE,
+                        live.iter().find(|item| item.project.is_some() && page.url.strip_prefix(item.url.trim_end_matches('/'))
+                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['/', '?', '#']))),
                         wa.active == Some(i) && wa.picker.is_none() && p == active,
                         page.loading && !page.blank(),
                         page.bot_controlled(),
@@ -449,7 +459,7 @@ fn top_tab_bar<S: 'static>(
                     WorkTabKind::Browser => continue,
                 };
                 strip = strip.child(strip_tab(
-                    format!("work-area-tab-{}", tab.id), &tab.title(), glyph,
+                    format!("work-area-tab-{}", tab.id), &tab.title(), glyph, None,
                     wa.active == Some(i) && wa.picker.is_none(), false, false, tab_w, pill_height, c,
                     move |s: &mut S| get_mut(s).select_tab(i),
                     move |s: &mut S| get_mut(s).close_tab(i),

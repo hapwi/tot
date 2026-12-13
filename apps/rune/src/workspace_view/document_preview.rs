@@ -94,7 +94,8 @@ fn open(s: &mut State, external: bool) {
     viewer.error = None;
     viewer.document = Some(Document::Pdf { opening: true, office });
     if let Some(wake) = &s.wake { s.media.pdf_window.set_waker(wake.clone()); }
-    s.media.pdf_window.request(file, move |file| (id, external, host.pdf_preview_url(&file)));
+    let native = !external && !s.embedded;
+    s.media.pdf_window.request(file, move |file| (id, external, host.pdf_preview_url(&file, native)));
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
@@ -155,6 +156,7 @@ pub(super) fn label(document: &Document) -> &'static str {
 pub(super) fn body(s: &State, v: &Viewer, document: &Document, bounds: (f32, f32), c: &Colors) -> El {
     let width = bounds.0.min(match document { Document::Text(_) => 640., _ => 400. });
     let file = attachment(s, v);
+    let live_office = file.as_ref().is_some_and(|f| crate::work_area_client::office_file(&f.name));
     let mut body = col().w(width).min_w(0.).gap(12.);
     if let Some(error) = &v.error {
         body = body.child(text(error.clone()).color(c.waiting).wrap().role("status"));
@@ -180,6 +182,8 @@ pub(super) fn body(s: &State, v: &Viewer, document: &Document, bounds: (f32, f32
                 "Preview is available when the upload finishes."
             } else if *opening {
                 if *office { "Preparing a preview…" } else { "Opening PDF…" }
+            } else if live_office {
+                "Select content and ask Tot to edit a working copy. The original stays unchanged."
             } else if s.embedded {
                 if *office { "Read this document in your browser." } else { "Read this PDF in your browser." }
             } else if *office {
@@ -200,7 +204,7 @@ pub(super) fn body(s: &State, v: &Viewer, document: &Document, bounds: (f32, f32
         let mut actions = row().w_full().gap(6.).flex_wrap();
         if let Document::Pdf { opening: false, office } = document {
             if !s.embedded {
-                actions = actions.child(button("preview-pdf", if *office { "Open preview" } else { "Open PDF preview" }, c)
+                actions = actions.child(button("preview-pdf", if live_office { "Open document" } else if *office { "Open preview" } else { "Open PDF preview" }, c)
                     .on_press(|s: &mut State| open(s, false)));
             }
             actions = actions.child(button("browser-pdf", "Open in browser", c)
