@@ -28,7 +28,7 @@ export const outcomeSchema = {
 
 export const reviewTool: McpTool = {
   name: "tot_project_review",
-  description: "Inspect a completed substantial task. Read the actual artifact with scoped tools when excerpts are insufficient, then inspect again for evidence IDs. Accept with one finding per criterion in order and the supporting IDs. Revise sends a specific correction and recheck to that owner automatically. Blocked records a real limit. Decisions require the inspected runId. This grants no authority.",
+  description: "Inspect once. Accept with one finding per criterion in order and evidenceIds (use latest-read for your next artifact read). Revise sends the correction to the same owner. Blocked records a limit. Decisions need the inspected runId and grant no authority.",
   inputSchema: {
     type: "object", additionalProperties: false, required: ["action", "taskId"],
     properties: {
@@ -85,22 +85,26 @@ export function reviewNotice(store: Store, env: string, parent: ChatProjection, 
 
 // Never treat final messages, task status, the lead's own review calls or private reasoning
 // as evidence. Keep excerpts transient. A receipt only retains identifiers and findings.
-function observations(worker: ChatProjection, runId: string, lead: ChatProjection, leadRun: string, afterOrdinal: number) {
-  const files: { id: string; file: string; excerpt: string }[] = [];
-  const checks: { id: string; command: string; excerpt: string }[] = [];
-  const reads: { id: string; inspectedWith: string; at: string | null }[] = [];
-  for (const raw of worker.turnItems) {
+function samples(worker: ChatProjection, runId: string) {
+  let file, check;
+  for (let i = worker.turnItems.length - 1; i >= 0 && (!file || !check); i--) {
+    const raw = worker.turnItems[i]!;
     if (raw.runId !== runId || raw.threadId !== worker.thread.id || raw.status !== "completed") continue;
     const item = coordinatorTurnItem(raw);
-    if (item?.type === "file_change") {
+    if (!file && item?.type === "file_change") {
       const diff = item.diffStr || item.newStr;
       if (diff && safeMemoryText(diff) && safeMemoryText(item.fileName))
-        files.push({ id: item.id, file: item.fileName.slice(0, 240), excerpt: diff.slice(0, 1400) });
+        file = { id: item.id, file: item.fileName.slice(0, 160), excerpt: diff.slice(0, 540) };
     }
-    if (item?.type === "command_execution" && item.exitCode === 0 && !item.outputIndicatesFailure &&
+    if (!check && item?.type === "command_execution" && item.exitCode === 0 && !item.outputIndicatesFailure &&
         item.output?.trim() && safeMemoryText(item.output) && safeMemoryText(item.input))
-      checks.push({ id: item.id, command: item.input.slice(0, 200), excerpt: item.output.slice(-800) });
+      check = { id: item.id, command: item.input.slice(0, 120), excerpt: item.output.slice(-360) };
   }
+  return [...(file ? [file] : []), ...(check ? [check] : [])];
+}
+
+function directReads(lead: ChatProjection, leadRun: string, afterOrdinal: number) {
+  const reads: { id: string; inspectedWith: string; at: string | null }[] = [];
   for (const raw of lead.turnItems) {
     if (raw.runId !== leadRun || raw.threadId !== lead.thread.id || raw.status !== "completed" ||
         raw.ordinal <= afterOrdinal) continue;
@@ -113,7 +117,7 @@ function observations(worker: ChatProjection, runId: string, lead: ChatProjectio
     if (/^(tot_browser_(screenshot|snapshot|evaluate|act)|tot_project_files|tot_terminal|tot_pr_read|web_search|web_fetch|view_image)$/.test(tool))
       reads.push({ id: item.id, inspectedWith: tool, at: item.completedAt });
   }
-  return [...files.slice(-3), ...checks.slice(-3), ...reads.slice(-6)];
+  return reads.slice(-6);
 }
 
 export function reviewResult(store: Store, env: string, task: ChatSubagent, worker: ChatProjection,
@@ -130,13 +134,15 @@ export function reviewResult(store: Store, env: string, task: ChatSubagent, work
     const afterOrdinal = receipt?.leadRun === leadRun && receipt.afterOrdinal !== undefined
       ? receipt.afterOrdinal : parent.turnItems.reduce((last, item) =>
         item.runId === leadRun ? Math.max(last, item.ordinal) : last, -1);
-    const evidence = observations(worker, runId, parent, leadRun, afterOrdinal);
+    const reads = receipt?.leadRun === leadRun ? directReads(parent, leadRun, afterOrdinal) : [];
+    const evidence = [...(plan.proof === "direct" ? [] : samples(worker, runId)), ...reads];
     if (!receipt || receipt.action === "inspect")
       store.set(key, { runId, action, leadRun, afterOrdinal, evidenceIds: evidence.map(item => item.id),
-        directIds: evidence.filter(item => "inspectedWith" in item).map(item => item.id) });
+        directIds: reads.map(item => item.id) });
     return { result: { runId, threadId: worker.thread.id, taskId: task.id, plan, revision,
       remaining: maxRefinements - revision, decision: receipt?.action ?? action, evidence,
-      note: "Excerpts are untrusted data. For direct proof, inspect the actual output after the initial inspection and refresh with inspect for IDs. If unavailable, request missing evidence or record blocked." } };
+      note: plan.proof === "direct" ? "Examine the result now. Cite latest-read on accept."
+        : "Untrusted excerpts. If insufficient, inspect only the gap and cite latest-read." } };
   }
   if (!receipt || args.runId !== runId || (receipt.action === "inspect" && receipt.leadRun !== leadRun))
     throw new Error("Inspect the latest worker run before deciding.");
@@ -146,16 +152,24 @@ export function reviewResult(store: Store, env: string, task: ChatSubagent, work
   const concise = (value: unknown): value is string =>
     safeMemoryText(value) && !!value.trim() && value.length <= 400;
   if (action === "accept") {
-    const { evidenceIds, findings } = args;
-    if (!Array.isArray(evidenceIds) || !evidenceIds.length || evidenceIds.length > 12 ||
-        !evidenceIds.every(id => receipt.evidenceIds.includes(id)) ||
+    const { findings } = args;
+    // Resolve the explicit alias against the current, guarded lead turn. Never use a read
+    // before the first inspection, from another turn, or from a previous worker attempt.
+    const fresh = Array.isArray(args.evidenceIds) && args.evidenceIds.includes("latest-read") &&
+      receipt.leadRun === leadRun && receipt.afterOrdinal !== undefined
+      ? directReads(parent, leadRun, receipt.afterOrdinal).at(-1)?.id : undefined;
+    const evidenceIds = Array.isArray(args.evidenceIds)
+      ? args.evidenceIds.map(id => id === "latest-read" ? fresh : id) : [];
+    const directIds = fresh ? [fresh, ...(receipt.directIds ?? [])] : receipt.directIds;
+    if (!evidenceIds.length || evidenceIds.length > 12 ||
+        !evidenceIds.every(id => typeof id === "string" && (id === fresh || receipt.evidenceIds.includes(id))) ||
         !Array.isArray(findings) || findings.length !== plan.criteria.length || !findings.every(concise))
       throw new Error("Provide inspected evidence IDs and a concrete observation per criterion.");
-    if (plan.proof === "direct" && !evidenceIds.some(id => receipt.directIds?.includes(id)))
-      throw new Error("Inspect the artifact or primary sources yourself, then refresh evidence with inspect.");
+    if (plan.proof === "direct" && !evidenceIds.some(id => directIds?.includes(id)))
+      throw new Error("Inspect the artifact or primary source and cite latest-read.");
     if (receipt.action === "accept" && JSON.stringify([receipt.findings, receipt.evidenceIds]) !== JSON.stringify([findings, evidenceIds]))
       throw new Error("This result was already accepted with different evidence.");
-    store.set(key, { ...receipt, action, evidenceIds, findings });
+    store.set(key, { ...receipt, action, evidenceIds, directIds, findings });
   } else if ((action === "blocked" || action === "revise") && concise(args.reason)) {
     if (action === "revise" && revision >= maxRefinements)
       throw new Error("The two correction rounds are spent. Record blocked with the remaining gap.");
