@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.23.0
+
+## 2.23.0 - 2026-12-13
 
 ### New
 
@@ -16,6 +17,11 @@ Candidate: 2.23.0
 ### Fixed
 
 - After a project worker’s changes merge and its assignment settles, a new direct request starts a fresh worker instead of trying to reuse the retired checkout.
+
+<!--
+Verified published Stable release 480101420 (2026-12-13), source 1c99a9476b26121eeec045ff60344ed9d9931062, 13 assets.
+Verified public downloads release 480102859 (hapwi/tot-releases, v2.23.0), 10 matching assets.
+-->
 
 ## 2.22.0 - 2026-12-13
 
