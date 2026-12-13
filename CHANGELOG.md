@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Scheduled personas recover from a retired background browser by using the connected host browser. Main no longer treats a notification’s missing browser as evidence that the persona is offline.
 - Group chats open at the first unread reply with a New messages divider. Unread dots stay visible until you reach the bottom.
 - Single-member chats send messages directly to their member. Unread replies now light up the Chats sidebar dot and the corresponding room.
 - Project chats can now verify direct requests to clean up other local worktrees and branches while keeping main.
