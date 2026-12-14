@@ -39,7 +39,6 @@ fn push_level(levels: &mut [u8; BARS], samples: &[f32]) {
 }
 
 enum Event {
-    Levels([u8; BARS]),
     Transcript(String),
     Recording,
     Recorded,
@@ -49,12 +48,33 @@ enum Event {
 type Recipient = crate::workspace_view::composer_commands::Recipient;
 
 struct Session {
+    recording: Arc<Mutex<Recording>>,
+    measured: usize,
     levels: [u8; BARS],
     phase: Phase,
     finish: Sender<()>,
     stopped: Arc<AtomicBool>,
     events: Receiver<Event>,
     recipient: Option<Recipient>,
+}
+
+impl Session {
+    // The decoder can spend several frames loading weights or processing speech.
+    // Never wait for it or the microphone, or replay a backlog of stale bars.
+    fn sample_meter(&mut self) -> bool {
+        let Ok(state) = self.recording.try_lock() else { return false };
+        let end = state.pcm.len() / BAR_SAMPLES * BAR_SAMPLES;
+        if end <= self.measured {
+            return false;
+        }
+        let start = self.measured.max(end.saturating_sub(BARS * BAR_SAMPLES));
+        let previous = self.levels;
+        for samples in state.pcm[start..end].chunks_exact(BAR_SAMPLES) {
+            push_level(&mut self.levels, samples);
+        }
+        self.measured = end;
+        previous != self.levels
+    }
 }
 
 impl Drop for Session {
@@ -95,12 +115,14 @@ impl Dictation {
             self.setup = true;
             return;
         }
+        let recording = Arc::new(Mutex::new(Recording::default()));
         let (finish, commands) = channel();
         let (events, reply) = channel();
         let stopped = Arc::new(AtomicBool::new(false));
         if self
             .speech
             .start(Job {
+                recording: recording.clone(),
                 commands,
                 stopped: stopped.clone(),
                 events,
@@ -112,6 +134,8 @@ impl Dictation {
             return;
         }
         self.session = Some(Session {
+            recording,
+            measured: 0,
             phase: Phase::Preparing,
             levels: [0; BARS],
             finish,
@@ -150,10 +174,9 @@ impl Dictation {
             self.cancel();
             return true;
         }
-        let mut changed = false;
+        let mut changed = session.phase == Phase::Recording && session.sample_meter();
         loop {
             match session.events.try_recv() {
-                Ok(Event::Levels(levels)) => session.levels = levels,
                 Ok(Event::Transcript(text)) => self.preview = text,
                 Ok(Event::Recording) => session.phase = Phase::Recording,
                 Ok(Event::Recorded) if session.phase != Phase::Transcribing => {
@@ -204,6 +227,7 @@ struct Recording {
 }
 
 fn record(
+    recording: Arc<Mutex<Recording>>,
     commands: &Receiver<()>,
     post: &impl Fn(Event),
     stopped: &Arc<AtomicBool>,
@@ -227,7 +251,6 @@ fn record(
         return Ok(None);
     }
 
-    let recording = Arc::new(Mutex::new(Recording::default()));
     let audio = open_microphone(
         &cpal::default_host(),
         {
@@ -280,29 +303,15 @@ fn record(
         .map(|engine| engine.stream(&Default::default(), &engine::options()))
         .transpose()
         .map_err(|_| "Couldn’t start live transcription. Try again.")?;
-    // Measure only new PCM on the worker, independently of transcript chunk boundaries.
-    let mut measured = 0;
-    let mut levels = [0; BARS];
     let finished = loop {
         let command = commands.recv_timeout(Duration::from_millis(20));
         if command == Err(RecvTimeoutError::Disconnected) {
             return Ok(None);
         }
-        let previous = levels;
+        if let Some(error) = recording.lock()
+            .map_err(|_| "The microphone stopped recording. Try again.")?.error.take()
         {
-            let mut state = recording
-                .lock()
-                .map_err(|_| "The microphone stopped recording. Try again.")?;
-            if let Some(error) = state.error.take() {
-                return Err(error);
-            }
-            for samples in state.pcm[measured..].chunks_exact(BAR_SAMPLES) {
-                push_level(&mut levels, samples);
-                measured += BAR_SAMPLES;
-            }
-        }
-        if previous != levels {
-            post(Event::Levels(levels));
+            return Err(error);
         }
         if command.is_ok() {
             break true;
@@ -386,6 +395,27 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn dictation_meter_advances_without_decoder_events_and_never_waits_for_capture() {
+        let (mut draft, _complete) = fixture();
+        let recording = draft.session.as_ref().unwrap().recording.clone();
+        let mut editor = rune::TextEdit::new("");
+        draft.preview = "Hello".into();
+        let mut capture = recording.lock().unwrap();
+        capture.pcm.extend([0.2; BAR_SAMPLES + 1]);
+        assert!(!draft.poll(&mut editor, None));
+        drop(capture);
+        assert!(draft.poll(&mut editor, None));
+        let first = draft.levels()[BARS - 1];
+        assert!(first > 0);
+        assert!(!draft.poll(&mut editor, None));
+        recording.lock().unwrap().pcm.extend([0.6; BAR_SAMPLES - 1]);
+        assert!(draft.poll(&mut editor, None));
+        assert_eq!(draft.levels()[BARS - 2], first);
+        assert!(draft.levels()[BARS - 1] > first);
+        assert_eq!(draft.preview, "Hello");
+    }
+
+    #[test]
     fn dictation_wave_tracks_speech_and_decays_to_silence() {
         let mut levels = [0; BARS];
         push_level(&mut levels, &[0.001]);
@@ -416,6 +446,8 @@ pub(crate) mod tests {
         (
             Dictation {
                 session: Some(Session {
+                    recording: Default::default(),
+                    measured: 0,
                     phase: Phase::Recording,
                     levels: [0; BARS],
                     finish,

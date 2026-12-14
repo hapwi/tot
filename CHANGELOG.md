@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Desktop dictation keeps the microphone waveform moving while live transcription processes speech.
+
 ### Improved
 
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.

@@ -17,6 +17,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     }
     let recipient = composer_commands::recipient(s).cloned();
     let changed = s.dictation.poll(&mut s.editor, recipient.as_ref());
+    if s.dictation.phase() == Some(Phase::Recording) {
+        tx.wake_after(std::time::Duration::from_millis(40));
+    }
     if changed && s.dictation.phase().is_none() && matches!(tx.focused(), Some("dictation-cancel" | "dictation-finish")) {
         tx.focus_when_shown("message", false);
     }
