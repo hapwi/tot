@@ -4,6 +4,7 @@
 
 ### Added
 
+- Enable Record audio for models in desktop Settings → General to attach microphone recordings to drafts for compatible Codex models. Other models keep local dictation.
 - Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
 
 ### Improved

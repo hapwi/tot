@@ -84,7 +84,7 @@ impl SettingsTab {
 
     pub fn keywords(self) -> &'static str {
         match self {
-            Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom",
+            Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom dictation record microphone audio models",
             Self::Memory => "memory learn learned remember preferences decisions facts forget direction",
             Self::Appearance => "motion animation theme themes dark light system mode palette colors colours",
             Self::Projects => "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
@@ -844,6 +844,8 @@ impl ProviderRow {
 #[serde(rename_all = "camelCase")]
 pub struct LeadModelOption {
     #[serde(default)]
+    pub supports_audio_input: bool,
+    #[serde(default)]
     pub options: Vec<ModelSetting>,
     pub id: String,
     #[serde(default)]
@@ -995,6 +997,7 @@ pub struct LeadModelSelection {
 
 #[derive(Clone, Debug, Default)]
 pub struct LeadModelSnapshot {
+    pub direct_audio: bool,
     pub worker_model: Option<crate::host::ProjectModel>,
     pub worker_model_automatic: bool,
     pub favorite_models: Vec<FavoriteModel>,
@@ -1125,13 +1128,24 @@ impl LeadModelSnapshot {
             .and_then(|s| serde_json::from_value::<LeadModelSelection>(s.clone()).ok())
             .filter(|s| !s.provider_id.is_empty() && !s.model_id.is_empty());
 
-        let providers = value
+        let mut providers = value
             .get("discovery")
             .and_then(|d| d.get("providers"))
             .and_then(|p| serde_json::from_value::<Vec<LeadModelProvider>>(p.clone()).ok())
             .unwrap_or_default();
+        if let Some(catalog) = value.pointer("/coordinator/composerCatalog/providers").and_then(Value::as_array) {
+            for provider in &mut providers {
+                let models = catalog.iter().find(|p| p["providerInstanceId"] == provider.provider_instance_id)
+                    .and_then(|p| p["models"].as_array());
+                for model in &mut provider.models {
+                    model.supports_audio_input = models.is_some_and(|items| items.iter()
+                        .any(|m| m["id"] == model.id && m["supportsAudioInput"] == true));
+                }
+            }
+        }
 
         Self {
+            direct_audio: value.pointer("/coordinator/acceptsAudio").and_then(Value::as_bool).unwrap_or(false),
             coordinator_backend,
             coordinator_selection_label,
             worker_model_automatic: value.pointer("/preferences/workerModel").is_none(),

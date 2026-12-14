@@ -24,6 +24,8 @@ const PASTED_TEXT_ATTACHMENT_BYTES: usize = 32 * 1024;
 /// Whether Send may go: words or files, every file uploaded, and within the length limit.
 pub(crate) fn send_ready(s: &State) -> bool {
     if s.page == crate::Page::Main && s.surfaces.composer_model_switching { return false; }
+    #[cfg(not(target_os = "ios"))]
+    if super::composer_dictation::recording_error(s).is_some() { return false; }
     let text = s.composed_text();
     let files = s.accepts_attachments() && !s.attachments.entries(&s.page).is_empty();
     if files && !s.attachments.all_ready(&s.page) {
@@ -135,6 +137,8 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         .as_ref()
         .filter(|(page, _)| *page == s.page)
         .map(|(_, note)| note.as_str());
+    #[cfg(not(target_os = "ios"))]
+    let note = super::composer_dictation::recording_error(s).or(note);
     if !s.accepts_attachments() && note.is_none() { return composer; }
     let mut stack = col()
         .key("composer-files")
@@ -291,6 +295,10 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
             size if size.is_empty() => ("Uploading…".to_owned(), c.muted),
             size => (format!("Uploading… {size}"), c.muted),
         },
+        DraftStatus::Ready(a) if a.mime_type == "audio/wav" && a.name.starts_with("Voice ") => {
+            let seconds = a.size_bytes.saturating_sub(44).div_ceil(32_000);
+            (format!("Audio · {}:{:02}", seconds / 60, seconds % 60), c.muted)
+        }
         DraftStatus::Ready(a) => (size_label(a.size_bytes), c.muted),
         DraftStatus::Failed(error) => (error.clone(), c.waiting),
     };

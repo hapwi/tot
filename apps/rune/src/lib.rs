@@ -1673,6 +1673,8 @@ impl State {
     }
     fn deliver(&mut self, mut text: String) -> bool {
         if !self.can_chat { return false; }
+        #[cfg(not(target_os = "ios"))]
+        if workspace_view::composer_dictation::recording_error(self).is_some() { return false; }
         let with_files = self.accepts_attachments() && !self.attachments.entries(&self.page).is_empty();
         // A file still uploading or failed holds the whole message, so nothing goes without it.
         if with_files && !self.attachments.all_ready(&self.page) {

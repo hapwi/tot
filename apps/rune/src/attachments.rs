@@ -226,7 +226,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
         }
     }
 
-    fn add_bytes(
+    pub(crate) fn add_bytes(
         &mut self, page: P, name: &str, mime: &'static str, bytes: Arc<[u8]>,
         host: &Host, wake: Option<&Waker>,
     ) -> Option<String> {

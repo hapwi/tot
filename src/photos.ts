@@ -93,6 +93,8 @@ export async function uploadPhoto(
           ? bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP"
           : /^GIF8[79]a/.test(bytes.toString("ascii", 0, 6));
   if (type === "image" && !valid) throw new Error("The photo bytes do not match its image format.");
+  if (mimeType === "audio/wav" && (bytes.length <= 44 || bytes.toString("ascii", 0, 4) !== "RIFF" ||
+      bytes.toString("ascii", 8, 12) !== "WAVE")) throw new Error("Invalid WAV recording.");
   name = Array.from(
     String(name || `photo.${imageMime(mimeType) ? formats[mimeType] : undefined}`),
     (character) =>
@@ -139,7 +141,7 @@ export async function uploadPhoto(
   if (!providerSessionId && (!prepared || !connection))
     throw new Error("The T3 attachment connection changed.");
   const id = randomUUID();
-  const fileName = `${id}.${imageMime(mimeType) ? formats[mimeType] : "bin"}`;
+  const fileName = `${id}.${imageMime(mimeType) ? formats[mimeType] : mimeType === "audio/wav" ? "wav" : "bin"}`;
   mkdirSync(join(directory, "photos"), { recursive: true, mode: 0o700 });
   writeFileSync(join(directory, "photos", fileName), bytes, { mode: 0o600 });
   const owner = providerSessionId

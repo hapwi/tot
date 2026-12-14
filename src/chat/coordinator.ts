@@ -531,6 +531,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           : ["approval-required", "auto-accept-edits", "auto", "full-access"],
         models: provider.models.map((model) => ({
           id: model.slug,
+          ...(model.supportsAudioInput === true ? { supportsAudioInput: true } : {}),
           label: model.name ?? model.label ?? model.slug,
           options: (model.capabilities?.optionDescriptors ?? []).map((option): ModelOption =>
             option.type === "select"

@@ -1724,6 +1724,7 @@ function codexReplayPreamble(input: {
   readonly nativeTurnId: string;
   readonly prompt: string;
   readonly sentPrompt?: string;
+  readonly recording?: string;
   readonly userAgent?: string;
 }): Array<CodexReplay.CodexAppServerReplayEntry> {
   return [
@@ -1815,7 +1816,10 @@ function codexReplayPreamble(input: {
         method: "turn/start",
         params: {
           threadId: input.nativeThreadId,
-          input: [{ type: "text", text: input.sentPrompt ?? input.prompt }],
+          input: [
+            ...(input.recording ? [{ type: "localAudio", path: input.recording }] : []),
+            { type: "text", text: input.sentPrompt ?? input.prompt },
+          ],
           cwd: "/workspace",
           model: "gpt-5.4",
           approvalPolicy: "never",
@@ -2110,6 +2114,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
     appThreadId?: string,
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
+    audioDir?: string,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2156,7 +2161,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         crypto: yield* Crypto.Crypto,
         fileSystem,
         idAllocator,
-        serverConfig,
+        serverConfig: audioDir ? { ...serverConfig, attachmentsDir: audioDir } : serverConfig,
+        acceptsAudio: (model) => Effect.succeed(Boolean(audioDir) && model === CODEX_TEST_MODEL_SELECTION.model),
         continuationRequests: {
           offer: (request) =>
             Effect.sync(() => {
@@ -2231,6 +2237,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         awaitTerminal: (count: number) => changes.until(() => terminalEvents().length >= count),
       };
     });
+
+  it.effect("forwards a draft recording to Codex as localAudio alongside the caption", () =>
+    Effect.gen(function* () {
+      const prompt = "How did I sound?";
+      const audioDir = (yield* makeReplayServerConfig("voice").pipe(Effect.orDie)).attachmentsDir;
+      const harness = yield* makeCodexReplayHarness(makeCodexReplayTranscript({
+        scenario: "voice-input", entries: codexReplayPreamble({
+          nativeThreadId: "voice-thread", nativeTurnId: "voice-turn", prompt,
+          recording: audioDir + "/voice.wav",
+        }),
+      }), undefined, undefined, undefined, undefined, undefined, audioDir);
+      const turn = makeCodexTestTurnInput({
+        threadId: harness.threadId, providerThread: harness.providerThread,
+        now: yield* DateTime.now, attemptId: RunAttemptId.make("voice-attempt"), text: prompt,
+      });
+      yield* harness.runtime.startTurn({ ...turn, message: { ...turn.message, attachments: [
+        { type: "file", id: "voice", name: "Voice 1.wav", mimeType: "audio/wav", sizeBytes: 32044 },
+      ] } });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
+  );
 
   it.effect("projects every file in a completed edit, including renamed and added files", () =>
     Effect.gen(function* () {

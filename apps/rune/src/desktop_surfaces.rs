@@ -108,6 +108,8 @@ pub struct DesktopSurfacesState {
     #[cfg(not(target_os = "ios"))]
     dictation_settings: Option<settings_personal::DictationSettings>,
     #[cfg(not(target_os = "ios"))]
+    pub(crate) record_audio: bool,
+    #[cfg(not(target_os = "ios"))]
     pub(crate) speech_download: crate::dictation::model::Download,
     pub(crate) owner_name_saved: Option<String>,
     pub(crate) host_version: Option<String>,
@@ -367,6 +369,8 @@ impl DesktopSurfacesState {
             host_prefs: HostPreferences::default(),
             #[cfg(not(target_os = "ios"))]
             dictation_settings: None,
+            #[cfg(not(target_os = "ios"))]
+            record_audio: crate::dictation::local::directory().is_ok_and(|dir| crate::dictation::local::record_audio(&dir)),
             #[cfg(not(target_os = "ios"))]
             speech_download: Default::default(),
             owner_name_saved: None,

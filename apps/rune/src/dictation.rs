@@ -39,6 +39,7 @@ fn push_level(levels: &mut [u8; BARS], samples: &[f32]) {
 }
 
 enum Event {
+    Audio(Vec<u8>),
     Transcript(String),
     Recording,
     Recorded,
@@ -48,6 +49,7 @@ enum Event {
 type Recipient = crate::workspace_view::composer_commands::Recipient;
 
 struct Session {
+    raw: bool,
     recording: Arc<Mutex<Recording>>,
     measured: usize,
     levels: [u8; BARS],
@@ -86,6 +88,7 @@ impl Drop for Session {
 #[derive(Default)]
 pub(crate) struct Dictation {
     speech: TotSpeech,
+    pub(crate) audio: Option<Vec<u8>>,
     session: Option<Session>,
     pub(crate) notice: Option<String>,
     pub(crate) setup: bool,
@@ -101,14 +104,18 @@ impl Dictation {
         self.session.as_ref().map(|session| session.phase)
     }
 
-    pub(crate) fn start(&mut self, wake: Option<rune::Waker>, recipient: Option<Recipient>) {
+    pub(crate) fn raw(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.raw)
+    }
+
+    pub(crate) fn start(&mut self, wake: Option<rune::Waker>, recipient: Option<Recipient>, raw: bool) {
         if self.session.is_some() {
             return;
         }
         self.notice = None;
         self.setup = false;
         self.preview.clear();
-        if let Ok(dir) = local::directory()
+        if !raw && let Ok(dir) = local::directory()
             && !model::installed(&dir)
             && local::asset_status(&dir).is_err()
         {
@@ -122,6 +129,7 @@ impl Dictation {
         if self
             .speech
             .start(Job {
+                raw,
                 recording: recording.clone(),
                 commands,
                 stopped: stopped.clone(),
@@ -134,6 +142,7 @@ impl Dictation {
             return;
         }
         self.session = Some(Session {
+            raw,
             recording,
             measured: 0,
             phase: Phase::Preparing,
@@ -156,6 +165,7 @@ impl Dictation {
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.audio = None;
         self.session = None;
         self.notice = None;
         self.setup = false;
@@ -177,6 +187,11 @@ impl Dictation {
         let mut changed = session.phase == Phase::Recording && session.sample_meter();
         loop {
             match session.events.try_recv() {
+                Ok(Event::Audio(wav)) => {
+                    self.session = None;
+                    self.audio = Some(wav);
+                    return true;
+                }
                 Ok(Event::Transcript(text)) => self.preview = text,
                 Ok(Event::Recording) => session.phase = Phase::Recording,
                 Ok(Event::Recorded) if session.phase != Phase::Transcribing => {
@@ -232,12 +247,13 @@ fn record(
     post: &impl Fn(Event),
     stopped: &Arc<AtomicBool>,
     weights: &mut Weights,
+    raw: bool,
 ) -> Result<Option<String>, String> {
     let cancelled = || matches!(commands.try_recv(), Err(TryRecvError::Disconnected));
-    let dir = local::directory()?;
-    let streaming = model::installed(&dir);
+    let dir = if raw { Default::default() } else { local::directory()? };
+    let streaming = !raw && model::installed(&dir);
     // Keep existing manual Whisper installations usable offline.
-    let legacy = if !streaming {
+    let legacy = if !raw && !streaming {
         local::Recognizer::prepare(&dir, &cancelled)?
     } else {
         None
@@ -371,12 +387,13 @@ fn record(
             .map_err(|_| "Couldn’t finish transcription. Please try again.")?;
         return fillers::finish(stream.text().full, local::cleanup_enabled(&dir)).map(Some);
     }
+    let samples: Vec<_> = pcm.iter().map(|value| (value * f32::from(i16::MAX)) as i16).collect();
+    if raw {
+        post(Event::Audio(local::wav(&samples)));
+        return Ok(None);
+    }
     match legacy {
         Some(recognizer) => {
-            let samples: Vec<_> = pcm
-                .iter()
-                .map(|value| (value * f32::from(i16::MAX)) as i16)
-                .collect();
             recognizer.transcribe(&samples, &cancelled)
         }
         None => Ok(None),
@@ -393,6 +410,16 @@ fn feed(stream: &mut transcribe_cpp::Stream<'_>, pcm: &[f32]) -> Result<bool, St
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn finished_audio(wav: Vec<u8>) -> Dictation {
+        let mut draft = fixture().0;
+        let (events, reply) = channel();
+        let session = draft.session.as_mut().unwrap();
+        session.raw = true;
+        session.events = reply;
+        events.send(Event::Audio(wav)).unwrap();
+        draft
+    }
 
     #[test]
     fn dictation_meter_advances_without_decoder_events_and_never_waits_for_capture() {
@@ -446,6 +473,7 @@ pub(crate) mod tests {
         (
             Dictation {
                 session: Some(Session {
+                    raw: false,
                     recording: Default::default(),
                     measured: 0,
                     phase: Phase::Recording,
