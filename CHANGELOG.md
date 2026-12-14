@@ -4,6 +4,7 @@
 
 ### Improved
 
+- Desktop Settings makes nested panels easier to distinguish across themes. What’s new has a clearer heading, divider and release list.
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
 

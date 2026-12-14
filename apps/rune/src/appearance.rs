@@ -449,6 +449,15 @@ pub struct ThemeColors {
 }
 
 impl ThemeColors {
+    pub(crate) fn settings_group_fill(&self) -> Color {
+        self.panel.mix(self.card, 0.72)
+    }
+
+    // Derive the inset from its parent so similar card and well colors still separate.
+    pub(crate) fn settings_inset_fill(&self) -> Color {
+        shift_l(self.settings_group_fill(), if self.dark { -0.065 } else { -0.045 })
+    }
+
     /// Default Tot theme colors for light or dark mode.
     #[allow(dead_code)]
     pub fn new(dark: bool) -> Self {
@@ -1031,6 +1040,11 @@ mod tests {
         for theme in bundled_themes() {
             for dark in [false, true] {
                 let c = ThemeColors::from_theme(theme, dark);
+                assert!(
+                    oklab_l(c.settings_group_fill()) - oklab_l(c.settings_inset_fill()) >= 0.04,
+                    "{} (dark={dark}): settings inset blends into its group",
+                    theme.id
+                );
                 let chrome_l = oklab_l(c.chrome);
                 let panel_l = oklab_l(c.panel);
                 let edge_l = oklab_l(c.edge);
