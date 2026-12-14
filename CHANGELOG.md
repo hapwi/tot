@@ -12,6 +12,10 @@
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
 
+### Fixed
+
+- The activity bar above the desktop composer leaves both chat panel borders visible, including in narrow windows.
+
 ## 2.29.0 - 2026-12-14
 
 ### Added

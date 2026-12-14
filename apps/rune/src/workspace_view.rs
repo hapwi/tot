@@ -3407,11 +3407,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })),
         );
     }
-    // The panel colour behind the line, fading upward, so chat text never reads through it.
+    // Anchor the fade inside the live stage so it never paints over the panel rim or scrollbar.
     stage = stage.children(activity.is_some().then(|| {
-        el().key("composer-activity-backdrop").w(panel_width).h(ACTIVITY_CARD_SLOT + 18.)
+        el().key("composer-activity-backdrop").h(ACTIVITY_CARD_SLOT + 18.)
             .linear_gradient(0., [(0., c.panel), (0.55, c.panel), (1., c.panel.alpha(0.))])
-            .a11y_hidden().pin(Some(0.), None, None, Some(0.))
+            .a11y_hidden().pin(Some(margin * 0.5), None, Some(margin * 0.5), Some(0.))
     }));
     stage = stage.children(activity.map(|card| {
         card.pin(Some((panel_width - column) / 2.), None, None, Some(ACTIVITY_CARD_INSET))
