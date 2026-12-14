@@ -1065,10 +1065,10 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         let tooltip = s.surfaces.sidebar_update_tooltip();
         let glyph_node = match visual {
             SidebarUpdateVisual::Progress(pct) => {
-                crate::activity::update_ring_glyph(&s.activity, c, Some(pct), 18.)
+                crate::activity::update_ring_glyph(&s.activity, c, pct, 18.)
             }
             SidebarUpdateVisual::Working => {
-                crate::activity::update_ring_glyph(&s.activity, c, None, 18.)
+                crate::activity::working_glyph(&s.activity, 18., 18., &tooltip)
             }
             SidebarUpdateVisual::Warning => glyph(&icons::UPDATE, 16., c.waiting),
             SidebarUpdateVisual::Error => glyph(&icons::UPDATE, 16., c.error),

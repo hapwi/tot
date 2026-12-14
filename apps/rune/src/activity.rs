@@ -1,8 +1,7 @@
 //! Lightweight activity indicators, truthful running-state classification, and
 //! motion/visibility-aware animation for Rune.
 //!
-//! Renders a restrained tapered-sweep glyph on a fine inset circular track (distinct from
-//! Tot's canonical astral marble in `orb.rs`) for the active conversation.
+//! The composer and compact indicators each share a live dotted animation surface.
 
 use crate::{
     Page,
@@ -19,11 +18,10 @@ use std::{
 };
 
 const GLYPH_PX: u32 = 48;
-const SPINNER_PERIOD_SECS: f32 = 1.35;
 const ORBIT_PERIOD_SECS: f32 = 2.7;
 const ORBIT_FRAME: Duration = Duration::from_millis(16);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
-const STATIC_PHASE: f32 = 0.875; // Resting tip near upper-right (~1:30 o'clock).
+const STATIC_PHASE: f32 = 0.875;
 
 /// After the host accepts a message, how long its page's run state is read quickly, and how
 /// often. Enough for a run to start; then the ordinary read cadence takes over.
@@ -281,14 +279,11 @@ impl PaintKey {
 struct UpdateRingKey {
     dark: bool,
     color: [u8; 4],
-    /// `Some(0..=100)` for a determinate progress ring; `None` for the indeterminate spinner.
-    progress: Option<u8>,
-    phase_quant: u16,
-    moving: bool,
+    progress: u8,
 }
 
 /// Owns animation phase, reduced-motion / hidden-window gating, coordinator running state,
-/// and the rasterized tapered-sweep glyph buffer.
+/// and the rasterized dotted glyph buffer.
 pub struct ActivityState {
     pixels: Pixels,
     orbit: Pixels,
@@ -296,8 +291,12 @@ pub struct ActivityState {
     last_paint: Option<PaintKey>,
     update_ring: RefCell<Option<(UpdateRingKey, Pixels)>>,
     spinner_phase: f32,
-    orbit_phase: f32,
+    compact_visible: Cell<bool>,
+    compact_was_visible: bool,
+    compact_pattern: DotPattern,
     orbit_visible: Cell<bool>,
+    was_visible: bool,
+    pattern: DotPattern,
     last_tick: Option<f64>,
     window_visible: bool,
     system_reduced_motion: Cell<bool>,
@@ -327,10 +326,12 @@ impl ActivityState {
         let defaults = ThemeColors::new(true);
         let len = (GLYPH_PX * GLYPH_PX * 4) as usize;
         let mut buf = vec![0u8; len];
-        paint_tapered_sweep(&defaults, STATIC_PHASE, false, &mut buf);
+        let compact_pattern = DotPattern::choose(None);
+        paint_orbit(&defaults, compact_pattern, STATIC_PHASE, &mut buf);
         let pixels = Pixels::from_rgba(GLYPH_PX, GLYPH_PX, buf);
         let mut orbit = vec![0; len];
-        paint_orbit(&defaults, STATIC_PHASE, &mut orbit);
+        let pattern = DotPattern::choose(None);
+        paint_orbit(&defaults, pattern, STATIC_PHASE, &mut orbit);
         Self {
             pixels,
             orbit: Pixels::from_rgba(GLYPH_PX, GLYPH_PX, orbit),
@@ -338,8 +339,12 @@ impl ActivityState {
             last_paint: Some(PaintKey::new(&defaults, STATIC_PHASE, false)),
             update_ring: RefCell::new(None),
             spinner_phase: STATIC_PHASE,
-            orbit_phase: STATIC_PHASE,
+            compact_visible: Cell::new(false),
+            compact_was_visible: false,
+            compact_pattern,
             orbit_visible: Cell::new(false),
+            was_visible: false,
+            pattern,
             last_tick: None,
             window_visible: true,
             system_reduced_motion: Cell::new(false),
@@ -370,6 +375,7 @@ impl ActivityState {
 
     /// Called at the start of `view()` with Rune's effective reduced-motion flag.
     pub fn begin_view(&self, reduced_motion: bool) {
+        self.compact_visible.set(false);
         self.orbit_visible.set(false);
         self.system_reduced_motion.set(reduced_motion);
     }
@@ -435,10 +441,11 @@ impl ActivityState {
     }
 
     pub fn spinner_pixels(&self) -> &Pixels {
+        self.compact_visible.set(true);
         &self.pixels
     }
 
-    /// Polls coordinator status and advances the tapered-sweep spinner when
+    /// Polls coordinator status and advances the dotted spinner when
     /// at least one working indicator is visible and motion is permitted.
     ///
     /// Returns whether the coordinator state changed and when the spinner needs another tick.
@@ -465,14 +472,26 @@ impl ActivityState {
             }
         }
 
-        let animate = any_working_visible && self.motion_allowed(motion_preference);
+        // Prepare the next design while the composer indicator is offscreen.
+        // Background workers can keep other indicators moving between replies.
+        let visible = self.orbit_visible.get();
+        if self.was_visible && !visible {
+            self.pattern = DotPattern::choose(Some(self.pattern));
+            self.last_paint = None;
+        }
+        self.was_visible = visible;
+        let compact = self.compact_visible.get();
+        if self.compact_was_visible && !compact {
+            self.compact_pattern = DotPattern::choose(Some(self.compact_pattern));
+            self.last_paint = None;
+        }
+        self.compact_was_visible = compact;
+        let animate = (any_working_visible || compact || visible) && self.motion_allowed(motion_preference);
         if animate {
             if let Some(last) = self.last_tick {
                 let dt = (now - last).clamp(0.0, 0.1) as f32;
                 if dt > 0.0 {
-                    self.orbit_phase = (self.orbit_phase + dt / ORBIT_PERIOD_SECS).rem_euclid(1.0);
-                    self.spinner_phase =
-                        (self.spinner_phase + dt / SPINNER_PERIOD_SECS).rem_euclid(1.0);
+                    self.spinner_phase = (self.spinner_phase + dt / ORBIT_PERIOD_SECS).rem_euclid(1.0);
                 }
             }
             self.last_tick = Some(now);
@@ -482,7 +501,6 @@ impl ActivityState {
         } else {
             self.last_tick = None;
             self.animating = false;
-            self.orbit_phase = STATIC_PHASE;
             self.spinner_phase = STATIC_PHASE;
             self.repaint_if_needed(colors, STATIC_PHASE, false);
             (changed, None)
@@ -500,10 +518,10 @@ impl ActivityState {
         } else {
             vec![0u8; len]
         };
-        paint_tapered_sweep(colors, phase, moving, &mut buf);
+        paint_orbit(colors, self.compact_pattern, phase, &mut buf);
         let mut buf = self.pixels.replace(GLYPH_PX, GLYPH_PX, buf);
         buf.resize(len, 0);
-        paint_orbit(colors, self.orbit_phase, &mut buf);
+        paint_orbit(colors, self.pattern, phase, &mut buf);
         self.scratch = self.orbit.replace(GLYPH_PX, GLYPH_PX, buf);
         self.last_paint = Some(key);
     }
@@ -525,48 +543,121 @@ impl ActivityState {
     }
 }
 
-/// Tilt a globe of dotted latitude lines. Leave the gaps transparent and
-/// keep the far side faintly visible between the nearer, heavier dots.
-fn paint_orbit(c: &ThemeColors, phase: f32, out: &mut [u8]) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DotPattern {
+    Ripple,
+    Silk,
+    Spark,
+    Bloom,
+    Cascade,
+    Comet,
+}
+
+impl DotPattern {
+    const ALL: [Self; 6] = [Self::Ripple, Self::Silk, Self::Spark, Self::Bloom, Self::Cascade, Self::Comet];
+
+    fn choose(previous: Option<Self>) -> Self {
+        // Give Ripple a second ticket and skip the previous design.
+        let mut choices = Self::ALL.into_iter().chain([Self::Ripple]).filter(|p| Some(*p) != previous);
+        let index = uuid::Uuid::new_v4().as_u128() as usize % choices.clone().count();
+        choices.nth(index).unwrap()
+    }
+}
+
+fn paint_orbit(c: &ThemeColors, pattern: DotPattern, phase: f32, out: &mut [u8]) {
     out.fill(0);
     let n = GLYPH_PX as usize;
     let mid = (n - 1) as f32 * 0.5;
     let tint = if c.dark { c.working.mix(Color::WHITE, 0.36) } else { c.working };
     let rgb = [tint.r, tint.g, tint.b].map(|v| (v * 255.).round() as u8);
-    // A gently precessing axis keeps the poles moving. All motions share
-    // the rotation period so velocity stays continuous across the loop.
-    let turn = phase * TAU;
-    let (pitch, yaw) = turn.sin_cos();
-    let (tilt_sin, tilt_cos) = (0.31 + 0.28 * pitch).sin_cos();
-    let (roll_sin, roll_cos) = (0.49 + 0.24 * yaw).sin_cos();
-    for (row, count) in [1, 5, 9, 11, 9, 5, 1].into_iter().enumerate() {
-        let (lat, ring) = ((row as f32 - 3.) * PI / 6.).sin_cos();
-        for i in 0..count {
-            let angle = turn + TAU * (i as f32 + 0.5 * (row % 2) as f32) / count as f32;
-            let (sin, cos) = angle.sin_cos();
-            let x = ring * sin;
-            let y = tilt_cos * lat - tilt_sin * ring * cos;
-            let z = tilt_sin * lat + tilt_cos * ring * cos;
-            let scale = 19.4 / (1. - 0.18 * z);
-            let cx = mid + scale * (roll_cos * x - roll_sin * y);
-            let cy = mid + scale * (roll_sin * x + roll_cos * y);
-            let depth = 0.5 + 0.5 * z;
-            let front = depth * depth * (3. - 2. * depth);
-            let radius = 1.24 + 1.25 * front;
-            let opacity = 0.19 + 0.81 * front * front;
-            for py in (cy - radius - 1.) as usize..=((cy + radius + 1.) as usize).min(n - 1) {
-                for px in (cx - radius - 1.) as usize..=((cx + radius + 1.) as usize).min(n - 1) {
-                    let dx = px as f32 - cx;
-                    let dy = py as f32 - cy;
-                    let coverage = ((radius + 0.55 - (dx * dx + dy * dy).sqrt()) / 1.1).clamp(0., 1.);
-                    let alpha = (255. * coverage * opacity).round() as u8;
-                    let index = (py * n + px) * 4;
-                    if alpha > out[index + 3] {
-                        out[index..index + 3].copy_from_slice(&rgb);
-                        out[index + 3] = alpha;
-                    }
+    // Draw in composer points, then antialias at the backing resolution.
+    let mut dot = |x: f32, y: f32, size: f32, opacity: f32| {
+        let scale = GLYPH_PX as f32 / 20.;
+        let (cx, cy, radius) = (mid + x * scale, mid + y * scale, size * scale);
+        for py in (cy - radius - 1.) as usize..=((cy + radius + 1.) as usize).min(n - 1) {
+            for px in (cx - radius - 1.) as usize..=((cx + radius + 1.) as usize).min(n - 1) {
+                let dx = px as f32 - cx;
+                let dy = py as f32 - cy;
+                let coverage = ((radius + 0.55 - (dx * dx + dy * dy).sqrt()) / 1.1).clamp(0., 1.);
+                let alpha = (255. * coverage * opacity).round() as u8;
+                let index = (py * n + px) * 4;
+                if alpha > out[index + 3] {
+                    out[index..index + 3].copy_from_slice(&rgb);
+                    out[index + 3] = alpha;
                 }
             }
+        }
+    };
+    let turn = phase * TAU;
+    match pattern {
+        DotPattern::Ripple => {
+            for x in -2..=2 {
+                for y in -2..=2 {
+                    let d = ((x*x + y*y) as f32).sqrt();
+                    if d > 2.3 { continue; }
+                    let pulse = (0.5 + 0.5 * (2. * turn - 1.96 * d).cos()).powi(2);
+                    dot(x as f32 * 3.45, y as f32 * 3.45, 0.60 + 0.68 * pulse, 0.36 + 0.64 * pulse);
+                }
+            }
+        }
+        DotPattern::Silk => {
+            // Counterposed strands wind up and relax as the helix rocks.
+            let (sin, cos) = (0.32 * turn.sin()).sin_cos();
+            for i in 0..10 {
+                let u = i as f32 / 9. - 0.5;
+                let angle = u * (TAU + 1.35 * turn.cos()) - 2. * turn;
+                let (wave, depth) = angle.sin_cos();
+                for side in [-1., 1.] {
+                    let front = 0.5 + 0.5 * side * depth;
+                    let x = 14.6 * u;
+                    let y = side * wave * (5.2 - 7. * u * u);
+                    dot(x*cos - y*sin, x*sin + y*cos, 0.63 + 0.55 * front, 0.31 + 0.69 * front);
+                }
+            }
+        }
+        DotPattern::Bloom => {
+            for petal in 0..6 {
+                let angle = petal as f32 * TAU / 6. + turn / 3.;
+                for i in 0..3 {
+                    let wave = (2. * turn + i as f32 * 0.8).sin();
+                    let radius = 2.6 + i as f32 * 2.45 + 0.65 * wave;
+                    let (y, x) = (angle + i as f32 * 0.26 * turn.cos()).sin_cos();
+                    dot(x * radius, y * radius, 0.89 + 0.19 * wave, 0.80 + 0.20 * wave);
+                }
+            }
+        }
+        DotPattern::Cascade => {
+            for column in -2..=2 {
+                let wave = (2. * turn - column as f32 * 0.94).sin();
+                for row in -1..=1 {
+                    let y = 3.45 * row as f32 + wave * 3.35;
+                    let power = 1. - y.abs() / 8.;
+                    dot(column as f32 * 3.5, y, 0.75 + 0.5 * power, 0.29 + 0.71 * power);
+                }
+            }
+        }
+        DotPattern::Comet => {
+            for i in 0..9 {
+                let t = i as f32 / 8.;
+                let angle = turn - 1.96 * t;
+                let (y, x) = angle.sin_cos();
+                let radius = 6.6 + 0.92 * (2. * angle).sin();
+                for side in [-1., 1.] {
+                    dot(side * x * radius, side * y * radius, 1.42 - 0.89 * t, 1. - 0.83 * t);
+                }
+            }
+        }
+        DotPattern::Spark => {
+            for i in 0..8 {
+                let angle = i as f32 * TAU / 8. + turn * 0.25;
+                let pulse = (0.5 + 0.5 * (3. * angle - 2. * turn).cos()).powi(2);
+                let (y, x) = angle.sin_cos();
+                let inner = 3.55 + 0.7 * pulse;
+                let outer = 6.5 + 1.4 * pulse;
+                dot(x * inner, y * inner, 1., 1. - 0.4 * pulse);
+                dot(x * outer, y * outer, 0.68 + 0.61 * pulse, 0.38 + 0.62 * pulse);
+            }
+            dot(0., 0., 1.18, 0.95);
         }
     }
 }
@@ -574,132 +665,6 @@ fn paint_orbit(c: &ThemeColors, phase: f32, out: &mut [u8]) {
 pub fn composer_glyph(activity: &ActivityState) -> El {
     activity.orbit_visible.set(true);
     el().size(20., 20.).pixels_fit(&activity.orbit, SurfaceFit::Fit).a11y_hidden()
-}
-
-/// Paints a compact, lightweight tapered-sweep activity glyph on a fine inset circular track.
-///
-/// Deliberately NOT a mini orb or marble: a clean, hairline recessed track with a restrained
-/// tapered arc that narrows from a crisp rounded leading tip to a soft fading tail.
-pub(crate) fn paint_tapered_sweep(
-    c: &ThemeColors,
-    phase: f32,
-    moving: bool,
-    out: &mut [u8],
-) {
-    let n = GLYPH_PX as usize;
-    let nf = GLYPH_PX as f32;
-    let center = (nf - 1.0) * 0.5;
-    let radius = nf * 0.365;
-    let track_hw = nf * 0.052;
-    let aa = 1.05;
-
-    // Leading angle (clockwise rotation in screen coordinates where +y is down).
-    let head = (phase.rem_euclid(1.0) * TAU) - PI * 0.5;
-    let arc_span = if moving { 2.36 } else { 1.92 }; // ~135° moving, ~110° static reduced-motion.
-
-    // Fine inset track palette derived from current theme.
-    let (track_rgb, track_alpha, rim_rgb, rim_alpha) = if c.dark {
-        (
-            [c.muted.r, c.muted.g, c.muted.b],
-            0.22_f32,
-            [1.0_f32, 1.0, 1.0],
-            0.09_f32,
-        )
-    } else {
-        (
-            [c.muted.r * 0.72, c.muted.g * 0.72, c.muted.b * 0.72],
-            0.24_f32,
-            [0.0_f32, 0.0, 0.0],
-            0.07_f32,
-        )
-    };
-
-    // Sweep base color from theme `working`, with a subtle restrained lift right at the tip.
-    let tip_color = if c.dark {
-        c.working.mix(Color::WHITE, 0.22)
-    } else {
-        c.working.mix(Color::BLACK, 0.08)
-    };
-    let sweep_base = c.working;
-
-    for y in 0..n {
-        let dy = y as f32 - center;
-        for x in 0..n {
-            let dx = x as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let ring_dist = (dist - radius).abs();
-
-            // 1. Fine inset circular track.
-            let track_cov = smoothstep(track_hw + aa, track_hw - aa, ring_dist);
-            let mut pr = 0.0_f32;
-            let mut pg = 0.0_f32;
-            let mut pb = 0.0_f32;
-            let mut pa = 0.0_f32;
-
-            if track_cov > 0.0 {
-                let a = track_alpha * track_cov;
-                // Subtle vertical inset shading: light mode deepens top edge; dark mode lifts bottom edge.
-                let vert = if dist > 1e-3 { dy / dist } else { 0.0 };
-                let rim = if c.dark {
-                    (vert * 0.5 + 0.5) * rim_alpha * track_cov
-                } else {
-                    (-vert * 0.5 + 0.5) * rim_alpha * track_cov
-                };
-                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, [track_rgb[0], track_rgb[1], track_rgb[2], a]);
-                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, [rim_rgb[0], rim_rgb[1], rim_rgb[2], rim]);
-            }
-
-            // 2. Restrained tapered sweep arc with fading tail.
-            let angle = dy.atan2(dx);
-            let behind = (head - angle).rem_euclid(TAU);
-            let mut sweep_cov = 0.0_f32;
-            let mut sweep_t = 0.0_f32; // 0.0 at tail end, 1.0 at leading tip.
-
-            if behind <= arc_span {
-                let t = 1.0 - behind / arc_span;
-                // Taper stroke thickness smoothly from thin tail to crisp leading tip.
-                let hw = track_hw * (0.32 + 0.86 * t.powf(0.75));
-                let cov = smoothstep(hw + aa, hw - aa, ring_dist);
-                if cov > 0.0 {
-                    // Smooth alpha fade along the tail.
-                    let fade = t.powf(1.55);
-                    sweep_cov = cov * fade;
-                    sweep_t = t;
-                }
-            }
-
-            // Crisp rounded leading tip cap (same thickness as tip, NOT an enlarged orb/marble).
-            let tip_x = center + radius * head.cos();
-            let tip_y = center + radius * head.sin();
-            let tip_dist = ((x as f32 - tip_x).powi(2) + (y as f32 - tip_y).powi(2)).sqrt();
-            let tip_hw = track_hw * 1.18;
-            let tip_cov = smoothstep(tip_hw + aa, tip_hw - aa, tip_dist);
-            if tip_cov > sweep_cov {
-                sweep_cov = tip_cov;
-                sweep_t = 1.0;
-            }
-
-            if sweep_cov > 0.0 {
-                let highlight = smoothstep(0.72, 1.0, sweep_t);
-                let col = sweep_base.mix(tip_color, highlight);
-                let alpha = sweep_cov * (if c.dark { 0.96 } else { 0.94 });
-                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, [col.r, col.g, col.b, alpha]);
-            }
-
-            let idx = (y * n + x) * 4;
-            if pa > 1e-5 {
-                out[idx] = ((pr / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
-                out[idx + 1] = ((pg / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
-                out[idx + 2] = ((pb / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
-                out[idx + 3] = (pa.clamp(0.0, 1.0) * 255.0).round() as u8;
-            } else {
-                out[idx] = 0;
-                out[idx + 1] = 0;
-                out[idx + 2] = 0;
-                out[idx + 3] = 0;
-            }
-        }
-    }
 }
 
 #[inline]
@@ -720,13 +685,11 @@ fn blend_over(dr: &mut f32, dg: &mut f32, db: &mut f32, da: &mut f32, [sr, sg, s
     *da = sa + *da * inv;
 }
 
-/// Renders an anti-aliased determinate progress ring (`Some(0..=100)`) or an animated
-/// action-colored loading spinner (`None`) inside a fixed square slot for the compact sidebar
-/// update button.
+/// Renders the measured download percentage in the sidebar.
 pub fn update_ring_glyph(
     activity: &ActivityState,
     c: &ThemeColors,
-    progress: Option<u8>,
+    progress: u8,
     size: f32,
 ) -> El {
     let q = |color: Color| {
@@ -737,26 +700,17 @@ pub fn update_ring_glyph(
             (color.a.clamp(0.0, 1.0) * 255.0).round() as u8,
         ]
     };
-    let phase = if progress.is_some() {
-        0.0
-    } else if activity.animating {
-        activity.spinner_phase
-    } else {
-        STATIC_PHASE
-    };
     let key = UpdateRingKey {
         dark: c.dark,
         color: q(c.action),
-        progress: progress.map(|p| p.min(100)),
-        phase_quant: ((phase.rem_euclid(1.0) * 360.0).round() as u16) % 360,
-        moving: progress.is_none() && activity.animating,
+        progress: progress.min(100),
     };
     let pixels = {
         let mut cache = activity.update_ring.borrow_mut();
         let reuse = cache.as_ref().is_some_and(|(k, _)| *k == key);
         if !reuse {
             let mut buf = vec![0u8; (GLYPH_PX * GLYPH_PX * 4) as usize];
-            paint_update_ring(c, progress, phase, key.moving, &mut buf);
+            paint_update_ring(c, key.progress, &mut buf);
             *cache = Some((key, Pixels::from_rgba(GLYPH_PX, GLYPH_PX, buf)));
         }
         cache.as_ref().unwrap().1.clone()
@@ -764,7 +718,7 @@ pub fn update_ring_glyph(
     el().size(size, size).pixels_fit(&pixels, SurfaceFit::Fit)
 }
 
-fn paint_update_ring(c: &ThemeColors, progress: Option<u8>, phase: f32, moving: bool, out: &mut [u8]) {
+fn paint_update_ring(c: &ThemeColors, pct: u8, out: &mut [u8]) {
     let n = GLYPH_PX as usize;
     let center = (GLYPH_PX as f32 - 1.0) * 0.5;
     let radius = GLYPH_PX as f32 * 0.36;
@@ -780,16 +734,9 @@ fn paint_update_ring(c: &ThemeColors, progress: Option<u8>, phase: f32, moving: 
     let track_alpha = if c.dark { 0.24 } else { 0.20 };
 
     // Determinate: arc from 12 o'clock (-PI/2) clockwise by frac * TAU.
-    // Indeterminate: smooth tapered sweep like the working spinner, in action blue.
     let start_angle = -PI * 0.5;
-    let sweep_arc = match progress {
-        Some(pct) => (pct.clamp(0, 100) as f32 / 100.0) * TAU,
-        None => (if moving { 235.0_f32 } else { 200.0_f32 }).to_radians(),
-    };
-    let head = match progress {
-        Some(_) => start_angle + sweep_arc,
-        None => phase.rem_euclid(1.0) * TAU - PI * 0.5,
-    };
+    let sweep_arc = (pct as f32 / 100.0) * TAU;
+    let head = start_angle + sweep_arc;
 
     for y in 0..n {
         let dy = y as f32 - center;
@@ -815,51 +762,27 @@ fn paint_update_ring(c: &ThemeColors, progress: Option<u8>, phase: f32, moving: 
                 );
             }
 
-            // Active progress arc or tapered spinner sweep.
+            // Active progress arc.
             let mut arc_cov = 0.0_f32;
             let mut arc_t = 1.0_f32;
             if sweep_arc > 0.01 {
                 let angle = dy.atan2(dx);
-                match progress {
-                    Some(pct) => {
-                        let cw = (angle - start_angle).rem_euclid(TAU);
-                        let hw = track_hw * 1.12;
-                        if pct >= 100 || cw <= sweep_arc {
-                            arc_cov = smoothstep(hw + aa, hw - aa, ring_err);
-                            arc_t = (cw / sweep_arc.max(0.01)).clamp(0.0, 1.0);
-                        }
-                        if pct < 100 {
-                            // Rounded start & end caps for crisp progress ring geometry.
-                            for cap_angle in [start_angle, head] {
-                                let cx = center + radius * cap_angle.cos();
-                                let cy = center + radius * cap_angle.sin();
-                                let cdist = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
-                                let cap_cov = smoothstep(hw + aa, hw - aa, cdist);
-                                if cap_cov > arc_cov {
-                                    arc_cov = cap_cov;
-                                    arc_t = if cap_angle == head { 1.0 } else { 0.0 };
-                                }
-                            }
-                        }
-                    }
-                    None => {
-                        let behind = (head - angle).rem_euclid(TAU);
-                        if behind <= sweep_arc {
-                            let t = 1.0 - behind / sweep_arc;
-                            let hw = track_hw * (0.48 + 0.72 * t);
-                            let cov = smoothstep(hw + aa, hw - aa, ring_err);
-                            let fade = smoothstep(0.0, 0.25, t) * (0.18 + 0.82 * t.powf(1.2));
-                            arc_cov = cov * fade;
-                            arc_t = t;
-                        }
-                        let tip_x = center + radius * head.cos();
-                        let tip_y = center + radius * head.sin();
-                        let tip_dist = ((x as f32 - tip_x).powi(2) + (y as f32 - tip_y).powi(2)).sqrt();
-                        let tip_hw = track_hw * 1.18;
-                        let tip_cov = smoothstep(tip_hw + aa, tip_hw - aa, tip_dist);
-                        if tip_cov > arc_cov {
-                            arc_cov = tip_cov;
-                            arc_t = 1.0;
+                let cw = (angle - start_angle).rem_euclid(TAU);
+                let hw = track_hw * 1.12;
+                if pct >= 100 || cw <= sweep_arc {
+                    arc_cov = smoothstep(hw + aa, hw - aa, ring_err);
+                    arc_t = (cw / sweep_arc.max(0.01)).clamp(0.0, 1.0);
+                }
+                if pct < 100 {
+                    // Rounded start & end caps for crisp progress ring geometry.
+                    for cap_angle in [start_angle, head] {
+                        let cx = center + radius * cap_angle.cos();
+                        let cy = center + radius * cap_angle.sin();
+                        let cdist = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                        let cap_cov = smoothstep(hw + aa, hw - aa, cdist);
+                        if cap_cov > arc_cov {
+                            arc_cov = cap_cov;
+                            arc_t = if cap_angle == head { 1.0 } else { 0.0 };
                         }
                     }
                 }
@@ -893,7 +816,7 @@ fn paint_update_ring(c: &ThemeColors, progress: Option<u8>, phase: f32, moving: 
     }
 }
 
-/// Renders the bespoke tapered-sweep working glyph inside a fixed square slot.
+/// Renders the bespoke dotted working glyph inside a fixed square slot.
 pub fn working_glyph(activity: &ActivityState, size: f32, slot: f32, tooltip: &str) -> El {
     el().size(slot, slot)
         .center()
@@ -1144,7 +1067,7 @@ mod tests {
         assert!(!changed && wake2.is_some(), "a spinner tick must not rebuild the view");
         assert_ne!(activity.spinner_phase_for_test(), p1);
         assert_eq!(wake2, Some(ORBIT_FRAME));
-        assert!((activity.orbit_phase - p1 - 0.05 / ORBIT_PERIOD_SECS).abs() < 1e-6);
+        assert!((activity.spinner_phase - p1 - 0.05 / ORBIT_PERIOD_SECS).abs() < 1e-6);
 
         // Motion preference disabled -> snaps static, no wake.
         let (_, wake_off) = activity.poll(1.10, true, false, &colors);
@@ -1179,35 +1102,46 @@ mod tests {
     #[test]
     fn composer_orbit_moves_and_stays_inside_the_slot() {
         let mut buf = vec![0; (GLYPH_PX * GLYPH_PX * 4) as usize];
-        for dark in [false, true] {
-            let colors = ThemeColors::new(dark);
-            paint_orbit(&colors, 0., &mut buf);
-            let before = buf.clone();
-            paint_orbit(&colors, 0.25, &mut buf);
-            assert_ne!(before, buf);
-            // Clear space between dots, with distinct near and far weights.
-            let alpha = || buf.chunks_exact(4).map(|p| p[3]);
-            assert!(alpha().filter(|&a| a == 0).count() > buf.len() / 6);
-            assert!(alpha().filter(|&a| a > 190).count() > 40);
-            assert!(alpha().filter(|&a| (45..100).contains(&a)).count() > 30);
-            assert!(buf.chunks_exact(4).enumerate().all(|(i, p)| {
-                let n = GLYPH_PX as usize;
-                p[3] == 0 || ((1..n-1).contains(&(i % n)) && (1..n-1).contains(&(i / n)))
-            }));
+        for pattern in DotPattern::ALL {
+            assert_ne!(DotPattern::choose(Some(pattern)), pattern);
+            for dark in [false, true] {
+                let colors = ThemeColors::new(dark);
+                paint_orbit(&colors, pattern, 0., &mut buf);
+                let before = buf.clone();
+                for frame in 1..=164 {
+                    paint_orbit(&colors, pattern, frame as f32 / 164., &mut buf);
+                    if frame == 41 { assert_ne!(before, buf); }
+                    let alpha = || buf.chunks_exact(4).map(|p| p[3]);
+                    assert!(alpha().filter(|&a| a == 0).count() > buf.len() / 6, "{pattern:?} frame {frame}");
+                    assert!(alpha().any(|a| a > 160), "{pattern:?} frame {frame}");
+                    assert!(buf.chunks_exact(4).enumerate().all(|(i, p)| {
+                        let n = GLYPH_PX as usize;
+                        p[3] == 0 || ((1..n-1).contains(&(i % n)) && (1..n-1).contains(&(i / n)))
+                    }), "{pattern:?} frame {frame}");
+                }
+            }
         }
     }
 
     #[test]
-    fn tapered_sweep_renders_visible_pixels_in_light_and_dark_themes() {
-        for dark in [false, true] {
-            let colors = ThemeColors::new(dark);
-            let mut buf_a = vec![0u8; (GLYPH_PX * GLYPH_PX * 4) as usize];
-            let mut buf_b = vec![0u8; (GLYPH_PX * GLYPH_PX * 4) as usize];
-            paint_tapered_sweep(&colors, 0.0, true, &mut buf_a);
-            paint_tapered_sweep(&colors, 0.25, true, &mut buf_b);
-            let non_transparent = buf_a.chunks_exact(4).filter(|px| px[3] > 20).count();
-            assert!(non_transparent > 150, "dark={dark}: too few visible pixels ({non_transparent})");
-            assert_ne!(buf_a, buf_b, "dark={dark}: advancing phase must move the sweep");
+    fn dot_choices_hold_until_each_indicator_disappears() {
+        let mut a = ActivityState::new();
+        let colors = ThemeColors::new(true);
+        let original = (a.pattern, a.compact_pattern);
+        for tick in 0..3 {
+            a.begin_view(false);
+            let _ = composer_glyph(&a);
+            let _ = working_glyph(&a, 11., 12., "Working");
+            a.poll(tick as f64, true, true, &colors);
+            assert_eq!((a.pattern, a.compact_pattern), original);
         }
+        a.begin_view(false);
+        let _ = working_glyph(&a, 11., 12., "Working");
+        a.poll(3., true, true, &colors);
+        assert_ne!(a.pattern, original.0);
+        assert_eq!(a.compact_pattern, original.1);
+        a.begin_view(false);
+        a.poll(4., false, true, &colors);
+        assert_ne!(a.compact_pattern, original.1);
     }
 }

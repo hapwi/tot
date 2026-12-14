@@ -2875,17 +2875,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let colors = s.surfaces.colors(s.last_system_dark.get());
-    let was_animating = s.activity.is_animating();
     let (activity_changed, activity_wake) = s.activity.poll(
         now,
         s.has_visible_working_indicator(),
         s.surfaces.motion_enabled(),
         &colors,
     );
-    // The host update ring is still rasterized in the sidebar view. Chat spinners use live Pixels.
-    changed |= activity_changed || (s.surfaces.sidebar_update_animating()
-        && (if s.narrow.get() { s.sidebar } else { !s.rail_hidden })
-        && (was_animating || activity_wake.is_some()));
+    changed |= activity_changed;
     let evidence = orb::OrbEvidence::from_workspace(
         &s.catalog,
         &s.decisions,
