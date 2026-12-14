@@ -197,8 +197,10 @@ pub(super) fn floating(node: El, c: &Colors, radius: f32) -> El {
         .role("dialog")
         .anchored_fit("composer", Side::Top, Align::Start, 8.)
         .on_layout(|s: &mut State, rect| s.browser.popover(Some(rect)))
-        .transition(Transition::none())
-        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+        .instant_changes()
+        .transition(Transition::offset(0., 5.).combined(Transition::opacity()))
+        .transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), Anim::INSTANT)
+        .enter_in_instant()
         .on_escape(|s: &mut State, tx| {
             let anchor = s.surfaces.model_picker_anchor();
             close_popovers(s);
@@ -294,7 +296,8 @@ fn model_strip(s: &State, c: &Colors) -> El {
             .items_center()
             .radius(8.)
             .continuous_corners()
-            .fill(if open { c.active } else { c.card })
+            .gradient(if open { c.active } else { c.raised }, c.card)
+            .shadow(1., 2., c.shadow.alpha(if c.dark { 0.35 } else { 0.09 }))
             .border_gradient(1., c.edge_top, c.edge)
             .role("button")
             .label(match (&reasoning, bot) {
@@ -353,7 +356,7 @@ fn model_strip(s: &State, c: &Colors) -> El {
 }
 
 const PICKER_W: f32 = 584.;
-const PICKER_H: f32 = 400.;
+const PICKER_H: f32 = 480.;
 const RAIL_W: f32 = 46.;
 const SIDE_W: f32 = 208.;
 /// Below this width the options pane trades places with the list instead of sitting beside it.
@@ -851,9 +854,10 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(search_field);
 
-    let scroller = |node: El| col().min_h(0.).shrink().scroll(rune::ScrollSpec { stick_bottom: false }).child(node);
+    let scroller = |node: El| col().min_h(0.).shrink().scroll_edge_fade(12.).scroll(rune::ScrollSpec { stick_bottom: false }).child(node);
     let models = scroller(list).grow(1.).min_w(0.);
-    let body_height = (window.1 - if bot.is_some() || surfaces.worker_model_picker_open { 216. } else { 180. }).clamp(72., PICKER_H);
+    // Leave the title bar and its pinned usage meters clear above the search field.
+    let body_height = (window.1 - if bot.is_some() || surfaces.worker_model_picker_open { 264. } else { 228. }).clamp(72., PICKER_H);
     let mut card = col()
         .key("composer-model-list")
         .label(match bot {
@@ -889,7 +893,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let body = if wide {
         let mut body = row().w_full().h(body_height).shrink().min_h(0.).child(scroller(rail)).child(models);
         if let Some(side) = side {
-            body = body.child(scroller(side).w(SIDE_W).border_sides([0., 0., 0., 1.], c.edge_soft));
+            body = body.child(scroller(side).w(SIDE_W).fill(c.settings_group_fill()).border_sides([0., 0., 0., 1.], c.edge));
         }
         body
     } else if let Some(side) = side {
@@ -1776,5 +1780,8 @@ mod tests {
         let model = element(&rt, "composer-model-opt/codex/gpt-6.1-terra").unwrap().rect;
         assert!(access[0] > model[0] + model[2], "options sit right of the list");
         assert!(access[0] + access[2] <= list[0] + list[2]);
+        crate::tests::settle(&mut rt);
+        assert!(element(&rt, "composer-model-search").unwrap().rect[1] >= 52.);
+        crate::tests::capture_surface(&mut rt, "models", 1180, 520);
     }
 }

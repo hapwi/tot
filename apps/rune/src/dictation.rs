@@ -28,7 +28,18 @@ pub(crate) enum Phase {
     Transcribing,
 }
 
+const BARS: usize = 64;
+const BAR_SAMPLES: usize = RATE as usize / 25;
+
+fn push_level(levels: &mut [u8; BARS], samples: &[f32]) {
+    let peak = samples.iter().fold(0f32, |p, v| p.max(v.abs()));
+    let previous = levels[BARS - 1];
+    levels.rotate_left(1);
+    levels[BARS - 1] = crate::voice::peak_level(peak).max(previous / 2);
+}
+
 enum Event {
+    Levels([u8; BARS]),
     Transcript(String),
     Recording,
     Recorded,
@@ -38,6 +49,7 @@ enum Event {
 type Recipient = crate::workspace_view::composer_commands::Recipient;
 
 struct Session {
+    levels: [u8; BARS],
     phase: Phase,
     finish: Sender<()>,
     stopped: Arc<AtomicBool>,
@@ -61,6 +73,10 @@ pub(crate) struct Dictation {
 }
 
 impl Dictation {
+    pub(crate) fn levels(&self) -> &[u8] {
+        self.session.as_ref().map_or(&[], |s| &s.levels[..])
+    }
+
     pub(crate) fn phase(&self) -> Option<Phase> {
         self.session.as_ref().map(|session| session.phase)
     }
@@ -97,6 +113,7 @@ impl Dictation {
         }
         self.session = Some(Session {
             phase: Phase::Preparing,
+            levels: [0; BARS],
             finish,
             stopped,
             events: reply,
@@ -136,6 +153,7 @@ impl Dictation {
         let mut changed = false;
         loop {
             match session.events.try_recv() {
+                Ok(Event::Levels(levels)) => session.levels = levels,
                 Ok(Event::Transcript(text)) => self.preview = text,
                 Ok(Event::Recording) => session.phase = Phase::Recording,
                 Ok(Event::Recorded) if session.phase != Phase::Transcribing => {
@@ -262,11 +280,15 @@ fn record(
         .map(|engine| engine.stream(&Default::default(), &engine::options()))
         .transpose()
         .map_err(|_| "Couldn’t start live transcription. Try again.")?;
+    // Measure only new PCM on the worker, independently of transcript chunk boundaries.
+    let mut measured = 0;
+    let mut levels = [0; BARS];
     let finished = loop {
         let command = commands.recv_timeout(Duration::from_millis(20));
         if command == Err(RecvTimeoutError::Disconnected) {
             return Ok(None);
         }
+        let previous = levels;
         {
             let mut state = recording
                 .lock()
@@ -274,6 +296,13 @@ fn record(
             if let Some(error) = state.error.take() {
                 return Err(error);
             }
+            for samples in state.pcm[measured..].chunks_exact(BAR_SAMPLES) {
+                push_level(&mut levels, samples);
+                measured += BAR_SAMPLES;
+            }
+        }
+        if previous != levels {
+            post(Event::Levels(levels));
         }
         if command.is_ok() {
             break true;
@@ -356,6 +385,31 @@ fn feed(stream: &mut transcribe_cpp::Stream<'_>, pcm: &[f32]) -> Result<bool, St
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn dictation_wave_tracks_speech_and_decays_to_silence() {
+        let mut levels = [0; BARS];
+        push_level(&mut levels, &[0.001]);
+        assert_eq!(levels[BARS - 1], 0);
+        push_level(&mut levels, &[-0.2]);
+        let speech = levels[BARS - 1];
+        assert!(speech > 50);
+        push_level(&mut levels, &[0.]);
+        assert_eq!(levels[BARS - 2], speech);
+        assert_eq!(levels[BARS - 1], speech / 2);
+        for _ in 0..BARS + 8 { push_level(&mut levels, &[0.]); }
+        assert_eq!(levels, [0; BARS]);
+    }
+
+    pub(crate) fn waveform_fixture() -> Dictation {
+        let mut recording = fixture().0;
+        let levels = &mut recording.session.as_mut().unwrap().levels;
+        for i in 0..BARS {
+            let envelope = (i as f32 * 0.16).sin().powi(4);
+            push_level(levels, &[0.3 * envelope * (i as f32 * 1.3).cos()]);
+        }
+        recording
+    }
+
     pub(crate) fn fixture() -> (Dictation, impl Fn(Result<String, String>)) {
         let (events, reply) = channel();
         let (finish, _) = channel();
@@ -363,6 +417,7 @@ pub(crate) mod tests {
             Dictation {
                 session: Some(Session {
                     phase: Phase::Recording,
+                    levels: [0; BARS],
                     finish,
                     stopped: Arc::new(AtomicBool::new(false)),
                     events: reply,

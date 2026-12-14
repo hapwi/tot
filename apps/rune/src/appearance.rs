@@ -621,7 +621,7 @@ impl ThemeColors {
         // Dark mode: subtle upper contour above the deep well, brighter lower rim (`well < well_top < well_rim`),
         // paired with a deeper top inset shadow (`well_shade`).
         let well = if neutral {
-            shift_l(panel, 0.025)
+            shift_l(panel, -0.055)
         } else if dark {
             set_l(chrome, (chrome_l - 0.060).max(0.03))
         } else {
@@ -716,7 +716,7 @@ impl ThemeColors {
             well_hover,
             well_top,
             well_rim,
-            well_shade: black.alpha(if neutral { 0.10 } else if dark { 0.70 } else { 0.13 }),
+            well_shade: black.alpha(if neutral { 0.32 } else if dark { 0.70 } else { 0.13 }),
             well_side: black.alpha(if neutral { 0.05 } else if dark { 0.34 } else { 0.05 }),
             error: p.error,
             accent: p.accent,

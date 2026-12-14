@@ -901,6 +901,15 @@ pub(crate) fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.);
 }
+pub(crate) fn capture_surface(rt: &mut Runtime<State>, name: &str, w: u32, h: u32) {
+    let Some(dir) = std::env::var_os("TOT_SURFACE_SNAPSHOTS") else { return; };
+    let gpu = rune::Gpu::headless();
+    let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+    let target = rune::render::Offscreen::new(&gpu.device, w, h);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+    rune::render::write_png(&std::path::PathBuf::from(dir).join(format!("{name}.png")), w, h, &target.read(&gpu.device)).unwrap();
+}
+
 pub(crate) fn settle(rt: &mut Runtime<State>) {
     for _ in 0..60 {
         rt.frame(1. / 60.);
@@ -1367,6 +1376,17 @@ fn sidebar_toggle_stays_above_the_project_team_and_conversation() {
             }
         }
     }
+}
+
+#[test]
+fn single_project_has_even_inset_at_each_edge() {
+    let mut s = many_projects(1);
+    s.page = Page::Project("p0".into());
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    settle(&mut rt);
+    let [x, y, w, h] = find(&rt, "project-group").unwrap();
+    let [left, top, width, height] = find(&rt, "project/p0").unwrap();
+    assert_eq!([left - x, top - y, x + w - left - width, y + h - top - height], [5.; 4]);
 }
 
 #[test]
@@ -6128,9 +6148,13 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
         rune::render::write_png(&path, 1100, 734, &target.read(&gpu.device)).unwrap();
     };
     assert_eq!(status(&rt, "Check the project."), 1, "send paints before any host response");
+    rt.frame(1. / 60.);
+    capture(&mut rt, "first-frame");
+    let first_height = find(&rt, &key).unwrap()[3];
     pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
     settle(&mut rt);
     capture(&mut rt, "pending");
+    assert_eq!(first_height, find(&rt, &key).unwrap()[3], "send enters at full height");
     assert!(rt.state.editor.focused, "composer lost focus on send");
     assert_eq!(status(&rt, "Sending…"), 0, "no text below the sending bubble");
     assert!(find(&rt, &format!("{key}/delivery-status")).is_none());

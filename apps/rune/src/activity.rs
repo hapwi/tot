@@ -289,6 +289,7 @@ struct UpdateRingKey {
 /// and the rasterized tapered-sweep glyph buffer.
 pub struct ActivityState {
     pixels: Pixels,
+    orbit: Pixels,
     scratch: Vec<u8>,
     last_paint: Option<PaintKey>,
     update_ring: RefCell<Option<(UpdateRingKey, Pixels)>>,
@@ -324,8 +325,11 @@ impl ActivityState {
         let mut buf = vec![0u8; len];
         paint_tapered_sweep(&defaults, STATIC_PHASE, false, &mut buf);
         let pixels = Pixels::from_rgba(GLYPH_PX, GLYPH_PX, buf);
+        let mut orbit = vec![0; len];
+        paint_orbit(&defaults, STATIC_PHASE, &mut orbit);
         Self {
             pixels,
+            orbit: Pixels::from_rgba(GLYPH_PX, GLYPH_PX, orbit),
             scratch: Vec::new(),
             last_paint: Some(PaintKey::new(&defaults, STATIC_PHASE, false)),
             update_ring: RefCell::new(None),
@@ -488,7 +492,10 @@ impl ActivityState {
             vec![0u8; len]
         };
         paint_tapered_sweep(colors, phase, moving, &mut buf);
-        self.scratch = self.pixels.replace(GLYPH_PX, GLYPH_PX, buf);
+        let mut buf = self.pixels.replace(GLYPH_PX, GLYPH_PX, buf);
+        buf.resize(len, 0);
+        paint_orbit(colors, phase, &mut buf);
+        self.scratch = self.orbit.replace(GLYPH_PX, GLYPH_PX, buf);
         self.last_paint = Some(key);
     }
 
@@ -507,6 +514,41 @@ impl ActivityState {
     pub(crate) fn spinner_phase_for_test(&self) -> f32 {
         self.spinner_phase
     }
+}
+
+/// Two staggered rings share the activity clock. Depth controls size, tint and opacity.
+/// Only rasterize each bead's bounding box, keeping the composer out of frame-by-frame layout.
+fn paint_orbit(c: &ThemeColors, phase: f32, out: &mut [u8]) {
+    out.fill(0);
+    let n = GLYPH_PX as usize;
+    let mid = (n - 1) as f32 * 0.5;
+    for (count, orbit, speed) in [(10, 0.79, 1.), (5, 0.38, -1.)] {
+        for i in 0..count {
+            let angle = TAU * (i as f32 / count as f32 + phase * speed);
+            let (sin, cos) = angle.sin_cos();
+            let depth = 0.5 + 0.5 * (angle - phase * TAU * 2.).cos();
+            let radius = (1.9 + 1.8 * depth) * if count == 5 { 0.76 } else { 1. };
+            let tint = c.muted.mix(c.working, depth * depth);
+            let x = mid * (1. + orbit * cos);
+            let y = mid * (1. + orbit * sin);
+            for py in (y - radius - 1.) as usize..=((y + radius + 1.) as usize).min(n - 1) {
+                for px in (x - radius - 1.) as usize..=((x + radius + 1.) as usize).min(n - 1) {
+                    let (dx, dy) = (px as f32 - x, py as f32 - y);
+                    let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
+                    if coverage == 0. { continue; }
+                    let light = (0.13 - (dx + dy) / radius * 0.16).max(0.);
+                    let color = tint.mix(Color::WHITE, light);
+                    let index = (py * n + px) * 4;
+                    out[index..index + 4].copy_from_slice(&[color.r, color.g, color.b, coverage * (0.48 + 0.52 * depth)]
+                        .map(|v| (v * 255.).round() as u8));
+                }
+            }
+        }
+    }
+}
+
+pub fn composer_glyph(activity: &ActivityState) -> El {
+    el().size(18., 18.).pixels_fit(&activity.orbit, SurfaceFit::Fit).a11y_hidden()
 }
 
 /// Paints a compact, lightweight tapered-sweep activity glyph on a fine inset circular track.
@@ -1103,6 +1145,23 @@ mod tests {
         let (_, wake_idle) = activity.poll(1.30, false, true, &colors);
         assert!(wake_idle.is_none());
         assert!(!activity.is_animating());
+    }
+
+    #[test]
+    fn composer_orbit_moves_and_stays_inside_the_slot() {
+        let mut buf = vec![0; (GLYPH_PX * GLYPH_PX * 4) as usize];
+        for dark in [false, true] {
+            let colors = ThemeColors::new(dark);
+            paint_orbit(&colors, 0., &mut buf);
+            let before = buf.clone();
+            paint_orbit(&colors, 0.25, &mut buf);
+            assert_ne!(before, buf);
+            assert!(buf.chunks_exact(4).filter(|p| p[3] > 50).count() > 150);
+            assert!(buf.chunks_exact(4).enumerate().all(|(i, p)| {
+                let n = GLYPH_PX as usize;
+                p[3] == 0 || ((1..n-1).contains(&(i % n)) && (1..n-1).contains(&(i / n)))
+            }));
+        }
     }
 
     #[test]

@@ -102,7 +102,10 @@ mod tests {
     #[test]
     fn tab_inserts_an_editable_draft_without_sending() {
         let mut rt = runtime();
-        assert!(find(&rt, "composer-suggestion").is_some());
+        let badge = find(&rt, "composer-suggestion").unwrap();
+        let hint = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Show me the result")).unwrap().rect;
+        assert!((badge[0] - hint[0] - hint[2] - 7.).abs() < 1.);
+        assert!(badge[0] < find(&rt, "message").unwrap()[0] + 200.);
         press(&mut rt, "message");
         rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
         rt.frame(0.);

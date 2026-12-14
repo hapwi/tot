@@ -339,7 +339,7 @@ fn strip_tab<S: 'static>(
                 .child(icon(&icons::CLEAR, 10.).color(c.muted)),
         );
     if selected {
-        pill.fill(c.raised).border_gradient(1., c.edge_top, c.edge_soft)
+        crate::desktop_surfaces::ui::lifted(pill, c)
     } else {
         pill.hover_fill(c.hover)
     }
@@ -508,8 +508,8 @@ fn top_tab_bar<S: 'static>(
     let well = if tab_count == 0 {
         add
     } else {
-        row().h(height).min_w(0.).shrink().padding(2.).gap(2.).items_center().radius(10.)
-            .continuous_corners().fill(c.well).border_gradient(1., c.well_top, c.well_rim)
+        crate::workspace_view::list_well(row(), c, 10.)
+            .h(height).min_w(0.).shrink().padding(2.).gap(2.).items_center()
             .child(el().key("work-area-strip").h(pill_height).min_w(0.).shrink().scroll_x().scroll_edge_fade(12.)
                 .child(strip).children(reveal))
             .child(add)
@@ -815,7 +815,7 @@ pub(crate) fn project_tabs<S: 'static, T: Copy + Eq + 'static, const N: usize>(
         let face = row().min_h(28.).px(8.).center().radius(7.).cursor(Cursor::Pointer)
             .child(txt(name, TAB_FONT, if selected { c.text } else { c.secondary }).key(id.clone()));
         tabs = tabs.tab(TabItem::new(id.clone(), name.clone()).trigger(if selected {
-            face.fill(c.active).border_gradient(1., c.edge_top, c.edge)
+            crate::desktop_surfaces::ui::lifted(face, c)
         } else { face.hover_fill(c.hover) }));
     }
     tabs.on_select(move |s: &mut S, index, _| select(s, choices[index].0)).build_parts().0

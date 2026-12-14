@@ -310,7 +310,7 @@ fn has_voicing(samples: &[i16; BargeIn::WINDOW]) -> bool {
     })
 }
 
-fn peak_level(peak: f32) -> u8 {
+pub(crate) fn peak_level(peak: f32) -> u8 {
     ((peak - 0.008).max(0.).sqrt() * 165.).min(100.) as u8
 }
 

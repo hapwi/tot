@@ -567,19 +567,19 @@ fn counts(queue: &Queue, filter: Filter) -> usize {
 
 fn segments(s: &State, c: &Colors) -> El {
     let panel = &s.review;
-    let mut bar = row().w_full().h(32.).padding(3.).gap(2.).radius(9.).continuous_corners().fill(c.well).role("tablist");
+    let mut bar = list_well(row(), c, 11.).w_full().h(36.).padding(4.).gap(2.).role("tablist");
     for filter in Filter::ALL {
         let n = panel.queue.as_ref().map_or(0, |q| counts(q, filter));
         let on = panel.filter == filter;
         let mut tab = row().key(filter.key()).grow(1.).h_full().gap(5.).justify_center().items_center().radius(7.)
             .continuous_corners().cursor(Cursor::Pointer).focusable(true).press_on_return().role("tab").checked(on)
             .label(format!("{} {n}", filter.name()))
-            .child(label(filter.name(), BADGE, if on { c.text } else { c.secondary }).max_lines(1).a11y_hidden());
+            .child(label(filter.name(), if on { crate::desktop_surfaces::ui::META_ON } else { META }, if on { c.text } else { c.secondary.mix(c.text, 0.35) }).max_lines(1).a11y_hidden());
         if n > 0 && filter != Filter::Done {
             tab = tab.child(label(&n.to_string(), BADGE, if on { c.text } else { c.muted }).a11y_hidden());
         }
         tab = tab.on_press(move |s: &mut State| s.review.filter = filter);
-        bar = bar.child(if on { tab.fill(c.card).shadow(1., 3., c.shadow) } else { tab.hover_fill(c.hover) });
+        bar = bar.child(if on { selected_fill(tab, c) } else { tab.hover_fill(c.hover) });
     }
     bar
 }
@@ -1057,6 +1057,7 @@ mod tests {
         let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));
         rt.on_key = Some(on_key);
         settle(&mut rt);
+        crate::tests::capture_surface(&mut rt, "review", 1200, 800);
         assert_eq!(rt.state.review.waiting(), 2);
         assert!(find(&rt, "review/github.com/me/app#1").is_some());
         assert!(find(&rt, "review/github.com/me/app#3").is_some(), "updated pull requests are back to review");

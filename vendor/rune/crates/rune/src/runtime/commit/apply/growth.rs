@@ -215,7 +215,8 @@ impl RuntimeCore {
                 if existed && (!cut || live) && !nodes[j].virtual_mount { GrowTrack::settled(0.0).with_duration(duration) } else { GrowTrack::settled(h) }
             });
             g.set_kind(streaming, whole, glide);
-            let snap_change = ((instant && !live) || resized) && !streaming && (h - g.target).abs() > 1e-4;
+            // A complete row may opt out of height reveal while retaining its entrance transition.
+            let snap_change = ((instant && !live) || resized || (whole && nodes[j].instant_changes)) && !streaming && (h - g.target).abs() > 1e-4;
             if tx.commit.lands() || !existed || first || self.reduced_motion || snap_change || row_reading {
                 *g = g.restarted(h);
                 stack.pending_heights.remove(&id);

@@ -824,8 +824,8 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool) -> El {
             previous = None;
         }
         let view = message_view(s, message, previous, room, now, c).key(format!("group-message/{}", message.id));
-        let arriving = s.stream_reveal.shown(&message.id).is_some();
-        transcript = transcript.child(if arriving { view.streaming(true) } else { view.arrives_whole() });
+        transcript = transcript.child(if matches!(message.author, Author::User) { sent_row(s, view) }
+            else { view.arrives_whole().instant_changes() });
         previous = Some(message);
     }
     let typing = if room.working.is_empty() { None } else {
