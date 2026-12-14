@@ -1,7 +1,17 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.30.0
+
+### Added
+
+- Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
+
+### Improved
+
+- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
+- The iPhone Live Voice orb responds to audio and shows the current call state.
+
+## 2.30.0 - 2026-12-14
 
 ### Added
 
@@ -12,16 +22,10 @@ Candidate: 2.30.0
 - The T3 Code dark preset uses neutral black and gray surfaces, with blue reserved for accents and controls.
 - The activity bar above the desktop composer leaves both chat panel borders visible, including in narrow windows.
 
-## Unreleased iPhone
-
-### Added
-
-- Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
-
-### Improved
-
-- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
-- The iPhone Live Voice orb responds to audio and shows the current call state.
+<!--
+Verified published Stable release 481417713 (2026-12-14), source 99a0586f83f3401a891589ec1145fd5bec52a9ee, 13 assets.
+Verified public downloads release 481430317 (hapwi/tot-releases, v2.30.0), 10 matching assets.
+-->
 
 ## 2.29.0 - 2026-12-14
 
