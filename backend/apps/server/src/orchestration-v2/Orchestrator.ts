@@ -5,7 +5,7 @@ import {
   isProjectWorkerThread,
   isSupersededWorkerQuestion,
 } from "@t3tools/shared/projectWorkerQuestion";
-import { outcomeWake } from "../../../../packages/shared/src/totOutcome.ts";
+import { outcomeWake, workerAssignment } from "../../../../packages/shared/src/totOutcome.ts";
 import { verifyTotFactProof } from "../totFact.ts";
 import { checkTotProjectRecovery } from "../totProjectRecovery.ts";
 import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -5304,9 +5304,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
       const dispatchText =
-        delegatedCompletion === undefined
-          ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, delegatedCompletion.parentRunId, projection);
+        delegatedCompletion !== undefined
+          ? delegatedCompletionWakeDetail(delegatedCompletion.taskIds, delegatedCompletion.parentRunId, projection)
+          : command.createdBy === "agent" && isProjectWorkerThread(projection.thread) &&
+              command.senderThreadId === projection.thread.lineage.parentThreadId
+            ? workerAssignment(command.text)
+            : command.text;
       const sourcePlanProjection =
         command.sourcePlanRef === undefined
           ? null

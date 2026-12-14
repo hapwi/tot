@@ -831,8 +831,11 @@ export function applyMemoryCandidates(
 export function workerMemoryBrief(store: Store, projectId: string | null | undefined, task: string) {
   if (!projectId || projectId === workspace || !task.trim()) return "";
   if (!store.get("discovery")?.projects?.some(project => project.id === projectId)) return "";
-  const { facts } = memoryProfile(store, { projectId, query: task, sharedPreferences: true, budget: 6000 });
-  const notes = facts.filter(fact => fact.category !== "profile").slice(0, 6)
+  // The app name alone matches unrelated preferences about how Tot coordinates work.
+  const query = task.replace(/\btot\b/gi, " ").trim();
+  if (!memorySearchTerms(query).length) return "";
+  const { facts } = memoryProfile(store, { projectId, query, sharedPreferences: true, budget: 6000 });
+  const notes = facts.filter(fact => fact.category !== "profile").slice(0, 2)
     .map(fact => "- " + fact.value.replace(/\s+/g, " ").trim().slice(0, 240));
   return notes.length ? "Relevant saved context from Tot (the current assignment takes precedence):\n" + notes.join("\n") : "";
 }

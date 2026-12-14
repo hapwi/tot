@@ -45,6 +45,16 @@ export function assignedOutcome(prompt: string | undefined) {
   }
 }
 
+// Keep the review record on the parent task, out of the child's chat and model input.
+export function workerAssignment(prompt: string) {
+  if (!assignedOutcome(prompt)) return prompt;
+  const body = prompt.slice(prompt.indexOf("\n") + 1).trimStart();
+  return body || prompt;
+}
+
+export const resumeWorkerAssignment =
+  "The app restarted during your assignment. Check what finished or is still running before repeating any action. Finish the remaining authorized work in this checkout, preserving holds and scope. Verify the result before reporting back.";
+
 export function outcomeWake(prompt: string, taskId: string) {
   return assignedOutcome(prompt)
     ? "Review pending for taskId " + JSON.stringify(taskId) +

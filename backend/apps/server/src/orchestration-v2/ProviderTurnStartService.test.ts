@@ -1134,6 +1134,26 @@ effectIt.effect("does not mistake a failed state read for a superseded run", () 
   }),
 );
 
+effectIt.effect("sends an explicit recovery instruction on a restarted project worker", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
+    const projection = harness.projection();
+    const parentThreadId = ThreadId.make("tot-project-bot:restart");
+    const previous = RunId.make("before-update");
+    harness.setProjection({
+      ...projection,
+      thread: { ...projection.thread, lineage: { ...projection.thread.lineage,
+        parentThreadId, rootThreadId: parentThreadId, relationshipToParent: "subagent" } },
+      runs: projection.runs.map(run => ({ ...run, restartContinuationOfRunId: previous })),
+    });
+    yield* harness.start;
+    const started = harness.startRootRun.mock.calls[0]![0];
+    expect(started.run.restartContinuationOfRunId).toBe(previous);
+    expect(started.message.text).toContain("Check what finished or is still running");
+    expect(started.message.text).toContain("Finish the remaining authorized work");
+  }),
+);
+
 effectIt.effect("checks the target attempt without rebuilding the recovery projection", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });

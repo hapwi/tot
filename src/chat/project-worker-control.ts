@@ -1,3 +1,4 @@
+import { resumeWorkerAssignment } from "../../backend/packages/shared/src/totOutcome.ts";
 import { idleThreadDeletionBlock } from "../../backend/packages/shared/src/idleThreadDeletion.ts";
 import { isProjectWorkerThread, isSupersededWorkerQuestion } from "../../backend/packages/shared/src/projectWorkerQuestion.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -59,7 +60,7 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit. After a failed run, use follow-up with the requested model to continue in one call. Settle moves a finished or paused worker to read-only history without resuming or deleting it. A settled run is read-only. Eligible project workers automatically wait for a verified reset. Read the exact run before reporting its recovery state. Use wait-for-reset only to schedule an explicitly requested retry that is not already armed. A reset that the provider did not report is unknown. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. Use follow-up for remaining work on a completed run in a still-open thread. Resume is for a paused run or a usage limit. After a failed run, use follow-up with the requested model to continue in one call. Settle moves a finished or paused worker to read-only history without resuming or deleting it. A settled run is read-only. Eligible project workers automatically wait for a verified reset. Read the exact run before reporting its recovery state. Use wait-for-reset only to schedule an explicitly requested retry that is not already armed. A reset that the provider did not report is unknown. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. After an update, use follow-up without evidence on the completed restart run in its own handoff to finish the same assignment. This sends a fixed recovery instruction. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
@@ -192,7 +193,9 @@ export async function controlProjectWorker(
   botThreadId?: string,
   pauseOriginId?: string,
   clientAccess?: { deviceId: string | null },
-  authorizeChange?: (exactRun: boolean, failedSelection?: ChatThread["modelSelection"]) => Promise<string | undefined>,
+  authorizeChange?: (
+    exactRun: boolean, failedSelection?: ChatThread["modelSelection"], restartTaskId?: string,
+  ) => Promise<{ resumeAssignment?: boolean; pauseOriginId?: string }>,
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId: requestedRunId } = input;
@@ -355,11 +358,20 @@ export async function controlProjectWorker(
     throw new Error(interrupted && !paused
       ? "This worker was cancelled and settled. It cannot be resumed. Verify what remains before starting separate work."
       : "This worker is settled and cannot be changed here.");
+  let { message: requestedMessage, clientRequestId } = input;
   if (authorizeChange && !settled) {
-    pauseOriginId = await authorizeChange(
+    const authorization = await authorizeChange(
       run.id === runId && (paused || run.status === "completed" || active),
       run.id === runId && run.status === "failed" ? thread.modelSelection : undefined,
+      run.id === runId && run.status === "completed" && run.restartContinuationOfRunId &&
+        !hasGate && !queue.length && !store.get(`stopped-run:${run.restartContinuationOfRunId}`)
+        ? run.delegatedTaskId ?? undefined : undefined,
     );
+    pauseOriginId = authorization.pauseOriginId;
+    if (authorization.resumeAssignment) {
+      requestedMessage = resumeWorkerAssignment;
+      clientRequestId = `restart-recovery:${run.id}`;
+    }
     current();
     const currentOwner = workerOwner(chat, environmentId, thread, run.id, botThreadId, false, runs);
     if (!currentOwner || currentOwner.stopped || currentOwner.dispatch !== owner.dispatch ||
@@ -511,7 +523,7 @@ export async function controlProjectWorker(
   const commandKey = createHash("sha256")
     .update(JSON.stringify([
       environmentId, threadId, runId,
-      input.clientRequestId ?? (action === "set-model" ? input.modelSelection : null),
+      clientRequestId ?? (action === "set-model" ? input.modelSelection : null),
     ]))
     .digest("hex");
   const followupKey = `worker-follow-up:${commandKey}` as const;
@@ -523,11 +535,11 @@ export async function controlProjectWorker(
     deliveryMode !== "restart"
   )
     throw new Error("Choose auto, steer or restart for this follow-up.");
-  const request = JSON.stringify([input.message, input.modelSelection, deliveryMode]);
+  const request = JSON.stringify([requestedMessage, input.modelSelection, deliveryMode]);
   const followupCommand = `tot-worker-follow-up:${commandKey}`;
   const followup = action === "follow-up" || action === "set-model" ? store.get(followupKey) : null;
   if (followup) {
-    if (followup.input !== request && (deliveryMode !== "auto" || followup.input !== JSON.stringify([input.message, input.modelSelection])))
+    if (followup.input !== request && (deliveryMode !== "auto" || followup.input !== JSON.stringify([requestedMessage, input.modelSelection])))
       throw new Error("This follow-up ID already belongs to another message.");
     return followup.accepted;
   }
@@ -684,12 +696,12 @@ export async function controlProjectWorker(
     throw new Error(
       "This worker is paused, stopped or has held messages. Resolve that before sending a follow-up.",
     );
-  const message = modelOnlyHandoff || (limitedSwitch && action === "set-model") || (limitedResume && !input.message)
+  const message = modelOnlyHandoff || (limitedSwitch && action === "set-model") || (limitedResume && !requestedMessage)
     ? "Continue the current assignment in this checkout. Carry over the progress and constraints and finish the remaining work."
-    : typeof input.message === "string" ? input.message.trim() : "";
+    : typeof requestedMessage === "string" ? requestedMessage.trim() : "";
   if (
     action === "follow-up" &&
-    (!message || typeof input.clientRequestId !== "string" || !input.clientRequestId.trim())
+    (!message || typeof clientRequestId !== "string" || !clientRequestId.trim())
   )
     throw new Error("A follow-up needs text or attachments and a stable clientRequestId.");
   if (

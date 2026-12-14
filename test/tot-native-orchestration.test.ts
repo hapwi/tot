@@ -8843,6 +8843,53 @@ test("private secret requests bind the live card to its originating run and neve
   await assert.rejects(nativeMcp.answerSecret(input, () => {}));
 });
 
+test("a server handoff can finish its own restart once without reauthorizing or changing scope", async t => {
+  const f = signedWorkerFixture(t);
+  const lead = f.projections.get(f.botId)!;
+  lead.runs[0]!.status = "completed";
+  lead.runs.push(nativeRun("wake", f.botId, "running", {
+    ordinal: 2, userMessageId: "handoff", providerThreadId: "bot-provider",
+  }));
+  lead.messages.push(nativeMessage("handoff", { threadId: f.botId, runId: "wake", createdBy: "agent",
+    creationSource: "server", delegatedCompletion: { parentRunId: "bot-run", generation: 1, taskIds: ["task"] } }));
+  const task = { id: "task", threadId: f.botId, childThreadId: "child", runId: "bot-run",
+    origin: "app_owned", prompt: "Finish release", status: "completed" } as ChatSubagent;
+  lead.subagents.push(task);
+  const worker = nativeProjection({
+    thread: nativeThread("child", { projectId: "project",
+      lineage: { parentThreadId: f.botId, rootThreadId: f.botId, relationshipToParent: "subagent" } }),
+    runs: [nativeRun("before", "child", "cancelled"), nativeRun("after", "child", "completed",
+      { ordinal: 2, delegatedTaskId: "task", restartContinuationOfRunId: "before" })],
+  });
+  f.projections.set("child", worker);
+  bindActingFor(f.store, { environmentId: "native", threadId: "child", runId: "after", projectId: "project",
+    originId: "input", route: "child", dispatch: "accepted" });
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, input as never);
+    sends.push(input);
+    return { threadId: "child", messageId: input.messageId, runId: "continued", delivery: "started" };
+  });
+  const follow = async (args = {}) => (await f.call("tot_worker_control", { action: "follow-up",
+    threadId: "child", runId: "after", message: "Change the scope", ...args })).result;
+  assert.equal((await follow({ mode: "restart" })).isError, true);
+  assert.equal((await follow({ modelSelection: { model: "other" } })).isError, true);
+  f.store.set("stopped-run:before", true);
+  assert.equal((await follow()).isError, true);
+  f.store.delete("stopped-run:before");
+  worker.runs[1]!.delegatedTaskId = "other";
+  assert.equal((await follow()).isError, true);
+  worker.runs[1]!.delegatedTaskId = "task";
+  assert.equal(sends.length, 0);
+  const result = await follow();
+  assert.ok(!result.isError, JSON.stringify(result));
+  await follow({ clientRequestId: "another-retry" });
+  assert.equal(sends.length, 1);
+  assert.match(String(sends[0]!.text), /remaining authorized work/);
+  assert.doesNotMatch(String(sends[0]!.text), /Change the scope/);
+});
+
 test("outcome reviews inspect the exact native result, correct twice and require direct proof", async t => {
   const f = signedWorkerFixture(t);
   const threadId = f.botId;
