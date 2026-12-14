@@ -1,13 +1,24 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.27.0
+
+### Improved
+
+- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
+- The iPhone Live Voice orb responds to audio and shows the current call state.
+
+## 2.27.0 - 2026-12-14
 
 ### Improved
 
 - Tot and project leads have more room to choose how to solve a task. They can look up detailed project procedures and card formats when needed and keep working on independent steps when one path is blocked.
 - Chats sends clear requests straight to named members or the whole room. Jump to latest returns to the newest message without scrolling through the history.
 - The desktop sidebar sits in its own inset panel. Pinned usage meters slide with it and respect reduced motion.
+
+<!--
+Verified published Stable release 481049619 (2026-12-14), source 8d03a407a50e52cf3373c6a23a9b15f99717fd8f, 13 assets.
+Verified public downloads release 481060263 (hapwi/tot-releases, v2.27.0), 10 matching assets.
+-->
 
 ## 2.26.0 - 2026-12-14
 
