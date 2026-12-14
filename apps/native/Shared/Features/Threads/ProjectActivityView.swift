@@ -1,21 +1,14 @@
 import SwiftUI
 
-/// Native scrolling and navigation, with the same Rune palette and grouped layout in both drawers.
+/// The system list owns section corners, separators, and navigation disclosure.
 struct ActivityDrawerContent<Content: View>: View {
-    @Environment(\.conversationTheme) private var theme
-    var spacing: CGFloat = 12
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: spacing, content: content)
-                .frame(maxWidth: 560)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity)
-        }
-        .background(theme.activityPanel)
-        .accessibilityIdentifier("tot.activity-drawer.list")
+        List(content: content)
+            .listStyle(.insetGrouped)
+            .phoneListSurface()
+            .accessibilityIdentifier("tot.activity-drawer.list")
     }
 }
 
@@ -24,13 +17,8 @@ struct ActivityDrawerCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(spacing: 2, content: content)
-            .padding(4)
-            .background(theme.activityWell, in: RoundedRectangle(cornerRadius: 13))
-            .overlay {
-                RoundedRectangle(cornerRadius: 13).strokeBorder(theme.activityBorder.opacity(0.55))
-                    .allowsHitTesting(false)
-            }
+        Section(content: content)
+            .listRowBackground(theme.activityWell)
     }
 }
 
@@ -42,12 +30,11 @@ struct ActivityProjectHeader: View {
     var status: String? = nil
     var running = false
     var needsInput = false
-    var opens = true
 
     var body: some View {
         HStack(spacing: 8) {
-            ProjectIconView(projectId: projectId, size: 24, name: title)
-            Text(title).font(.tot(.subheadline, weight: .semibold)).lineLimit(2)
+            ProjectIconView(projectId: projectId, size: 30, name: title)
+            Text(title).font(.headline).lineLimit(2)
             if count > 0 {
                 Text(count, format: .number).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                     .accessibilityLabel("\(count) active")
@@ -58,23 +45,10 @@ struct ActivityProjectHeader: View {
                     .frame(width: 6, height: 6)
                     .accessibilityLabel(status)
             }
-            if opens { ActivityDrawerChevron() }
+
         }
-        .padding(.horizontal, 10)
         .frame(minHeight: 44)
-        .background(theme.activityHeader, in: RoundedRectangle(cornerRadius: 9))
-        .contentShape(Rectangle())
-    }
-}
-
-private struct ActivityDrawerChevron: View {
-    @Environment(\.conversationTheme) private var theme
-
-    var body: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(theme.mutedForeground)
-            .accessibilityHidden(true)
+        .contentShape(.rect)
     }
 }
 
@@ -82,13 +56,9 @@ struct ActivityDrawerRow<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HStack(spacing: 8) {
-            content().frame(maxWidth: .infinity, alignment: .leading)
-            ActivityDrawerChevron()
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        content()
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
     }
 }
 
@@ -127,13 +97,12 @@ struct ProjectActivityView: View {
         }
         let historyState = teamKey.flatMap { store.phoneTeamHistory(for: $0) }
         let history = historyState?.workers?.filter { !tracked.contains($0.id) }
-        ActivityDrawerContent(spacing: team ? 0 : 12) {
+        ActivityDrawerContent {
             ActivityDrawerCard {
                 if let bot {
                     let header = ActivityProjectHeader(projectId: shown.projectId, title: bot.name,
                         status: main?.statusLabel, running: main?.isWorking == true,
-                        needsInput: main?.needsInput == true,
-                        opens: (channel != nil && openChannel != nil) || (main != nil && shown.environmentId != nil))
+                        needsInput: main?.needsInput == true)
                     if let channel, let openChannel {
                         Button { openChannel(channel) } label: { header }
                             .buttonStyle(.plain).accessibilityHint("Open project bot chat")
@@ -183,7 +152,7 @@ struct ProjectActivityView: View {
                         ActivityDrawerRow { ProjectWorkerRow(worker) }
                     }.buttonStyle(.plain)
                 }
-            }.padding(.bottom, team ? 12 : 0)
+            }
             if let environment = shown.environmentId, !snoozed.isEmpty {
                 ActivityDrawerCard {
                     if team {
@@ -199,35 +168,31 @@ struct ProjectActivityView: View {
                             }.buttonStyle(.plain)
                         }
                     }
-                }.padding(.bottom, team ? 12 : 0)
+                }
             }
             if let teamKey {
-                teamHeading("Settled", count: history?.count, expanded: $settledExpanded)
-                    .background(theme.activityWell, in: UnevenRoundedRectangle(
-                        topLeadingRadius: 13, bottomLeadingRadius: settledExpanded ? 0 : 13,
-                        bottomTrailingRadius: settledExpanded ? 0 : 13, topTrailingRadius: 13))
-                    .accessibilityIdentifier("tot.team.settled")
-                if settledExpanded {
-                    if let history, !history.isEmpty {
-                        ForEach(history) { worker in
-                            NavigationLink(value: worker.reference(environment: teamKey.environment, project: shown.project)) {
-                                ActivityDrawerRow { ProjectWorkerRow(worker) }
+                ActivityDrawerCard {
+                    teamHeading("Settled", count: history?.count, expanded: $settledExpanded)
+                        .accessibilityIdentifier("tot.team.settled")
+                    if settledExpanded {
+                        if let history, !history.isEmpty {
+                            ForEach(history) { worker in
+                                NavigationLink(value: worker.reference(environment: teamKey.environment, project: shown.project)) {
+                                    ActivityDrawerRow { ProjectWorkerRow(worker) }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("tot.team.worker." + worker.id)
                             }
-                            .buttonStyle(.plain)
-                            .background(theme.activityWell, in: UnevenRoundedRectangle(
-                                bottomLeadingRadius: worker.id == history.last?.id ? 13 : 0,
-                                bottomTrailingRadius: worker.id == history.last?.id ? 13 : 0))
-                            .accessibilityIdentifier("tot.team.worker." + worker.id)
+                        } else if history != nil {
+                            Text("No settled workers").modifier(SettledEmptyRow())
+                        } else if store.phase != "Connected" {
+                            Text("Settled workers are unavailable while reconnecting").modifier(SettledEmptyRow())
+                        } else if case .unavailable = historyState {
+                            Button("Couldn’t load settled workers. Try again") { store.warmPhoneTeam(teamKey) }
+                                .buttonStyle(.plain).modifier(SettledEmptyRow())
+                        } else {
+                            ProgressView("Loading settled workers…").modifier(SettledEmptyRow())
                         }
-                    } else if history != nil {
-                        Text("No settled workers").modifier(SettledEmptyRow())
-                    } else if store.phase != "Connected" {
-                        Text("Settled workers are unavailable while reconnecting").modifier(SettledEmptyRow())
-                    } else if case .unavailable = historyState {
-                        Button("Couldn’t load settled workers. Try again") { store.warmPhoneTeam(teamKey) }
-                            .buttonStyle(.plain).modifier(SettledEmptyRow())
-                    } else {
-                        ProgressView("Loading settled workers…").modifier(SettledEmptyRow())
                     }
                 }
             } else if current == nil && !team {
@@ -259,10 +224,9 @@ struct ProjectActivityView: View {
                 }
                 Spacer()
                 Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.forward")
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.mutedForeground)
+                    .font(.footnote.weight(.semibold)).foregroundStyle(theme.mutedForeground)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 14)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -284,9 +248,7 @@ private struct SettledEmptyRow: ViewModifier {
 
     func body(content: Content) -> some View {
         content.font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(theme.activityWell, in: UnevenRoundedRectangle(bottomLeadingRadius: 13, bottomTrailingRadius: 13))
     }
 }
 

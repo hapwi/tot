@@ -1253,7 +1253,7 @@ struct PhoneChannelView: View {
         let sideWidth = hasTeam && hasVoice ? 2 * buttonSize + spacing : buttonSize
         return HStack(spacing: spacing) {
             Button(action: openChannels) {
-                Label("Channels", totIcon: .sidebar).labelStyle(.iconOnly)
+                Label("Channels", systemImage: "sidebar.left").labelStyle(.iconOnly)
                     .frame(width: buttonSize, height: buttonSize).contentShape(.circle)
             }
             .buttonStyle(.plain)

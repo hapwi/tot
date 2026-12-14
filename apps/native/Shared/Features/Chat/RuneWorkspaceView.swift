@@ -160,7 +160,7 @@ struct FleetSettingsLink: View {
     var body: some View {
         if let connection = store.connection, connection.fullControl, RuneWorkspaceView.canOpen(connection) {
             Button(title) { showing = true }
-                .sheet(isPresented: $showing) {
+                .fullScreenCover(isPresented: $showing) {
                     NavigationStack {
                         RuneWorkspaceView(connection: connection, visible: phase == .active, page: page,
                                           openSection: { _ in showing = false }, openMain: { showing = false })
