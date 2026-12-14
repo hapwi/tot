@@ -106,38 +106,38 @@
 }
 
 :where(html.dark)[data-tot-dark-theme="t3-code"] {
-  --background: #0a0a0a;
-  --foreground: #f5f5f5;
-  --card: #1b1c20;
-  --card-foreground: #f5f5f5;
-  --tot-floating-surface: #24252a;
-  --tot-floating-hover: #141414;
-  --tot-floating-border: #313238;
-  --tot-floating-border-hover: #1e1e1e;
-  --tot-card-border-hover: #1e1e1e;
-  --popover: #24252a;
-  --popover-foreground: #f5f5f5;
-  --primary: #346bf1;
-  --primary-foreground: #ffffff;
-  --secondary: #24252a;
-  --secondary-foreground: #f5f5f5;
-  --muted: #24252a;
-  --muted-foreground: #9b9da5;
-  --accent: #141414;
-  --accent-foreground: #f5f5f5;
-  --message-surface: #141414;
-  --destructive: #fb414a;
-  --border: #313238;
-  --input: #1e1e1e;
-  --ring: #346bf1;
-  --sidebar: #0e0f12;
-  --sidebar-foreground: #f1f3f7;
-  --sidebar-primary: #346bf1;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #282a30;
-  --sidebar-accent-foreground: #f1f3f7;
-  --sidebar-border: #2b2d33;
-  --sidebar-ring: #346bf1;
+  --background: oklch(0 0 0);
+  --foreground: oklch(0.970151 0 0);
+  --card: oklch(0.177638 0 0);
+  --card-foreground: oklch(0.970151 0 0);
+  --tot-floating-surface: oklch(0.177638 0 0);
+  --tot-floating-hover: oklch(0.191251 0 0);
+  --tot-floating-border: oklch(0.213423 0 0);
+  --tot-floating-border-hover: oklch(0.235031 0 0);
+  --tot-card-border-hover: oklch(0.235031 0 0);
+  --popover: oklch(0.177638 0 0);
+  --popover-foreground: oklch(0.970151 0 0);
+  --primary: oklch(0.570912 0.210134 263.99);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.177638 0 0);
+  --secondary-foreground: oklch(0.970151 0 0);
+  --muted: oklch(0.177638 0 0);
+  --muted-foreground: oklch(0.603247 0 0);
+  --accent: oklch(0.191251 0 0);
+  --accent-foreground: oklch(0.970151 0 0);
+  --message-surface: oklch(0.191251 0 0);
+  --destructive: oklch(0.655108 0.221148 23.473);
+  --border: oklch(0.213423 0 0);
+  --input: oklch(0.235031 0 0);
+  --ring: oklch(0.570912 0.210134 263.99);
+  --sidebar: oklch(0 0 0);
+  --sidebar-foreground: oklch(0.963768 0.005758 264.532);
+  --sidebar-primary: oklch(0.570912 0.210134 263.99);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.177638 0 0);
+  --sidebar-accent-foreground: oklch(0.963768 0.005758 264.532);
+  --sidebar-border: oklch(0.191251 0 0);
+  --sidebar-ring: oklch(0.570912 0.210134 263.99);
 }
 
 :where(html:not(.dark))[data-tot-light-theme="t3-chat"] {

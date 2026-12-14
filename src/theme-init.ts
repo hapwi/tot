@@ -27,7 +27,7 @@
       "oklch(0.191251 0 0)",
       "oklch(0.22645 0 0)",
     ],
-    "t3-code": ["#fcfcfc", "#fafafa", "#0a0a0a", "#0e0f12"],
+    "t3-code": ["#fcfcfc", "#fafafa", "oklch(0 0 0)", "oklch(0 0 0)"],
     "t3-chat": [
       "oklch(0.982446 0.010114 325.653)",
       "#f2eaf2",
