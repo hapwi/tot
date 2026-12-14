@@ -20,6 +20,8 @@ use std::{
 
 const GLYPH_PX: u32 = 48;
 const SPINNER_PERIOD_SECS: f32 = 1.35;
+const ORBIT_PERIOD_SECS: f32 = 2.7;
+const ORBIT_FRAME: Duration = Duration::from_millis(16);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const STATIC_PHASE: f32 = 0.875; // Resting tip near upper-right (~1:30 o'clock).
 
@@ -294,6 +296,8 @@ pub struct ActivityState {
     last_paint: Option<PaintKey>,
     update_ring: RefCell<Option<(UpdateRingKey, Pixels)>>,
     spinner_phase: f32,
+    orbit_phase: f32,
+    orbit_visible: Cell<bool>,
     last_tick: Option<f64>,
     window_visible: bool,
     system_reduced_motion: Cell<bool>,
@@ -334,6 +338,8 @@ impl ActivityState {
             last_paint: Some(PaintKey::new(&defaults, STATIC_PHASE, false)),
             update_ring: RefCell::new(None),
             spinner_phase: STATIC_PHASE,
+            orbit_phase: STATIC_PHASE,
+            orbit_visible: Cell::new(false),
             last_tick: None,
             window_visible: true,
             system_reduced_motion: Cell::new(false),
@@ -364,6 +370,7 @@ impl ActivityState {
 
     /// Called at the start of `view()` with Rune's effective reduced-motion flag.
     pub fn begin_view(&self, reduced_motion: bool) {
+        self.orbit_visible.set(false);
         self.system_reduced_motion.set(reduced_motion);
     }
 
@@ -463,6 +470,7 @@ impl ActivityState {
             if let Some(last) = self.last_tick {
                 let dt = (now - last).clamp(0.0, 0.1) as f32;
                 if dt > 0.0 {
+                    self.orbit_phase = (self.orbit_phase + dt / ORBIT_PERIOD_SECS).rem_euclid(1.0);
                     self.spinner_phase =
                         (self.spinner_phase + dt / SPINNER_PERIOD_SECS).rem_euclid(1.0);
                 }
@@ -470,10 +478,11 @@ impl ActivityState {
             self.last_tick = Some(now);
             self.animating = true;
             self.repaint_if_needed(colors, self.spinner_phase, true);
-            (changed, Some(FRAME_INTERVAL))
+            (changed, Some(if self.orbit_visible.get() { ORBIT_FRAME } else { FRAME_INTERVAL }))
         } else {
             self.last_tick = None;
             self.animating = false;
+            self.orbit_phase = STATIC_PHASE;
             self.spinner_phase = STATIC_PHASE;
             self.repaint_if_needed(colors, STATIC_PHASE, false);
             (changed, None)
@@ -494,7 +503,7 @@ impl ActivityState {
         paint_tapered_sweep(colors, phase, moving, &mut buf);
         let mut buf = self.pixels.replace(GLYPH_PX, GLYPH_PX, buf);
         buf.resize(len, 0);
-        paint_orbit(colors, phase, &mut buf);
+        paint_orbit(colors, self.orbit_phase, &mut buf);
         self.scratch = self.orbit.replace(GLYPH_PX, GLYPH_PX, buf);
         self.last_paint = Some(key);
     }
@@ -524,24 +533,32 @@ fn paint_orbit(c: &ThemeColors, phase: f32, out: &mut [u8]) {
     let mid = (n - 1) as f32 * 0.5;
     let tint = if c.dark { c.working.mix(Color::WHITE, 0.36) } else { c.working };
     let rgb = [tint.r, tint.g, tint.b].map(|v| (v * 255.).round() as u8);
+    // A gently precessing axis keeps the poles moving. All motions share
+    // the rotation period so velocity stays continuous across the loop.
+    let turn = phase * TAU;
+    let (pitch, yaw) = turn.sin_cos();
+    let (tilt_sin, tilt_cos) = (0.31 + 0.28 * pitch).sin_cos();
+    let (roll_sin, roll_cos) = (0.49 + 0.24 * yaw).sin_cos();
     for (row, count) in [1, 5, 9, 11, 9, 5, 1].into_iter().enumerate() {
         let (lat, ring) = ((row as f32 - 3.) * PI / 6.).sin_cos();
         for i in 0..count {
-            let angle = TAU * (phase + (i as f32 + 0.5 * (row % 2) as f32) / count as f32);
+            let angle = turn + TAU * (i as f32 + 0.5 * (row % 2) as f32) / count as f32;
             let (sin, cos) = angle.sin_cos();
             let x = ring * sin;
-            let y = 0.96 * lat - 0.28 * ring * cos;
-            let z = 0.28 * lat + 0.96 * ring * cos;
-            let cx = mid + 20. * (0.8 * x - 0.6 * y);
-            let cy = mid + 20. * (0.6 * x + 0.8 * y);
-            let front = (0.5 + 0.5 * z).powi(2);
-            let radius = 1.38 + 1.25 * front;
-            let opacity = 0.23 + 0.77 * front;
+            let y = tilt_cos * lat - tilt_sin * ring * cos;
+            let z = tilt_sin * lat + tilt_cos * ring * cos;
+            let scale = 19.4 / (1. - 0.18 * z);
+            let cx = mid + scale * (roll_cos * x - roll_sin * y);
+            let cy = mid + scale * (roll_sin * x + roll_cos * y);
+            let depth = 0.5 + 0.5 * z;
+            let front = depth * depth * (3. - 2. * depth);
+            let radius = 1.24 + 1.25 * front;
+            let opacity = 0.19 + 0.81 * front * front;
             for py in (cy - radius - 1.) as usize..=((cy + radius + 1.) as usize).min(n - 1) {
                 for px in (cx - radius - 1.) as usize..=((cx + radius + 1.) as usize).min(n - 1) {
                     let dx = px as f32 - cx;
                     let dy = py as f32 - cy;
-                    let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+                    let coverage = ((radius + 0.55 - (dx * dx + dy * dy).sqrt()) / 1.1).clamp(0., 1.);
                     let alpha = (255. * coverage * opacity).round() as u8;
                     let index = (py * n + px) * 4;
                     if alpha > out[index + 3] {
@@ -555,6 +572,7 @@ fn paint_orbit(c: &ThemeColors, phase: f32, out: &mut [u8]) {
 }
 
 pub fn composer_glyph(activity: &ActivityState) -> El {
+    activity.orbit_visible.set(true);
     el().size(20., 20.).pixels_fit(&activity.orbit, SurfaceFit::Fit).a11y_hidden()
 }
 
@@ -1119,10 +1137,14 @@ mod tests {
         let (_, wake) = activity.poll(1.0, true, true, &colors);
         assert!(wake.is_some());
         assert!(activity.is_animating());
+        assert_eq!(wake, Some(FRAME_INTERVAL));
+        let _ = composer_glyph(&activity);
         let p1 = activity.spinner_phase_for_test();
         let (changed, wake2) = activity.poll(1.05, true, true, &colors);
         assert!(!changed && wake2.is_some(), "a spinner tick must not rebuild the view");
         assert_ne!(activity.spinner_phase_for_test(), p1);
+        assert_eq!(wake2, Some(ORBIT_FRAME));
+        assert!((activity.orbit_phase - p1 - 0.05 / ORBIT_PERIOD_SECS).abs() < 1e-6);
 
         // Motion preference disabled -> snaps static, no wake.
         let (_, wake_off) = activity.poll(1.10, true, false, &colors);
