@@ -64,3 +64,9 @@ The native source inventory identified 478 Tot Rune Rust test functions, includi
 - Removed Vite and React startup from the plugin-detail unit test. Node loads the same production TypeScript loader, and the pending-read, deadline, refresh, failure and retry assertions stay. All five paired runs passed one test per side. Median Node test-runner duration was 844ms (736–2,221) before and 227ms (198–276) after on the same shared Linux host. This is fixture startup savings, not a test-count change.
 
 Across the PR, 43 cases were removed and one was added. Two of the removals were normally skipped. The measurements support a targeted reduction in duplicate cases and fixture waits, not a massive drop across the repository or a whole-suite runtime claim.
+
+## Paired Stable 2.27.0
+
+The [2.27.0 release](https://github.com/hapwi/tot-releases/releases/tag/v2.27.0) ran from 03:00:15 to 03:21:27 UTC on December 14, 2026. The verified Linux upload began at 3m 24s while the Mac was still building. Both builds and the Linux upload were complete at 14m. Mac transfer and upload finished at 18m 12s. Final verification and publication finished at 21m 12s. The public mirror reused local copies checked against the private release, avoiding another download of 1,491,623,453 bytes.
+
+The successful 2.26.0 attempt took 26m 10s from log creation to the final write, excluding earlier attempts. The observed reduction was 4m 58s (19%). This compares two runs. Compiler caches, upload throughput and Apple processing times can vary.
