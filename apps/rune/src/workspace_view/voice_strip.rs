@@ -288,9 +288,12 @@ pub(super) fn overview_status(s: &State, c: &Colors) -> Option<El> {
         Overview::Pending => ("Tot is still preparing the overview. Check Tot chat for the result.", false, false),
         Overview::Failed(reason) => (reason.as_str(), true, false),
     };
-    let icon = if working { &icons::IN_FLIGHT } else { &icons::PHONE };
-    let (mut mark, color) = (glyph(icon, 14., c.secondary).a11y_hidden(), if failed { c.error } else { c.secondary });
-    if working { mark = mark.looping(LoopSpec::rotation(0.9)); }
+    let color = if failed { c.error } else { c.secondary };
+    let mark = if working {
+        crate::activity::working_glyph(&s.activity, 14., 14., text)
+    } else {
+        glyph(&icons::PHONE, 14., c.secondary)
+    }.a11y_hidden();
     Some(row().key("voice-overview-status").w_full().gap(8.).items_center().py(6.)
         .role(if failed { "alert" } else { "status" }).label(text)
         .child(mark)
@@ -468,7 +471,7 @@ pub(super) fn overlay(
     })
 }
 
-fn header(c: &Colors, orb: El, state: &str, elapsed: Option<u64>, connecting: bool, mini: bool, bounds: Option<OverlayBounds>) -> El {
+fn header(s: &State, c: &Colors, orb: El, state: &str, elapsed: Option<u64>, connecting: bool, mini: bool, bounds: Option<OverlayBounds>) -> El {
     let clock = elapsed.filter(|_| mini).map(timer);
     let mut bar = row()
         .key("voice-header")
@@ -484,8 +487,7 @@ fn header(c: &Colors, orb: El, state: &str, elapsed: Option<u64>, connecting: bo
         let content = if let Some(seconds) = elapsed {
             label(&timer(seconds), TIMER, c.text).single_line()
         } else {
-            glyph(&icons::IN_FLIGHT, 14., c.secondary).key("voice-connecting-spinner")
-                .looping(LoopSpec::rotation(0.9))
+            crate::activity::working_glyph(&s.activity, 14., 14., "Connecting").key("voice-connecting-spinner")
         };
         bar = bar.child(el().key("voice-timer").radius(11.).fill(c.pill).size(56., 22.).center().child(content));
     }
@@ -530,7 +532,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         let notice = s.voice_notice.as_deref()?;
         return Some(
             shell(c, floating)
-                .child(header(c, orb(None, "Live Voice stopped"), "Call stopped", None, false, false, bounds))
+                .child(header(s, c, orb(None, "Live Voice stopped"), "Call stopped", None, false, false, bounds))
                 .child(label(notice, META, c.error).role("alert").w_full().wrap_anywhere().max_lines(4))
                 .child(
                     row()
@@ -572,7 +574,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
     }.disabled(closing).radius(20.);
     let hangup = control(c, "voice-end", None, if closing { "Ending call" } else { "End call" },
         Some(&icons::PHONE_OFF), ControlTone::Danger, end).disabled(closing).radius(20.);
-    let bar = header(c, orb(level, call_state(shown)), phase, shown.elapsed_seconds, !connected, mini, bounds);
+    let bar = header(s, c, orb(level, call_state(shown)), phase, shown.elapsed_seconds, !connected, mini, bounds);
     if mini {
         return Some(shell(c, floating).child(row().w_full().items_center().gap(5.)
             .child(bar.w(0.).grow(1.).min_w(0.))
