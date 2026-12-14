@@ -516,57 +516,38 @@ impl ActivityState {
     }
 }
 
-/// Light the sphere in screen space so the highlight stays put as the dots turn.
+/// Tilt a globe of dotted latitude lines. Leave the gaps transparent and
+/// keep the far side faintly visible between the nearer, heavier dots.
 fn paint_orbit(c: &ThemeColors, phase: f32, out: &mut [u8]) {
     out.fill(0);
     let n = GLYPH_PX as usize;
     let mid = (n - 1) as f32 * 0.5;
-    let radius = mid - 2.;
-    let lighting = |x: f32, y: f32, z: f32| (-0.48 * x - 0.64 * y + 0.60 * z).max(0.);
-    let shadow = c.working.mix(Color::BLACK, if c.dark { 0.84 } else { 0.70 });
-    let face = c.working.mix(Color::BLACK, 0.27);
-    for (i, pixel) in out.chunks_exact_mut(4).enumerate() {
-        let x = (i % n) as f32 - mid;
-        let y = (i / n) as f32 - mid;
-        let r2 = x * x + y * y;
-        if r2 > (radius + 0.5).powi(2) { continue; }
-        let z = (1. - r2 / (radius * radius)).max(0.).sqrt();
-        let light = lighting(x / radius, y / radius, z);
-        let rim = (1. - z).powi(3);
-        let color = shadow.mix(face, light * 0.78)
-            .mix(c.working, 0.48 * rim)
-            .mix(Color::WHITE, 0.32 * light.powi(12));
-        let alpha = (radius + 0.5 - r2.sqrt()).clamp(0., 1.);
-        pixel.copy_from_slice(&[color.r, color.g, color.b, alpha].map(|v| (v * 255.).round() as u8));
-    }
-
-    // Project evenly spaced dots onto the visible hemisphere. Their speed and
-    // diameter fall off at the horizon, where they disappear behind the orb.
-    let (sin, cos) = (phase * TAU).sin_cos();
-    const COUNT: usize = 54;
-    for i in 0..COUNT {
-        let lat = (2. * i as f32 + 1.) / COUNT as f32 - 1.;
-        let ring = (1. - lat * lat).sqrt();
-        let (a, b) = (i as f32 * 2.399_963_1).sin_cos();
-        let z = ring * (b * sin + a * cos);
-        if z <= 0. { continue; }
-        let lon = ring * (b * cos - a * sin);
-        let (nx, ny) = (0.8 * lon - 0.6 * lat, 0.6 * lon + 0.8 * lat);
-        let x = mid + nx * radius;
-        let y = mid + ny * radius;
-        let bead = 1.1 + 2.15 * z;
-        let tint = c.working.mix(Color::WHITE, 0.1 + 0.67 * lighting(nx, ny, z));
-        for py in (y - bead - 1.) as usize..=((y + bead + 1.) as usize).min(n - 1) {
-            for px in (x - bead - 1.) as usize..=((x + bead + 1.) as usize).min(n - 1) {
-                let (dx, dy) = (px as f32 - x, py as f32 - y);
-                let coverage = (bead + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.) * (z * 3.).min(1.);
-                let index = (py * n + px) * 4;
-                let pixel = &mut out[index..index + 4];
-                if coverage == 0. || pixel[3] == 0 { continue; }
-                let color = tint.mix(Color::WHITE, (0.12 - (dx + dy) / bead * 0.2).max(0.));
-                for (channel, value) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
-                    let base = f32::from(*channel);
-                    *channel = (base + coverage * (value * 255. - base)).round() as u8;
+    let tint = if c.dark { c.working.mix(Color::WHITE, 0.36) } else { c.working };
+    let rgb = [tint.r, tint.g, tint.b].map(|v| (v * 255.).round() as u8);
+    for (row, count) in [1, 5, 9, 11, 9, 5, 1].into_iter().enumerate() {
+        let (lat, ring) = ((row as f32 - 3.) * PI / 6.).sin_cos();
+        for i in 0..count {
+            let angle = TAU * (phase + (i as f32 + 0.5 * (row % 2) as f32) / count as f32);
+            let (sin, cos) = angle.sin_cos();
+            let x = ring * sin;
+            let y = 0.96 * lat - 0.28 * ring * cos;
+            let z = 0.28 * lat + 0.96 * ring * cos;
+            let cx = mid + 20. * (0.8 * x - 0.6 * y);
+            let cy = mid + 20. * (0.6 * x + 0.8 * y);
+            let front = (0.5 + 0.5 * z).powi(2);
+            let radius = 1.38 + 1.25 * front;
+            let opacity = 0.23 + 0.77 * front;
+            for py in (cy - radius - 1.) as usize..=((cy + radius + 1.) as usize).min(n - 1) {
+                for px in (cx - radius - 1.) as usize..=((cx + radius + 1.) as usize).min(n - 1) {
+                    let dx = px as f32 - cx;
+                    let dy = py as f32 - cy;
+                    let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+                    let alpha = (255. * coverage * opacity).round() as u8;
+                    let index = (py * n + px) * 4;
+                    if alpha > out[index + 3] {
+                        out[index..index + 3].copy_from_slice(&rgb);
+                        out[index + 3] = alpha;
+                    }
                 }
             }
         }
@@ -1182,9 +1163,11 @@ mod tests {
             let before = buf.clone();
             paint_orbit(&colors, 0.25, &mut buf);
             assert_ne!(before, buf);
-            // A continuous shaded face remains behind the moving dots.
-            assert!(buf.chunks_exact(4).filter(|p| p[3] == 255).count() > 1_300);
-            assert!(buf.chunks_exact(4).zip(before.chunks_exact(4)).all(|(a, b)| a[3] == b[3]));
+            // Clear space between dots, with distinct near and far weights.
+            let alpha = || buf.chunks_exact(4).map(|p| p[3]);
+            assert!(alpha().filter(|&a| a == 0).count() > buf.len() / 6);
+            assert!(alpha().filter(|&a| a > 190).count() > 40);
+            assert!(alpha().filter(|&a| (45..100).contains(&a)).count() > 30);
             assert!(buf.chunks_exact(4).enumerate().all(|(i, p)| {
                 let n = GLYPH_PX as usize;
                 p[3] == 0 || ((1..n-1).contains(&(i % n)) && (1..n-1).contains(&(i / n)))
