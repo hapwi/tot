@@ -76,6 +76,7 @@ export function openAIVoiceWebSearch(
     model?: string;
     timeoutMs?: number;
     fetch?: typeof globalThis.fetch;
+    research?(query: string, signal?: AbortSignal): Promise<{ answer: string; sources: string[] } | null>;
   } = {},
 ) {
   const endpoint = options.endpoint ?? VOICE_SEARCH_ENDPOINT;
@@ -89,6 +90,15 @@ export function openAIVoiceWebSearch(
     if (!query) return { ok: false, error: "Tell me what you want me to search for." };
     if (!safeMemoryText(query))
       return { ok: false, error: "I won’t search the web with text that may contain a credential." };
+    const fallback = async (error: string): Promise<VoiceSearchResult> => {
+      const result = !callerSignal?.aborted && await options.research?.(query, callerSignal).catch(() => null);
+      if (result && !callerSignal?.aborted && safeMemoryText(result.answer) && result.answer.trim()) {
+        const sources = result.sources.filter((url) => /^https?:\/\/[^\s]+$/iu.test(url) && safeMemoryText(url))
+          .slice(0, MAX_SOURCES).map((url) => ({ url, title: url }));
+        if (sources.length) return { ok: true, text: result.answer.trim().slice(0, MAX_RESULT_CHARS), sources };
+      }
+      return { ok: false, error };
+    };
     const key = readKey()?.trim();
     if (!key) return { ok: false, error: "Web search needs an OpenAI API key on the Tot host." };
     const timeout = AbortSignal.timeout(timeoutMs);
@@ -105,21 +115,21 @@ export function openAIVoiceWebSearch(
           instructions: SEARCH_INSTRUCTIONS,
           input: query,
           tools: [{ type: "web_search" }],
-          tool_choice: "auto",
+          tool_choice: "required",
           store: false,
           safety_identifier: safetyIdentifier,
           ...(model.startsWith("gpt-5") ? { reasoning: { effort: "low" } } : {}),
         }),
         signal,
       });
-      if (!response.ok) return { ok: false, error: searchFailure(response.status) };
+      if (!response.ok) return fallback(searchFailure(response.status));
       const payload = await response.json();
       const { text, sources } = extractOutput(payload);
-      if (!text || !safeMemoryText(text))
-        return { ok: false, error: "I couldn’t get a verified web search result right now." };
+      if (!text || !sources.length || !safeMemoryText(text))
+        return fallback("I couldn’t get a verified web search result right now.");
       return { ok: true, text, sources };
     } catch {
-      return { ok: false, error: "I couldn’t complete that web search right now." };
+      return fallback("I couldn’t complete that web search right now.");
     }
   };
 }

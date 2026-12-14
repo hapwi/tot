@@ -2215,6 +2215,25 @@ const layerWsRpc = (
             ),
             Effect.map((result) => ({ title: result.title.trim() })),
           ),
+        [WS_METHODS.serverVoiceResearch]: ({ threadId, messageId, context, proof }) => {
+          const unavailable = () => new TextGenerationError({
+            operation: "voiceResearch", detail: "Private voice research is unavailable.",
+          });
+          return Effect.gen(function* () {
+            if (!threadId.startsWith("tot-chat:") || !textGeneration.voiceResearch ||
+                !verifyTotFactProof({ threadId: `voice-research:${threadId}`, messageId, text: context }, proof))
+              return yield* unavailable();
+            const thread = yield* threadManagement.getThreadShell(threadId);
+            if (!thread || thread.deletedAt) return yield* unavailable();
+            const fs = yield* FileSystem.FileSystem;
+            const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "tot-voice-research-" });
+            return yield* textGeneration.voiceResearch({ cwd, context, modelSelection: thread.modelSelection });
+          }).pipe(
+            Effect.scoped,
+            Effect.timeout(25_000),
+            Effect.catchCause(() => Effect.fail(unavailable())),
+          );
+        },
         [WS_METHODS.serverGroupIntent]: ({ threadId, messageId, context, proof }) => {
           const unavailable = () => new TextGenerationError({
             operation: "groupIntent", detail: "Group routing is unavailable.",

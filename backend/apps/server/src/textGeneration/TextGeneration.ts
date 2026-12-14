@@ -69,6 +69,16 @@ export const make = Effect.gen(function* () {
       ),
     );
   return TextGeneration.of({
+    voiceResearch: (input) => registry.getInstance(input.modelSelection.instanceId).pipe(
+      Effect.flatMap((instance) =>
+        instance?.enabled && instance.textGeneration.voiceResearch
+          ? instance.textGeneration.voiceResearch(input)
+          : Effect.fail(new TextGenerationError({
+              operation: "voiceResearch",
+              detail: "This provider does not support private voice research.",
+            })),
+      ),
+    ),
     groupIntent: (input) => registry.getInstance(input.modelSelection.instanceId).pipe(
       Effect.flatMap((instance) =>
         instance?.enabled && instance.textGeneration.groupIntent
