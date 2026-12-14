@@ -3073,7 +3073,7 @@ const make = Effect.gen(function* () {
             text: report?.text ?? [
               input.message,
               evidence,
-              projectFollowup && "Continue this assignment in the same checkout. Keep existing scope, holds and approvals except for changes authorized by the user.",
+              projectFollowup && "Keep existing scope, holds and approvals unless the user changed them.",
             ].filter(Boolean).join("\n\n"),
             attachments: [],
             mode,

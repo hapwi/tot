@@ -123,6 +123,9 @@ test("workers start with preferences and project direction, not other projects' 
   rememberFact(store, { key: "style.tests", category: "preference", value: "Run focused tests only", source: { kind: "user", reference: "r1" } });
   rememberFact(store, { key: "release.day", category: "decision", value: "Release moves to Friday", projectId: "p", source: { kind: "user", reference: "r2" } });
   rememberFact(store, { key: "owner.name", category: "profile", value: "Pat", source: { kind: "user", reference: "r3" } });
+  rememberFact(store, { key: "coordination", category: "preference", value: "Tot manages background work", source: { kind: "user", reference: "r4" } });
+  assert.equal(workerMemoryBrief(store, "p", "Refresh the Tot intro"), "");
+  assert.equal(workerMemoryBrief(store, "p", "Tot"), "");
   const brief = workerMemoryBrief(store, "p", "release tests");
   assert.equal(workerMemoryBrief(store, "p", "bananas"), "");
   assert.match(brief, /Run focused tests only/);

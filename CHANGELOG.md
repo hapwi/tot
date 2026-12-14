@@ -8,6 +8,8 @@
 
 ### Improved
 
+- Project workers pick up interrupted assignments after updates, checking what already ran before continuing. Follow-ups skip repeated saved preferences and the lead’s review checklist.
+
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
 

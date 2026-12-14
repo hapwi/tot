@@ -1,3 +1,5 @@
+import { isProjectWorkerThread } from "@t3tools/shared/projectWorkerQuestion";
+import { resumeWorkerAssignment } from "../../../../packages/shared/src/totOutcome.ts";
 import { prepareTotConversationOutcomes, totConversationInput } from "../totConversationContext.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -979,6 +981,10 @@ export const layer: Layer.Layer<
         projection.providerTurns,
         projection.attempts,
       );
+      // Codex resumes with empty input by default. Give interrupted workers an
+      // explicit task on the same session, preserving any background loss note.
+      const workerRestart = run.restartContinuationOfRunId !== undefined &&
+        !noteContinuation && isProjectWorkerThread(projection.thread);
       const outcomes = run.restartContinuationOfRunId !== undefined && !noteContinuation
         ? undefined
         : yield* prepareTotConversationOutcomes(
@@ -988,7 +994,7 @@ export const layer: Layer.Layer<
               Effect.as(undefined),
             ),
           ));
-      const userText = yield* totConversationInput(
+      const userText = workerRestart ? resumeWorkerAssignment : yield* totConversationInput(
         projectionStore, input.threadId, message, undefined, outcomes?.prefix,
       );
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
@@ -1224,7 +1230,7 @@ export const layer: Layer.Layer<
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           yield* start({
-            ...(noteContinuation ? promptedInput : turnInput),
+            ...(noteContinuation || workerRestart ? promptedInput : turnInput),
             message: {
               ...turnInput.message,
               text: context === "" ? userText : `${context}\n\nUser message:\n${userText}`,
@@ -1271,7 +1277,7 @@ export const layer: Layer.Layer<
         effectiveHandoffs.length === 0 &&
         missedItems.length === 0 &&
         restartNote === "" &&
-        !noteContinuation
+        !noteContinuation && !workerRestart
           ? session
           : makeDeliverySession(session, startWithHandoffs);
       return runExecution.startRootRun({

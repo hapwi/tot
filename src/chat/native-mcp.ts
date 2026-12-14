@@ -1200,7 +1200,9 @@ export class NativeMcp {
       ]);
       const continuation = args.action === "resume" || args.action === "follow-up";
       let directInput: string | undefined;
-      const authorizeChange = async (exactRun = false, failedSelection?: ChatProjection["thread"]["modelSelection"]) => {
+      const authorizeChange = async (
+        exactRun = false, failedSelection?: ChatProjection["thread"]["modelSelection"], restartTaskId?: string,
+      ) => {
         const current = continuation ? await this.childScope(claims, true) : projection;
         assertCurrent();
         const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, current);
@@ -1217,6 +1219,22 @@ export class NativeMcp {
           throw new Error("The project request is no longer authorized to continue.");
         const messageId = binding.messageId ?? run.userMessageId;
         const kind = this.chat.store.get(`persona-request-kind:${current.thread.id}:${messageId}`);
+        // A server completion is a new turn. Its text cannot grant authority, but
+        // its task identity can resume the interrupted assignment without a quote.
+        if (restartTaskId && args.action === "follow-up" && args.modelSelection === undefined &&
+            (args.mode === undefined || args.mode === "auto")) {
+          const input = current.messages.find(m => m.id === run.userMessageId && m.runId === run.id &&
+            m.threadId === current.thread.id && m.createdBy === "agent" && m.creationSource === "server");
+          const wake = input?.delegatedCompletion;
+          const task = current.subagents.find(t => t.id === restartTaskId && t.origin === "app_owned" &&
+            t.threadId === current.thread.id && t.childThreadId === args.threadId &&
+            t.status === "completed" && t.completionDelivery?.state !== "disposed");
+          if (wake && task && wake.parentRunId === task.runId && wake.taskIds.includes(task.id) &&
+              !current.messages.some(m => m.runId === run.id && m.createdBy === "user")) {
+            requireReviewed(this.chat.store, environmentId, task, String(args.runId));
+            return { resumeAssignment: true };
+          }
+        }
         let userText: string | undefined;
         if (kind === "user" && sourceWorkId && messageId) {
           if (this.chat.store.get(`project-conversation:${messageId}`)) {
@@ -1258,10 +1276,10 @@ export class NativeMcp {
             !projection.messages.some((m) => m.id === messageId && m.runId === run.id))
           throw new Error("Ask whether to resume at reset or continue on another model.");
         workerControlEvidence(userText, args.evidence);
-        return args.action === "pause" ? binding.originId : undefined;
+        return { pauseOriginId: args.action === "pause" ? binding.originId : undefined };
       };
       const pauseOriginId = continuation || args.action === "read" || args.action === "list"
-        ? undefined : await authorizeChange();
+        ? undefined : (await authorizeChange()).pauseOriginId;
       const result = await controlProjectWorker(
         this.chat, args, assertCurrent, projection.thread.id, pauseOriginId, undefined,
         continuation ? authorizeChange : undefined,
@@ -1678,7 +1696,7 @@ export class NativeMcp {
       const plan = (delegate || followup) && outcome !== undefined && outcome !== "quick"
         ? checkedOutcome(outcome) : null;
       const brief = (task: string) => plan ? projectWorkerBrief(outcomePrompt(plan, task),
-        workerMemoryBrief(this.chat.store, projection.thread.projectId, plan.goal + " " + task)) : task;
+        delegate ? workerMemoryBrief(this.chat.store, projection.thread.projectId, task) : "") : task;
       const workerTarget = delegate && args.target === undefined && args.predecessorTaskId === undefined
         ? this.workerTarget(
             (activeRun?.userMessageId && directProjectUserInput(projection, activeRun, activeRun.userMessageId)?.text)
