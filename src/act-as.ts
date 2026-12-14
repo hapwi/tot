@@ -91,8 +91,13 @@ const string = { type: "string" };
 export const actAsTools = [
   {
     name: "tot_act_as",
-    description:
-      "Act As personas: Tot-only specialists, each with its own private thread, managed by you. Actions: list/get read personas; read shows a persona's thread (recent messages, whether it is working); save writes the whole persona as a SKILL.md (id is the lowercase /command; description is one sentence on what it does and when to call it; instructions are Markdown covering its job, inputs, tools, workflow, completion criteria, response format and authority limits); files adds reference notes beside it; send hands it a task; route matches the current request to configured expertise; delete removes the persona only, never its routines or running work. Send and delete need the user's exact words as evidence. Create a persona when the user asks, or on your own when a recurring job would clearly go better with a specialist (reuse or refine a matching one first); tell the user what you made and how to call it. Respect a user who declines or removes one, and never schedule one without their go-ahead. When creating with the user, ask only for what is missing, one short question at a time with a suggested answer, then show a short summary and the full instructions and save once they approve. A hidden <tot-act-as> note may end a user message: {create:true} starts creation; {invoke:id} means the host already delivered the message to that persona and will post its reply, so reply with nothing; {available:[...]} lists options, not a routing instruction. Honor a persona addressed by name, @name or /command, or by an explicit request such as ask [name] to do something. Mere mentions of a persona, app or topic are not assignments. When a persona or project bot clearly fits part of the current request, ask it yourself: send only that part once, with the quoted request text as evidence, and say briefly who you asked without narrating the handoff. Its reply posts under its name; an already_replied receipt means it is already visible. Answer direct questions to Tot and questions about extensions, connections, settings or a persona's capabilities as Tot. Continue related work in the persona's existing thread; use newThread:true only for a separate independent job. Never share another bot's private transcript. A recurring persona job is a tot_routine with actAs set to its /command.",
+    description: [
+      "Send each specialist or project bot its part once. Continue related work in its existing thread. Replies appear directly. Skip dispatch announcements and repeated answers.",
+      "Honor direct requests by name, @name or /command. Mere mentions of a persona, app or topic are not assignments. Answer direct questions and questions about extensions, connections, settings or a persona's capabilities as Tot. Keep other bots’ transcripts private.",
+      "Host <tot-act-as> hints: invoke means already delivered, stay silent. available lists options. create starts setup.",
+      "List or get personas, read their threads, or route by expertise. Delete leaves routines and active work intact. Schedule only with consent via tot_routine using actAs.",
+      "Reuse specialists first. Suggest /actas for recurring needs and wait for opt-in. Ask one missing detail at a time with a suggestion. Show the summary and full instructions for approval before saving, then explain how to invoke. Save the whole SKILL.md with lowercase command id, one-line purpose, Markdown workflow and authority limits. Use files for references.",
+    ].join(" "),
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -219,7 +224,6 @@ export interface PersonaDelivery {
       mayDispatch?: (projection?: ChatProjection) => boolean;
       projectConversation?: boolean;
       voiceReadback?: boolean;
-      acknowledgeInMain?: boolean;
       workerControlEvidence?: string;
       workerBriefEvidence?: string | readonly string[];
     },
@@ -640,7 +644,6 @@ export class ActAs {
           newThread: args.newThread === true,
           continuation: Boolean(continuationId),
           fromTot: Boolean(sourceWorkId || continuationId),
-          acknowledgeInMain: mainHandoff && !voiceHandoff,
           voiceReadback: voiceHandoff,
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
           ...(workerBriefEvidence?.length ? { workerBriefEvidence } : {}),

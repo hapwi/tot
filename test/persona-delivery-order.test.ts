@@ -467,7 +467,21 @@ test("project bot history displays the original request without the old dispatch
   assert.equal(projectBotMessageText("You manage the calendar.\n\nRequest:\nKeep my wording."), "You manage the calendar.\n\nRequest:\nKeep my wording.");
 });
 
-test("project bot receipt precedes native start and terminal reply", async (t) => {
+test("two related Main requests keep separate work without stacking dispatch messages", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const first = await mainHandoff(f, bot.id, "release-contents");
+  const second = await f.actAs.command({
+    action: "send", id: bot.id, message: "Also check why the beta branch is behind.",
+  }, "beta-question") as Awaited<ReturnType<PersonaThreads["send"]>>;
+  assert.equal(first.threadId, second.threadId);
+  assert.notEqual(first.messageId, second.messageId);
+  assert.equal((await mainHandoff(f, bot.id, "release-contents")).messageId, first.messageId);
+  assert.equal(f.dispatches(), 2);
+  assert.deepEqual(f.recorded, []);
+});
+
+test("project bot receipt stays internal through native start and terminal reply", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
   let onItem!: (item: unknown) => void;
@@ -510,8 +524,7 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   assert.equal(f.dispatches(), 1);
   assert.equal(f.threads.activity(bot.id).queued, undefined, "a receipt alone does not prove a queue");
   assert.equal(f.threads.activity(bot.id).working, false);
-  const acknowledgment = `act-as-handoff:${receipt.messageId}`;
-  assert.deepEqual([...f.replies.entries()], [[acknowledgment, "Sent to the Calendar project bot."]]);
+  assert.deepEqual([...f.replies.entries()], [], "acceptance belongs in activity, not the chat");
 
   const thread = { ...nativeThread(receipt.threadId!), ...f.projectThreads.get(receipt.threadId!) };
   const run = { id: "calendar-run", userMessageId: receipt.messageId!, status: "queued", startedAt: null as string | null };
@@ -562,7 +575,7 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   assert.equal(activity().queued, undefined);
   assert.equal(activity().startedAt, run.startedAt);
   assert.equal(f.threads.activity(bot.id).working, true);
-  assert.deepEqual(f.recorded, [acknowledgment], "native start does not post another acknowledgment");
+  assert.deepEqual(f.recorded, [], "native start does not post an acknowledgment");
 
   terminalEvent.resolve();
   await execution;
@@ -574,7 +587,6 @@ test("project bot receipt precedes native start and terminal reply", async (t) =
   times.terminalRelayed = performance.now();
   assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
   assert.deepEqual([...f.replies.entries()], [
-    [acknowledgment, "Sent to the Calendar project bot."],
     ["act-as-reply:calendar-run", `[[act-as:${bot.id}]]\n\nCalendar could not finish (failed).`],
   ]);
   assert.equal((await handoff()).status, "already_replied");
@@ -619,10 +631,10 @@ test("project bot dispatch rejection is not acceptance; a pre-start failure clea
   assert.equal(f.threads.activity(bot.id).starting, undefined);
   assert.equal(f.threads.activity(bot.id).working, false);
   assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
-  assert.deepEqual(f.recorded, [`act-as-handoff:${receipt.messageId}`, "act-as-reply:pre-start-failure"]);
+  assert.deepEqual(f.recorded, ["act-as-reply:pre-start-failure"]);
 });
 
-test("Main recovers a lost project dispatch receipt and orders the acknowledgment before the reply", async (t) => {
+test("Main recovers lost dispatch and reply receipts without publishing dispatch messages", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
   const handoff = () => mainHandoff(f, bot.id, "lost-dispatch-receipt");
@@ -630,7 +642,6 @@ test("Main recovers a lost project dispatch receipt and orders the acknowledgmen
   await assert.rejects(handoff(), /Acknowledgement lost/);
   const { messageId } = f.messages[0]!;
   assert.ok(messageId);
-  const acknowledgment = `act-as-handoff:${messageId}`;
   const run = { id: "calendar-result", userMessageId: messageId, status: "completed" };
   f.projection.runs.push(run);
   f.projection.turnItems.push({
@@ -639,16 +650,15 @@ test("Main recovers a lost project dispatch receipt and orders the acknowledgmen
   f.loseFactAcceptance();
   const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
   await check();
-  assert.deepEqual(f.recorded, [acknowledgment], "the reply waits for confirmed receipt publication");
+  assert.deepEqual(f.recorded, ["act-as-reply:calendar-result"], "the result is the first visible message");
   f.restart();
   f.loseFactAcceptance(false);
   await check();
   await check();
   assert.deepEqual([...f.replies.entries()], [
-    [acknowledgment, "Sent to the Calendar project bot."],
     ["act-as-reply:calendar-result", `[[act-as:${bot.id}]]\n\nThe calendar is ready.`],
   ]);
-  assert.deepEqual(f.recorded, [acknowledgment, acknowledgment, "act-as-reply:calendar-result"]);
+  assert.deepEqual(f.recorded, ["act-as-reply:calendar-result", "act-as-reply:calendar-result"]);
   assert.equal((await handoff()).status, "already_replied");
   assert.equal(f.dispatches(), 1);
 });
