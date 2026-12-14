@@ -662,7 +662,7 @@ final class ViewportTests: XCTestCase {
         let closedFrame = settled.frame
         XCTAssertEqual(settled.value as? String, "Collapsed")
         settled.tap()
-        let list = app.scrollViews["tot.activity-drawer.list"]
+        let list = app.descendants(matching: .any)["tot.activity-drawer.list"].firstMatch
         let first = app.buttons["tot.team.worker.fixture-settled-1"]
         XCTAssertTrue(first.waitForExistence(timeout: 12))
         XCTAssertEqual(settled.label, "Settled 55")
@@ -715,7 +715,7 @@ final class ViewportTests: XCTestCase {
         card.tap()
         let first = app.staticTexts["Activity poll 1"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        let list = app.scrollViews["tot.activity-drawer.list"]
+        let list = app.descendants(matching: .any)["tot.activity-drawer.list"].firstMatch
         let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         start.press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
         XCTAssertTrue(app.navigationBars["In flight"].exists, "This pull should exercise the list without dismissing the sheet")

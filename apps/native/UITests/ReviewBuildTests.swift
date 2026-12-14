@@ -185,7 +185,7 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertTrue(close.waitForExistence(timeout: 6))
             XCTAssertFalse(channels.isHittable)
             if index == 0 {
-                let projects = app.scrollViews["tot.channels.projects"]
+                let projects = app.descendants(matching: .any)["tot.channels.projects"].firstMatch
                 XCTAssertTrue(projects.waitForExistence(timeout: 6))
                 let project = projects.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.channels.project.'")).firstMatch
                 if project.isHittable {

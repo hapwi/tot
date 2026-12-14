@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- iPhone navigation now groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and readable system colors.
 - Project toolbar buttons stay compact and aligned when you narrow the desktop window.
 - Scheduled personas recover from a retired background browser by using the connected host browser. Main no longer treats a notification’s missing browser as evidence that the persona is offline.
 - Group chats open at the first unread reply with a New messages divider. Unread dots stay visible until you reach the bottom.

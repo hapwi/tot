@@ -20,82 +20,75 @@ struct ChannelsDrawer: View {
     let openChannel: (TotStore.PhoneChannel) -> Void
     let activeChannel: String?
     let openingFolders: [ProjectFolder]
+    @State private var unreadChats = false
     @State private var query = ""
     @State private var refreshedFolders: [ProjectFolder]?
-    @State private var projectOverflow: Edge.Set = []
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var offline: Bool {
         store.api == nil || store.phase != "Connected" || store.restoredSnapshot
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("Channels")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Button(action: close) { Label("Close channels", totIcon: .close) }
-                    .labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityIdentifier("tot.channels.close")
-            }
-            if offline {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                    Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
-                        .font(.footnote).lineLimit(1)
-                }
-                .foregroundStyle(theme.mutedForeground)
-                .padding(.horizontal, 8)
-                .accessibilityIdentifier("tot.channels.reconnecting")
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                drawerRow(id: "tot.channels.main", action: main) {
+        NavigationStack {
+            List {
+                if offline {
                     HStack(spacing: 10) {
-                        CompanionView().frame(width: 22, height: 22).accessibilityHidden(true)
-                        Text("Tot chat")
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
+                            .font(.footnote)
+                            .accessibilityIdentifier("tot.channels.reconnecting")
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                if query.isEmpty {
+                    Section {
+                        destination("Tot chat", id: "main", selected: activeChannel == nil, action: main) {
+                            CompanionView().frame(width: 30, height: 30)
+                        }
+                        destination("Personas", id: "personas", selected: personaSelected,
+                                    unread: personaUnread, action: personas) {
+                            Image(systemName: "person.2")
+                        }
+                        if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
+                            destination("Chats", id: "chats", unread: unreadChats, action: chats) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                            }
+                            destination("Review", id: "review", action: review) {
+                                Image(systemName: "checklist")
+                            }
+                        }
                     }
                 }
-                drawerRow("Personas", icon: .threads, id: "tot.channels.personas", action: personas)
-                if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
-                    HStack(spacing: 4) {
-                        drawerRow(id: "tot.channels.chats", action: chats) {
-                            Label("Chats", systemImage: "bubble.left.and.bubble.right")
-                        }
-                        drawerRow(id: "tot.channels.review", action: review) {
-                            Label("Review", systemImage: "checklist")
-                        }
-                    }
+                projects
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .background(theme.background)
+            .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("tot.channels.projects")
+            .navigationTitle("Channels")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Find a project")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Close channels", systemImage: "xmark", action: close)
+                        .accessibilityIdentifier("tot.channels.close")
+                }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    utility("Usage", symbol: "chart.bar", id: "usage", action: usage)
+                    Spacer()
+                    utility("Terminals", symbol: "terminal", id: "terminals", action: terminals)
+                    Spacer()
+                    utility("Settings", symbol: "gearshape", id: "settings", action: settings)
                 }
             }
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Find a project…", text: $query)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-            }
-            .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 40)
-            .background(theme.card, in: .rect(cornerRadius: 11))
-            projectList
-            drawerRow("Terminals", icon: .terminal, id: "tot.channels.terminals", action: terminals)
-            HStack(spacing: 6) {
-                drawerRow("Usage", icon: .usage, id: "tot.channels.usage", action: usage)
-                Button(action: settings) {
-                    Label("Settings", totIcon: .settings).labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .background(theme.card, in: .rect(cornerRadius: 9))
-                .accessibilityIdentifier("tot.channels.settings")
-            }
         }
-        .padding(12)
-        .background(theme.background, in: .rect(cornerRadius: 20))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .strokeBorder(theme.foreground.opacity(0.12), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .clipShape(.rect(cornerRadius: 26))
+        .shadow(color: .black.opacity(0.14), radius: 16, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.channels.drawer")
         .accessibilityAction(.escape) { close() }
@@ -103,6 +96,10 @@ struct ChannelsDrawer: View {
         .task(id: scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
+                if let api = store.api, RuneWorkspaceView.canOpen(api.record),
+                   let rooms = try? await PhoneRoom.list(api), store.api === api {
+                    unreadChats = rooms.contains { $0.unread(api) }
+                }
                 await store.refreshPhoneActivity()
                 try? await Task.sleep(for: .seconds(4))
             }
@@ -116,115 +113,104 @@ struct ChannelsDrawer: View {
         }
     }
 
-    private var projectList: some View {
-        let channels = store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders).filter {
-            query.isEmpty || $0.title.localizedStandardContains(query)
-        }
-        let rim = RoundedRectangle(cornerRadius: 11)
-        return VStack(spacing: 7) {
-            HStack {
-                Text("Projects").accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text(channels.count, format: .number).monospacedDigit()
-                    .contentTransition(reduceMotion ? .identity : .numericText())
-                    .opacity(channels.isEmpty ? 0 : 1)
-                    .accessibilityHidden(channels.isEmpty)
-                    .accessibilityIdentifier("tot.channels.project-count")
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: channels.count)
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(theme.mutedForeground)
-            .padding(.horizontal, 8)
+    private var personaSelected: Bool {
+        store.phonePersonas.contains { $0.id == activeChannel }
+    }
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(channels) { channel in
-                        if let route = channel.channel {
-                            drawerRow(id: "tot.channels.project.\(channel.id)", action: { openChannel(route) }) {
-                                projectLabel(channel)
-                            }
-                            .background(activeChannel == route.id ? theme.activityHeader : .clear,
-                                        in: .rect(cornerRadius: 8))
-                        } else {
-                            projectLabel(channel)
-                                .font(.subheadline)
-                                .foregroundStyle(theme.mutedForeground)
-                                .padding(8)
-                        }
-                    }
-                    if channels.isEmpty && !offline {
-                        Text(query.isEmpty ? "No project channels yet." : "No matching projects.")
-                            .font(.footnote)
-                            .foregroundStyle(theme.mutedForeground)
-                            .padding(8)
+    private var personaUnread: Bool {
+        store.phonePersonas.contains { persona in
+            store.phonePersonaThreads(persona.id).contains { $0.unread == true }
+        }
+    }
+
+    @ViewBuilder private var projects: some View {
+        let channels = store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders)
+            .filter { query.isEmpty || $0.title.localizedStandardContains(query) }
+        let pinned = channels.filter(\.pinned)
+        let others = channels.filter { !$0.pinned }
+        if channels.isEmpty && !offline {
+            if query.isEmpty {
+                ContentUnavailableView("No projects yet", systemImage: "folder")
+            } else {
+                ContentUnavailableView.search(text: query)
+                    .accessibilityIdentifier("tot.channels.no-results")
+            }
+        } else {
+            if !pinned.isEmpty {
+                Section("Pinned") { projectRows(pinned) }
+            }
+            if !others.isEmpty {
+                Section {
+                    projectRows(others)
+                } header: {
+                    HStack {
+                        Text("Projects")
+                        Spacer()
+                        Text(others.count, format: .number).monospacedDigit()
+                            .contentTransition(reduceMotion ? .identity : .numericText())
+                            .accessibilityIdentifier("tot.channels.project-count")
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(4)
-            }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize)
-            .onScrollGeometryChange(for: Edge.Set.self) { geometry in
-                var edges: Edge.Set = []
-                if geometry.visibleRect.minY > 2 { edges.insert(.top) }
-                if geometry.visibleRect.maxY < geometry.contentSize.height - 2 { edges.insert(.bottom) }
-                return edges
-            } action: { _, edges in
-                projectOverflow = edges
-            }
-            .background(theme.activityWell)
-            .overlay(alignment: .top) {
-                projectFade(.top, from: .top, to: .bottom)
-            }
-            .overlay(alignment: .bottom) {
-                projectFade(.bottom, from: .bottom, to: .top)
-            }
-            .clipShape(rim)
-            .overlay { rim.strokeBorder(theme.activityBorder).allowsHitTesting(false) }
-            .accessibilityIdentifier("tot.channels.projects")
-        }
-    }
-
-    private func projectFade(_ edge: Edge.Set, from: UnitPoint, to: UnitPoint) -> some View {
-        LinearGradient(colors: [theme.activityWell, theme.activityWell.opacity(0)],
-                       startPoint: from, endPoint: to)
-            .frame(height: 15)
-            .opacity(projectOverflow.contains(edge) ? 1 : 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    private func drawerRow(_ title: String, icon: TotIcon, id: String, action: @escaping () -> Void) -> some View {
-        drawerRow(id: id, action: action) {
-            Label(title, totIcon: icon)
-        }
-    }
-
-    private func projectLabel(_ channel: TotStore.DrawerProjectChannel) -> some View {
-        HStack(spacing: 8) {
-            ProjectIconView(projectId: channel.id, size: 22, name: channel.title)
-            Text(channel.title).lineLimit(1)
-            Spacer(minLength: 4)
-            if channel.working {
-                ProgressView().controlSize(.mini).accessibilityLabel("Working")
-            }
-            if channel.pinned {
-                TotIcon.pin.image(14).foregroundStyle(.secondary).accessibilityLabel("Pinned")
             }
         }
     }
 
-    private func drawerRow<Content: View>(id: String, action: @escaping () -> Void, @ViewBuilder label: () -> Content) -> some View {
+    private func projectRows(_ channels: [TotStore.DrawerProjectChannel]) -> some View {
+        ForEach(channels) { project in
+            let route = project.channel
+            let unread = route?.thread.flatMap { store.unreadPersonaReply(in: $0) } != nil
+            destination(project.title, id: "project." + project.id,
+                        selected: route != nil && activeChannel == route?.id,
+                        unread: unread, working: project.working, action: {
+                if let route { openChannel(route) }
+            }) {
+                ProjectIconView(projectId: project.id, size: 28, name: project.title)
+            }
+            .disabled(route == nil)
+        }
+    }
+
+    private func destination<Icon: View>(_ title: String, id: String, selected: Bool = false,
+                                        unread: Bool = false, working: Bool = false,
+                                        action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: action) {
-            label()
-                .font(.subheadline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+            HStack(spacing: 12) {
+                icon().font(.title3).frame(width: 30).accessibilityHidden(true)
+                Text(title).font(.body.weight(selected ? .semibold : .regular))
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                Spacer(minLength: 0)
+                if working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
+                if unread { UnreadIndicator() }
+                if selected {
+                    Image(systemName: "checkmark").font(.footnote.bold()).accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(selected ? Color.accentColor : theme.foreground)
+            .frame(minHeight: 46)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+        .listRowBackground(RoundedRectangle(cornerRadius: 14).fill(selected ? Color.accentColor.opacity(0.13) : .clear))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("tot.channels." + id)
+    }
+
+    private func utility(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.body)
+                if !textSize.isAccessibilitySize { Text(title).font(.caption2).lineLimit(1) }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("tot.channels." + id)
+    }
+}
+
+struct UnreadIndicator: View {
+    var body: some View {
+        Circle().fill(Color.accentColor).frame(width: 9, height: 9).accessibilityLabel("Unread")
     }
 }
 
