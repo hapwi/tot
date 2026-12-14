@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- The T3 Code dark preset uses neutral black and gray surfaces, with blue reserved for accents and controls.
 - The activity bar above the desktop composer leaves both chat panel borders visible, including in narrow windows.
 
 ## 2.29.0 - 2026-12-14

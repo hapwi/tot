@@ -581,7 +581,11 @@ impl ThemeColors {
             shift_l(chrome, -0.022)
         };
 
-        let active = if neutral { shift_l(panel, 0.07) } else { active };
+        // The dark T3 sidebar has the same selected fill as the inset panel.
+        // Lift the selection above hover while keeping its neutral hue.
+        let active = if neutral || (dark && theme.id == "t3-code") {
+            shift_l(panel, 0.07)
+        } else { active };
         let pill = if dark {
             shift_l(panel, 0.065)
         } else {
@@ -1033,6 +1037,15 @@ mod tests {
         let fallback = ThemePair::resolve(Some("missing"), Some("bad"), Some("tot-bot"));
         assert_eq!(fallback.light, "tot-bot");
         assert_eq!(fallback.dark, "tot-bot");
+    }
+
+    #[test]
+    fn dark_code_surfaces_are_neutral_and_selection_stays_distinct() {
+        let c = ThemeColors::from_theme(theme_by_id("t3-code"), true);
+        for fill in [c.chrome, c.panel, c.card, c.composer, c.active, c.edge, c.raised, c.well, c.message_surface] {
+            assert!((fill.r - fill.b).abs() < 0.001 && (fill.g - fill.b).abs() < 0.001);
+        }
+        assert!(oklab_l(c.active) > oklab_l(c.hover) && c.action.b > c.action.r);
     }
 
     #[test]
