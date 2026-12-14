@@ -9,7 +9,7 @@
 ### Improved
 
 - Tot tracks project handoffs in activity without adding a “Sent to” message for each request. Project leads are asked to start with findings or blockers.
-- Desktop loading indicators vary between six dotted animations across the composer, sidebar, Chats, Review, voice and updates. Downloads still show measured progress.
+- Desktop loading indicators vary between nine dotted animations across the composer, sidebar, Chats, Review, voice and updates. Downloads still show measured progress.
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
 
