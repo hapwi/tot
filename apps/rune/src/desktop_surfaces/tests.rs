@@ -1650,7 +1650,17 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
     assert!(crate::dictation::local::cleanup_enabled(&path));
     click_key(&mut rt, "settings-dictation-cleanup");
     assert!(!crate::dictation::local::cleanup_enabled(&path));
-    std::fs::remove_dir(path).unwrap();
+    for loaded in [true, false, true] {
+        crate::dictation::model::fixture_model(&path, loaded);
+        rt.update(|s, _| {
+            s.surfaces.dictation_settings = Some(settings_personal::DictationSettings::at(path.clone()));
+        });
+        rt.frame(1.);
+        assert_eq!(rt.elements().iter().any(|el| {
+            el.key.as_deref() == Some("settings-dictation-download")
+        }), !loaded);
+    }
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]

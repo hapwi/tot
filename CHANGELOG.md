@@ -1,15 +1,12 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.28.1
 
 ### Fixed
 
 - Desktop dictation keeps the microphone waveform moving while live transcription processes speech.
-
-### Improved
-
-- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
-- The iPhone Live Voice orb responds to audio and shows the current call state.
+- Dictation settings hide the download button when Parakeet is ready and offer a repair if the model fails to open.
 
 ## 2.28.0 - 2026-12-14
 

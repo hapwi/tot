@@ -236,6 +236,7 @@ pub fn settings_appearance_body<S: 'static>(
 pub(super) struct DictationSettings {
     directory: Option<std::path::PathBuf>,
     installed: bool,
+    repair: bool,
     legacy: bool,
     cleanup: bool,
 }
@@ -245,13 +246,14 @@ impl DictationSettings {
     pub(super) fn load() -> Self {
         match crate::dictation::local::directory() {
             Ok(path) => Self::at(path),
-            Err(_) => Self { directory: None, installed: false, legacy: false, cleanup: false },
+            Err(_) => Self { directory: None, installed: false, repair: false, legacy: false, cleanup: false },
         }
     }
 
     pub(super) fn at(path: std::path::PathBuf) -> Self {
         Self {
             installed: crate::dictation::model::installed(&path),
+            repair: crate::dictation::model::needs_repair(&path),
             legacy: crate::dictation::local::asset_status(&path).is_ok(),
             cleanup: crate::dictation::local::cleanup_enabled(&path),
             directory: Some(path),
@@ -269,6 +271,8 @@ fn dictation_preference<S: 'static>(
 ) -> El {
     let status = if download.active() {
         format!("Downloading Parakeet… {}%", download.percent)
+    } else if state.repair {
+        "Parakeet couldn’t open. Repair downloads a new copy (731 MB).".into()
     } else if state.installed {
         "Parakeet Unified English is ready. Speech stays on this device.".into()
     } else if state.legacy {
@@ -281,17 +285,19 @@ fn dictation_preference<S: 'static>(
     if let Some(error) = &download.error {
         content = content.child(txt(error, META, c.error).wrap());
     }
-    let action = secondary_button(
-        "settings-dictation-download".into(),
-        if download.active() { "Cancel download" } else if state.installed { "Download again" } else { "Download model" },
-        false, state.directory.is_none(), c, move |root: &mut S| {
-            let s = write(root);
-            if s.speech_download.active() { s.speech_download.cancel(); }
-            else { s.speech_download.start(s.update_check_waker.clone()); }
-        },
-    );
+    if !state.installed || state.repair || download.active() {
+        let action = secondary_button(
+            "settings-dictation-download".into(),
+            if download.active() { "Cancel download" } else if state.repair { "Repair model" } else { "Download model" },
+            false, state.directory.is_none(), c, move |root: &mut S| {
+                let s = write(root);
+                if s.speech_download.active() { s.speech_download.cancel(); }
+                else { s.speech_download.start(s.update_check_waker.clone()); }
+            },
+        );
+        content = content.child(action);
+    }
     content
-        .child(action)
         .child(preference_row(
             "Remove filler words",
             "Remove pauses like “um” and “uh” throughout English dictation when you finish.",

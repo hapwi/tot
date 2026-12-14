@@ -76,12 +76,14 @@ impl Weights {
     pub fn session(&mut self, dir: &Path) -> Result<transcribe_cpp::Session, String> {
         let path = dir.join(model::NAME);
         let missing =
-            "Couldn’t open Parakeet. Download it again in Settings › General › Dictation.";
+            "Couldn’t open Parakeet. Choose Repair model in Settings › General › Dictation.";
         let file = fs::metadata(&path).map_err(|_| missing)?;
         // Setup atomically replaces the file. Don't reuse an old mapping.
         let key = (file.dev(), file.ino());
         if self.0.as_ref().is_none_or(|(id, _)| *id != key) {
-            self.0 = Some((key, Model::load(path).map_err(|_| missing)?));
+            let loaded = Model::load(path);
+            model::record_load(key, loaded.is_ok());
+            self.0 = Some((key, loaded.map_err(|_| missing)?));
         }
         let (_, model) = self.0.as_ref().ok_or(missing)?;
         let cores = std::thread::available_parallelism().map_or(2, usize::from);
