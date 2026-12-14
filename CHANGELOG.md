@@ -1,18 +1,24 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.26.0
+
+### New
+
+- Live Voice docks in the sidebar and floats when the sidebar closes. The floating call can shrink to a single row with a timer, microphone and end-call controls. Captions are optional.
+
+### Improved
+
+- The desktop sidebar toggle stays beside the window controls as panes open and close. Project search and add buttons share a row. Inter is the default interface font, and saved font choices still apply.
+- The call waveform responds to speech from the center out. Tot gives shorter spoken briefings, uses available lookups directly and lets you retry a failed call from any chat.
+- Single-member chats go straight to the bot. Unread dots appear on Chats and the individual room. Conversations open at the first unread reply and stay unread until you reach the bottom.
 
 ### Fixed
 
-- On desktop, Live Voice now sends echo-cancelled speech through while Tot talks. An interruption can stop the current reply without losing the start of your next request.
-- Desktop keeps the sidebar toggle beside the window controls through resizes and pane changes. The project list, message surfaces and composer are simpler, with Inter by default and saved font choices preserved.
-- Live Voice docks in the sidebar and floats when you hide it. The sidebar header keeps the timer visible. Compact controls are available when floating. Show captions or retry from any chat. The waveform follows speech from the center out. On iPhone, the orb responds to call audio and shows the current state. Calls prioritize direct lookups and shorter spoken briefings.
-- iPhone navigation now groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and readable system colors.
-- Project toolbar buttons stay compact and aligned when you narrow the desktop window.
-- Scheduled personas recover from a retired background browser by using the connected host browser. Main no longer treats a notification’s missing browser as evidence that the persona is offline.
-- Group chats open at the first unread reply with a New messages divider. Unread dots stay visible until you reach the bottom.
-- Single-member chats send messages directly to their member. Unread replies now light up the Chats sidebar dot and the corresponding room.
-- Project chats can now verify direct requests to clean up other local worktrees and branches while keeping main.
+- Desktop calls now pass echo-cancelled speech through while Tot talks so you can interrupt without losing the start of your request.
+- Project toolbar buttons stay compact and aligned in narrow desktop windows.
+- Scheduled personas can recover from an outdated browser selection using the connected host browser.
+- Project chats can verify direct requests to clean up other local worktrees and branches while keeping main.
 
 ## 2.25.1 - 2026-12-13
 
