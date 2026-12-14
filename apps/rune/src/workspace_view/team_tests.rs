@@ -80,6 +80,25 @@ fn team_with_an_empty_roster_shows_an_empty_state_and_closes() {
 }
 
 #[test]
+fn activity_fade_clears_both_panel_edges_and_covers_the_composer_column() {
+    for width in [464., 940., 1480.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        s.rail_hidden = true;
+        s.catalog.project_bots[0].workers = serde_json::from_value(serde_json::json!([
+            {"threadId":"w1","title":"Run checks","status":"running"}
+        ])).unwrap();
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        let [left, _, w, _] = find(&rt, "transcript-stage").unwrap();
+        let [x, _, fade, _] = find(&rt, "composer-activity-backdrop").unwrap();
+        let [start, _, column, _] = find(&rt, "composer").unwrap();
+        assert!(x > left + 1. && x + fade < left + w - 1., "panel rim at {width}");
+        assert!(x <= start && x + fade >= start + column, "column at {width}");
+    }
+}
+
+#[test]
 fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());
