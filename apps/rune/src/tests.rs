@@ -938,13 +938,13 @@ fn sidebar_toggles_by_button_and_chord() {
     rt.set_titlebar_inset(76.);
     rt.frame(0.);
     let [_, y, ..] = find(&rt, "sidebar-toggle").unwrap();
-    assert!(y >= 52., "the toggle sits below the titlebar: {y}");
+    assert_eq!(y, 12.);
     assert!(find(&rt, "channels").is_some());
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     let (rail, _) = rt.presented("channels").unwrap();
     assert!(rt.state.rail_hidden && rail[0] + rail[2] <= 0.5);
-    assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [20., 62., 32., 28.]);
+    assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [86., 12., 32., 28.]);
     rt.key(chord('b'));
     settle(&mut rt);
     assert!(!rt.state.rail_hidden && find(&rt, "channels").is_some());
@@ -969,7 +969,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(titlebar.height(), 52.);
     assert_eq!(titlebar.traffic_lights_origin(), Some((16., 19.)));
 
-    // Simulate the native AppKit lights. The open control sits in the sidebar's first row.
+    // Simulate the native AppKit lights. The control follows the native lights.
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.set_titlebar_inset(76.);
@@ -980,15 +980,10 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(initial[0].role, "button");
     assert_eq!(initial[0].label.as_deref(), Some("Hide sidebar"));
     let rect = initial[0].rect;
-    let rail = find(&rt, "channels").unwrap();
-    assert!(rect[0] + rect[2] < rail[0] + rail[2], "toggle stays inside the rail");
-    for key in ["project-group", "sidebar-footer"] {
-        let edge = find(&rt, key).unwrap();
-        assert!((rect[0] + rect[2] - edge[0] - edge[2]).abs() <= 0.5, "toggle shares the {key} trailing edge: {rect:?} {edge:?}");
-    }
+    assert_eq!(rect, [86., 12., 32., 28.]);
     assert!(rect[2] >= 32. && rect[3] >= 28., "toggle hit target {:?} should stay comfortable", rect);
     let main = find(&rt, "main").unwrap();
-    assert!((rect[1] + rect[3] / 2. - main[1] - main[3] / 2.).abs() <= 1.);
+    assert_eq!(rect[1] + rect[3] / 2., titlebar.height() / 2.);
     assert!(!overlaps(rect, main), "navigation and toggle have separate hit targets");
 
     // Close sidebar on chat.
@@ -1000,8 +995,8 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(closed[0].label.as_deref(), Some("Show sidebar"));
     let pane = find(&rt, "conversation-pane").unwrap();
     assert_eq!(pane[0], 8., "the conversation reclaims the leading gutter");
-    let collapsed = [pane[0] + 12., pane[1] + 10., rect[2], rect[3]];
-    assert_eq!(closed[0].rect, collapsed, "the control docks inside the conversation");
+    let collapsed = rect;
+    assert_eq!(closed[0].rect, rect);
 
     // Open Work area with sidebar closed.
     rt.state.open_work_area();
@@ -1022,17 +1017,18 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(work_open[0].label.as_deref(), Some("Hide sidebar"));
     assert_eq!(work_open[0].rect, rect, "toggle must not shift when sidebar reopens in Work area");
 
-    // The dock point is unaffected by native titlebar controls.
+    // Without traffic lights the trigger takes the leading gutter.
     let mut non_mac = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     non_mac.on_key = Some(on_key);
     non_mac.set_titlebar_inset(0.);
     settle(&mut non_mac);
-    assert_eq!(toggle_nodes(&non_mac)[0].rect, rect);
+    let no_lights = [8., 12., 32., 28.];
+    assert_eq!(toggle_nodes(&non_mac)[0].rect, no_lights);
     press(&mut non_mac, "sidebar-toggle");
     settle(&mut non_mac);
-    assert_eq!(toggle_nodes(&non_mac)[0].rect, collapsed);
+    assert_eq!(toggle_nodes(&non_mac)[0].rect, no_lights);
 
-    // Narrow desktop window: the same control leaves the titlebar for the conversation.
+    // Narrow desktop window: the same control remains in the titlebar.
     let mut narrow_rt = Runtime::new(state("http://127.0.0.1:1", false), view, (495., 760.), Env::new(true, 1.));
     narrow_rt.on_key = Some(on_key);
     narrow_rt.set_titlebar_inset(76.);
@@ -1040,8 +1036,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     let narrow_closed = toggle_nodes(&narrow_rt);
     assert_eq!(narrow_closed.len(), 1);
     assert_eq!(narrow_closed[0].label.as_deref(), Some("Show sidebar"));
-    let compact_pane = find(&narrow_rt, "conversation-pane").unwrap();
-    assert_eq!(narrow_closed[0].rect, [compact_pane[0] + 12., compact_pane[1] + 10., rect[2], rect[3]]);
+    assert_eq!(narrow_closed[0].rect, rect);
     press(&mut narrow_rt, "sidebar-toggle");
     settle(&mut narrow_rt);
     assert!(narrow_rt.state.sidebar);
@@ -1065,7 +1060,7 @@ fn many_projects(n: usize) -> State {
 }
 
 #[test]
-fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
+fn sidebar_rail_slides_while_the_toggle_stays_fixed() {
     for reduced in [false, true] {
         let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(true, 1.));
         rt.on_key = Some(on_key);
@@ -1076,7 +1071,7 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
         settle(&mut rt);
         let toggle = find(&rt, "sidebar-toggle").unwrap();
         let pane = find(&rt, "conversation-pane").unwrap();
-        let collapsed_x = 20.;
+        let collapsed_x = toggle[0];
         let collapsed_y = toggle[1];
         let collapsed_pane_x = 8.;
         for close in [true, false] {
@@ -1107,11 +1102,7 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
                 let rail_progress = (rail[0] + rail[2]) / rail[2];
                 let seam = collapsed_pane_x + rail_progress * (pane[0] - collapsed_pane_x);
                 assert!((seam - x).abs() <= 1.5, "frame {frame}: rail and pane travel together");
-                let progress = (x - collapsed_pane_x) / (pane[0] - collapsed_pane_x);
-                let expected_toggle_x = collapsed_x + progress * (toggle[0] - collapsed_x);
-                let expected_toggle_y = collapsed_y + progress * (toggle[1] - collapsed_y);
-                assert!((toggle_x - expected_toggle_x).abs() <= 1.5, "frame {frame}: the toggle follows the rail");
-                assert!((toggle_y - expected_toggle_y).abs() <= 1.5, "frame {frame}: the toggle docks on the same spring");
+                assert_eq!([toggle_x, toggle_y], [collapsed_x, collapsed_y]);
             }
             settle(&mut rt);
             assert_eq!(rt.state.rail_hidden, close);
@@ -1123,8 +1114,8 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
             press(&mut rt, "sidebar-toggle");
             for _ in 0..5 { rt.frame(1. / 60.); }
             let mid = find(&rt, "sidebar-toggle").unwrap();
-            assert!(mid[0] > collapsed_x && mid[0] < toggle[0]);
-            assert_eq!(mid[1], collapsed_y, "the aligned toggle only slides horizontally");
+            assert_eq!(mid, toggle);
+            assert_eq!(mid[1], collapsed_y, "the toggle never slides");
             press(&mut rt, "sidebar-toggle");
             let reversed = find(&rt, "sidebar-toggle").unwrap();
             assert!((reversed[0] - mid[0]).abs() <= 1. && (reversed[1] - mid[1]).abs() <= 1.);
@@ -1173,7 +1164,7 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     press(&mut rt, "work-area-size-toggle");
     settle(&mut rt);
 
-    // The dock sits inside the expanded panel without covering the tools or native content.
+    // The button shares the title bar with tools and leaves the expanded panel clear.
     for close in [true, false] {
         press(&mut rt, "sidebar-toggle");
         for _ in 0..40 {
@@ -1187,7 +1178,7 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
             let pane = find(&rt, "work-area-page").unwrap();
             let toggle = find(&rt, "sidebar-toggle").unwrap();
             let content = find(&rt, "work-area-content").unwrap();
-            assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 10.]);
+            assert!(toggle[1] + toggle[3] <= pane[1]);
             assert!(toggle[1] + toggle[3] < content[1]);
         }
     }
@@ -1247,9 +1238,9 @@ fn persona_sidebar_dock_matches_tot_chat_without_moving_the_centered_header() {
         let toggle = find(&rt, "sidebar-toggle").unwrap();
         let pane = find(&rt, "conversation-pane").unwrap();
         assert_eq!(toggle, tot_chat, "{size:?}: the Persona dock shares Tot chat's corner");
-        assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 10.]);
+        assert!(toggle[1] + toggle[3] <= pane[1]);
         let heading = find(&rt, "conversation-heading").unwrap();
-        assert!((toggle[1] + toggle[3] / 2. - heading[1] - heading[3] / 2.).abs() <= 1., "{size:?}: aligned with the header");
+        assert!(toggle[1] + toggle[3] <= heading[1]);
         assert!(!overlaps(toggle, heading));
         let title = find(&rt, "conversation-title").unwrap();
         assert!(title[0] - toggle[0] - toggle[2] > 40. || size.0 < 1000., "{size:?}: no longer hangs beside the name");
@@ -1281,12 +1272,7 @@ fn sidebar_dock_stays_in_the_corner_when_project_chats_resize() {
             let toggle = find(&rt, "sidebar-toggle").unwrap();
             let split = width >= 1000.;
             assert_eq!(find(&rt, "project-team").is_some(), split, "width {width}");
-            let left_pane = find(&rt, if split { "project-team" } else { "conversation-pane" }).unwrap();
-            assert_eq!(toggle[0], left_pane[0] + 12., "width {width}: dock against the left pane");
-            if width >= 760. {
-                assert_eq!(toggle, start, "width {width}: the button must not move as the Team pane appears or disappears");
-            }
-
+            assert_eq!(toggle, start, "fixed when resizing to {width}");
             let header_key = if worker && !split { "open-project" } else { "conversation-heading" };
             let header = find(&rt, header_key).unwrap();
             assert!(!overlaps(toggle, header), "width {width}: the dock must leave the header clickable");
@@ -1298,10 +1284,8 @@ fn sidebar_dock_stays_in_the_corner_when_project_chats_resize() {
 }
 
 #[test]
-fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
-    // Beside the project team, the closed toggle leads the team's header: the window's leading
-    // corner, where Tot chat docks it too. It slides there with the rail and never reaches the
-    // team's title or the conversation, whichever way it moves.
+fn sidebar_toggle_stays_above_the_project_team_and_conversation() {
+    // Project and team panels move below one fixed title-bar button.
     for (size, reduced) in [((1440., 884.), false), ((1180., 760.), false), ((1020., 640.), false), ((1180., 760.), true)] {
         let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
         rt.on_key = Some(on_key);
@@ -1318,7 +1302,7 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
         settle(&mut rt);
         press(&mut rt, "project/project");
         settle(&mut rt);
-        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), open, "{size:?}: the open toggle stays in the rail");
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), open, "{size:?}: the open toggle stays in the title bar");
         let check = |rt: &Runtime<State>, at: &str| {
             let elements = rt.elements();
             let toggles: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect();
@@ -1328,7 +1312,7 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
             let team = find(rt, "project-team").unwrap();
             let pane = find(rt, "conversation-pane").unwrap();
             assert!(!overlaps(toggle, pane), "{size:?} {at}: {toggle:?} stays out of the conversation {pane:?}");
-            assert!(toggle[0] + toggle[2] <= team[0] + 44.5, "{size:?} {at}: {toggle:?} stays before the team's title {team:?}");
+            assert!(toggle[1] + toggle[3] <= team[1], "{size:?} {at}: {toggle:?} stays before the team's title {team:?}");
             toggle
         };
         for close in [true, false] {
@@ -1342,7 +1326,7 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
             let toggle = check(&rt, "settled");
             if close {
                 let team = find(&rt, "project-team").unwrap();
-                assert_eq!(toggle, [team[0] + 12., team[1] + 10., 32., 28.], "{size:?}: leads the team header");
+                assert!(toggle[1] + toggle[3] <= team[1]);
                 assert_eq!(toggle, tot_chat, "{size:?}: the same corner as Tot chat");
             } else {
                 assert_eq!(toggle, open);
@@ -1487,7 +1471,7 @@ fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
         expected_hidden = !expected_hidden;
         assert_eq!(rt.state.rail_hidden, expected_hidden, "edge click ({px}, {py}) must toggle sidebar");
         assert!(rt.take_titlebar_action().is_none(), "clicking sidebar-toggle must not trigger window drag");
-        let after_y = 62.;
+        let after_y = 12.;
         assert_eq!(&find(&rt, "sidebar-toggle").unwrap()[1..], &[after_y, w, h]);
     }
 
@@ -1903,7 +1887,7 @@ fn desktop_sidebar_has_equal_gutters_to_window_and_pane() {
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
         settle(&mut rt);
         let pane = find(&rt, "conversation-pane").unwrap();
-        for key in ["sidebar-home-controls", "project-group", "sidebar-footer"] {
+        for key in ["main", "project-group", "sidebar-footer"] {
             let [left, _, w, _] = find(&rt, key).unwrap();
             let right = pane[0] - left - w;
             assert!((left - right).abs() <= 1., "{width} {key}: left {left}, right {right}");
@@ -2858,7 +2842,7 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
         }).collect();
         let mut rt = Runtime::new(s, view, (1265., 745.), Env::new(true, 1.));
         for font in APP_FONTS { rt.add_font(*font); }
-        rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+        rt.set_font_families("Inter", "OpenMono");
         settle(&mut rt);
         if let Some(dir) = std::env::var_os("TOT_SENDER_FIXTURE_CAPTURES") {
             let gpu = rune::Gpu::headless();
@@ -2871,8 +2855,8 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
         let elements = rt.elements();
         let text_rect = |text| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(text)).unwrap().rect;
         let [left, _, width, _] = find(&rt, "entry/status").unwrap();
-        assert!((text_rect("I’ll move it.")[0] - left).abs() <= 1., "{page:?} reply should be leading");
-        assert!((text_rect("The panel is ready for review.")[0] - left).abs() <= 1., "{page:?} follow-up should be leading");
+        assert!((text_rect("I’ll move it.")[0] - left - 14.).abs() <= 1., "{page:?} reply should be leading");
+        assert!((text_rect("The panel is ready for review.")[0] - left - 14.).abs() <= 1., "{page:?} follow-up should be leading");
         for id in ["own", "reply", "followup"] {
             assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
         }
@@ -5221,8 +5205,9 @@ fn empty_main_composer_offers_dictation_and_a_failed_call_keeps_recovery_in_view
         rt.frame(0.);
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
-        assert!(elements.iter().all(|e|
-            e.key.as_deref() != Some("voice-retry")));
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-retry")));
+        press(&mut rt, "voice-retry");
+        assert!(rt.state.voice.is_some());
     }
 }
 
@@ -5365,6 +5350,9 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         s.voice = Some((call, snapshot));
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
+        assert!(find(&rt, "voice-transcript").is_none());
+        press(&mut rt, "voice-captions");
+        settle(&mut rt);
         let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"];
         let connecting = keys.map(|key| find(&rt, key).unwrap());
         let elements = rt.elements();
@@ -5454,7 +5442,7 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_controls() {
+fn connected_voice_docks_and_floats_without_losing_controls() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Main;
     let call = crate::voice::VoiceCall::connected_fixture();
@@ -5469,11 +5457,60 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.frame(0.);
+    if let Some(dir) = std::env::var_os("TOT_VOICE_CAPTURE") {
+        let gpu = rune::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        for dark in [true, false] {
+            let mut capture = state("http://127.0.0.1:1", false);
+            let call = crate::voice::VoiceCall::connected_fixture();
+            // Use an in-memory theme so a saved host preference cannot mask light mode.
+            capture.surfaces.appearance = crate::appearance::AppearanceStore::default();
+            capture.surfaces.appearance.set_device_override(Some(crate::appearance::AppearancePreference {
+                mode: if dark { crate::appearance::AppearanceMode::Dark } else { crate::appearance::AppearanceMode::Light },
+                ..Default::default()
+            })).unwrap();
+            let mut snapshot = call.snapshot();
+            snapshot.speaker.rotate_right(8);
+            capture.voice = Some((call, snapshot));
+            capture.history_loaded = true;
+            capture.catalog_loaded = true;
+            let mut preview = Runtime::new(capture, view, (960., 680.), Env::new(dark, 1.));
+            for font in APP_FONTS { preview.add_font(*font); }
+            preview.set_font_families("Inter", "OpenMono");
+            settle(&mut preview);
+            for (name, action) in [("docked", None), ("compact", Some("voice-size")), ("floating", Some("sidebar-toggle")), ("expanded", Some("voice-size"))] {
+                if let Some(key) = action { press(&mut preview, key); }
+                settle(&mut preview);
+                let target = rune::render::Offscreen::new(&gpu.device, 960, 680);
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut preview);
+                let path = std::path::PathBuf::from(&dir).join(format!("voice-{dark}-{name}.png"));
+                rune::render::write_png(&path, 960, 680, &target.read(&gpu.device)).unwrap();
+            }
+        }
+    }
+    press(&mut rt, "voice-size");
+    settle(&mut rt);
+    assert!(find(&rt, "voice-strip").unwrap()[3] <= 64.);
+    assert!(find(&rt, "voice-docked").is_some());
+    assert!(find(&rt, "voice-waveform").is_none());
+    for key in ["voice-size", "voice-end", "voice-mute", "voice-header"] {
+        assert!(find(&rt, key).is_some());
+    }
+    for hidden in [true, false] {
+        press(&mut rt, "sidebar-toggle");
+        settle(&mut rt);
+        assert_eq!(find(&rt, "voice-overlay").is_some(), hidden);
+        assert_eq!(find(&rt, "voice-docked").is_some(), !hidden);
+        assert!(find(&rt, "voice-waveform").is_none());
+    }
+    press(&mut rt, "voice-size");
+    settle(&mut rt);
+    press(&mut rt, "voice-captions");
+    settle(&mut rt);
     let elements = rt.elements();
     let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Live call")));
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Tot is speaking")));
+    assert_eq!(by_key("voice-phase").text.as_deref(), Some("Speaking"));
     let orb = by_key("voice-orb");
     assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Tot is speaking")));
     assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("The release build finished.")).count(), 1,
@@ -5518,8 +5555,9 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
     rt.key(chord('b'));
     rt.frame(1.2);
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("voice-overlay")));
+    assert!(find(&rt, "voice-overlay").is_none());
+    assert!(find(&rt, "voice-docked").is_some());
+    assert!(find(&rt, "voice-transcript").is_some());
 }
 
 #[test]
@@ -7005,18 +7043,20 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     rt.state.work_area_state.show_browser();
     rt.state.browser.new_tab("https://example.com/");
     let check_panes = |rt: &Runtime<State>| {
+        let [sx, _, sw, _] = find(rt, "sidebar-toggle").unwrap();
+        let lane = sx + sw + 8.;
         let pins = find(rt, "chrome-usage-pins");
         if rt.state.work_area && !rt.state.work_area_state.bench.split() {
             assert!(pins.is_none(), "full-width Work hides the thread and its meters");
         } else {
             let [chat, _, width, _] = find(rt, "conversation-pane").unwrap();
             let [x, _, w, _] = pins.unwrap();
-            assert!((chat - x).abs() <= 1. && x + w <= chat + width, "pins {x} thread {chat}");
+            assert!((chat.max(lane) - x).abs() <= 1. && x + w <= chat + width, "pins {x} thread {chat}");
         }
         if rt.state.work_area {
             let [pane, _, _, _] = find(rt, "work-area-page").unwrap();
             let [x, _, w, _] = find(rt, "work-area-tabs").unwrap();
-            assert!((x - pane).abs() <= 1., "tabs {x} pane {pane}");
+            assert!((x - pane.max(lane)).abs() <= 1., "tabs {x} pane {pane}");
             assert!(x + w <= find(rt, "chrome-actions").unwrap()[0] - 8.);
         }
     };

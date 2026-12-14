@@ -3502,7 +3502,7 @@ fn desktop_families(inter: bool) -> (&'static str, &'static str) {
 }
 
 pub fn device_families() -> (&'static str, &'static str) {
-    desktop_families(appearance::default_device_storage_path().as_deref().is_some_and(appearance::read_inter))
+    desktop_families(appearance::default_device_storage_path().as_deref().is_none_or(appearance::read_inter))
 }
 
 pub use appearance::ThemeColors;

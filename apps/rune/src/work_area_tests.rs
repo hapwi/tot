@@ -1179,7 +1179,7 @@ fn terminals_and_changes_leave_the_browser_route_visible_during_resize() {
 }
 
 #[test]
-fn chrome_popovers_cover_the_sidebar_toggle() {
+fn chrome_popovers_clear_the_sidebar_toggle() {
     let mut rt = app(360.);
     rt.key(chord('e', false));
     settle_app(&mut rt);
@@ -1193,11 +1193,8 @@ fn chrome_popovers_cover_the_sidebar_toggle() {
         settle_app(&mut rt);
         let [mx, my, mw, mh] = crate::tests::find(&rt, key).unwrap();
         let [x, y, w, h] = crate::tests::find(&rt, "sidebar-toggle").unwrap();
-        let (x, y) = (x + w / 2., y + h / 2.);
-        assert!(x > mx && x < mx + mw && y > my && y < my + mh, "{key} should cover the toggle");
-        let keys: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).collect();
-        let at = |k: &str| keys.iter().position(|e| e == k).unwrap();
-        assert!(at(key) > at("sidebar-toggle"), "{key} paints under the sidebar toggle");
+        assert!(y + h <= my || x + w <= mx, "{key} should clear the toggle");
+        let (x, y) = (mx + mw / 2., my + mh / 2.);
         let sidebar = rt.state.sidebar;
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -1851,9 +1848,7 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
         let [title_x, title_y, title_w, title_h] = title.rect;
         let search_x = node("pulls-search").rect[0];
         let [pane_x, _, pane_w, _] = node("project-pulls-pane").rect;
-        let expected_x = nodes.iter().find(|e| e.key.as_deref() == Some("sidebar-toggle") && !e.exiting)
-            .filter(|e| (pane_x..pane_x + pane_w).contains(&e.rect[0]))
-            .map_or(search_x, |e| e.rect[0] + e.rect[2] + 8.);
+        let expected_x = search_x;
         assert!((back_x - expected_x).abs() <= 0.5,
             "at {width} pt (rail hidden: {rail_hidden}, embedded: {embedded}), Chat starts at {back_x} pt, expected {expected_x} pt");
         assert!((title_x - back_x - back_w - 10.).abs() <= 0.5);

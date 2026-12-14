@@ -95,12 +95,7 @@ const DESKTOP_CHAT_HEADER_TOP: f32 = 9.;
 const NARROW_CHAT_HEADER_TOP: f32 = 8.;
 const SIDEBAR_GLYPH: f32 = 17.;
 const SIDEBAR_HOME_H: f32 = 32.;
-const SIDEBAR_DOCK_INSET: f32 = 12.;
-const SIDEBAR_DOCK_TOP: f32 = 10.;
-const DESKTOP_RAIL_TOP: f32 = SIDEBAR_DOCK_TOP - (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.;
-const SIDEBAR_DOCK_ROOM: f32 = SIDEBAR_TOGGLE_W + 8.;
-const SIDEBAR_DOCK_CLEARANCE: f32 = SIDEBAR_DOCK_INSET + SIDEBAR_DOCK_ROOM;
-const SIDEBAR_DOCK_HEIGHT: f32 = 2. * SIDEBAR_DOCK_INSET + SIDEBAR_TOGGLE_H;
+const DESKTOP_RAIL_TOP: f32 = 8.;
 /// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
 /// rail's trailing edge and the content's leading edge travel as one seam and a reversal
 /// mid-flight retargets from where both are.
@@ -423,15 +418,7 @@ fn addressed_label(s: &State, to: &composer_commands::Recipient, key: String, c:
 /// Lit selection used on the chrome rail and inside panels.
 /// Selection on the window chrome: a quiet lifted row, lighter than an inset panel's edge.
 fn rail_selected(node: El, c: &Colors) -> El {
-    if c.dark {
-        node.fill(c.active)
-            .border_gradient(1., c.edge_top, c.edge)
-            .shadow(1., 3., c.shadow.alpha(0.55))
-    } else {
-        node.fill(c.active)
-            .border_gradient(1., c.edge_soft, c.edge)
-            .shadow(1., 3., c.shadow.alpha(0.9))
-    }
+    node.fill(c.active).border(1., c.edge_soft)
 }
 
 fn selected_fill(node: El, c: &Colors) -> El {
@@ -772,7 +759,7 @@ fn worker_button(
 const RAIL_ROW_PAD: f32 = 10.;
 /// The rail's content (search field, project card, footer) ends this far before its edge.
 const RAIL_TRAILING_PAD: f32 = 10. - INSET;
-const RAIL_WELL_PAD: f32 = 4.;
+
 
 fn rail_mark(icon: El) -> El {
     el().size(22., 22.).center().child(icon)
@@ -860,8 +847,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .hover_group();
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(112.).child(home)
-    } else if !narrow {
-        row().key("sidebar-home-controls").w_full().pr(SIDEBAR_TOGGLE_W + 4.).child(home)
     } else {
         home
     });
@@ -912,36 +897,23 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     nav = nav.child(primary.child(if s.show_review { rail_selected(reviews, c) } else { reviews }));
 
-    let total_projects = s.catalog.project_bots.len();
-    let mut projects_header = row()
-        .w_full()
-        .px(8.)
-        .pt(20.)
-        .pb(6.)
-        .gap(6.)
-        .items_center()
-        .child(label("Projects", SECTION, c.muted).grow(1.));
-    if total_projects > 0 {
-        projects_header =
-            projects_header.child(label(&total_projects.to_string(), META, c.muted.alpha(0.7)));
-    }
-    projects_header = projects_header.child(add_project::button(s, c));
+    let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
+        .gap(3.).items_center()
+        .child(label("Projects", SECTION, c.muted))
+        .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
+        .child(el().grow(1.))
+        .child(project_palette::trigger(c, s.palette.open))
+        .child(add_project::button(s, c).size(28., 28.));
     nav = nav.child(projects_header);
 
-    nav = nav.child(project_palette::trigger(c, narrow, s.palette.open));
-
-    // The list scrolls inside a recessed well that shrinks before the footer does, so Usage
-    // and Settings stay put however many projects there are. Rows fade out before they reach
-    // either rim while more is hidden there, so the shaded upper edge and the lit lower edge
-    // stay crisp mid-scroll instead of rows painting over them.
-    let mut projects = list_well(col().key("project-group"), c, 11.)
+    // The project list shares the navigation surface and scrolls independently.
+    let mut projects = col().key("project-group")
         .w_full()
         .shrink()
         .min_h(0.)
-        .mt(8.)
         .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
         .gap(2.)
-        .padding(RAIL_WELL_PAD)
+        .py(2.)
         .clip_rounded(11.)
         .scroll_margin(10.)
         .scroll_edge_fade(14.)
@@ -954,15 +926,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let menu_id = p.id.clone();
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
-            .hover_fill(if selected { c.active } else { c.well_hover })
+            .hover_fill(if selected { c.active } else { c.hover })
             .min_h(row_h)
-            .pl(RAIL_ROW_PAD - RAIL_WELL_PAD)
+            .pl(RAIL_ROW_PAD)
             .py(3.)
             .on_secondary_press(move |s: &mut State, press, tx| {
                 s.pins.open_menu(menu_id.clone(), press);
                 tx.focus_when_shown("project-menu-pin", true);
             })
-            .child(rail_mark(mark(s, Some(p), 18., c)))
+            .child(rail_mark(mark(s, Some(p), 20., c)))
             .child(
                 label(
                     &p.name,
@@ -1142,7 +1114,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     });
     let gear = utility("settings", "Settings", c)
         .on_press(|s: &mut State| s.open_surface(DesktopSurface::Settings));
-    let gear = if settings { rail_selected(gear.radius(9.), c) } else { well(gear, c, 9.).hover_fill(c.well_hover) };
+    let gear = if settings { rail_selected(gear.radius(9.), c) } else { gear.radius(9.).hover_fill(c.hover) };
     let footer_bar = row()
         .w_full()
         .items_center()
@@ -1325,7 +1297,7 @@ fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
         .cursor(Cursor::Pointer)
         .on_press(State::toggle_sidebar)
         .child(glyph(&icons::SIDEBAR, SIDEBAR_GLYPH, c.secondary));
-    if narrow && open { button.hover_fill(c.hover) } else { well(button, c, 9.).hover_fill(c.well_hover) }
+    button.hover_fill(c.hover)
 }
 
 const CHROME_ACTION_GAP: f32 = 2.;
@@ -1473,15 +1445,14 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
         .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
 }
 
-fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
+fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
     let side = if narrow { 12. } else { 24. };
     let mut header = col().w_full().px(side).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
     if s.embedded {
         header = header.child(row().w_full().max_w(640.).pt(4.).child(open_channels(c)));
     }
-    let heading_left = if docked { (SIDEBAR_DOCK_CLEARANCE - side).max(12.) } else { 12. };
-    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).pl(heading_left).gap(8.).items_center()
+    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).gap(8.).items_center()
         .child(label("Personas", LABEL, c.text))
         .child(label(&s.catalog.personas.len().to_string(), META, c.muted))
         .child(el().grow(1.))
@@ -1975,14 +1946,13 @@ fn team_disclosure(s: &State, c: &Colors, title: &str, count: usize, expanded: b
 
 struct TeamLayout {
     dismiss: bool,
-    docked: bool,
     motion: bool,
 }
 
 /// The split roster is permanent. Only the dismissible inset takes over the conversation.
 fn project_team(
     s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, width: f32,
-    TeamLayout { dismiss, docked, motion }: TeamLayout,
+    TeamLayout { dismiss, motion }: TeamLayout,
 ) -> El {
     let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
     if dismiss {
@@ -1999,7 +1969,7 @@ fn project_team(
         body = body.child(row().w_full().px(4.).child(open_channels(c)));
     }
     let mut header = panel_header(c)
-        .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
+        .pl(16.)
         .child(label("Project work", TITLE, c.text).min_w(0.).shrink().max_lines(1));
     if dismiss {
         let size = if s.embedded { 44. } else { 28. };
@@ -2241,7 +2211,7 @@ fn project_team(
                 .key(format!("team/{}", worker.thread_id))
                 .w_full().min_h(row_h).px(10.).py(8.).gap(7.)
                 .radius(8.).continuous_corners()
-                .hover_fill(if selected { c.active } else { c.well_hover })
+                .hover_fill(if selected { c.active } else { c.hover })
                 .role("button")
                 .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
@@ -2307,7 +2277,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let inset = if narrow { PHONE_INSET } else { INSET };
     let rail = !narrow && !s.rail_hidden;
     let nav_only = narrow && s.sidebar;
-    let docked = !s.embedded && !rail && !nav_only;
     let mut root = row()
         .w_full()
         .grow(1.)
@@ -2365,10 +2334,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let toggle_x = width - chrome_right - inset - CHROME_BUTTON_W;
     let actions_x = toggle_x - CHROME_ACTION_GAP - CHROME_ACTION_W;
     let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
-    let chrome_start = left + if lights > 0. { (lights + CHROME_LIGHTS_GAP).max(inset) } else { inset };
+    let sidebar_x = left + if lights > 0. { lights + CHROME_LIGHTS_GAP } else { INSET };
     const GROUP_GAP: f32 = 8.;
-    let dock = [inset + SIDEBAR_DOCK_INSET, SIDEBAR_DOCK_TOP];
-    let frame = |root: El, panel_dock: [f32; 2]| {
+    // Keep a single stationary target after the native window controls. Tabs and
+    // usage indicators share the remaining lane even when the rail is hidden.
+    let chrome_start = sidebar_x + SIDEBAR_TOGGLE_W + GROUP_GAP;
+    let frame = |root: El| {
         let mut window = col()
             .w_full()
             .h_full()
@@ -2377,8 +2348,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
         let voice_overlay = if !(rail || narrow && s.sidebar) {
-            // A narrow window keeps its 44-point Channels button at the top: start below it.
-            let top = content_y + if narrow { 52. } else { 0. };
+            let top = content_y;
             voice_strip::overlay(s, &c, window_size, [top, right, bottom.max(keyboard), left])
         } else {
             None
@@ -2396,18 +2366,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.children(composer_model::overlays(s, &c, available));
         }
         if window_band {
-            let [x, y] = if rail {
-                // Share the trailing edge of the rail's search field and project card.
-                [left + rail_width - RAIL_TRAILING_PAD - SIDEBAR_TOGGLE_W,
-                    content_y + DESKTOP_RAIL_TOP + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.]
-            } else if nav_only {
-                [left + lights + CHROME_LIGHTS_GAP, chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.]
-            } else {
-                [left + panel_dock[0], content_y + panel_dock[1]]
-            };
+            let sidebar_y = chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.;
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
-                .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(rail_motion));
+                .children((!settings_open).then(|| sidebar_toggle(s, &c, narrow).absolute(sidebar_x, sidebar_y)));
             // Usage belongs to the conversation. A full-width Work pane covers it.
             let thread_x = (width - right - inset - content_width).max(chrome_start);
             let tabs_x = (width - right - inset - pane_width).max(chrome_start);
@@ -2513,11 +2475,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Wide windows show the Work area beside this conversation until it's expanded (web
     // Workbench, Tot 0.79); narrower ones show one view at a time.
     let work_shown = s.work_area && !nav_only;
-    let full_work_area = work_shown && !bench_split;
-    let work_dock_height = if docked && full_work_area { SIDEBAR_DOCK_HEIGHT } else { 0. };
     let work_area_size = [
         content_width,
-        (window_size.1 - content_y - (bottom.max(keyboard) + inset) - work_dock_height).max(0.),
+        (window_size.1 - content_y - (bottom.max(keyboard) + inset)).max(0.),
     ];
     // One Work area panel for every layout, pinned to the content's right edge and slid past
     // the window's edge when closed. It stays mounted, so a reversal mid-slide retargets from
@@ -2539,8 +2499,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             el()
         };
-        // Leave the dock out of tool content, including native browser views.
-        let page = col().key("work-area-page").min_w(0.).w_full().h_full().pt(work_dock_height)
+        let page = col().key("work-area-page").min_w(0.).w_full().h_full()
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
         let edge = right + inset;
@@ -2584,39 +2543,37 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         if visible { handle } else { handle.inert() }
     };
-    let finish = |root: El, float: Option<El>, panel_dock: [f32; 2]| {
+    let finish = |root: El, float: Option<El>| {
         let root = root.children(work_layer(float));
         let root = if !narrow { root.child(split_handle()) } else { root };
-        frame(root, if full_work_area { dock } else { panel_dock })
+        frame(root)
     };
     // Reserves the split Work area's width so the conversation resizes on the same spring.
     let work_space = || el().key("work-area-space").w(bench_width).h_full();
     if nav_only {
-        return finish(root, None, dock);
+        return finish(root, None);
     }
     // An expanded or narrow Work area covers the conversation, which stays under it only
     // while the panel slides.
     if s.work_area && !bench_split && !mini && !work_lingering {
-        return finish(root, None, dock);
+        return finish(root, None);
     }
     let work_beside = s.work_area && (bench_split || mini);
     let usage = s.surfaces.active() == Some(DesktopSurface::Usage) || s.surfaces.settings_over_usage;
     if usage || s.show_personas || s.show_groups || s.show_review {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
-        let pane_docked = docked && !full_work_area;
         let left_pane = if usage {
             let compact = narrow || left_width < 680.;
-            let dock_room = if pane_docked { SIDEBAR_DOCK_CLEARANCE } else { 0. };
-            let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, dock_room);
+            let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, 0.);
             panel_frame(pane.key("desktop-surface"), &c)
-        } else if s.show_groups { group_chat::page(s, &c, left_width, pane_docked) }
-        else if s.show_review { review::page(s, &c, left_width, pane_docked) }
-        else { persona_directory(s, &c, narrow, pane_docked) };
+        } else if s.show_groups { group_chat::page(s, &c, left_width) }
+        else if s.show_review { review::page(s, &c, left_width) }
+        else { persona_directory(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
             panels = panels.child(work_space());
         }
-        return finish(panels, None, dock);
+        return finish(panels, None);
     }
 
     let (persona, persona_thread) = if let Page::Persona { id, thread } = &s.page {
@@ -2640,10 +2597,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         && project.and_then(|p| p.project_id.as_ref()) == s.project_context.project.as_ref();
     if context_open && !split {
         let pane_width = if work_beside { bench_row - bench_width } else { content_width };
-        let panel = panel_frame(project_context::view(s, &c, docked), &c).w(pane_width);
+        let panel = panel_frame(project_context::view(s, &c), &c).w(pane_width);
         root = root.child(slot(panel).instant_entrances());
         if bench_split { root = root.child(work_space()); }
-        return finish(root, None, dock);
+        return finish(root, None);
     }
     let inspector_width = (content_width * 0.28).clamp(260., 310.);
     if !context_open && let Some((p, roster)) = project.zip(roster.as_ref()) {
@@ -2651,15 +2608,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
             if work_beside {
-                let team = project_team(s, p, roster, &c, bench_row - bench_width, TeamLayout { dismiss: true, docked, motion: team_motion });
+                let team = project_team(s, p, roster, &c, bench_row - bench_width, TeamLayout { dismiss: true, motion: team_motion });
                 let root = root.child(slot(team));
                 let root = if bench_split { root.child(work_space()) } else { root };
-                return finish(root, None, dock);
+                return finish(root, None);
             }
-            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, TeamLayout { dismiss: true, docked, motion: team_motion }))), None, dock);
+            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, TeamLayout { dismiss: true, motion: team_motion }))), None);
         }
         if split {
-            root = root.child(slot(project_team(s, p, roster, &c, team_width, TeamLayout { dismiss: false, docked, motion: team_motion })));
+            root = root.child(slot(project_team(s, p, roster, &c, team_width, TeamLayout { dismiss: false, motion: team_motion })));
         }
     }
     let in_worker = s.page.is_worker();
@@ -2703,17 +2660,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         column
     };
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
-    // Beside the project team, the closed toggle leads the team's header, the window's
-    // leading corner, so it never sits between the two panes.
-    let chat_docked = docked && !full_work_area && (!split || context_open);
-    let header_edge = (panel_width - header_column) / 2.;
-    // The closed toggle uses the pane's leading edge for every conversation, not the
-    // centered message column. A worker's narrow header still shares the Back row's height.
-    let chat_dock = if narrow && in_worker && project.is_some() {
-        [dock[0], NARROW_CHAT_HEADER_TOP]
-    } else { dock };
-    let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - header_edge).max(0.) } else { 0. };
-    let header_width = (header_column - leading_room).max(1.);
+    let header_width = header_column;
 
     if !mini
         && matches!(s.page, Page::Project(_))
@@ -2738,7 +2685,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let bar = row().key("project-pulls-heading").w_full().min_h(if narrow { 46. } else { 30. })
             .gap(10.).items_center().child(back)
             .child(label("Pull requests", TITLE, c.text).shrink().min_w(0.).max_lines(1));
-        let header = col().w_full().pl(if chat_docked { SIDEBAR_DOCK_CLEARANCE } else { 10. }).pr(10.)
+        let header = col().w_full().pl(10.).pr(10.)
             .pt(if narrow { 2. } else { DESKTOP_CHAT_HEADER_TOP })
             .pb(if narrow { 4. } else { 9. }).border_sides([0., 0., 1., 0.], c.edge_soft);
         let panel = col().key("project-pulls-pane").grow(1.).shrink().min_w(0.).h_full()
@@ -2751,7 +2698,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             ));
         let root = root.child(chat_slot(panel_frame(panel, &c)));
         let root = if bench_split { root.child(work_space()) } else { root };
-        return finish(root, None, chat_dock);
+        return finish(root, None);
     }
 
     let project_pulls = project.filter(|_| matches!(s.page, Page::Project(_)))
@@ -2759,7 +2706,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut header_col = col()
         .w(header_width)
         .pt(if s.embedded { 2. } else if narrow { NARROW_CHAT_HEADER_TOP } else if in_worker && !split && project.is_some() {
-            SIDEBAR_DOCK_TOP
+            10.
         } else { DESKTOP_CHAT_HEADER_TOP })
         .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
@@ -2936,14 +2883,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(face));
     }
     if has_tools {
-        heading = heading.child(list_well(tools.padding(2.), &c, 10.));
+        heading = heading.child(tools.padding(2.));
     }
     let header = col()
         .key("conversation-header")
         .w_full()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
-    let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
-        else { header.items_center() };
+    let header = header.items_center();
     let header_col = header_col.child(heading).children(
         worker_actions.map(|actions| row().w_full()
             .pl(worker_status_slot + heading_gap).child(actions)),
@@ -2965,7 +2911,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .pt(if chat_docked && s.page == Page::Main && leading_room > 0. { SIDEBAR_DOCK_HEIGHT } else { 20. })
+        .pt(20.)
         .px(margin)
         .gap(18.)
         .items_center()
@@ -3339,7 +3285,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     item = item.child(message_bubble(bubble, true, &c).corners([16., 16., 16., 6.]));
                 } else if !body.is_empty() {
-                    item = item.child(content.w_full());
+                    let reply = if s.embedded { content.w_full() } else {
+                        col().w_full().px(14.).py(10.).radius(14.).continuous_corners()
+                            .fill(c.raised).child(content.w_full())
+                    };
+                    item = item.child(reply);
                 }
                 if !inset && !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
@@ -3715,11 +3665,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(if mini { 44. } else { 52. })
                 .py(if mini { 3. } else { 5. })
                 .gap(3.)
-                .radius(16.)
+                .radius(24.)
                 .continuous_corners()
                 .fill(c.composer)
-                .border_gradient(1., c.edge_top, c.edge)
-                .shadow(2., if mini { 5. } else { 16. }, c.shadow)
+                .border(1., c.edge)
                 .on_background_press_tx(|s: &mut State, tx| {
                     s.browser.composer_focused();
                     #[cfg(not(target_os = "ios"))]
@@ -3778,21 +3727,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             chat = chat.h(h);
         }
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
-        return finish(root, Some(float), dock);
+        return finish(root, Some(float));
     }
     let body = if context_open {
         row().key("project-inspector-layout").grow(1.).min_w(0.).h_full()
             .child(body)
-            .child(project_context::view(s, &c, false).w(inspector_width)
+            .child(project_context::view(s, &c).w(inspector_width)
                 .border_sides([0., 0., 0., 1.], c.edge_soft))
     } else { body };
     let chat = panel_frame(body, &c);
     let chat = if !split && project.is_some() { team_fade(chat, team_motion) } else { chat };
     if bench_split {
-        return finish(root.child(chat_slot(chat)).child(work_space()), None, chat_dock);
+        return finish(root.child(chat_slot(chat)).child(work_space()), None);
     }
 
-    finish(root.child(chat_slot(chat)), None, chat_dock)
+    finish(root.child(chat_slot(chat)), None)
 }
 
 /// The mini chat's header: a drag handle with the conversation's mark (arrow keys move it too),

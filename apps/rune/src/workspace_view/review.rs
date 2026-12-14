@@ -551,8 +551,8 @@ fn icon_button(key: &str, name: &str, icon: &'static rune::Icon, c: &Colors) -> 
         .no_window_drag().child(glyph(icon, 15., c.secondary).a11y_hidden())
 }
 
-fn header(docked: bool, c: &Colors) -> El {
-    row().w_full().min_h(52.).pr(12.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 14. }).gap(8.).items_center()
+fn header(c: &Colors) -> El {
+    row().w_full().min_h(52.).pr(12.).pl(14.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
 }
 
@@ -584,10 +584,10 @@ fn segments(s: &State, c: &Colors) -> El {
     bar
 }
 
-fn list_view(s: &State, c: &Colors, docked: bool) -> El {
+fn list_view(s: &State, c: &Colors) -> El {
     let panel = &s.review;
     let now = crate::work_area_project::models::now_secs();
-    let mut top = header(docked, c).child(label("Review", LABEL, c.text));
+    let mut top = header(c).child(label("Review", LABEL, c.text));
     if panel.waiting() > 0 {
         top = top.child(chip(&panel.waiting().to_string(), c.on_action, c.action));
     }
@@ -813,12 +813,12 @@ fn compose_view(s: &State, compose: &Compose, c: &Colors) -> El {
         .child(footer)
 }
 
-fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: bool) -> El {
+fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
     let panel = &s.review;
     let item = &detail.item;
     let now = crate::work_area_project::models::now_secs();
     let url = item.url.clone();
-    let mut top = header(narrow && docked, c);
+    let mut top = header(c);
     if narrow {
         top = top.child(icon_button("review-back", "Back", &icons::CHEVRON_LEFT, c)
             .on_press(|s: &mut State| s.review.deselect()));
@@ -990,13 +990,13 @@ fn viewer_view(s: &State, id: &str, c: &Colors) -> El {
 }
 
 /// The whole Review page.
-pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
+pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     let panel = &s.review;
     let narrow = width < 760.;
     let main = if let Some(id) = &panel.viewer {
         Some(viewer_view(s, id, c))
     } else if let Some(detail) = &panel.detail {
-        Some(detail_view(s, detail, c, narrow, docked && narrow))
+        Some(detail_view(s, detail, c, narrow))
     } else if panel.selected.is_some() {
         Some(col().w_full().h_full().center()
             .child(match &panel.detail_error {
@@ -1005,10 +1005,10 @@ pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
             }))
     } else { None };
     let body = if narrow {
-        main.unwrap_or_else(|| list_view(s, c, docked))
+        main.unwrap_or_else(|| list_view(s, c))
     } else {
         row().w_full().h_full().min_h(0.)
-            .child(col().w(360.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c, docked)))
+            .child(col().w(360.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c)))
             .child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(||
                 col().w_full().h_full().center().child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 22., c.muted).a11y_hidden()))))
     };
