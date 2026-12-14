@@ -1307,6 +1307,10 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
       return { delivered: true, threadId: `persona:${id}`, messageId: sourceMessageId ?? "m1" };
     },
     async read(id) {
+      if (id === actAs.projectBots()[0]?.id) return { messages: [
+        { from: "to persona", text: "Do not read other prompts." },
+        { from: "Calendar", text: "The date picker is fixed." },
+      ] };
       return { id, messages: [{ role: "assistant", text: "Focus on the PR first." }] };
     },
     working: () => false,
@@ -1356,7 +1360,18 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
   });
 
   let deviceAllowed = true;
-  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed)!;
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed, undefined, {
+    searchWeb: async () => ({ ok: false, error: "fixture" }),
+  })!;
+  const near = await voice.projectUpdate!("the Calender project");
+  assert.ok(!near.ok);
+  assert.match(near.error, /Closest registered project: Calendar/);
+  const report = await voice.projectUpdate!("the Calendar project");
+  assert.ok(report.ok);
+  assert.deepEqual(JSON.parse(report.result), {
+    project: "Calendar", latestReport: "The date picker is fixed.", working: false, needsBriefing: false,
+  });
+  assert.equal((await voice.projectUpdate!("other")).ok, false);
 
   // 1. Personal memory save + recall + verbatim evidence & secret guards.
   const savedLoc = await voice.rememberFact!(
@@ -1366,6 +1381,7 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
     () => true,
   );
   assert.equal(savedLoc.ok, true);
+  assert.equal(voice.weatherLocation!(), "Denver, CO");
   const savedName = await voice.rememberFact!(
     { key: "owner.name", category: "profile", value: "Alex", evidence: "My name is Alex" },
     "voice-mem-2",

@@ -5,6 +5,7 @@ import type {
   PullRequestReviewGuide,
   TextGenerationError,
   GroupIntent,
+  VoiceResearch,
   VoiceOverview,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
@@ -96,6 +97,12 @@ export type ReviewGuideGenerationResult = Omit<
 >;
 
 export interface ProviderTextGeneration {
+  readonly voiceResearch?: (input: {
+    cwd: string;
+    context: string;
+    modelSelection: ModelSelection;
+  }) => Effect.Effect<typeof VoiceResearch.Type, TextGenerationError>;
+
   readonly groupIntent?: (input: {
     cwd: string;
     context: string;

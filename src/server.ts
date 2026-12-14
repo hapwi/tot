@@ -1629,7 +1629,17 @@ const server = createServer(async (req, res) => {
                 const spoken = units.filter((unit) => safeMemoryText(unit)).slice(0, 3).join(" ");
                 return `Tot ${release.version}, from its published GitHub release. ${spoken ? spoken.slice(0, 700) : "There are no readable release notes."}`;
               },
-              searchWeb: openAIVoiceWebSearch(() => voiceKey.read()?.key, pairing.instanceId),
+              searchWeb: openAIVoiceWebSearch(() => voiceKey.read()?.key, pairing.instanceId, {
+                async research(context, signal) {
+                  const secret = (await readFile(chatProvider.rpc.runtime().secretFile, "utf8")).trim();
+                  if (signal?.aborted || !mayUseDevice() || !sameVoiceCallBinding(voiceBinding(), binding) ||
+                      store.get("coordinator-backend") === "paused") return null;
+                  const threadId = binding.threadId;
+                  const messageId = crypto.randomUUID();
+                  const proof = totFactProof({ threadId: `voice-research:${threadId}`, messageId, text: context }, secret);
+                  return chatProvider.rpc.request("server.voiceResearch", { threadId, messageId, context, proof }, { timeoutMs: 26_000, signal });
+                },
+              }),
             })
             : null;
           if (!voiceChat) {

@@ -10,7 +10,7 @@ import type { ProjectPullRequestListPage } from "../chat/project-pull-requests.t
 import { readRegisteredProjectPullRequests } from "../chat/project-pull-requests.ts";
 import { readUsage } from "../chat/usage.ts";
 import { readMemory } from "../memory.ts";
-import { applyMemoryCandidates, rememberedOwnerName, safeMemoryText } from "../personal-memory.ts";
+import { applyMemoryCandidates, memoryProfile, rememberedOwnerName, safeMemoryText } from "../personal-memory.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import { appControlTools, projectHandoffConflict, projectIdentity } from "../chat/specialist-routing.ts";
 import { settingsProjects } from "../projects.ts";
@@ -139,6 +139,12 @@ export function mainVoiceChat(
         const info = describe(item);
         const aliases = projectAliasList(info, readOnly).map(spokenProjectName).filter(Boolean);
         const matched = aliases.some((alias) => {
+          // A single sound can change in transcription. Suggest the name, never dispatch on it.
+          const candidate = alias.replaceAll(" ", "");
+          if (readOnly && compact.length >= 7 && candidate.length === compact.length) {
+            const first = [...compact].findIndex((letter, index) => letter !== candidate[index]);
+            if (first >= 0 && compact.slice(first + 1) === candidate.slice(first + 1)) return true;
+          }
           const aliasTokens = alias.split(" ").filter(Boolean);
           return (
             queryTokens.every((token) =>
@@ -1108,6 +1114,27 @@ export function mainVoiceChat(
     }
   };
 
+  const projectUpdate = async (name: string): Promise<VoiceToolResult> => {
+    assertCurrent();
+    const resolved = resolveRegisteredProject(name);
+    if (!resolved.ok) return resolved;
+    const project = resolved.project;
+    const bot = project && chat.actAs?.projectBots().find((item) => item.projectId === project.id);
+    const delivery = chat.actAs?.delivery;
+    if (!project || !bot || !delivery) return { ok: false, error: "I can’t read that project lead’s conversation." };
+    const recent = await delivery.read(bot.id, 8) as { messages?: { from: string; text: string }[] };
+    assertCurrent();
+    if (!registeredProjects()?.some((item) => item.id === project.id))
+      return { ok: false, error: "That project is no longer available." };
+    const reports = (recent.messages ?? []).filter((item) => item.from === bot.name && item.text?.trim());
+    const latest = reports.at(-1)?.text;
+    if (latest && !safeMemoryText(latest)) return { ok: false, error: "The latest report may contain credentials." };
+    const working = delivery.working(bot.id);
+    return { ok: true, result: JSON.stringify({
+      project: project.title, working, latestReport: latest?.slice(0, 1600), needsBriefing: !working && !latest,
+    }) };
+  };
+
   const listPersonasTool = async (input: { persona?: string }): Promise<VoiceToolResult> => {
     assertCurrent();
     const actAs = chat.actAs;
@@ -1350,7 +1377,7 @@ export function mainVoiceChat(
     ...(chat.routines ? { listRoutines: listRoutinesTool, manageRoutine: manageRoutineTool } : {}),
     ...(chat.actAs ? {
       listPersonas: listPersonasTool,
-      ...(chat.actAs.delivery ? { delegatePersona: delegatePersonaTool } : {}),
+      ...(chat.actAs.delivery ? { delegatePersona: delegatePersonaTool, projectUpdate } : {}),
     } : {}),
     async openTasks(projectName) {
       try {
@@ -1375,6 +1402,12 @@ export function mainVoiceChat(
       },
     } : {}),
     ...(options.searchWeb ? {
+      weatherLocation() {
+        assertCurrent();
+        const fact = memoryProfile(chat.store, { query: "weather.location", compactRecall: true }).facts
+          .find((item) => item.projectId === "__workspace__" && item.key === "weather.location" && item.status === "current");
+        return voiceContextText(fact?.value, 100);
+      },
       async searchWeb(query: string, signal?: AbortSignal) {
         assertCurrent();
         if (!safeMemoryText(query))

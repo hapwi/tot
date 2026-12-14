@@ -15,6 +15,8 @@ export type VoiceRoute =
   | { kind: "running_work"; projectName?: string }
   | { kind: "release_notes"; version: string }
   | { kind: "shipped_update"; projectName?: string }
+  | { kind: "project_update"; projectName: string }
+  | { kind: "weather"; city?: string }
   | { kind: "project_inventory" }
   | { kind: "project_handoff"; name: string }
   | { kind: "share_to_main" }
@@ -26,6 +28,8 @@ export type VoiceToolCapabilities = {
   runningWork: boolean;
   releaseNotes: boolean;
   shippedUpdate?: boolean;
+  projectUpdate?: boolean;
+  weatherLocation?: boolean;
   pullRequestDetail?: boolean;
   projects: boolean;
   searchWeb: boolean;
@@ -92,8 +96,7 @@ const EXPLICIT_EXTERNAL_PROJECT =
   /^(?:(?:okay|hey|so|please|tot)[, ]+|(?:can|could|would) you )*(?:ask|tell|message|send a message to) .+|what(?:'s| is) the latest in /iu;
 
 /**
- * Project updates, research, and coordination belong to this call's Main Tot chat.
- * Narrow release reads and explicit "ask X to Y" handoffs are classified earlier.
+ * Older hosts use Main for project research. Tool-capable calls handle it directly.
  */
 export function deeperMainWork(text: string) {
   const question = normalized(text).replace(COMMAND_PREFACE, "").replace(/[.!?]+$/gu, "").trim();
@@ -175,7 +178,7 @@ export function routeVoiceTurn(
       return { kind: "release_notes", version: "latest" };
   }
 
-  // Main chat is this call's own chat area: voice reads it and posts into it directly.
+  // Explicit Main references are separate from ordinary in-call follow-ups.
   if (capabilities.readMainChat && readsMainChat(text)) return { kind: "voice_agent" };
   if (capabilities.postToMain && postsIntoMainChat(text)) return { kind: "voice_agent" };
 
@@ -190,6 +193,12 @@ export function routeVoiceTurn(
       : { kind: "project_handoff", name: projectIntent.name };
   }
 
+  if (capabilities.searchWeb && capabilities.weatherLocation) {
+    const weather = /^(?:what(?:'s| is)|how(?:'s| is)|check|look up|tell me|give me) (?:the )?(?:current |latest )?(?:weather|forecast)(?: like)?(?: today| tomorrow| right now| outside)?(?: (?:in|for) ([\p{L} ,.'-]{2,80}?))?(?: today| tomorrow| right now)?[.?!]*$/iu
+      .exec(text.trim().replace(COMMAND_PREFACE, ""));
+    if (weather) return { kind: "weather", city: weather[1]?.trim() };
+  }
+
   if (externalLookupQuestion(text)) {
     if (!capabilities.searchWeb || (WEATHER_WITHOUT_CITY.test(text.trim()) && !capabilities.memory)) {
       return { kind: "main_chat", lookup: "external" };
@@ -197,7 +206,14 @@ export function routeVoiceTurn(
     return { kind: "voice_agent" };
   }
 
-  if (deeperMainWork(text)) return { kind: "main_chat", lookup: null };
+  if (capabilities.projectUpdate) {
+    const question = normalized(text).replace(COMMAND_PREFACE, "");
+    const project = /^(?:what(?:'s| is| was) (?:the )?latest(?: update)? (?:in|on|from|for)|(?:give me |tell me )?(?:an? |any )?(?:updates?|status|progress) (?:on|for|from)|catch me up on) (.+)$/iu.exec(question)?.[1];
+    if (project && (/ project$/u.test(project) || options.recognizesReleaseProject?.(project)))
+      return { kind: "project_update", projectName: project };
+  }
+  if (deeperMainWork(text)) return capabilities.projectUpdate
+    ? { kind: "voice_agent" } : { kind: "main_chat", lookup: null };
 
   if (isDirectMainCommand(text, capabilities) || (!capabilities.projects && EXPLICIT_EXTERNAL_PROJECT.test(text.trim()))) {
     return { kind: "main_chat", lookup: null };
@@ -355,6 +371,12 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
       },
     });
   }
+  if (capabilities.projectUpdate) tools.push({
+    type: "function",
+    name: "get_project_update",
+    description: "Read the latest reports and current activity from one registered project lead without starting work. Use for project news and follow-ups. A report is not independent proof of shipment.",
+    parameters: { type: "object", properties: { project: { type: "string", description: "Name of the registered project." } }, required: ["project"], additionalProperties: false },
+  });
   if (capabilities.shippedUpdate) tools.push({
     type: "function",
     name: "get_shipped_update",
@@ -666,7 +688,7 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
       type: "function",
       name: "read_main_chat",
       description:
-        "Read the latest messages in Main chat, your own chat area shown under this call: what the caller typed, pasted or attached there, and what Main chat answered or finished. Read-only.",
+        "Read the latest messages in the separate Main chat when the caller refers to it, including what the caller typed, pasted or attached there, and what Main chat answered or finished. Read-only.",
       parameters: {
         type: "object",
         properties: {
@@ -705,7 +727,7 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
     type: "function",
     name: "ask_main_tot",
     description:
-      "Hand this call's Main Tot chat the caller's request when it needs deeper thinking, research, a project update, or coordination, and also for work voice cannot do directly: interactive desktop browser tabs, connected third-party apps, shell or code execution outside a named project bot, visuals, persona editing, routine deletion, or an approval. Say nothing in that response. Never use it for ordinary conversation or a question another voice tool can verify.",
+      "Hand off only when the caller explicitly requests Main or execution needs a capability missing from this call, such as interactive desktop browser tabs, connected third-party apps, shell or code execution outside a named project bot, visuals, persona editing, routine deletion, or an approval. Say nothing in that response. Never use it for ordinary conversation or a question another voice tool can verify.",
     parameters: {
       type: "object",
       properties: {

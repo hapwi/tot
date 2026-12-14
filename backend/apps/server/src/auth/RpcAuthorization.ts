@@ -66,6 +66,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverProbe]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGenerateTitle]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverVoiceResearch]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGroupIntent]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGenerateVoiceOverview]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,

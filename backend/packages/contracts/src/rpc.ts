@@ -472,6 +472,7 @@ export const WS_METHODS = {
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
   serverGenerateTitle: "server.generateTitle",
+  serverVoiceResearch: "server.voiceResearch",
   serverGroupIntent: "server.groupIntent",
   serverGenerateVoiceOverview: "server.generateVoiceOverview",
   serverRefreshProviders: "server.refreshProviders",
@@ -620,6 +621,19 @@ const WsServerGenerateTitleRpc = Rpc.make(WS_METHODS.serverGenerateTitle, {
 export const GroupIntent = Schema.Struct({
   intent: Schema.Literals(["answer", "quiet", "clarify", "stop"]),
   recipients: Schema.Array(Schema.String),
+});
+
+export const VoiceResearch = Schema.Struct({ answer: Schema.String, sources: Schema.Array(Schema.String) });
+
+const WsServerVoiceResearchRpc = Rpc.make(WS_METHODS.serverVoiceResearch, {
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    messageId: Schema.String.check(Schema.isMaxLength(80)),
+    context: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+    proof: Schema.String.check(Schema.isMaxLength(64)),
+  }),
+  success: VoiceResearch,
+  error: Schema.Union([TextGenerationError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGroupIntentRpc = Rpc.make(WS_METHODS.serverGroupIntent, {
@@ -1962,6 +1976,7 @@ export const HostRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerGenerateTitleRpc,
+  WsServerVoiceResearchRpc,
   WsServerGroupIntentRpc,
   WsServerGenerateVoiceOverviewRpc,
   WsServerRefreshProvidersRpc,

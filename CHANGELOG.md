@@ -4,6 +4,7 @@
 
 ### Improved
 
+- Live Voice uses your original speech for conversational replies, keeps track of the last spoken answer and checks project reports directly. Weather uses the named or saved city. A private Codex lookup can recover a failed public search without opening a Main chat turn.
 - Desktop Projects, Review tabs, model controls and saved prompts have clearer depth and spacing. Suggestions put Tab beside the text. Dictation shows a live microphone waveform with compact cancel and finish controls.
 - Sent messages enter at full height. Agent replies stream directly on the page, and a dotted activity indicator shows when Tot is working.
 - Desktop Settings makes nested panels easier to distinguish across themes. What’s new has a clearer heading, divider and release list.

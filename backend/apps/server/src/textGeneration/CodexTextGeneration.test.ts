@@ -329,6 +329,27 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     ),
   );
 
+  it.effect("isolates voice research with only live web search", () => {
+    const output = { answer: "Sunny.", sources: ["https://weather.gov/"] };
+    return withFakeCodexEnv(
+      {
+        output: JSON.stringify(output),
+        mcpServers: [{ name: "workspace", enabled: true }],
+        requireArg: '--config mcp_servers={"workspace"={enabled=false}} --config web_search="live" --disable shell_tool --disable unified_exec --disable multi_agent --disable multi_agent_v2 --disable remote_plugin --ephemeral',
+        requireReasoningEffort: "low",
+        stdinMustContain: "Weather in Phoenix?",
+      },
+      (textGeneration) => Effect.gen(function* () {
+        const result = yield* textGeneration.voiceResearch!({
+          cwd: process.cwd(),
+          context: 'Weather in Phoenix?',
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        });
+        expect(result).toEqual(output);
+      }),
+    );
+  });
+
   it.effect("selects a room speaker for group intent without tools or persistent state", () => {
     const output = { intent: "answer", recipients: ["m1"] };
     return withFakeCodexEnv(
