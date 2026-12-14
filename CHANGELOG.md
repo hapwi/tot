@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Desktop keeps the sidebar toggle beside the window controls through resizes and pane changes. The project list, message surfaces and composer are simpler, with Inter by default and saved font choices preserved.
+- Live Voice docks in the sidebar and floats when you hide it. Switch to compact controls, show captions or retry from any chat. The waveform follows speech from the center out. On iPhone, the orb responds to call audio and shows the current state. Calls prioritize direct lookups and shorter spoken briefings.
 - iPhone navigation now groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and readable system colors.
 - Project toolbar buttons stay compact and aligned when you narrow the desktop window.
 - Scheduled personas recover from a retired background browser by using the connected host browser. Main no longer treats a notification’s missing browser as evidence that the persona is offline.

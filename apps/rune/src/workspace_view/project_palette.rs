@@ -100,21 +100,14 @@ fn shortcut() -> &'static str {
     if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }
 }
 
-pub(super) fn trigger(c: &Colors, narrow: bool, open_now: bool) -> El {
-    let mut trigger = row().key("project-search")
+pub(super) fn trigger(c: &Colors, open_now: bool) -> El {
+    row().key("project-search")
         .role("button").label("Find a project").has_popup(HasPopup::Dialog)
         .expanded(open_now).help(format!("Find a project ({})", shortcut()))
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
         .on_press_tx(|s: &mut State, tx| open(s, tx, Some("project-search")))
-        .w_full().h(if narrow { 42. } else { 30. }).pl(RAIL_ROW_PAD).pr(9.)
-        .gap(10.).items_center().radius(8.).continuous_corners()
-        .fill(c.search).hover_fill(c.hover).border_gradient(1., c.edge, c.edge_soft)
-        .child(rail_mark(glyph(&icons::SEARCH, 13., c.muted)))
-        .child(label("Find a project…", NAV_ITEM, c.muted).grow(1.).min_w(0.).max_lines(1));
-    if !narrow {
-        trigger = trigger.child(keycap(shortcut(), c));
-    }
-    trigger
+        .size(28., 28.).center().radius(7.).hover_fill(c.hover).focus_fill(c.hover)
+        .child(glyph(&icons::SEARCH, 14., c.secondary))
 }
 
 fn keycap(text: &str, c: &Colors) -> El {

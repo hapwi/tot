@@ -489,9 +489,8 @@ fn room_mark(s: &State, room: &GroupRoom, size: f32, c: &Colors) -> El {
     }.a11y_hidden()
 }
 
-/// A pane header; when it is the leftmost pane under the docked sidebar toggle it clears it.
-fn header(docked: bool, c: &Colors) -> El {
-    row().w_full().min_h(52.).pr(12.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 12. }).gap(8.).items_center()
+fn header(c: &Colors) -> El {
+    row().w_full().min_h(52.).pr(12.).pl(12.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
 }
 
@@ -501,9 +500,9 @@ fn when(at: &str, now: i64) -> String {
 }
 
 /// The room list: every chat, most active first, with who is replying.
-fn room_list(s: &State, c: &Colors, docked: bool) -> El {
+fn room_list(s: &State, c: &Colors) -> El {
     let now = crate::work_area_project::models::now_secs();
-    let header = row().w_full().min_h(52.).pr(10.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
+    let header = row().w_full().min_h(52.).pr(10.).pl(16.)
         .gap(8.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(label("Chats", LABEL, c.text).grow(1.))
         .child(icon_button("group-new", "New chat", &PLUS, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -573,7 +572,7 @@ fn back_button(c: &Colors) -> El {
     })
 }
 
-fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: bool) -> El {
+fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool) -> El {
     let busy = s.group_chat.job.is_pending();
     let mut choices = list_well(col(), c, 12.).w_full().padding(4.).gap(2.);
     for (id, name, kind) in candidates(s) {
@@ -604,7 +603,7 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool, docked: 
         .child(label("Members", SECTION, c.muted).pt(4.))
         .child(choices)
         .children(s.group_chat.error.as_ref().map(|e| label(e, META, c.error).wrap().role("alert")));
-    let mut header = header(docked, c);
+    let mut header = header(c);
     if narrow { header = header.child(back_button(c)); }
     col().key("group-creator").w_full().h_full().min_h(0.)
         .child(header.child(label("New chat", LABEL, c.text).grow(1.)).child(create_button))
@@ -781,11 +780,11 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
             .on_press_tx(send)))
 }
 
-fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, docked: bool) -> El {
+fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool) -> El {
     let panel = &s.group_chat;
     let now = crate::work_area_project::models::now_secs();
     let people = format!("{} {}", room.members.len(), if room.members.len() == 1 { "member" } else { "members" });
-    let mut header = header(docked, c);
+    let mut header = header(c);
     if narrow { header = header.child(back_button(c)); }
     let details = row().key("group-details").h(28.).px(9.).gap(6.).items_center().radius(8.).no_window_drag()
         .continuous_corners().border(1., c.edge_soft)
@@ -867,7 +866,7 @@ fn save_goal(s: &mut State) {
 }
 
 /// The details panel: members (add, remove), the chat's name and deleting it.
-fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
+fn details_view(s: &State, room: &GroupRoom, c: &Colors) -> El {
     let panel = &s.group_chat;
     let busy = panel.job.is_pending();
     let mut body = col().w_full().gap(14.).px(14.).py(12.)
@@ -996,7 +995,7 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
             .child(quiet_button("group-delete-confirm", "Delete", c.error, c).disabled(busy)
                 .on_press(move |s: &mut State| { run(s, json!({"action": "delete", "id": id.clone()}), |_| Ok(Done::Deleted)); })));
     col().key("group-details-panel").w_full().h_full().min_h(0.)
-        .child(header(docked, c)
+        .child(header(c)
             .child(label("Details", LABEL, c.text).grow(1.))
             .child(icon_button("group-details-close", "Close details", &crate::hugeicons::CANCEL, c)
                 .on_press(|s: &mut State| { s.group_chat.details = false; s.group_chat.confirm_delete = false; })))
@@ -1005,7 +1004,7 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors, docked: bool) -> El {
 }
 
 /// Chats before the first one: what a chat is for, with a few of the bots it could hold.
-fn welcome(s: &State, c: &Colors, docked: bool) -> El {
+fn welcome(s: &State, c: &Colors) -> El {
     let picks = candidates(s).into_iter().skip(1).take(4).collect::<Vec<_>>();
     let size = 40.;
     let ring = 3.;
@@ -1034,7 +1033,7 @@ fn welcome(s: &State, c: &Colors, docked: bool) -> El {
             tx.focus_when_shown("group-create-name", true);
         }));
     col().key("group-welcome").w_full().h_full().min_h(0.)
-        .child(header(docked, c).child(label("Chats", LABEL, c.text).grow(1.)))
+        .child(header(c).child(label("Chats", LABEL, c.text).grow(1.)))
         .child(col().w_full().grow(1.).min_h(0.).px(24.).py(24.).center()
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
@@ -1049,28 +1048,27 @@ fn empty_main(c: &Colors) -> El {
 }
 
 /// The whole Chats page.
-pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
+pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     let panel = &s.group_chat;
     let narrow = width < 760.;
     panel.single_pane.set(narrow);
     let details_open = panel.details && panel.creator.is_none() && room(s).is_some();
     // A room with its details open needs the width; the list steps aside below this.
     let list_shown = !narrow && !(details_open && width < 1180.);
-    let main_docked = docked && !list_shown;
     let main = if let Some(creator) = &panel.creator {
-        Some(creator_view(s, creator, c, narrow, main_docked))
+        Some(creator_view(s, creator, c, narrow))
     } else {
-        room(s).map(|room| room_view(s, room, c, narrow, main_docked))
+        room(s).map(|room| room_view(s, room, c, narrow))
     };
-    let details = details_open.then(|| room(s)).flatten().map(|room| details_view(s, room, c, narrow && docked));
+    let details = details_open.then(|| room(s)).flatten().map(|room| details_view(s, room, c));
     let body = if main.is_none() && s.catalog.groups.is_empty() {
-        welcome(s, c, docked)
+        welcome(s, c)
     } else if narrow {
-        details.or(main).unwrap_or_else(|| room_list(s, c, docked))
+        details.or(main).unwrap_or_else(|| room_list(s, c))
     } else {
         let mut layout = row().w_full().h_full().min_h(0.);
         if list_shown {
-            layout = layout.child(col().w(280.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(room_list(s, c, docked)));
+            layout = layout.child(col().w(280.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(room_list(s, c)));
         }
         layout = layout.child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(|| empty_main(c))));
         if let Some(details) = details {
