@@ -758,7 +758,7 @@ fn worker_button(
 
 const RAIL_ROW_PAD: f32 = 10.;
 /// The rail's content (search field, project card, footer) ends this far before its edge.
-const RAIL_TRAILING_PAD: f32 = 10. - INSET;
+const RAIL_TRAILING_PAD: f32 = 8.;
 
 
 fn rail_mark(icon: El) -> El {
@@ -817,14 +817,13 @@ fn home_trailing(s: &State, c: &Colors) -> El {
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
-    let pad = if narrow { 4. } else { 10. };
+    let pad = if narrow { 4. } else { 8. };
     let mut nav = col()
         .key("channels")
         .w(width)
         .h_full()
         .min_h(0.)
         .pl(pad)
-        // The panel gap already supplies part of the rail’s trailing inset.
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
         .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
 
@@ -1387,6 +1386,17 @@ fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
             .child(value).child(meter));
     }
     Some((group, width))
+}
+
+fn jump_button(key: &'static str, touch: bool, mini: bool, fresh: bool, c: &Colors) -> El {
+    let jump = if fresh { "New messages" } else { "Jump to latest" };
+    row().key(key).h(if touch { 44. } else { 30. }).px(if mini { 9. } else { 12. })
+        .help(jump).gap(6.).items_center().radius(15.).continuous_corners()
+        .fill(c.composer).hover_fill(c.hover).border_gradient(1., c.edge_top, c.edge)
+        .shadow(2., 8., c.shadow).cursor(Cursor::Pointer).role("button")
+        .label(jump).focusable(true).press_on_return()
+        .child(glyph(&icons::ARROW_DOWN, 12., if fresh { c.accent } else { c.secondary }))
+        .children((!mini).then(|| label(jump, LABEL, if fresh { c.accent } else { c.text })))
 }
 
 fn panel_frame(panel: El, c: &Colors) -> El {
@@ -2379,7 +2389,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 && let Some((pins, pins_w)) = pinned_usage(s, &c)
                 && thread_x + pins_w <= thread_end
             {
-                window = window.child(pins.absolute(thread_x, chrome_y + (CHROME_BAND_H - PIN_H) / 2.).frame_motion(rail_motion));
+                // Keep value changes instant inside the strip. Move the parent with
+                // the rail so the meters and their hit targets travel together.
+                window = window.child(el().key("usage-motion").size(pins_w, PIN_H)
+                    .absolute(chrome_start, chrome_y + (CHROME_BAND_H - PIN_H) / 2.)
+                    .offset(thread_x - chrome_start, 0.).offset_motion(rail_motion)
+                    .instant_entrances().child(pins));
             }
             // Keep the strip mounted at the same offscreen origin as the pane. Clip
             // its path before the fixed window actions, including on rapid reversals.
@@ -2457,8 +2472,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Keep the real rail alive and translate it rather than animating presence. Its
         // width is reserved separately so pane reflow, the rail and its toggle share one
         // spring, including mid-flight reversals, with no opacity animation.
-        let nav = navigation(s, &c, rail_width, false)
-            .fill(c.chrome)
+        let nav = el().key("rail-slide").w(rail_width).h_full().pl(inset)
+            .child(panel_face(navigation(s, &c, rail_width - inset, false), &c, PANEL_RADIUS, true))
             .absolute(0., 0.).offset(if rail { 0. } else { -rail_width }, 0.)
             .instant_entrances().paint_contained_self().offset_motion(rail_motion);
         root = root.child(el().key("rail-clip")
@@ -3378,32 +3393,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Like a messaging app: when replies arrived below while you read back, say so.
         let fresh = matches!(s.unread_visit,
             Some(crate::UnreadVisit::Waiting { live: true, .. } | crate::UnreadVisit::Placed { live: true, .. }));
-        let jump = if fresh { "New messages" } else { "Jump to latest" };
-        let jump_color = if fresh { c.accent } else { c.text };
         stage = stage.child(
-            row()
-                .pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
+            row().pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
                 .justify_center()
-                .child(
-                    row()
-                        .key("jump-latest")
-                        .h(if s.embedded { 44. } else { 30. })
-                        .px(if mini { 9. } else { 12. })
-                        .help(jump)
-                        .gap(6.)
-                        .items_center()
-                        .radius(15.)
-                        .continuous_corners()
-                        .fill(c.composer)
-                        .hover_fill(c.hover)
-                        .border_gradient(1., c.edge_top, c.edge)
-                        .shadow(2., 8., c.shadow)
-                        .cursor(Cursor::Pointer)
-                        .role("button")
-                        .label(jump)
-                        .focusable(true)
-                        .press_on_return()
-                        .on_press_tx(|s: &mut State, tx| {
+                .child(jump_button("jump-latest", s.embedded, mini, fresh, &c)
+                    .on_press_tx(|s: &mut State, tx| {
                             // Land on the first new message when it's below; otherwise the end.
                             if matches!(s.unread_visit, Some(crate::UnreadVisit::Placed { live: true, .. }))
                                 && s.unread_divider_below() {
@@ -3412,10 +3406,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 s.away_from_latest = false;
                                 tx.scroll_to_bottom("transcript");
                             }
-                        })
-                        .child(glyph(&icons::ARROW_DOWN, 12., if fresh { c.accent } else { c.secondary }))
-                        .children((!mini).then(|| label(jump, LABEL, jump_color))),
-                ),
+                        })),
         );
     }
     // The panel colour behind the line, fading upward, so chat text never reads through it.

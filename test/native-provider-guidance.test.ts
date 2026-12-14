@@ -1,3 +1,5 @@
+import { callSharedSkill } from "../src/shared-skills.ts";
+import { Store } from "../src/store.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -67,20 +69,26 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /prose adds only the takeaway, caveat or next step, never a restatement/);
     assert.doesNotMatch(instructions, /Use a matching card for sourced, structured answers in chat/);
     if (threadId === "tot-chat:main") assert.match(instructions, /one strong focal point/);
-    assert.match(instructions, /routine and persona results/);
+    assert.match(instructions, /tot_skills action=read id=tot:result-cards/);
+    assert.doesNotMatch(instructions, /agenda: \{|score: \{/);
     assert.match(instructions, /Cards grant no new permissions/);
-    assert.match(instructions, /Use any accurate sports source/);
-    assert.match(instructions, /Score cards show the result only/);
-    assert.doesNotMatch(instructions, /include boxScore|boxScore\.groups|boxScore\.expanded/);
-    assert.match(
-      instructions,
-      /source URLs are internal provenance metadata, not visible source footers or outbound actions/,
-    );
-    assert.match(
-      instructions,
-      /Match the requested teams, calendar date, season and user timezone/,
-    );
   }
+  const store = new Store(directory);
+  t.after(() => store.close());
+  const guide = callSharedSkill(store, "fixture", { action: "read", id: "tot:result-cards" }).content[0]!.text;
+  assert.throws(() => callSharedSkill(store, "fixture", { action: "read", id: "tot:result-cards", file: "../x" }));
+  assert.match(guide, /routine and persona results/);
+  assert.match(guide, /Use any accurate sports source/);
+  assert.match(guide, /Score cards show the result only/);
+  assert.doesNotMatch(guide, /include boxScore|boxScore\.groups|boxScore\.expanded/);
+  assert.match(
+    guide,
+    /source URLs are internal provenance metadata, not visible source footers or outbound actions/,
+  );
+  assert.match(
+    guide,
+    /Match the requested teams, calendar date, season and user timezone/,
+  );
   for (const workspace of [join(directory, "workspace"), join(directory, "repository"), undefined]) {
     const instructions = totChatApplicationInstructions(workspace, "thread:delegated-task:fixture");
     assert.doesNotMatch(instructions, /Native result cards|Presentation choice|agenda: \{/);

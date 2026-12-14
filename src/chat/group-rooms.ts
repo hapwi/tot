@@ -121,6 +121,9 @@ function addressedByName(text: string, members: Member[]) {
 
 // These turns continue an exchange without changing its subject or asking for work.
 const FOLLOW_UP = /^(?:does (?:this|that|it) (?:make sense|sound (?:right|good)|work)|make sense|are we (?:good|clear|aligned)|what do you (?:mean|think)|can you (?:explain|clarify|elaborate)|why|how so|thoughts|right)[?!. ]*$/iu;
+// Only whole directives are unambiguous. Quoted instructions and exclusions
+// inside longer requests still need the meaning of the complete message.
+const SILENCE = /^(?:please[, ]+)?(?:no (?:reply|response) (?:needed|required)|(?:do not|don['’]?t|no need to) (?:respond|reply|answer))[.! ]*$/iu;
 const NO_REPLY = /\b(?:no (?:reply|response) (?:needed|required)|(?:do not|don['’]?t|no need to) (?:respond|reply|answer))\b/iu;
 
 function lastSpeaker(room: GroupRoom, history: GroupMessage[]) {
@@ -348,17 +351,23 @@ export class GroupRooms {
     const qualified = /\b(?:except|instead|rather than|excluding|only)\b|\bnot\s+@/iu.test(body);
     const start = body.toLowerCase().replace(/^(?:hey|hi|hello)[, ]+/u, "");
     const rest = named && start.startsWith(named.name.toLowerCase()) ? start.slice(named.name.length) : "";
-    const plainAddress = /^(?:[,:!?—]|\s+(?:can|could|would|will|do|are) you\b|\s+please\b)/u.test(rest) &&
+    const plainAddress = /^(?:[,:!?—]|\s+(?:can|could|would|will|do|are) you\b|\s+(?:please|check|what|how)\b)/u.test(rest) &&
       !body.includes("@") && !members.some(m => rest.includes(m.name.toLowerCase()));
+    const broadcast = /^(?:everyone|team|you all|both of you)[,:!]\s+/iu.test(body) &&
+      (!/^both of you/i.test(body) || members.length === 2) &&
+      !body.includes("@") && !members.some(member => start.includes(member.name.toLowerCase()));
+    const silent = SILENCE.test(body) || (ids.length === 1 && body.startsWith("@") &&
+      members.some(m => m.id === ids[0] && start.startsWith("@" + m.name.toLowerCase()) &&
+        SILENCE.test(start.slice(1 + m.name.length).replace(/^[,: ]+/u, ""))));
     const solo = room.memberIds.length === 1;
     const direct = solo || !this.host.classify || /^(?:thanks|thank you|ok|okay|got it|noted)[.! ]*$/iu.test(body) ||
       (!qualified && !NO_REPLY.test(body) && (
         (body.startsWith("@") && (everyone || ids.length > 0) && !body.slice(1).includes("@")) ||
-        plainAddress || /^(?:hey|hi|hello)[, ]+(?:everyone|team|guys)[.!? ]*$/iu.test(body) ||
+        plainAddress || broadcast || /^(?:hey|hi|hello)[, ]+(?:everyone|team|guys)[.!? ]*$/iu.test(body) ||
         (FOLLOW_UP.test(body) && !!previous && !this.routing.has(roomId))
       ));
     const message = this.append(roomId, { kind: "user" }, body, { hop: 0 }, messageId);
-    if (!stop && !(solo && NO_REPLY.test(body))) this.route(room, message, direct || (!qualified && !ids.length && !everyone) ? targets : [], direct);
+    if (!stop && !silent && !(solo && NO_REPLY.test(body))) this.route(room, message, direct || (!qualified && !ids.length && !everyone) ? targets : [], direct);
     this.host.changed();
     return message;
   }

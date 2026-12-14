@@ -1,3 +1,4 @@
+import { harnessGuides } from "../backend/packages/shared/src/totHarnessGuides.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   lstatSync,
@@ -233,6 +234,10 @@ export const sharedSkillTool: McpTool = {
 };
 
 export function callSharedSkill(store: Store, requestId: string, args: Record<string, unknown>) {
+  if (args.action === "read" && typeof args.id === "string" && Object.hasOwn(harnessGuides, args.id)) {
+    if (args.file !== undefined && args.file !== "SKILL.md") throw new Error("Unknown Tot guide file.");
+    return { content: [{ type: "text", text: harnessGuides[args.id as keyof typeof harnessGuides] }] };
+  }
   const skills = skillCatalog(store, requestId);
   if (args.action === "check") {
     const findings = skills

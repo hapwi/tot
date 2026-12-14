@@ -324,7 +324,7 @@ test("explicit follow-ups wait for earlier routing and quiet, clarify and stop s
   replies.set("m-1", "(pass)");
   await groups.check();
   assert.equal(sent[1]?.text, "User · Team\n@Nova second");
-  for (const text of ["No reply needed", "How about that?", "Let's leave it here"]) {
+  for (const text of ["Just sharing this for context", "How about that?", "Let's leave it here"]) {
     groups.post(room.id, text, "msg-" + String(sent.length + decisions.length).padStart(16, "0"));
     await settle();
   }
@@ -451,4 +451,30 @@ test("a follow-up typed during routing reuses the decision and new questions can
   await groups.check();
   assert.equal(groups.messages(room.id).filter(m => m.text === "Yes.").length, 2);
   assert.equal(calls, 1);
+});
+
+test("clear addresses, broadcasts and standalone silence skip inference without bypassing exclusions", async t => {
+  const inferred: string[] = [];
+  const { groups } = rooms(t, async (_, data) => {
+    inferred.push(JSON.parse(data).latest.text);
+    return { intent: "quiet", recipients: [] };
+  });
+  for (const [text, recipients] of [
+    ["Hey Nova how would you improve this?", ["nova"]],
+    ["Nova Pro check the build", ["nova-pro"]],
+    ["Nova what do you think?", ["nova"]],
+    ["Both of you, review it", ["nova", "nova-pro"]],
+    ["Everyone, take a look", ["nova", "nova-pro"]],
+    ["No reply needed.", []],
+    ["@Nova, please don't respond.", []],
+  ] as const) {
+    const room = groups.create("Direct", ["nova", "nova-pro"]);
+    groups.post(room.id, text, crypto.randomUUID());
+    assert.deepEqual(groups.messages(room.id)[0]?.addressed ?? [], recipients);
+  }
+  const room = groups.create("Exceptions", ["nova", "nova-pro"]);
+  const exceptions = ["Everyone, except Nova, review this", "Nova what did Nova Pro say?", "They said ‘no reply needed’. Any ideas?"];
+  for (const text of exceptions) groups.post(room.id, text, crypto.randomUUID());
+  await settle();
+  assert.deepEqual(inferred, exceptions);
 });

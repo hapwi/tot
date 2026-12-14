@@ -63,6 +63,7 @@ pub(crate) struct Panel {
     loaded: bool,
     visiting: bool,
     unread_before: Option<String>,
+    show_jump: bool,
     at_end: std::rc::Rc<std::cell::Cell<bool>>,
     /// The catalog state the transcript was read at: its latest message and who was replying.
     seen: Option<String>,
@@ -118,6 +119,7 @@ impl Panel {
         self.loaded = false;
         self.visiting = false;
         self.unread_before = None;
+        self.show_jump = false;
         self.at_end = Default::default();
         self.seen = None;
         self.confirm_delete = false;
@@ -843,10 +845,21 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool) -> El {
     let at_end = panel.at_end.clone();
     col().key("group-room").w_full().h_full().min_h(0.)
         .child(header)
-        .child(col().key("group-transcript").w_full().grow(1.).shrink().min_h(0.).px(16.).pt(12.).pb(8.)
-            .items_center().scroll(ScrollSpec { stick_bottom: true })
-            .on_scroll_offset(move |pos| at_end.set(pos.offset[1] + 1. >= pos.max[1]))
-            .child(transcript))
+        .child(col().w_full().grow(1.).min_h(0.)
+            .child(col().key("group-transcript").w_full().grow(1.).shrink().min_h(0.).px(16.).pt(12.).pb(8.)
+                .items_center().scroll(ScrollSpec { stick_bottom: true })
+                .on_scroll_offset(move |pos| at_end.set(pos.offset[1] + 1. >= pos.max[1]))
+                .on_at_bottom_if(|s: &mut State, at| {
+                    let changed = s.group_chat.show_jump == at;
+                    s.group_chat.show_jump = !at;
+                    changed
+                })
+                .child(transcript))
+            .children(panel.show_jump.then(|| {
+                row().pin(Some(0.), None, Some(0.), Some(10.)).justify_center()
+                    .child(jump_button("group-jump-latest", s.embedded, false, false, c)
+                        .on_press_tx(|_: &mut State, tx| tx.scroll_to_bottom_instant("group-transcript")))
+            })))
         .child(col().w_full().px(16.).pb(12.).gap(4.).items_center()
             .child(row().w_full().max_w(760.).h(20.).px(4.).children(typing))
             .child(if room.closed {
@@ -1155,8 +1168,9 @@ mod tests {
         assert!(line >= top && line + h <= top + height && line + h <= first);
         assert_eq!(rt.state.read_receipts["g1"], "reply-10");
         assert!(find(&rt, "group-unread/g1").is_some());
-        rt.update(|_, tx| tx.scroll_to_bottom_instant("group-transcript"));
+        press(&mut rt, "group-jump-latest");
         settle(&mut rt);
+        assert!(find(&rt, "group-jump-latest").is_none());
         assert_eq!(rt.state.read_receipts["g1"], "reply-39");
         assert!(find(&rt, "group-unread/g1").is_none());
         assert!(find(&rt, "unread-divider").is_some());
