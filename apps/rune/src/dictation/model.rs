@@ -16,6 +16,33 @@ const SAVE_ERROR: &str = "Couldn’t save the model. Check disk space and folder
 const CONNECTION: &str = "Model download interrupted. Check your connection and retry.";
 const INVALID: &str = "The speech model didn’t pass verification. Download it again.";
 
+// Downloads replace the file atomically. A failed load only applies to that copy.
+static FAILED_LOAD: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+
+pub(super) fn record_load(key: (u64, u64), loaded: bool) {
+    let mut failed = FAILED_LOAD.lock().unwrap_or_else(|e| e.into_inner());
+    if !loaded {
+        *failed = Some(key);
+    } else if *failed == Some(key) {
+        *failed = None;
+    }
+}
+
+pub(crate) fn needs_repair(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let failed = *FAILED_LOAD.lock().unwrap_or_else(|e| e.into_inner());
+    failed.is_some_and(|key| fs::metadata(dir.join(NAME)).is_ok_and(|m| (m.dev(), m.ino()) == key))
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_model(dir: &Path, loaded: bool) {
+    use std::os::unix::fs::MetadataExt;
+    let file = File::create(dir.join(NAME)).unwrap();
+    file.set_len(SIZE).unwrap();
+    let m = file.metadata().unwrap();
+    record_load((m.dev(), m.ino()), loaded);
+}
+
 pub(crate) fn installed(dir: &Path) -> bool {
     fs::metadata(dir.join(NAME)).is_ok_and(|m| m.is_file() && m.len() == SIZE)
 }
