@@ -516,47 +516,65 @@ impl ActivityState {
     }
 }
 
-/// Rotate a Fibonacci sphere around a tilted axis. Draw the back first so
-/// larger, brighter foreground beads occlude the far side as they pass.
+/// Light the sphere in screen space so the highlight stays put as the dots turn.
 fn paint_orbit(c: &ThemeColors, phase: f32, out: &mut [u8]) {
     out.fill(0);
     let n = GLYPH_PX as usize;
     let mid = (n - 1) as f32 * 0.5;
+    let radius = mid - 2.;
+    let lighting = |x: f32, y: f32, z: f32| (-0.48 * x - 0.64 * y + 0.60 * z).max(0.);
+    let shadow = c.working.mix(Color::BLACK, if c.dark { 0.84 } else { 0.70 });
+    let face = c.working.mix(Color::BLACK, 0.27);
+    for (i, pixel) in out.chunks_exact_mut(4).enumerate() {
+        let x = (i % n) as f32 - mid;
+        let y = (i / n) as f32 - mid;
+        let r2 = x * x + y * y;
+        if r2 > (radius + 0.5).powi(2) { continue; }
+        let z = (1. - r2 / (radius * radius)).max(0.).sqrt();
+        let light = lighting(x / radius, y / radius, z);
+        let rim = (1. - z).powi(3);
+        let color = shadow.mix(face, light * 0.78)
+            .mix(c.working, 0.48 * rim)
+            .mix(Color::WHITE, 0.32 * light.powi(12));
+        let alpha = (radius + 0.5 - r2.sqrt()).clamp(0., 1.);
+        pixel.copy_from_slice(&[color.r, color.g, color.b, alpha].map(|v| (v * 255.).round() as u8));
+    }
+
+    // Project evenly spaced dots onto the visible hemisphere. Their speed and
+    // diameter fall off at the horizon, where they disappear behind the orb.
     let (sin, cos) = (phase * TAU).sin_cos();
-    const COUNT: usize = 42;
-    let mut points = std::array::from_fn::<_, COUNT, _>(|i| {
-        let y = (2. * i as f32 + 1.) / COUNT as f32 - 1.;
-        let ring = (1. - y * y).sqrt();
+    const COUNT: usize = 54;
+    for i in 0..COUNT {
+        let lat = (2. * i as f32 + 1.) / COUNT as f32 - 1.;
+        let ring = (1. - lat * lat).sqrt();
         let (a, b) = (i as f32 * 2.399_963_1).sin_cos();
-        let x = ring * (b * cos - a * sin);
         let z = ring * (b * sin + a * cos);
-        (0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y, z)
-    });
-    points.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
-    for (nx, ny, nz) in points {
-        let depth = (nz + 1.) * 0.5;
-        let radius = 1.15 + 2.15 * depth * depth;
-        let light = (-0.4 * nx - 0.55 * ny + 0.73 * nz).max(0.);
-        let tint = c.muted.mix(c.working, depth).mix(Color::WHITE, 0.28 * light.powi(4));
-        let x = mid * (1. + 0.81 * nx);
-        let y = mid * (1. + 0.81 * ny);
-        for py in (y - radius - 1.) as usize..=((y + radius + 1.) as usize).min(n - 1) {
-            for px in (x - radius - 1.) as usize..=((x + radius + 1.) as usize).min(n - 1) {
+        if z <= 0. { continue; }
+        let lon = ring * (b * cos - a * sin);
+        let (nx, ny) = (0.8 * lon - 0.6 * lat, 0.6 * lon + 0.8 * lat);
+        let x = mid + nx * radius;
+        let y = mid + ny * radius;
+        let bead = 1.1 + 2.15 * z;
+        let tint = c.working.mix(Color::WHITE, 0.1 + 0.67 * lighting(nx, ny, z));
+        for py in (y - bead - 1.) as usize..=((y + bead + 1.) as usize).min(n - 1) {
+            for px in (x - bead - 1.) as usize..=((x + bead + 1.) as usize).min(n - 1) {
                 let (dx, dy) = (px as f32 - x, py as f32 - y);
-                let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
-                if coverage == 0. { continue; }
-                let light = (0.13 - (dx + dy) / radius * 0.16).max(0.);
-                let color = tint.mix(Color::WHITE, light);
+                let coverage = (bead + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.) * (z * 3.).min(1.);
                 let index = (py * n + px) * 4;
-                out[index..index + 4].copy_from_slice(&[color.r, color.g, color.b, coverage * (0.17 + 0.83 * depth * depth)]
-                    .map(|v| (v * 255.).round() as u8));
+                let pixel = &mut out[index..index + 4];
+                if coverage == 0. || pixel[3] == 0 { continue; }
+                let color = tint.mix(Color::WHITE, (0.12 - (dx + dy) / bead * 0.2).max(0.));
+                for (channel, value) in pixel.iter_mut().zip([color.r, color.g, color.b]) {
+                    let base = f32::from(*channel);
+                    *channel = (base + coverage * (value * 255. - base)).round() as u8;
+                }
             }
         }
     }
 }
 
 pub fn composer_glyph(activity: &ActivityState) -> El {
-    el().size(18., 18.).pixels_fit(&activity.orbit, SurfaceFit::Fit).a11y_hidden()
+    el().size(20., 20.).pixels_fit(&activity.orbit, SurfaceFit::Fit).a11y_hidden()
 }
 
 /// Paints a compact, lightweight tapered-sweep activity glyph on a fine inset circular track.
@@ -1164,7 +1182,9 @@ mod tests {
             let before = buf.clone();
             paint_orbit(&colors, 0.25, &mut buf);
             assert_ne!(before, buf);
-            assert!(buf.chunks_exact(4).filter(|p| p[3] > 50).count() > 150);
+            // A continuous shaded face remains behind the moving dots.
+            assert!(buf.chunks_exact(4).filter(|p| p[3] == 255).count() > 1_300);
+            assert!(buf.chunks_exact(4).zip(before.chunks_exact(4)).all(|(a, b)| a[3] == b[3]));
             assert!(buf.chunks_exact(4).enumerate().all(|(i, p)| {
                 let n = GLYPH_PX as usize;
                 p[3] == 0 || ((1..n-1).contains(&(i % n)) && (1..n-1).contains(&(i / n)))
