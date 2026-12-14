@@ -4,6 +4,10 @@
 
 ### Improved
 
+- Tot and project leads have more room to choose how to solve a task. They can look up detailed project procedures and card formats when needed and keep working on independent steps when one path is blocked.
+- Chats sends clear requests straight to named members or the whole room. Jump to latest returns to the newest message without scrolling through the history.
+- The desktop sidebar sits in its own inset panel. Pinned usage meters slide with it and respect reduced motion.
+
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
 

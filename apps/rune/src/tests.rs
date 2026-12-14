@@ -1065,6 +1065,7 @@ fn sidebar_rail_slides_while_the_toggle_stays_fixed() {
         let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(true, 1.));
         rt.on_key = Some(on_key);
         rt.set_titlebar_inset(76.);
+        rt.state.surfaces.pin_usage_for_test(vec!["claudeAgent".into()]);
         if reduced {
             rt.set_system_reduced_motion(true);
         }
@@ -1096,7 +1097,13 @@ fn sidebar_rail_slides_while_the_toggle_stays_fixed() {
                     assert!((toggle_x - toggles[0].target[0]).abs() <= 0.5);
                     assert!((toggle_y - toggles[0].target[1]).abs() <= 0.5);
                 }
-                let (rail, alpha) = rt.presented("channels").unwrap();
+                let (pins, _) = rt.presented("chrome-usage-pins").unwrap();
+                let pin_min = collapsed_x + toggle[2] + 8.;
+                let progress = (x - collapsed_pane_x) / (pane[0] - collapsed_pane_x);
+                let expected = pin_min + progress * (pane[0] - pin_min);
+                assert!((pins[0] - expected).abs() < 1.5,
+                    "usage out of sync at frame {frame}: {pins:?}, expected {expected}, pane {x}");
+                let (rail, alpha) = rt.presented("rail-slide").unwrap();
                 assert_eq!(alpha, 1., "frame {frame}: rail stays opaque for the entire slide");
                 assert_eq!(rt.presented("sidebar-toggle").unwrap().1, 1.);
                 let rail_progress = (rail[0] + rail[2]) / rail[2];

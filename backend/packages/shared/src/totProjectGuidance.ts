@@ -55,7 +55,7 @@ export function workerUserEvidence(excerpts: unknown, requests: readonly string[
 }
 
 export const workerUiGuidance =
-  "For UI work, start from the user's reference, the existing interface and its components. Choose the primary action and visual hierarchy first. Use one clear title and plain labels. Cut eyebrows, redundant subtitles, decorative badges and nested cards. Keep text that helps users navigate, act or recover. Inspect the changed surface at the relevant sizes when tools and scope permit; report what you actually saw or could not verify. Use your own Tot browser tab for requested visual checks and close it when finished.";
+  "For UI work, understand the user’s goal, references and existing product. Choose a coherent visual direction that fits the task. Judge the rendered result for hierarchy, usability, accessibility, motion and fit at relevant sizes. Refine weak spots before handoff.";
 
 /**
  * The standing delivery policy for project work: work locally, deliver through a PR, merge only
