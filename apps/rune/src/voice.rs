@@ -704,7 +704,9 @@ impl Capture {
             reference.clear();
         }
         let pcm = out.iter().map(|v| if muted { 0 } else { (v.clamp(-1.0, 1.0) * 32767.0) as i16 });
-        let held = !muted && last != 0 && since < ECHO_TAIL_MS
+        // Realtime can hear overlap directly once AEC has removed playback.
+        // Gate only unprocessed microphones to avoid feeding Tot its own reply.
+        let held = self.echo.is_none() && !muted && last != 0 && since < ECHO_TAIL_MS
             && self.barge.load(Ordering::Relaxed) == BARGE_IDLE;
         if held {
             // Tot is audible: keep the audio back from the host, and listen for the caller.
@@ -968,7 +970,6 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
     let mut audio = Audio::open()?;
     let (url, ticket) = host.voice_ticket(project_id)?;
     let mut socket = connect(&url, &ticket)?;
-    socket.send(Message::text(r#"{"type":"desktop-barge"}"#)).map_err(|_| lost())?;
     socket.send(Message::text(r#"{"type":"snooze-capable","announce":true}"#)).map_err(|_| lost())?;
     let mut live_turns = false;
     let mut ending: Option<Instant> = None;
@@ -1283,6 +1284,30 @@ mod tests {
         assert!(capture.preroll.is_empty());
         assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
         assert_eq!(last_played.load(Ordering::Relaxed), 1, "mute does not flush playback");
+    }
+
+    #[test]
+    fn cleaned_microphone_reaches_realtime_while_tot_is_playing() {
+        let (frames_tx, frames) = channel();
+        let mut capture = Capture {
+            echo: Some(crate::echo::EchoCanceller::new(RATE, RATE).unwrap()),
+            reference: Arc::new(Mutex::new(VecDeque::new())),
+            cleaned: Vec::new(),
+            resampler: Resampler::new(RATE, RATE), pending: Vec::new(), frames: frames_tx,
+            muted: Arc::new(AtomicBool::new(false)),
+            levels: Arc::new(AudioLevels::default()), last_played: Arc::new(AtomicU64::new(1)),
+            clock: Instant::now(), barge: Arc::new(AtomicU8::new(BARGE_IDLE)),
+            detector: BargeIn::new(), preroll: VecDeque::new(), rumble: RumbleFilter::new(),
+        };
+        for block in 0..80 {
+            capture.last_played.store(capture.clock.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+            capture.reference.lock().unwrap().extend([0.; 240]);
+            let mut pcm: Vec<_> = (0..240).map(|i| 0.08 * voiced(block * 240 + i, 180.)).collect();
+            capture.push(&mut pcm);
+        }
+        assert!(frames.try_iter().flatten().any(|sample| sample.unsigned_abs() > 100));
+        assert!(capture.preroll.is_empty());
+        assert_eq!(capture.barge.load(Ordering::Relaxed), BARGE_IDLE);
     }
 
     #[test]
