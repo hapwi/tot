@@ -1,7 +1,17 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.29.0
+
+### Added
+
+- Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
+
+### Improved
+
+- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
+- The iPhone Live Voice orb responds to audio and shows the current call state.
+
+## 2.29.0 - 2026-12-14
 
 ### Added
 
@@ -12,16 +22,10 @@ Candidate: 2.29.0
 - Tot tracks project handoffs in activity without adding a “Sent to” message for each request. Project leads are asked to start with findings or blockers.
 - Desktop loading indicators vary between nine dotted animations across the composer, sidebar, Chats, Review, voice and updates. Downloads still show measured progress.
 
-## Unreleased iPhone
-
-### Added
-
-- Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
-
-### Improved
-
-- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
-- The iPhone Live Voice orb responds to audio and shows the current call state.
+<!--
+Verified published Stable release 481340158 (2026-12-14), source a4aec30e9157c4853c13cd4643757bf714e0aa76, 13 assets.
+Verified public downloads release 481353665 (hapwi/tot-releases, v2.29.0), 10 matching assets.
+-->
 
 ## 2.28.1 - 2026-12-14
 
