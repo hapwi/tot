@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.
+- Usage shows when a connected provider doesn’t report quota limits. A temporary Claude usage failure no longer blocks live readings.
+
 ### Added
 
 - Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.

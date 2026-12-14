@@ -603,8 +603,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect.skipIf(windowsHost)(
-    "auto-detects host agy CLI keyring login on probe without isolating the default instance keyring",
+  for (const hasKeyring of [true, false]) it.effect.skipIf(windowsHost)(
+    `discovers host agy models using ${hasKeyring ? "keyring" : "quota"} sign-in without isolating the default instance keyring`,
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -644,6 +644,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           agyPath,
           [
             "#!/bin/sh",
+            'if [ "$1" = usage ] && [ -n "$SSH_CONNECTION" ]; then exit 1; fi',
             `if [ "$1" = usage ] && [ "$2" = --json ]; then printf '%s\\n' ${shellQuote(quota)}; exit 0; fi`,
             `exec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"`,
             "",
@@ -699,11 +700,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             PATH: `${root}:${baseEnv.PATH ?? ""}`,
           }),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
-          Effect.provideService(AntigravityKeyringChecker, () => Effect.succeed(true)),
+          Effect.provideService(AntigravityKeyringChecker, () => Effect.succeed(hasKeyring)),
         );
 
         const authenticatedUpdate = yield* instance.snapshot.streamChanges.pipe(
-          Stream.filter((snapshot) => snapshot.auth.status === "authenticated"),
+          Stream.filter((snapshot) => snapshot.auth.status === "authenticated" && snapshot.models.length > 0),
           Stream.runHead,
           Effect.forkScoped,
         );
@@ -745,14 +746,15 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(quotaLaunch?.env?.GEMINI_API_KEY).toBeUndefined();
         expect(quotaLaunch?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
         const quotaLaunchCount = quotaLaunches().length;
-        yield* fs.writeFileString(
-          path.join(directories.profile, "antigravity-acp", "antigravity-oauth-token"),
-          "fixture profile token",
-        );
+        const profileToken = path.join(directories.profile, "antigravity-acp", "antigravity-oauth-token");
+        yield* fs.writeFileString(profileToken, "fixture profile token");
+        yield* Effect.addFinalizer(() => fs.remove(profileToken).pipe(Effect.ignore));
         const isolated = yield* instance.snapshot.refresh;
+        expect(isolated.usageLimits?.unavailable?.reason).toBe("probeFailed");
         expect(isolated.usageLimits?.windows).toEqual([]);
-        expect(isolated.usageLimits?.unavailable?.message).toMatch(/separate sign-in/);
-        expect(quotaLaunches()).toHaveLength(quotaLaunchCount);
+        expect(quotaLaunches()).toHaveLength(quotaLaunchCount + 1);
+        expect(quotaLaunches().at(-1)?.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+        expect(launches.filter((launch) => launch.args[0] === "acp")).toHaveLength(1);
       }).pipe(Effect.scoped),
   );
 
@@ -773,7 +775,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const agyPath = path.join(root, "agy");
         yield* fs.writeFileString(
           agyPath,
-          `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"\n`,
+          `#!/bin/sh\nif [ "$1" = usage ]; then exit 1; fi\nexec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"\n`,
           { mode: 0o755 },
         );
         const cliExecutable = {
@@ -849,7 +851,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "does not auto-launch agy CLI on probe when no host or profile credential exists",
+    "does not launch ACP when neither stored credentials nor quota confirm sign-in",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -864,10 +866,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           version: null,
           managedVersionDirectory: null,
         } satisfies AntigravityInstallation.AntigravityExecutable;
-        let spawns = 0;
-        const observedSpawner = ChildProcessSpawner.make(() => {
-          spawns += 1;
-          return Effect.die("Unexpected spawn without stored credentials.");
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const observedSpawner = ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand" || command.args[0] !== "usage")
+            return Effect.die("Unexpected ACP launch without stored credentials.");
+          return spawner.spawn(command);
         });
         const instance = yield* AntigravityDriver.create({
           instanceId: ProviderInstanceId.make("antigravity"),
@@ -890,7 +893,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const snapshot = yield* instance.snapshot.refresh;
         expect(snapshot.installed).toBe(true);
         expect(snapshot.auth.status).toBe("unknown");
-        expect(spawns).toBe(0);
+        expect(snapshot.models).toEqual([]);
       }).pipe(Effect.scoped),
   );
 });

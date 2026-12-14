@@ -298,7 +298,7 @@ export function collectLimitAccounts(snapshot: LimitsSnapshot): readonly LimitAc
 
 export function limitsNotice(limits: Limits): string | null {
   if (limits.unavailable?.reason === "unsupported")
-    return limits.unavailable.message ?? "This account has no subscription limits.";
+    return limits.unavailable.message ?? "This account doesn’t report quota limits.";
   const pending = limits.awaitingPostResetReading?.length
     ? `${limits.awaitingPostResetReading.join(", ")}: Waiting for a post-reset reading.`
     : null;
@@ -334,7 +334,7 @@ export function collectLimitNotices(snapshot: LimitsSnapshot): readonly LimitNot
         });
       continue;
     }
-    if (limits.unavailable?.reason === "unsupported") continue;
+    if (limits.unavailable?.reason === "unsupported" && provider.auth.status !== "authenticated") continue;
     const notice = limitsNotice(limits);
     if (notice)
       notices.push({

@@ -140,8 +140,9 @@ test("absence, failures and passed resets are reported honestly, never as 0% or 
   const notices = collectLimitNotices(snapshot).map((n) => `${n.subject}: ${n.message}`);
   assert.equal(notices[0], "grok: Limits not reported yet.");
   assert.match(notices[1]!, /^cursor: Cursor timed out\. Showing limits last read/);
-  assert.equal(notices[2], "Hub: Bad key.");
-  assert.equal(notices.length, 3);
+  assert.equal(notices[2], "pi: This account doesn’t report quota limits.");
+  assert.equal(notices[3], "Hub: Bad key.");
+  assert.equal(notices.length, 4);
 });
 
 test("a hub account for the same login merges into the native account and keeps hub redemption", () => {
@@ -291,6 +292,7 @@ test("usage keeps account probe notices and omits external portals", () => {
     ] as never,
   );
   assert.deepEqual(collectLimitNotices(snapshot), [
+    { driver: "codex", subject: "codex", message: "This account doesn’t report quota limits." },
     { driver: "codex", subject: "Test hub · login@example.test", message: "Account probe failed." },
   ]);
   assert.deepEqual(phoneLimitSnapshot([...snapshot.providers], [...snapshot.sources]).links, []);
