@@ -1,14 +1,6 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.30.1
-
-### Improved
-
-- The desktop composer highlights just the paperclip on hover while keeping the full click target.
-- Project workers pick up interrupted assignments after updates, checking what already ran before continuing. Follow-ups skip repeated saved preferences and the lead’s review checklist.
-
-## Unreleased iPhone
 
 ### Added
 
@@ -18,6 +10,18 @@ Candidate: 2.30.1
 
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
+
+## 2.30.1 - 2026-12-14
+
+### Improved
+
+- The desktop composer highlights just the paperclip on hover while keeping the full click target.
+- Project workers pick up interrupted assignments after updates, checking what already ran before continuing. Follow-ups skip repeated saved preferences and the lead’s review checklist.
+
+<!--
+Verified published Stable release 481467268 (2026-12-14), source e147c5e95c580f715c27535d988a9f1aa96f270a, 13 assets.
+Verified public downloads release 481483200 (hapwi/tot-releases, v2.30.1), 10 matching assets.
+-->
 
 ## 2.30.0 - 2026-12-14
 
