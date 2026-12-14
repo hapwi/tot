@@ -17,6 +17,7 @@ use transcribe_cpp::{
 };
 
 pub(super) struct Job {
+    pub recording: Arc<std::sync::Mutex<super::Recording>>,
     pub commands: Receiver<()>,
     pub stopped: Arc<AtomicBool>,
     pub events: Sender<Event>,
@@ -54,7 +55,7 @@ impl TotSpeech {
                             wake();
                         }
                     };
-                    match record(&job.commands, &post, &job.stopped, &mut weights) {
+                    match record(job.recording.clone(), &job.commands, &post, &job.stopped, &mut weights) {
                         Ok(None) => {}
                         Ok(Some(text)) => post(Event::Finished(Ok(text))),
                         Err(error) => post(Event::Finished(Err(error))),
