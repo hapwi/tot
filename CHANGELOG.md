@@ -1,21 +1,27 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.30.0
 
 ### Added
 
 - Enable Record audio for models in desktop Settings → General to attach microphone recordings to drafts for compatible Codex models. Other models keep local dictation.
+
+### Fixed
+
+- The T3 Code dark preset uses neutral black and gray surfaces, with blue reserved for accents and controls.
+- The activity bar above the desktop composer leaves both chat panel borders visible, including in narrow windows.
+
+## Unreleased iPhone
+
+### Added
+
 - Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
 
 ### Improved
 
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
-
-### Fixed
-
-- The T3 Code dark preset uses neutral black and gray surfaces, with blue reserved for accents and controls.
-- The activity bar above the desktop composer leaves both chat panel borders visible, including in narrow windows.
 
 ## 2.29.0 - 2026-12-14
 
