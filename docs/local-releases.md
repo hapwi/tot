@@ -6,7 +6,7 @@ For Stable, local builds can publish the same GitHub Release archives, manifests
 
 On the Linux builder, run `vp run release:pair --check` for a read-only check of both builders, signing, notarization access and GitHub permissions. The Linux checkout is `~/tot-release-src-linux`. The Apple Silicon checkout is `~/tot-release-src` on SSH host `mac` (override with `TOT_RELEASE_MAC`). Both need rsync. Keep the signing environment in `~/.private_keys/tot-signing/signing.env` on the Mac.
 
-Only after release approval, run `vp run release:pair --publish VERSION FULL_MAIN_SHA` from clean, merged main on Linux. The command transfers the exact Git commit, builds on both computers in parallel, returns the signed Mac artifacts to Linux and runs prepare, upload and publish. The public download repository receives the packaged release assets. Private source stays in the original repository. An interrupted upload can reuse the matching build receipts, which are verified on upload. This command does not install either app.
+Only after release approval, run `vp run release:pair --publish VERSION FULL_MAIN_SHA` from clean, merged main on Linux. The command transfers the exact Git commit, builds on both computers in parallel, uploads verified Linux assets to the private draft while the Mac finishes, then transfers and uploads the verified Mac artifacts. Publication still requires both receipts. The public mirror uses local copies checked against the private asset sizes and SHA-256 digests, downloading any missing files. A failure can leave a partial private draft. The public download repository receives the packaged release assets. Private source stays in the original repository. An interrupted upload can reuse the matching build receipts, which are verified on upload. This command does not install either app.
 
 ## Individual steps
 
@@ -17,7 +17,7 @@ Install locked root dependencies with `vp install --frozen-lockfile --ignore-scr
 Prepare once on the publishing machine, substituting the release version and full merged source commit:
 
 ```sh
-vp run release:local prepare 2.26.0 FULL_SOURCE_SHA
+vp run release:local prepare 2.27.0 FULL_SOURCE_SHA
 ```
 
 Save the printed numeric draft ID. Preparation can reset an unpublished draft for a corrected-source rebuild; do not repeat it between platform uploads. Published releases and existing tags are immutable.
@@ -25,7 +25,7 @@ Save the printed numeric draft ID. Preparation can reset an unpublished draft fo
 On each native machine:
 
 ```sh
-vp run release:local build 2.26.0 FULL_SOURCE_SHA
+vp run release:local build 2.27.0 FULL_SOURCE_SHA
 ```
 
 The Mac Rune app retains Tot’s bundle identifier and ships with a Developer ID signature and a notarization ticket. Set these on the Mac for the build command; the build refuses a Mac release without them:
@@ -46,9 +46,9 @@ Both platforms still verify assets and start the packaged host, backend, and rea
 Copy the complete `out/install/darwin-arm64` directory from the Mac to the publishing checkout if publishing from Linux. Transfer or upload each platform as soon as its checks pass. Do not prepare the draft again between uploads. Publish only after both verified platform uploads complete:
 
 ```sh
-vp run release:local upload 2.26.0 FULL_SOURCE_SHA DRAFT_ID linux-x64
-vp run release:local upload 2.26.0 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
-vp run release:local publish 2.26.0 FULL_SOURCE_SHA DRAFT_ID
+vp run release:local upload 2.27.0 FULL_SOURCE_SHA DRAFT_ID linux-x64
+vp run release:local upload 2.27.0 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
+vp run release:local publish 2.27.0 FULL_SOURCE_SHA DRAFT_ID
 ```
 
 Publication requires both platform receipts and matching uploaded digests, then performs the existing manifest/source/tag verification before creating the final immutable tag and marking the release Latest. A failed or incomplete build cannot receive a receipt. Keep partial drafts unpublished, retain build logs, and retry at the same source. A source correction requires rebuilding both platforms.

@@ -28,7 +28,7 @@ builder_check='
 (cd "$linux"; bash -ec "$builder_check")
 mac_env='
   set -euo pipefail
-  export PATH="$HOME/Library/Caches/tot-release-tools/go1.27.3/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:$PATH"
+  export PATH="$HOME/Library/Caches/tot-release-tools/go1.27.3/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
   cd "$HOME/tot-release-src"
   source "$HOME/.private_keys/tot-signing/signing.env"
 '
@@ -36,7 +36,7 @@ remote bash -s <<CHECK
 $mac_env
 $builder_check
 test "\$(uname -sm)" = "Darwin arm64"
-for tool in vp cargo rsync codesign xcrun; do command -v "\$tool" >/dev/null; done
+for tool in vp cargo cmake rsync codesign xcrun; do command -v "\$tool" >/dev/null; done
 go version | grep -q 'go1\.27\.3 '
 node -e 'if (+process.versions.node.split(".")[0] < 24) process.exit(1)'
 test -r "\$TOT_NOTARY_KEY"
@@ -74,19 +74,36 @@ test "\$(git rev-parse FETCH_HEAD)" = "$sha"
 git switch --detach "$sha"
 if ! test -f out/install/darwin-arm64/Tot-$version-darwin-arm64.local-build.json; then
   vp install --frozen-lockfile --ignore-scripts
+  # On a low-space cold build, drop only this run's temporary Cargo target
+  # before signing and DMG creation. Keep existing compiler caches intact.
+  if [[ ! -d out/rune && \$(df -Pk . | awk 'END {print \$4}') -lt 5242880 ]]; then
+    export TOT_RELEASE_SCRATCH_CARGO=1
+  fi
   node scripts/release-local.ts build "$version" "$sha"
 fi
 BUILD
 mac_pid=$!
+# Only upload verified files to the private draft. Always join the Mac
+# builder before releasing the lock, including on Linux or network failure.
+upload_linux() {
+  if [[ ! -f "$linux/out/install/linux-x64/Tot-$version-linux-x64.local-build.json" ]]; then
+    (cd "$linux" && vp install --frozen-lockfile --ignore-scripts && release build) || return 1
+  fi
+  draft=$(release prepare | tee /dev/stderr | tail -1) || return 1
+  [[ $draft =~ ^[1-9][0-9]*$ ]] || return 1
+  echo "Uploading verified Linux artifacts at ${SECONDS}s."
+  release upload "$draft" linux-x64
+}
 linux_ok=0
-if [[ -f "$linux/out/install/linux-x64/Tot-$version-linux-x64.local-build.json" ]] ||
-   (cd "$linux" && vp install --frozen-lockfile --ignore-scripts && release build); then linux_ok=1; fi
-wait "$mac_pid" || die "Mac build failed. No upload started."
-[[ $linux_ok == 1 ]] || die "Linux build failed. No upload started."
+upload_linux && linux_ok=1
+wait "$mac_pid" || die "Mac build failed. Any partial draft remains unpublished."
+[[ $linux_ok == 1 ]] || die "Linux build or upload failed. Any partial draft remains unpublished."
+echo "Both builds verified and Linux upload complete at ${SECONDS}s."
 mkdir -p "$linux/out/install/darwin-arm64"
 rsync -a "$mac:tot-release-src/out/install/darwin-arm64/Tot-$version-darwin-arm64.*" "$linux/out/install/darwin-arm64/"
-draft=$(release prepare | tee /dev/stderr | tail -1)
-[[ $draft =~ ^[1-9][0-9]*$ ]] || die "No unambiguous draft ID."
-release upload "$draft" linux-x64
 release upload "$draft" darwin-arm64
+echo "Publishing verified builds at ${SECONDS}s."
 release publish "$draft"
+echo "Published at ${SECONDS}s."
+rsync -a "$linux/out/install/publication-v$version.json" "$mac:tot-release-src/out/install/" ||
+  echo "Published, but copy the publication receipt to the Mac for later cleanup." >&2

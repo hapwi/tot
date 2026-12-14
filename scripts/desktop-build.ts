@@ -361,9 +361,11 @@ export async function packageDesktop({
 
     const sequence = buildIdentity?.sequence;
     if (snapshot) assertSnapshotConfig(environment);
-    const compile = async () => {
+    const compile = async (scratch: string) => {
       if (buildRuneBinary) return buildRuneBinary({ root, target, rustTarget: rust });
-      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ?? join(root, "out/rune"));
+      const temporary = release && platform === "darwin" && environment.TOT_RELEASE_SCRATCH_CARGO === "1";
+      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ??
+        (temporary ? join(scratch, "cargo") : join(root, "out/rune")));
       await new Promise<void>((resolve, reject) => {
         const child = spawn(
           "cargo",
@@ -414,17 +416,16 @@ export async function packageDesktop({
         : join(directory, "resources/app/host");
 
     // Keep the previous package intact until both independent outputs are ready.
-    const runeBinary = await withBuildDirectory(out, ".stage-", async (scratch) => {
+    await withBuildDirectory(out, ".stage-", async (scratch) => {
       const staged = join(scratch, "host");
-      const binary = await joinBuilds(compile(), stageHost(root, staged));
+      const binary = await joinBuilds(compile(scratch), stageHost(root, staged));
       await rm(directory, { recursive: true, force: true });
       await mkdir(join(hostDirectory, ".."), { recursive: true });
       await rename(staged, hostDirectory);
-      return binary;
+      await mkdir(join(executable, ".."), { recursive: true });
+      await cp(binary, executable);
     });
-    await mkdir(join(executable, ".."), { recursive: true });
     await mkdir(resources, { recursive: true });
-    await cp(runeBinary, executable);
     await chmod(executable, 0o755);
 
     if (platform === "darwin") {

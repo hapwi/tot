@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { constants, copyFileSync, existsSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { distributionRepository } from "../desktop/release-version.ts";
@@ -37,7 +37,7 @@ export function verifyPublicAssets(actual: Asset[], expected: Asset[]) {
 
 // Called only by the final stable publication command. Never push the private Git
 // tree or its tag to the public repo. Both tags have the same version, different commits.
-export function publishDownloads(tag: string, sha: string, body: string, assets: Asset[]) {
+export function publishDownloads(tag: string, sha: string, body: string, assets: Asset[], localFiles?: ReadonlyMap<string, string>) {
   const info = api("");
   if (info.full_name !== distributionRepository || info.private !== false || !info.permissions?.push)
     throw new Error("Public Tot downloads require write access to the public releases repository.");
@@ -69,11 +69,18 @@ export function publishDownloads(tag: string, sha: string, body: string, assets:
       for (const asset of assets) {
         if (release.assets.some(item => item.name === asset.name)) continue;
         const file = join(temp, asset.name);
-        const fd = openSync(file, "wx", 0o600);
-        try {
-          execFileSync("gh", ["api", "repos/hapwi/tot/releases/assets/" + asset.id,
-            "-H", "Accept: application/octet-stream"], { stdio: ["ignore", fd, "inherit"] });
-        } finally { closeSync(fd); }
+        const local = localFiles?.get(asset.name);
+        if (local && existsSync(local)) {
+          // Verify a private snapshot of the bytes we will upload, even if
+          // another build replaces the source file during publication.
+          copyFileSync(local, file, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+        } else {
+          const fd = openSync(file, "wx", 0o600);
+          try {
+            execFileSync("gh", ["api", "repos/hapwi/tot/releases/assets/" + asset.id,
+              "-H", "Accept: application/octet-stream"], { stdio: ["ignore", fd, "inherit"] });
+          } finally { closeSync(fd); }
+        }
         if (statSync(file).size !== asset.size || digest(file) !== asset.digest)
           throw new Error("Download failed release digest validation: " + asset.name);
         api(path + "/assets?name=" + encodeURIComponent(asset.name), "POST", undefined, file);

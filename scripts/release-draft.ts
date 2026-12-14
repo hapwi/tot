@@ -241,7 +241,13 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
   if (stableVersion(version)) {
     const names = ["linux-x64", "darwin-arm64"].flatMap(platform => releaseAssetNames(version, platform));
     const assets = names.map(name => release.assets.find(asset => asset.name === name)!);
-    publishDownloads(tag, sha, release.body!, assets);
+    const localFiles = new Map<string, string>();
+    if (!process.env.GITHUB_ACTIONS) {
+      for (const platform of ["linux-x64", "darwin-arm64"])
+        for (const name of releaseAssetNames(version, platform))
+          localFiles.set(name, join("out/install", platform, name));
+    }
+    publishDownloads(tag, sha, release.body!, assets, localFiles);
   }
   readDraft(release.id, tag, sha);
   gh(
