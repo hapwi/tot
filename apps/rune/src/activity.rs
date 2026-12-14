@@ -551,10 +551,16 @@ enum DotPattern {
     Bloom,
     Cascade,
     Comet,
+    Infinity,
+    Tumble,
+    Bounce,
 }
 
 impl DotPattern {
-    const ALL: [Self; 6] = [Self::Ripple, Self::Silk, Self::Spark, Self::Bloom, Self::Cascade, Self::Comet];
+    const ALL: [Self; 9] = [
+        Self::Ripple, Self::Silk, Self::Spark, Self::Bloom, Self::Cascade,
+        Self::Comet, Self::Infinity, Self::Tumble, Self::Bounce,
+    ];
 
     fn choose(previous: Option<Self>) -> Self {
         // Give Ripple a second ticket and skip the previous design.
@@ -645,6 +651,43 @@ fn paint_orbit(c: &ThemeColors, pattern: DotPattern, phase: f32, out: &mut [u8])
                 for side in [-1., 1.] {
                     dot(side * x * radius, side * y * radius, 1.42 - 0.89 * t, 1. - 0.83 * t);
                 }
+            }
+        }
+        DotPattern::Infinity => {
+            // A bright crest travels through the crossing of a figure eight.
+            for i in 0..18 {
+                let angle = TAU * i as f32 / 18. + turn;
+                let crest = (0.5 + 0.5 * (angle - 2. * turn).cos()).powi(3);
+                dot(7.4 * angle.sin(), 4.3 * (2. * angle).sin(), 0.75 + 0.62 * crest, 0.38 + 0.62 * crest);
+            }
+        }
+        DotPattern::Tumble => {
+            // Project the corners and edge midpoints of a rolling cube.
+            let (sin, cos) = turn.sin_cos();
+            let (pitch, tilt) = (0.52 + 0.34 * turn.sin()).sin_cos();
+            for x in -1..=1 {
+                for y in -1..=1 {
+                    for z in -1..=1 {
+                        if x*x + y*y + z*z < 2 { continue; }
+                        let u = x as f32 * cos - z as f32 * sin;
+                        let v = x as f32 * sin + z as f32 * cos;
+                        let depth = 0.5 + 0.28 * (v * tilt + y as f32 * pitch);
+                        dot(4.75 * u, 4.75 * (y as f32 * tilt - v * pitch),
+                            0.65 + 0.6 * depth, 0.24 + 0.76 * depth);
+                    }
+                }
+            }
+        }
+        DotPattern::Bounce => {
+            for i in -2..=2 {
+                let x = i as f32 * 3.5;
+                let angle = 2. * turn - i as f32 * 0.95;
+                for trail in (0..3).rev() {
+                    let t = trail as f32;
+                    let lift = (0.5 + 0.5 * (angle - 0.36 * t).cos()).powi(2);
+                    dot(x, 4.2 - 10. * lift, 1.36 - 0.32 * t, 1. - 0.37 * t);
+                }
+                dot(x, 7.1, 0.72, 0.4);
             }
         }
         DotPattern::Spark => {
