@@ -104,15 +104,15 @@ pub(crate) fn attach_button(s: &State, c: &Colors) -> Option<El> {
         el().size(36., 44.)
             .key("attach-files")
             .center()
-            .radius(10.)
-            .continuous_corners()
-            .hover_fill(c.hover)
+            .radius(18.)
+            .hover_group()
+            .focus_ring(1., 0., c.focus)
             .cursor(Cursor::Pointer)
             .role("button")
             .label("Attach photos or files")
             .help("Attach photos or files")
             .focusable(true)
-            .child(icon(&ATTACH, 16.).color(c.secondary))
+            .child(icon(&ATTACH, 16.).color(c.secondary).group_color(c.text))
             .on_press_tx(|s: &mut State, tx| {
                 // Files land on the conversation the picker opened from, even if the user
                 // moves elsewhere while it is open.
