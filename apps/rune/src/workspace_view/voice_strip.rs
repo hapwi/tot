@@ -557,7 +557,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
         Phase::Snoozed if shown.ready => "Result ready",
         _ => call_state(shown),
     };
-    let mini = s.voice_overlay.compact && can_compact(shown);
+    let mini = floating && s.voice_overlay.compact && can_compact(shown);
     let size_button = control(c, "voice-size", None,
         if mini { "Expand call" } else { "Compact call" },
         Some(if mini { &crate::hugeicons::MAXIMIZE } else { &crate::hugeicons::MINIMIZE }),
@@ -580,7 +580,7 @@ fn panel(s: &State, c: &Colors, bounds: Option<OverlayBounds>) -> Option<El> {
     }
     let mut body = shell(c, floating)
         .child(row().w_full().items_center().gap(6.).child(bar.w(0.).grow(1.).min_w(0.))
-            .children(can_compact(shown).then_some(size_button)))
+            .children((floating && can_compact(shown)).then_some(size_button)))
         .child(waveform(shown, c, s.activity.motion_allowed(s.surfaces.motion_enabled())))
         .children(s.voice_overlay.captions_open.then(|| transcript(shown, c)));
     // Tot waits on an approval or answer in the chat; the call can't go on without it.

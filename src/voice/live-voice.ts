@@ -556,8 +556,6 @@ export class VoiceCall {
   private readonly overlappingInput = new Map<string, { reply: Speech; delta: string }>();
   private nextLookupProgressAt = 0;
   private playbackUntil = 0;
-  // Rune can interrupt early using its local speaker and microphone signals.
-  private desktopBarge = false;
   private caption: VoiceState["caption"] = null;
   private readonly captionLines = new Map<string, SpokenLine>();
   private readonly captionEvents = new Set<string>();
@@ -747,7 +745,6 @@ export class VoiceCall {
       this.backgroundOverview = command?.backgroundOverview === true;
       this.finish(command?.interrupted === true);
     }
-    else if (type === "desktop-barge") this.desktopBarge = true;
     else if (type === "snooze-capable") {
       this.snoozePolicy = command?.announce === true ? "announce" : "quiet";
     }
@@ -1003,7 +1000,8 @@ export class VoiceCall {
     const words = normalized(spoken);
     if (!words || backchannel(words) || (reply.audio && matchesPlayback(words, reply.transcript.slice(-400) || reply.update || "")))
       return "";
-    if (!this.desktopBarge && (this.speech ?? this.playbackSpeech) === reply && (finished || bargeWords(words)))
+    // Any client may already have stopped playback locally. Only cancel this exact reply.
+    if ((this.speech ?? this.playbackSpeech) === reply && (finished || bargeWords(words)))
       this.interrupt(true);
     return spoken;
   }

@@ -5478,7 +5478,7 @@ fn connected_voice_docks_and_floats_without_losing_controls() {
             for font in APP_FONTS { preview.add_font(*font); }
             preview.set_font_families("Inter", "OpenMono");
             settle(&mut preview);
-            for (name, action) in [("docked", None), ("compact", Some("voice-size")), ("floating", Some("sidebar-toggle")), ("expanded", Some("voice-size"))] {
+            for (name, action) in [("docked", None), ("floating", Some("sidebar-toggle")), ("compact", Some("voice-size")), ("redocked", Some("sidebar-toggle"))] {
                 if let Some(key) = action { press(&mut preview, key); }
                 settle(&mut preview);
                 let target = rune::render::Offscreen::new(&gpu.device, 960, 680);
@@ -5488,23 +5488,26 @@ fn connected_voice_docks_and_floats_without_losing_controls() {
             }
         }
     }
+    assert!(find(&rt, "voice-size").is_none());
+    let timer = find(&rt, "voice-timer").unwrap();
+    let bar = find(&rt, "voice-header").unwrap();
+    assert!((timer[0] + timer[2] - bar[0] - bar[2]).abs() <= 1.);
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
     press(&mut rt, "voice-size");
     settle(&mut rt);
     assert!(find(&rt, "voice-strip").unwrap()[3] <= 64.);
-    assert!(find(&rt, "voice-docked").is_some());
-    assert!(find(&rt, "voice-waveform").is_none());
     for key in ["voice-size", "voice-end", "voice-mute", "voice-header"] {
         assert!(find(&rt, key).is_some());
     }
-    for hidden in [true, false] {
+    for hidden in [false, true, false] {
         press(&mut rt, "sidebar-toggle");
         settle(&mut rt);
         assert_eq!(find(&rt, "voice-overlay").is_some(), hidden);
         assert_eq!(find(&rt, "voice-docked").is_some(), !hidden);
-        assert!(find(&rt, "voice-waveform").is_none());
+        assert_eq!(find(&rt, "voice-size").is_some(), hidden);
+        assert_eq!(find(&rt, "voice-waveform").is_some(), !hidden);
     }
-    press(&mut rt, "voice-size");
-    settle(&mut rt);
     press(&mut rt, "voice-captions");
     settle(&mut rt);
     let elements = rt.elements();
@@ -5538,6 +5541,8 @@ fn connected_voice_docks_and_floats_without_losing_controls() {
     let rect = |rt: &Runtime<State>, key: &str| {
         find(rt, key).unwrap_or_else(|| panic!("{key} is missing from the call layout"))
     };
+    press(&mut rt, "voice-size");
+    settle(&mut rt);
     let [x, y, w, h] = rect(&rt, "voice-header");
     let [before_x, before_y, _, _] = rect(&rt, "voice-overlay");
     rt.pointer_down(x + w / 2., y + h / 2.);

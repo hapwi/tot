@@ -788,10 +788,11 @@ test("Desktop asks for a local speech interrupt before dropping queued audio", a
   await inbox.event("flush");
 });
 
-test("iPhone Realtime keeps playing through noise and echo, then yields to actual words", async (t) => {
+for (const desktop of [false, true]) test(`${desktop ? "Desktop" : "iPhone"} Realtime keeps playing through noise and echo, then yields to actual words`, async (t) => {
   const h = await harness();
   t.after(h.close);
-  const { inbox, upstream, send } = await h.open();
+  const { client, inbox, upstream, send } = await h.open();
+  if (desktop) client.send(JSON.stringify({ type: "desktop-barge" }));
   const transcript = "The build is ready for the next check.";
   send({ type: "input_audio_buffer.committed", item_id: "question" });
   send({ type: "conversation.item.input_audio_transcription.completed", item_id: "question", transcript: "How did the build go?" });
