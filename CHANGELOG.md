@@ -9,7 +9,7 @@
 ### Improved
 
 - Tot tracks project handoffs in activity without adding a “Sent to” message for each request. Project leads are asked to start with findings or blockers.
-- The composer shows activity with a rotating globe made of dots. Fainter dots on the far side show through the gaps.
+- The composer shows activity with a transparent globe of dots that spins more slowly and tilts as it turns.
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
 
