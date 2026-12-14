@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Send photos in Chats on desktop and iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
+
 ### Improved
 
 - Tot tracks project handoffs in activity without adding a “Sent to” message for each request. Project leads are asked to start with findings or blockers.

@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::host::GroupRoom;
+use crate::transcript::Attachment;
+use crate::attachments::{Drafts, DraftStatus};
 use crate::hugeicons::PLUS;
 use rune::{Latest, TextEdit, Tx};
 use serde::Deserialize;
@@ -27,6 +29,8 @@ enum Author {
 pub(crate) struct Message {
     id: String,
     author: Author,
+    #[serde(default)]
+    photos: Vec<Attachment>,
     text: String,
     created_at: String,
 }
@@ -50,6 +54,7 @@ enum Done {
     Read(String, Vec<Message>),
     Opened(String),
     Saved,
+    Posted(String, Message),
     GoalSaved(String),
     Deleted,
 }
@@ -68,6 +73,9 @@ pub(crate) struct Panel {
     /// The catalog state the transcript was read at: its latest message and who was replying.
     seen: Option<String>,
     draft: TextEdit,
+    drafts: std::collections::HashMap<String, TextEdit>,
+    pub(super) photos: Drafts<String>,
+    retry: Option<(String, Message)>,
     /// The highlighted row of the @mention list; arrow keys move it, Return or Tab takes it.
     mention_pick: usize,
     creator: Option<Creator>,
@@ -83,6 +91,10 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn history_photos(&self) -> impl Iterator<Item = &Attachment> {
+        self.messages.iter().rev().flat_map(|m| &m.photos)
+    }
+
     /// Members' messages, for the stream pacer.
     pub(crate) fn reveal_parts(&self) -> impl Iterator<Item = crate::stream_reveal::Part<'_>> {
         let tail = self.messages.len().saturating_sub(8);
@@ -110,7 +122,9 @@ impl Panel {
     }
 
     fn leave_room(&mut self) {
-        self.room = None;
+        if let Some(room) = self.room.take() {
+            self.drafts.insert(room, std::mem::take(&mut self.draft));
+        }
         self.details = false;
         self.goal = None;
         self.rename = None;
@@ -176,7 +190,7 @@ fn update_unread(s: &mut State, tx: &mut Tx) -> bool {
 
 /// Applies finished requests and rereads the open room when the catalog says it changed.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = s.group_chat.photos.poll(&s.host);
     if let Some(result) = s.group_chat.job.take() {
         changed = true;
         match result {
@@ -198,6 +212,21 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             Ok(Done::Opened(room)) => {
                 s.group_chat.creator = None;
                 open(s, room);
+            }
+            Ok(Done::Posted(room, post)) => {
+                let panel = &mut s.group_chat;
+                panel.photos.forget_sent(&room, &post.photos);
+                panel.retry = None;
+                if panel.room.as_ref() == Some(&room) {
+                    if panel.draft.text.trim() == post.text {
+                        panel.draft = TextEdit::default();
+                        panel.draft.focused = true;
+                    }
+                    panel.messages.push(post);
+                    panel.seen = None;
+                } else if panel.drafts.get(&room).is_some_and(|d| d.text.trim() == post.text) {
+                    panel.drafts.remove(&room);
+                }
             }
             Ok(Done::Saved) => {
                 s.group_chat.seen = None;
@@ -245,6 +274,7 @@ fn open(s: &mut State, id: String) {
     let panel = &mut s.group_chat;
     if panel.room.as_ref() != Some(&id) {
         panel.leave_room();
+        panel.draft = panel.drafts.remove(&id).unwrap_or_default();
         panel.room = Some(id);
     }
     panel.creator = None;
@@ -262,13 +292,31 @@ fn send(s: &mut State, tx: &mut Tx) {
     }
     let Some(id) = room(s).filter(|room| !room.closed).map(|room| room.id.clone()) else { return };
     let text = s.group_chat.draft.text.trim().to_owned();
-    if text.is_empty() || s.group_chat.job.is_pending() { return; }
+    if !s.can_chat || s.group_chat.job.is_pending() { return; }
+    let panel = &mut s.group_chat;
+    if !panel.photos.entries(&id).is_empty() {
+        if !panel.photos.all_ready(&id) { return; }
+        let photos: Vec<_> = panel.photos.entries(&id).iter().filter_map(|entry| match &entry.status {
+            DraftStatus::Ready(file) => Some(file.clone()),
+            _ => None,
+        }).collect();
+        let message_id = panel.retry.as_ref()
+            .filter(|(room, m)| room == &id && m.photos == photos && m.text == text)
+            .map(|(_, m)| m.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let body = json!({"action": "postPhotos", "id": id, "text": text, "messageId": message_id,
+            "photos": photos.iter().map(|p| &p.id).collect::<Vec<_>>()});
+        let post = Message { id: message_id, author: Author::User, photos, text, created_at: String::new() };
+        panel.retry = Some((id.clone(), post.clone()));
+        run(s, body, move |_| Ok(Done::Posted(id, post)));
+        return;
+    }
+    if text.is_empty() { return; }
     s.group_chat.draft = TextEdit::default();
     s.group_chat.draft.focused = true;
     let message_id = uuid::Uuid::new_v4().to_string();
     // Show the post at once; the reread replaces it with the saved one.
     s.group_chat.messages.push(Message {
-        id: message_id.clone(), author: Author::User, text: text.clone(), created_at: String::new(),
+        id: message_id.clone(), author: Author::User, photos: vec![], text: text.clone(), created_at: String::new(),
     });
     run(s, json!({"action": "post", "id": id, "text": text, "messageId": message_id}), |_| Ok(Done::Saved));
 }
@@ -678,7 +726,7 @@ fn member_toggle(
 }
 
 /// One message line in the room: avatar, name and time open a run of messages from one author.
-fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: &GroupRoom, now: i64, c: &Colors) -> El {
+fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: &GroupRoom, now: i64, c: &Colors, width: f32) -> El {
     if let Author::System = message.author {
         return row().w_full().justify_center().py(4.)
             .child(label(&message.text, META, c.muted).wrap().max_w(520.));
@@ -692,7 +740,10 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
         let content = label(&message.text, BUBBLE_BODY, c.prose).spans(chips)
             .wrap_anywhere().selectable(true).max_w(544.);
         let bubble = message_bubble(col(), false, c).key(format!("group-bubble/{}", message.id))
-            .max_w(572.).shrink().items_start().child(content);
+            .max_w(572.).shrink().items_start().gap(6.)
+            .children((!message.photos.is_empty()).then(|| composer_files::sent_files(
+                s, &format!("group/{}", message.id), &message.photos, (width - 120.).clamp(64., 544.), true, c)))
+            .children((!message.text.is_empty()).then_some(content));
         return row().w_full().justify_end().pl(46.).pt(if continued { 0. } else { 6. })
             .help(when(&message.created_at, now)).child(bubble);
     };
@@ -733,9 +784,41 @@ fn message_body(s: &State, message: &Message, c: &Colors) -> El {
     })
 }
 
-fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
+fn add_photos(s: &mut State, room: String, paths: &[std::path::PathBuf]) {
+    if !s.can_chat { return; }
+    let images: Vec<_> = paths.iter().filter(|p| crate::host::attachment_mime(
+        p.to_str().unwrap_or_default()).starts_with("image/")).cloned().collect();
+    let note = s.group_chat.photos.add(room.clone(), &images, &s.host, s.wake.as_ref());
+    if s.group_chat.room.as_ref() == Some(&room) {
+        s.group_chat.error = note.or_else(|| (images.len() != paths.len())
+            .then(|| "Choose PNG, JPEG, GIF or WebP photos.".into()));
+    }
+}
+
+fn attach_button(c: &Colors) -> El {
+    el().key("group-attach").size(32., 34.).radius(9.).center().hover_fill(c.hover)
+        .cursor(Cursor::Pointer).role("button").label("Attach photos").help("Attach photos")
+        .focusable(true).press_on_return().child(glyph(&crate::hugeicons::PAPERCLIP, 16., c.secondary))
+        .on_press_tx(|s: &mut State, tx| {
+            let Some(room) = s.group_chat.room.clone() else { return };
+            let options = rune::FileDialogOptions {
+                title: "Attach photos".into(),
+                filters: vec![("Photos".into(), ["png", "jpg", "jpeg", "gif", "webp"].map(String::from).to_vec())],
+                ..Default::default()
+            };
+            tx.open_files(options, move |s: &mut State, result, _| match result {
+                Ok(Some(paths)) => add_photos(s, room, &paths),
+                Ok(None) => {}
+                Err(error) => s.group_chat.error = Some(error.to_string()),
+            });
+        })
+}
+
+fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
     let panel = &s.group_chat;
-    let can_send = !panel.draft.text.trim().is_empty() && !panel.job.is_pending();
+    let can_send = s.can_chat && !panel.job.is_pending() && if panel.photos.entries(&room.id).is_empty() {
+        !panel.draft.text.trim().is_empty()
+    } else { panel.photos.all_ready(&room.id) };
     let found = suggestions(s);
     let mut stack = col().w_full().gap(6.);
     if !found.is_empty() {
@@ -762,7 +845,13 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
         stack = stack.child(list);
     }
     // Styled like the main composer: same card, type size and centred single line.
-    stack.child(row().key("group-composer").w_full().min_h(52.).pl(16.).pr(8.).py(8.).gap(8.).items_center()
+    stack.children(composer_files::draft_strip(s, c, (width - 32.).clamp(64., 760.)))
+        .on_drop_files(|s: &mut State, paths, tx| {
+            if let Some(room) = s.group_chat.room.clone() { add_photos(s, room, paths); }
+            tx.focus("group-input", false);
+        })
+        .child(row().key("group-composer").w_full().min_h(52.).px(8.).py(8.).gap(6.).items_center()
+        .children(s.can_chat.then(|| attach_button(c)))
         .radius(16.).continuous_corners().fill(c.composer).border_gradient(1., c.edge_top, c.edge)
         .shadow(4., 16., c.shadow)
         .on_background_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("group-input", false))
@@ -773,6 +862,13 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
                 .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>())
             .on_edit(|s: &mut State| &mut s.group_chat.draft)
             .on_input_change(|s: &mut State, _| super::automatic_period(&mut s.group_chat.draft, &mut s.previous_space))
+            .on_input_paste(|s: &mut State, content, _| {
+                if s.can_chat && let Some(image) = content.image() && let Some(id) = s.group_chat.room.clone() {
+                    s.group_chat.error = s.group_chat.photos.add_png(id, "Pasted image.png", image.png(), &s.host, s.wake.as_ref());
+                    return content.text().is_empty();
+                }
+                false
+            })
             .on_input_key(mention_key)
             .on_submit(send), 1, 8).grow(1.).min_w(0.))
         .child(el().key("group-send").size(34., 34.).center().radius(17.).self_end()
@@ -782,7 +878,7 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors) -> El {
             .on_press_tx(send)))
 }
 
-fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool) -> El {
+fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) -> El {
     let panel = &s.group_chat;
     let now = crate::work_area_project::models::now_secs();
     let people = format!("{} {}", room.members.len(), if room.members.len() == 1 { "member" } else { "members" });
@@ -823,7 +919,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool) -> El {
             transcript = transcript.child(unread_divider(c).w_full());
             previous = None;
         }
-        let view = message_view(s, message, previous, room, now, c).key(format!("group-message/{}", message.id));
+        let view = message_view(s, message, previous, room, now, c, width).key(format!("group-message/{}", message.id));
         transcript = transcript.child(if matches!(message.author, Author::User) { sent_row(s, view) }
             else { view.arrives_whole().instant_changes() });
         previous = Some(message);
@@ -867,7 +963,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool) -> El {
                     .child(label("Chat closed", LABEL, c.muted))
                     .child(quiet_button("group-reopen", "Reopen chat", c.accent, c)
                         .disabled(panel.job.is_pending()).on_press(|s: &mut State| update(s, json!({"closed": false}))))
-            } else { col().w_full().max_w(760.).child(composer(s, room, c)) }))
+            } else { col().w_full().max_w(760.).child(composer(s, room, c, width)) }))
 }
 
 fn save_goal(s: &mut State) {
@@ -1071,7 +1167,7 @@ pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     let main = if let Some(creator) = &panel.creator {
         Some(creator_view(s, creator, c, narrow))
     } else {
-        room(s).map(|room| room_view(s, room, c, narrow))
+        room(s).map(|room| room_view(s, room, c, narrow, width - if list_shown { 280. } else { 0. } - if details_open && !narrow { 300. } else { 0. }))
     };
     let details = details_open.then(|| room(s)).flatten().map(|room| details_view(s, room, c));
     let body = if main.is_none() && s.catalog.groups.is_empty() {
@@ -1189,6 +1285,31 @@ mod tests {
         settle(&mut rt);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("group-working")
             && e.label.as_deref().is_some_and(|label| label.ends_with(" is replying…"))));
+    }
+
+    #[test]
+    fn group_photo_posts_render_and_failed_upload_delivery_keeps_the_room_draft() {
+        let mut s = room_state();
+        let photo = json!({"id": "photo", "name": "test.png", "type": "image",
+            "mimeType": "image/png", "sizeBytes": 123, "url": "/api/photo?id=photo"});
+        super::show_for_test(&mut s, "g1", json!([{
+            "id":"posted", "author":{"kind":"user"}, "text":"", "photos":[photo.clone()],
+            "createdAt":"2026-12-09T10:00:00Z"
+        }]));
+        s.group_chat.photos.restore("g1".into(), vec![serde_json::from_value(photo).unwrap()]);
+        let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "group-attach").is_some());
+        assert!(find(&rt, "group/posted/file/0").is_some());
+        assert!(find(&rt, "attachment-strip").is_some());
+        press(&mut rt, "group-send");
+        settle(&mut rt);
+        let (_, post) = rt.state.group_chat.retry.as_ref().unwrap();
+        assert_eq!(post.photos[0].id, "photo");
+        assert!(post.text.is_empty());
+        assert!(rt.state.group_chat.photos.all_ready(&"g1".into()));
+        assert!(rt.state.group_chat.photos.entries(&"other".into()).is_empty());
+        assert!(rt.state.attachments.entries(&rt.state.page).is_empty());
     }
 
     #[test]

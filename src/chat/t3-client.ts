@@ -787,7 +787,7 @@ export class T3ChatClient {
       throw new Error("The published visualization could not be loaded.");
     return response.text();
   }
-  async upload(photo: StoredPhoto, sessionId: string, assertCurrent = () => {}) {
+  async upload(photo: StoredPhoto, sessionId: string, assertCurrent = () => {}, recipient?: string) {
     assertCurrent();
     const { endpoint, environmentId } = this.runtime();
     const current = () => {
@@ -796,7 +796,7 @@ export class T3ChatClient {
       if (runtime.environmentId !== environmentId || runtime.endpoint !== endpoint)
         throw new Error("The Tot Chat attachment upload environment changed.");
     };
-    const key = `chat-upload:${sessionId}:${photo.id}` as const;
+    const key = `chat-upload:${sessionId}:${photo.id}${recipient ? ":" + recipient : ""}` as const;
     let saved = this.store.get(key);
     if (!saved || (saved.phase !== "uploaded" && new Date(saved.expiresAt).getTime() <= Date.now())) {
       const upload = await this.request(

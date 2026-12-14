@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chooseSpeakers, type GroupClassifier, type GroupMember as Member, type SpeakerChoice } from "./group-intent.ts";
+import { pendingPhotos, photoView } from "../photos.ts";
 import type { Store } from "../store.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 
@@ -19,6 +20,7 @@ export type GroupAuthor = { kind: "user" } | { kind: "bot"; id: string; name: st
 export type GroupMessage = {
   id: string;
   author: GroupAuthor;
+  photos?: ReturnType<typeof photoView>[];
   text: string;
   createdAt: string;
   /** Members this post woke. */
@@ -52,7 +54,7 @@ type Pending = {
   queued?: boolean;
   recovering?: boolean;
 };
-export type RoomTurn = { id: string; name: string; context: string; fromBot: boolean; replyThreadId?: string };
+export type RoomTurn = { photos?: { claim: string; ids: string[] }; id: string; name: string; context: string; fromBot: boolean; replyThreadId?: string };
 type Route = {
   id: string;
   roomId: string;
@@ -77,6 +79,7 @@ export type GroupRoomsHost = {
 };
 
 const ROOMS = "group-rooms";
+const postWorkId = (room: string, post: string) => `group-${hash([room, post])}`;
 const messagesKey = (id: string) => `group-room-messages:${id}`;
 const PENDING = "group-room-pending";
 const ROUTES = "group-room-routes";
@@ -214,7 +217,7 @@ export class GroupRooms {
         members: room.memberIds.map((id) => ({ id, name: this.member(id)?.name ?? "Removed member" })),
         project: room.projectBotId ? { id: room.projectBotId, name: this.member(room.projectBotId)?.name ?? "Removed project" } : null,
         working: [...new Set(pending.filter((item) => item.roomId === room.id).map((item) => item.memberId))],
-        latest: last ? { text: last.text.slice(0, 240), at: last.createdAt, author: this.authorName(last.author) } : null,
+        latest: last ? { text: last.text.slice(0, 240) || (last.photos?.length ? "Photo" : ""), at: last.createdAt, author: this.authorName(last.author) } : null,
       };
     });
   }
@@ -326,16 +329,22 @@ export class GroupRooms {
   }
 
   /** The user's post. Idempotent by its client message ID. */
-  post(roomId: string, text: unknown, messageId: unknown) {
+  post(roomId: string, text: unknown, messageId: unknown,
+    upload?: { ids: unknown; sessionId: string; deviceId: string | null }) {
     const room = this.room(roomId);
     if (room.closed) throw new Error("Reopen this chat before posting.");
     const body = typeof text === "string" ? text.trim() : "";
-    if (!body || body.length > 20_000) throw new Error("Write a message for the group.");
+    if ((!body && !(Array.isArray(upload?.ids) && upload.ids.length)) || body.length > 20_000) throw new Error("Write a message for the group.");
     if (typeof messageId !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(messageId))
       throw new Error("A stable message ID is required.");
     const history = this.messages(roomId);
     const existing = history.find((message) => message.id === messageId);
-    if (existing) return existing;
+    if (existing) {
+      if (existing.author.kind !== "user" || existing.text !== body ||
+          JSON.stringify(existing.photos?.map(photo => photo.id) ?? []) !== JSON.stringify(upload?.ids ?? []))
+        throw new Error("That message ID already belongs to a different post.");
+      return existing;
+    }
     const members = room.memberIds.flatMap((id) => this.member(id) ?? []);
     const { ids, everyone } = mentionedMembers(body, members);
     const stop = /^(?:(?:ok(?:ay)?|please)[, ]+)?(?:@?(?:everyone|all|team)[, ]+)?(?:stop|pause)(?: please)?[.! ]*$/iu.test(body);
@@ -360,13 +369,30 @@ export class GroupRooms {
       members.some(m => m.id === ids[0] && start.startsWith("@" + m.name.toLowerCase()) &&
         SILENCE.test(start.slice(1 + m.name.length).replace(/^[,: ]+/u, ""))));
     const solo = room.memberIds.length === 1;
-    const direct = solo || !this.host.classify || /^(?:thanks|thank you|ok|okay|got it|noted)[.! ]*$/iu.test(body) ||
+    const direct = !body || solo || !this.host.classify || /^(?:thanks|thank you|ok|okay|got it|noted)[.! ]*$/iu.test(body) ||
       (!qualified && !NO_REPLY.test(body) && (
         (body.startsWith("@") && (everyone || ids.length > 0) && !body.slice(1).includes("@")) ||
         plainAddress || broadcast || /^(?:hey|hi|hello)[, ]+(?:everyone|team|guys)[.!? ]*$/iu.test(body) ||
         (FOLLOW_UP.test(body) && !!previous && !this.routing.has(roomId))
       ));
-    const message = this.append(roomId, { kind: "user" }, body, { hop: 0 }, messageId);
+    const message = this.store.transaction(() => {
+      const photos = upload ? pendingPhotos(this.store, upload.ids, null, upload.sessionId) : [];
+      if (upload && photos.length) {
+        const claim = postWorkId(roomId, messageId);
+        for (const photo of photos) {
+          if (photo.type === "file" || photo.providerSessionId !== upload.sessionId ||
+              (photo.uploadedByDeviceId ?? null) !== upload.deviceId)
+            throw new Error("Choose photos uploaded from this device and conversation.");
+          this.store.set(`photo:${photo.id}`, { ...photo, claimed: claim });
+        }
+        // Tot's normal dispatch reads this binding. Each other recipient uploads
+        // its own backend copy because native attachment claims are single-use.
+        this.store.set(`message-photos:${claim}`, photos.map(photo => photo.id));
+      }
+      return this.append(roomId, { kind: "user" }, body, {
+        hop: 0, ...(photos.length ? { photos: photos.map(photoView) } : {}),
+      }, messageId);
+    });
     if (!stop && !silent && !(solo && NO_REPLY.test(body))) this.route(room, message, direct || (!qualified && !ids.length && !everyone) ? targets : [], direct);
     this.host.changed();
     return message;
@@ -566,7 +592,11 @@ export class GroupRooms {
         : fromBot && "Reply (pass) if nothing to add.",
     ].filter(Boolean).join("\n");
     const speaker = source.author.kind === "bot" ? source.author.name : "User";
-    return { text: `${speaker} · ${room.name}\n${source.text}`, turn: { id: room.id, name: room.name, context, fromBot } };
+    const photos = source.photos?.length ? {
+      claim: postWorkId(room.id, source.id), ids: source.photos.map(photo => photo.id),
+    } : undefined;
+    return { text: `${speaker} · ${room.name}\n${source.text || "Shared a photo."}`,
+      turn: { id: room.id, name: room.name, context, fromBot, photos } };
   }
 
   private async deliver(roomId: string, memberId: string, sourceId: string, replyThreadId?: string) {
@@ -639,7 +669,7 @@ export class GroupRooms {
             this.fail(item.roomId, item.memberId, item.sourceId, "Tot didn't answer in time");
             changed = true;
           } else if (item.queued) {
-            const id = `group-${hash([item.roomId, item.sourceId])}`;
+            const id = postWorkId(item.roomId, item.sourceId);
             let input;
             try {
               input = this.turn(room, TOT_MEMBER, item.sourceId);

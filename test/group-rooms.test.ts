@@ -23,12 +23,14 @@ function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.
   const sent: { id: string; text: string; sourceId: string; context: string; replyThreadId?: string }[] = [];
   const replies = new Map<string, string>();
   const tot: string[] = [];
+  const uploads: string[][] = [];
   const groups = new GroupRooms({
     store,
     ...(classify ? { classify } : {}),
     totName: () => "Tot",
     members: () => members,
     async send(id, text, sourceId, turn) {
+      if (turn.photos) uploads.push(turn.photos.ids);
       sent.push({ id, text, sourceId, context: turn.context, replyThreadId: turn.replyThreadId });
       return { delivered: true, threadId: `thread-${id}`, messageId: `m-${sent.length}` };
     },
@@ -42,7 +44,7 @@ function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.
     },
     changed() {},
   });
-  return { groups, sent, replies, tot, store };
+  return { groups, sent, replies, tot, store, uploads };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -477,4 +479,32 @@ test("clear addresses, broadcasts and standalone silence skip inference without 
   for (const text of exceptions) groups.post(room.id, text, crypto.randomUUID());
   await settle();
   assert.deepEqual(inferred, exceptions);
+});
+
+test("room photos stay bound to one post, reach named members and survive a captionless retry", async t => {
+  const { groups, sent, tot, store, uploads } = rooms(t);
+  const room = groups.create("Pictures", ["nova", "nova-pro", TOT_MEMBER]);
+  for (const id of ["one", "two", "three"]) store.set(`photo:${id}`, {
+    id, type: "image", path: id + ".png", name: id + ".png", mimeType: "image/png", sizeBytes: 37,
+    uploadedAt: Date.now(), providerSessionId: "host", uploadedByDeviceId: "phone",
+  });
+  const upload = { ids: ["one"], sessionId: "host", deviceId: "phone" };
+  const post = (deviceId: string) => groups.post(room.id, "", "photo-000000000001", { ...upload, deviceId });
+  assert.throws(() => post("other"), /device/);
+  assert.throws(() => groups.post(room.id, "", "photo-000000000001", { ...upload, sessionId: "other" }), /expired/);
+  const first = post("phone");
+  assert.deepEqual(post("phone"), first);
+  assert.equal(groups.list()[0]?.latest?.text, "Photo");
+  assert.equal(groups.read(room.id).messages.at(-1)?.photos?.[0]?.url, "/api/photo?id=one");
+  assert.throws(() => groups.post(room.id, "", "photo-000000000002", upload), /already sent/);
+  assert.throws(() => groups.post(room.id, "", "photo-000000000001", { ...upload, ids: ["two"] }), /different post/);
+  await groups.check();
+  await settle();
+  assert.equal(tot.length, 1);
+  const claim = store.get("photo:one")!.claimed!;
+  assert.deepEqual(store.get(`message-photos:${claim}`), ["one"]);
+  groups.post(room.id, "@Nova @Nova Pro compare", "photo-000000000003", { ...upload, ids: ["two", "three"] });
+  await settle();
+  assert.deepEqual(sent.map(m => m.id).sort(), ["nova", "nova-pro"]);
+  assert.deepEqual(uploads, [["two", "three"], ["two", "three"]]);
 });
