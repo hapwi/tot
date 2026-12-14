@@ -193,8 +193,13 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
 }
 
 pub(super) fn draft_strip(s: &State, c: &Colors, width: f32) -> Option<El> {
-    let entries = s.attachments.entries(&s.page);
-    if !s.accepts_attachments() || entries.is_empty() { return None; }
+    let entries = if s.show_groups {
+        s.group_chat.photos.entries(s.group_chat.room.as_ref()?)
+    } else {
+        if !s.accepts_attachments() { return None; }
+        s.attachments.entries(&s.page)
+    };
+    if entries.is_empty() { return None; }
     let limit = (width - 2. * DRAFT_INSET).max(1.);
     let mut strip_width = (entries.len() - 1) as f32 * DRAFT_GAP;
     let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
@@ -401,6 +406,10 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
                 .press_on_return()
                 .child(text("Retry").font(NAME).color(c.action))
                 .on_press(move |s: &mut State| {
+                    if s.show_groups && let Some(room) = &s.group_chat.room {
+                        s.group_chat.photos.retry(room, &id, &s.host, s.wake.as_ref());
+                        return;
+                    }
                     let page = s.page.clone();
                     s.attachments.retry(&page, &id, &s.host, s.wake.as_ref());
                 }),
@@ -415,6 +424,11 @@ fn remove_draft_button(item: &DraftAttachment, c: &Colors) -> El {
     small_button(key.clone(), format!("Remove {}", item.name), c)
         .focus_border(c.accent)
         .on_press_tx(move |s: &mut State, tx| {
+            if s.show_groups && let Some(room) = &s.group_chat.room {
+                s.group_chat.photos.remove(room, &id, &s.host);
+                tx.focus("group-input", false);
+                return;
+            }
             let page = s.page.clone();
             s.attachments.remove(&page, &id, &s.host);
             if s.attachments.entries(&page).is_empty() {

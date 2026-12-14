@@ -543,10 +543,26 @@ const groupRooms = new GroupRooms({
     const proof = totFactProof({ threadId: `group-intent:${threadId}`, messageId, text: context }, secret);
     return chatProvider.rpc.request("server.groupIntent", { threadId, messageId, context, proof }, { timeoutMs: 9_000 });
   },
-  send: (id, text, sourceId, room, mayDispatch) =>
-    personaThreads.send(id, text, sourceId, sourceId, [], {
+  async send(id, text, sourceId, room, mayDispatch) {
+    const attachments: NonNullable<ChatMessage["attachments"]> = [];
+    if (room.photos) {
+      const session = chatProvider.requireSession();
+      const check = () => {
+        if (!mayDispatch() || !chatProvider.active() || chatProvider.session()?.id !== session.id)
+          throw new Error("The room or conversation changed during upload.");
+      };
+      for (const photoId of room.photos.ids) {
+        const photo = store.get(`photo:${photoId}`);
+        if (!photo || photo.claimed !== room.photos.claim || photo.providerSessionId !== session.id)
+          throw new Error("This photo no longer belongs to the current conversation.");
+        attachments.push(await chatProvider.rpc.upload(photo, session.id, check, sourceId));
+      }
+      check();
+    }
+    return personaThreads.send(id, text, sourceId, sourceId, attachments, {
       projectConversation: true, room, mayDispatch, threadId: room.replyThreadId,
-    }),
+    });
+  },
   replyTo: (threadId, messageId) => personaThreads.replyTo(threadId, messageId),
   async submitToTot(text, id, room) {
     const session = chatProvider.session();
@@ -554,6 +570,10 @@ const groupRooms = new GroupRooms({
     // A room turn is a notification in Tot's conversation, like a persona's message, so the room
     // prompt never shows as something the user typed. Tot answers in the room with tot_groups.
     if (chatProvider.work(id)) return true;
+    for (const photoId of store.get(`message-photos:${id}`, [])) {
+      const photo = store.get(`photo:${photoId}`);
+      if (!photo || photo.claimed !== id || photo.providerSessionId !== session.id) return false;
+    }
     const at = new Date().toISOString();
     const work = {
       id, project_id: "__workspace__", coordinator_id: `tot-t3:${session.id}`, request: "", prompt: "",
@@ -1765,7 +1785,7 @@ const server = createServer(async (req, res) => {
       const input = await body(req);
       if (url.pathname === "/api/groups") {
         const { action, id } = input;
-        const writes = ["create", "update", "delete", "post", "stop"].includes(String(action));
+        const writes = ["create", "update", "delete", "post", "postPhotos", "stop"].includes(String(action));
         if (writes && access.device && !access.device.scopes.includes("chat:write"))
           return json(res, 403, { error: "Group chats require access to chat." });
         try {
@@ -1777,8 +1797,14 @@ const server = createServer(async (req, res) => {
             return json(res, 200, groupRooms.update(id, { name: input.name, memberIds: input.memberIds, projectBotId: input.projectBotId, goal: input.goal, closed: input.closed }));
           if (action === "delete" && typeof id === "string") return json(res, 200, groupRooms.delete(id));
           if (action === "stop" && typeof id === "string") return json(res, 200, groupRooms.stop(id));
-          if (action === "post" && typeof id === "string") {
-            const message = groupRooms.post(id, input.text, input.messageId);
+          // Older hosts ignore extra fields on plain posts. A distinct action prevents
+          // a caption being accepted while the photos are silently dropped.
+          if ((action === "post" || action === "postPhotos") && typeof id === "string") {
+            if (action === "postPhotos" && (!Array.isArray(input.photos) || !input.photos.length))
+              throw new Error("Attach at least one photo.");
+            const message = groupRooms.post(id, input.text, input.messageId, input.photos === undefined ? undefined : {
+              ids: input.photos, sessionId: chatProvider.requireSession().id, deviceId: access.device?.deviceId ?? null,
+            });
             sendChatUpdate("threads");
             return json(res, 200, { message });
           }

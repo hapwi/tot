@@ -143,7 +143,10 @@ pub(crate) struct Viewer {
 /// Open the draft `id` on the current page in the preview, reading the uploaded copy or, while
 /// it uploads, the local bytes. Files that aren't images open as an honest summary.
 pub(crate) fn open_draft(s: &mut State, id: &str) {
-    let Some(item) = s.attachments.entries(&s.page).iter().find(|i| i.id == id) else { return };
+    let entries = if s.show_groups && let Some(room) = &s.group_chat.room {
+        s.group_chat.photos.entries(room)
+    } else { s.attachments.entries(&s.page) };
+    let Some(item) = entries.iter().find(|i| i.id == id) else { return };
     s.media.full.cancel();
     let size = match &item.status { DraftStatus::Ready(a) => a.size_bytes, _ => item.size };
     let image = item.is_image();
@@ -236,6 +239,8 @@ pub(crate) fn close_viewer(s: &mut State) {
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if s.media.viewer.as_ref().is_some_and(|v| match &v.source {
+        ViewerSource::Draft if s.show_groups => !s.group_chat.room.as_ref().is_some_and(|room|
+            s.group_chat.photos.entries(room).iter().any(|i| i.id == v.id)),
         ViewerSource::Draft => !s.attachments.entries(&s.page).iter().any(|i| i.id == v.id),
         ViewerSource::Sent { page } => *page != s.page,
     }) {
@@ -331,13 +336,17 @@ pub(crate) fn load_visible(s: &mut State) -> bool {
         }
     }
     if s.media.pending_thumbnail.is_some() { return false; }
-    let drafts = s.attachments.entries(&s.page).iter().filter_map(|item| {
+    let entries = if s.show_groups && let Some(room) = &s.group_chat.room {
+        s.group_chat.photos.entries(room)
+    } else { s.attachments.entries(&s.page) };
+    let drafts = entries.iter().filter_map(|item| {
         if !item.has_local_thumbnail() && let DraftStatus::Ready(a) = &item.status { Some(a) } else { None }
     });
     let outgoing = s.outbox.entries(&s.page).iter().rev().flat_map(|entry| &entry.attachments);
     let history = s.older_messages.iter().chain(&s.messages).rev().flat_map(|m| &m.photos);
     let mut recent = Vec::new();
-    for item in drafts.chain(outgoing).chain(history).filter(|a| a.is_image()) {
+    let room = s.group_chat.history_photos().take(if s.show_groups { 24 } else { 0 });
+    for item in drafts.chain(room).chain(outgoing).chain(history).filter(|a| a.is_image()) {
         if !recent.contains(&item) { recent.push(item); }
         if recent.len() == 24 { break; }
     }
