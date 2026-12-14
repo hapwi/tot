@@ -1061,6 +1061,7 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
             display_name: Some("Codex".into()),
             can_run_child_task: true,
             models: vec![LeadModelOption {
+                supports_audio_input: false,
                 id: "gpt-5".into(),
                 label: Some("GPT-5".into()),
                 options: vec![],
@@ -1628,6 +1629,7 @@ fn live_voice_model_picker_saves_on_the_host() {
 fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
     let path = std::env::temp_dir().join(format!("tot-dictation-settings-{}", uuid::Uuid::new_v4()));
     let mut surfaces = populated_settings();
+    surfaces.record_audio = false;
     surfaces.dictation_settings = Some(settings_personal::DictationSettings::at(path.clone()));
     let mut rt = Runtime::new(
         HarnessState { surfaces },
@@ -1645,6 +1647,10 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
     assert!(rt.elements().iter().any(|el| {
         el.key.as_deref() == Some("settings-dictation-download")
     }));
+    click_key(&mut rt, "settings-record-audio");
+    assert!(crate::dictation::local::record_audio(&path));
+    click_key(&mut rt, "settings-record-audio");
+    assert!(!crate::dictation::local::record_audio(&path));
     assert!(!crate::dictation::local::cleanup_enabled(&path));
     click_key(&mut rt, "settings-dictation-cleanup");
     assert!(crate::dictation::local::cleanup_enabled(&path));
@@ -1791,8 +1797,10 @@ fn settings_visual_fixture() {
                 provider_instance_id: "codex-main".into(), driver_kind: "codex".into(),
                 display_name: Some("Codex".into()), can_run_child_task: true,
                 models: vec![LeadModelOption {
+                    supports_audio_input: false,
                     id: "default".into(), label: Some("Default model".into()), options: vec![],
                 }, LeadModelOption {
+                    supports_audio_input: false,
                     id: "extended".into(), label: Some("Extended reasoning model".into()), options: vec![],
                 }],
                 ..LeadModelProvider::default()

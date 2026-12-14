@@ -25,7 +25,7 @@ const originator = process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE ?? "codex_cli_
 const ultrafast = process.env.FAKE_ULTRAFAST_ENTITLED === "1" && originator !== "codex_cli_rs";
 const model = (tiers) => ({
   id: "gpt-6.1-sol", model: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", description: "",
-  hidden: false, isDefault: true, defaultReasoningEffort: "high",
+  inputModalities: ["text", "audio"], hidden: false, isDefault: true, defaultReasoningEffort: "high",
   supportedReasoningEfforts: [{ reasoningEffort: "high", description: "" }],
   serviceTiers: tiers.map((id) => ({ id, name: id, description: "" })),
 });
@@ -71,6 +71,7 @@ const solServiceTiers = Effect.fn("solServiceTiers")(function* (ultrafastEntitle
           model: "gpt-6.1-sol",
           displayName: "GPT-6.1 Sol",
           description: "",
+          inputModalities: ["text", "audio"],
           hidden: false,
           isDefault: true,
           defaultReasoningEffort: "high",
@@ -89,6 +90,7 @@ const solServiceTiers = Effect.fn("solServiceTiers")(function* (ultrafastEntitle
     undefined,
     { ...environment, FAKE_ULTRAFAST_ENTITLED: ultrafastEntitled ? "1" : "0" },
   );
+  assert.equal(provider.models.find((m) => m.slug === "gpt-6.1-sol")?.supportsAudioInput, true);
   const serviceTier = provider.models
     .find((model) => model.slug === "gpt-6.1-sol")
     ?.capabilities?.optionDescriptors?.find((descriptor) => descriptor.id === "serviceTier");

@@ -3952,6 +3952,33 @@ fn project_history_recovers_without_claiming_the_workers_disconnected() {
     assert!(find(&rt, "project-workers-indicator").is_some());
 }
 
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn finished_microphone_recording_uploads_to_the_draft_without_sending() {
+    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.next_read = f64::MAX;
+    s.editor.replace_text("Keep this caption");
+    let wav = crate::dictation::local::wav(&[123; 16000]);
+    s.dictation = crate::dictation::tests::finished_audio(wav.clone());
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.update(|s, tx| { crate::workspace_view::composer_dictation::poll(s, tx); });
+    for _ in 0..100 {
+        rt.update(|s, _| { s.attachments.poll(&s.host); });
+        if rt.state.attachments.all_ready(&Page::Main) { break; }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let files = rt.state.attachments.entries(&Page::Main);
+    assert_eq!(files.len(), 1);
+    assert!(rt.state.attachments.all_ready(&Page::Main));
+    assert_eq!(rt.state.editor.text, "Keep this caption");
+    let host = fixture.lock().unwrap();
+    assert_eq!(host.uploads.len(), 1);
+    assert_eq!(host.uploads[0].2, "audio/wav");
+    assert_eq!(host.uploads[0].3, wav);
+    assert!(host.sends.is_empty());
+}
+
 #[test]
 fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() {
     use std::sync::{Arc, Mutex};

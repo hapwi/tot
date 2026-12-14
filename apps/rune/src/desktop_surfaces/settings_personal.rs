@@ -265,6 +265,7 @@ impl DictationSettings {
 fn dictation_preference<S: 'static>(
     state: &DictationSettings,
     download: &crate::dictation::model::Download,
+    record_audio: bool,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
@@ -274,11 +275,11 @@ fn dictation_preference<S: 'static>(
     } else if state.repair {
         "Parakeet couldn’t open. Repair downloads a new copy (731 MB).".into()
     } else if state.installed {
-        "Parakeet Unified English is ready. Speech stays on this device.".into()
+        "Parakeet Unified English is ready. Dictation runs on this device.".into()
     } else if state.legacy {
         "Whisper is installed. Download Parakeet for live English dictation (731 MB).".into()
     } else {
-        "Download Parakeet for live English dictation (731 MB). Speech stays on this device.".into()
+        "Download Parakeet for live English dictation (731 MB). Dictation runs on this device.".into()
     };
     let mut content = col().gap(9.).w_full()
         .child(txt(&status, BODY, c.text).wrap());
@@ -298,6 +299,20 @@ fn dictation_preference<S: 'static>(
         content = content.child(action);
     }
     content
+        .child(preference_row(
+            "Record audio for models",
+            "On supported models, finishing a recording uploads it to your Tot host as a draft attachment. Send it to share tone and pacing. Other models use local dictation.",
+            toggle_pill("settings-record-audio", "Record audio for models", record_audio,
+                state.directory.is_none(), c, move |root: &mut S| {
+                    let s = write(root);
+                    if let Some(dir) = s.dictation_settings.as_ref().and_then(|setting| setting.directory.as_ref()) {
+                        let result = crate::dictation::local::set_flag(dir, "record-audio", !s.record_audio);
+                        if result.is_ok() { s.record_audio = !s.record_audio; }
+                        s.settings_error = result.err();
+                    }
+                }),
+            narrow, c,
+        ))
         .child(preference_row(
             "Remove filler words",
             "Remove pauses like “um” and “uh” throughout English dictation when you finish.",
@@ -416,7 +431,7 @@ pub fn settings_general_body<S: 'static>(
 
     #[cfg(not(target_os = "ios"))]
     if let Some(dictation) = &s.dictation_settings {
-        body = body.child(group("Dictation", vec![dictation_preference(dictation, &s.speech_download, write, c, narrow)]));
+        body = body.child(group("Dictation", vec![dictation_preference(dictation, &s.speech_download, s.record_audio, write, c, narrow)]));
     }
 
     let instructions_len = s.instructions_edit.text.chars().count();

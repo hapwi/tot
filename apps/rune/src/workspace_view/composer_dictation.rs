@@ -2,6 +2,44 @@ use super::{Colors, META, composer_commands, glyph, label};
 use crate::{State, dictation::Phase, icons};
 use rune::{Cursor, El, el, row};
 
+fn supports_audio(s: &State) -> bool {
+    let Some(catalog) = s.surfaces.lead_model_data.as_ref() else { return false };
+    let recipient = composer_commands::recipient(s);
+    let addressed = (s.page == crate::Page::Main)
+        .then(|| composer_commands::leading_address(&s.editor.text, &s.catalog)).flatten();
+    let recipient = addressed.as_ref().map(|(to, _)| to).or(recipient);
+    if s.page == crate::Page::Main && recipient.is_none()
+        && catalog.coordinator_backend.as_deref() == Some("tot-provider") {
+        return catalog.direct_audio;
+    }
+    let selected = match &s.page {
+        crate::Page::Project(id) => s.catalog.project_bots.iter().find(|p| p.id == *id).and_then(|p| p.model.as_ref()),
+        crate::Page::Persona { id, .. } => s.persona(id).and_then(|p| p.model.as_ref()),
+        crate::Page::Main => recipient.and_then(|to| if to.project {
+            s.catalog.project_bots.iter().find(|p| p.id == to.id).and_then(|p| p.model.as_ref())
+        } else {
+            s.persona(&to.id).and_then(|p| p.model.as_ref())
+        }),
+        _ => return false,
+    };
+    let Some((provider, model)) = selected.map(|m| (&m.provider_id, &m.model_id))
+        .or_else(|| catalog.selection.as_ref().map(|m| (&m.provider_id, &m.model_id))) else { return false };
+    catalog.providers.iter().any(|p| p.provider_instance_id == *provider && p.is_ready()
+        && p.models.iter().any(|m| m.id == *model && m.supports_audio_input))
+}
+
+pub(crate) fn recording_error(s: &State) -> Option<&'static str> {
+    let bytes: u64 = s.attachments.entries(&s.page).iter().filter_map(|draft| {
+        if let crate::attachments::DraftStatus::Ready(a) = &draft.status
+            && a.mime_type == "audio/wav" { Some(a.size_bytes) } else { None }
+    }).sum();
+    if bytes > 50 * 1024 * 1024 {
+        Some("Send up to 50 MiB of recordings at a time.")
+    } else if bytes > 0 && !supports_audio(s) {
+        Some("Choose a model that accepts audio or remove the recording.")
+    } else { None }
+}
+
 pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     if s.dictation.phase().is_none() {
         return false;
@@ -17,6 +55,14 @@ pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     }
     let recipient = composer_commands::recipient(s).cloned();
     let changed = s.dictation.poll(&mut s.editor, recipient.as_ref());
+    if let Some(wav) = s.dictation.audio.take() {
+        let page = s.page.clone();
+        let entries = s.attachments.entries(&page);
+        let name = (1..).map(|n| format!("Voice {n}.wav"))
+            .find(|name| entries.iter().all(|a| a.name != *name)).unwrap();
+        s.attachment_note = s.attachments.add_bytes(page.clone(), &name, "audio/wav", wav.into(),
+            &s.host, s.wake.as_ref()).map(|note| (page, note));
+    }
     if s.dictation.phase() == Some(Phase::Recording) {
         tx.wake_after(std::time::Duration::from_millis(40));
     }
@@ -33,7 +79,10 @@ pub(super) fn focus_key(s: &State) -> &'static str {
 pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
     if s.embedded || s.dictation.phase().is_some() { return None; }
     let enabled = s.voice.is_none();
-    let help = if enabled {
+    let raw = s.surfaces.record_audio && s.accepts_attachments() && supports_audio(s);
+    let help = if raw && enabled {
+        "Record audio. Finish to attach a WAV to this draft on your Tot host."
+    } else if enabled {
         "Dictate message. Audio stays on this device."
     } else {
         "End Live Voice to dictate"
@@ -45,7 +94,7 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
             .pl(8.)
             .self_end()
             .role("button")
-            .label("Dictate message")
+            .label(if raw { "Record audio" } else { "Dictate message" })
             .help(help)
             .focusable(true)
             .disabled(!enabled)
@@ -54,15 +103,24 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
                     .center()
                     .radius(12.)
                     .fill(c.pill)
-                    .child(glyph(&icons::MIC, 13., if enabled { c.text } else { c.muted })),
+                    .child(if raw {
+                        row().items_center().gap(1.5).a11y_hidden().children([5., 10., 14., 8., 4.].into_iter()
+                            .map(|height| el().w(1.5).h(height).radius(1.).fill(if enabled { c.accent } else { c.muted })))
+                    } else {
+                        glyph(&icons::MIC, 13., if enabled { c.text } else { c.muted })
+                    }),
             )
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press_tx(move |s: &mut State, tx| {
                 if s.can_chat && s.voice.is_none() && s.dictation.phase().is_none() {
                     let recipient = composer_commands::recipient(s).cloned();
-                    if s.surfaces.speech_download.active() {
+                    if raw && s.attachments.entries(&s.page).len() >= crate::attachments::MAX_ATTACHMENTS {
+                        s.dictation.notice = Some("Remove an attachment before recording.".into());
+                        return;
+                    }
+                    if !raw && s.surfaces.speech_download.active() {
                         s.dictation.setup = true;
                     } else {
-                        s.dictation.start(s.wake.clone(), recipient);
+                        s.dictation.start(s.wake.clone(), recipient, raw);
                     }
                     s.browser.composer_focused();
                     tx.focus_when_shown(focus_key(s), false);
@@ -93,7 +151,11 @@ fn waveform(s: &State, c: &Colors) -> El {
 
 pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     let phase = s.dictation.phase()?;
+    let raw = s.dictation.raw();
     let (status, description, color) = match phase {
+        Phase::Recording if raw => ("", "Recording audio for the draft", c.error),
+        Phase::Recorded if raw => ("Mic off", "Five-minute limit reached. Finish to attach audio.", c.secondary),
+        Phase::Transcribing if raw => ("Attaching…", "Preparing audio attachment", c.secondary),
         Phase::Preparing => ("Preparing mic…", "Preparing microphone", c.secondary),
         Phase::Recording => ("", "Recording. Finish to transcribe on this device.", c.error),
         Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device.", c.secondary),
@@ -124,10 +186,10 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
             .child(el().size(7., 7.).radius(3.5).fill(color).a11y_hidden())
             .children((!status.is_empty()).then(|| label(status, META, c.text).min_w(0.).shrink().truncate().a11y_hidden()))
             .children(matches!(phase, Phase::Recording | Phase::Recorded).then(|| waveform(s, c))))
-        .child(voice_action("dictation-cancel", if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
+        .child(voice_action("dictation-cancel", if raw { "Discard recording" } else if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
             .on_press_tx(cancel))
-        .child(voice_action("dictation-finish", "Finish dictation", true)
-            .help("Finish recording and transcribe on this device")
+        .child(voice_action("dictation-finish", if raw { "Attach recording" } else { "Finish dictation" }, true)
+            .help(if raw { "Attach recording to draft" } else { "Finish recording and transcribe on this device" })
             .disabled(!can_finish)
             .layer_opacity(if can_finish { 1. } else { 0.55 })
             .on_press_tx(|s: &mut State, tx| {
@@ -307,6 +369,35 @@ mod tests {
                 assert!(!rt.state.outbox.has_entries(&page));
             }
         }
+    }
+
+    #[test]
+    fn recording_support_follows_the_exact_model_and_preserves_the_draft() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Main;
+        s.editor.replace_text("Caption");
+        let data = serde_json::json!({
+            "selection": {"providerId":"codex", "modelId":"audio"},
+            "discovery":{"providers":[{"providerInstanceId":"codex","canRunChildTask":true,
+                "models":[{"id":"audio"},{"id":"text"}]}]},
+            "coordinator":{"composerCatalog":{"providers":[{"providerInstanceId":"codex",
+                "models":[{"id":"audio","supportsAudioInput":true},{"id":"text"}]}]}}
+        });
+        s.surfaces.lead_model_data = Some(crate::desktop_surfaces::LeadModelSnapshot::from_state_json(&data));
+        assert!(supports_audio(&s));
+        let wav = crate::dictation::local::wav(&[123; 16000]);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav.len(), 32044);
+        let attachment = serde_json::from_value(serde_json::json!({
+            "id":"voice", "name":"Voice 1.wav", "mimeType":"audio/wav", "sizeBytes":wav.len(), "type":"file"
+        })).unwrap();
+        s.attachments.restore(Page::Main, vec![attachment]);
+        assert!(recording_error(&s).is_none());
+        s.surfaces.lead_model_data.as_mut().unwrap().selection.as_mut().unwrap().model_id = "text".into();
+        assert!(recording_error(&s).is_some());
+        assert!(!s.deliver("Caption".into()));
+        assert_eq!(s.attachments.entries(&Page::Main).len(), 1);
+        assert_eq!(s.editor.text, "Caption");
     }
 
     #[test]

@@ -237,6 +237,7 @@ function parseCodexModelListResponse(
 ): ReadonlyArray<ServerProviderModel> {
   return response.data.map((model) => ({
     slug: model.model,
+    ...(model.inputModalities?.includes("audio") ? { supportsAudioInput: true } : {}),
     name: formatCodexModelName(model.displayName),
     isCustom: false,
     ...(model.isDefault ? { isDefault: true } : {}),
