@@ -90,7 +90,7 @@ const SIDEBAR_TOGGLE_H: f32 = 28.;
 const WORKER_BACK_H: f32 = SIDEBAR_TOGGLE_H;
 const CHAT_COLUMN_MAX: f32 = 720.;
 const PROJECT_CHAT_HEADER_MARGIN: f32 = 16.;
-const NARROW_PROJECT_PULLS_SIZE: f32 = 44.;
+const TOUCH_PROJECT_PULLS_SIZE: f32 = 44.;
 const DESKTOP_CHAT_HEADER_TOP: f32 = 9.;
 const NARROW_CHAT_HEADER_TOP: f32 = 8.;
 const SIDEBAR_GLYPH: f32 = 17.;
@@ -2756,15 +2756,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let project_pulls = project.filter(|_| matches!(s.page, Page::Project(_)))
         .and_then(|p| p.project_id.as_ref().map(|id| (p, id)));
-    let narrow_header_top = if chat_docked && project_pulls.is_some() {
-        SIDEBAR_DOCK_TOP + (SIDEBAR_TOGGLE_H - NARROW_PROJECT_PULLS_SIZE) / 2.
-    } else { NARROW_CHAT_HEADER_TOP };
     let mut header_col = col()
         .w(header_width)
-        .pt(if s.embedded { 2. } else if narrow { narrow_header_top } else if in_worker && !split && project.is_some() {
+        .pt(if s.embedded { 2. } else if narrow { NARROW_CHAT_HEADER_TOP } else if in_worker && !split && project.is_some() {
             SIDEBAR_DOCK_TOP
         } else { DESKTOP_CHAT_HEADER_TOP })
-        .pb(if s.embedded { 10. } else if narrow { 8. + NARROW_CHAT_HEADER_TOP - narrow_header_top } else { 9. })
+        .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if s.embedded { header_col = header_col.child(open_channels(&c)); }
@@ -2928,7 +2925,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., c.secondary));
         has_tools = true;
         tools = tools.child(el().key("project-pulls-open")
-            .size(if narrow { NARROW_PROJECT_PULLS_SIZE } else { 30. }, if narrow { NARROW_PROJECT_PULLS_SIZE } else { 28. })
+            .size(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 30. }, if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 28. })
             .center().cursor(Cursor::Pointer)
             .no_window_drag().role("button").label("Pull requests").help("Pull requests")
             .focusable(true).press_on_return()

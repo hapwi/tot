@@ -144,7 +144,7 @@ pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     let id = project.project_id.clone()?;
     let selected = s.project_context.project.as_ref() == Some(&id);
     let name = if selected { "Hide project knowledge" } else { "Project knowledge" };
-    let compact = s.embedded || s.narrow.get();
+    let compact = s.embedded;
     let button = row().key("project-context-open").h(if compact { 44. } else { 28. })
         .px(if compact { 12. } else { 8. }).gap(6.).items_center().radius(8.).continuous_corners()
         .hover_fill(c.hover).role("button").label(name)

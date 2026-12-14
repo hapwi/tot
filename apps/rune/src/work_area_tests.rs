@@ -1804,7 +1804,7 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
     let server = MockWorkbenchServer::start(false);
     for (width, rail_hidden, embedded) in [
         (1240., false, false), (1240., true, false), (900., true, false),
-        (390., false, false), (390., false, true),
+        (504., false, false), (390., false, false), (390., false, true),
     ] {
         let mut rt = app(width);
         rt.state.catalog = sample_catalog();
@@ -1822,6 +1822,12 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
         let nodes = rt.elements();
         let rect = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap().rect;
         let [x, y, w, h] = rect("project-pulls-open");
+        assert_eq!(h, if embedded { 44. } else { 28. });
+        for control in ["project-context-open", "open-team"] {
+            if let Some(node) = nodes.iter().find(|e| e.key.as_deref() == Some(control) && !e.exiting) {
+                assert_eq!((node.rect[1], node.rect[3]), (y, h), "{control} at {width}");
+            }
+        }
         let [left, top, header_width, height] = rect("conversation-header");
         assert!(x >= left && y >= top && x + w <= left + header_width && y + h <= top + height);
         assert!(x > left + header_width / 2.);
