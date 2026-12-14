@@ -25,10 +25,10 @@ pub fn txt(value: &str, font: TextStyle, color: Color) -> El {
 /// A quiet sunken area for fields, choice lists and notes inside a card: one step below the
 /// card, with a hairline edge and no inner shadow.
 pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(field_fill(c))
+    node.fill(c.settings_inset_fill())
         .radius(radius)
         .continuous_corners()
-        .border(1., c.edge_soft)
+        .border(1., hairline(c))
 }
 
 /// A text field's inset: the well's bevel, lifted toward the card so fields inside a card read
@@ -66,7 +66,7 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
 
 /// Keep grouped preferences quieter than controls raised above them.
 pub fn settings_group(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(c.panel.mix(c.card, 0.72))
+    node.fill(c.settings_group_fill())
         .radius(radius).continuous_corners()
         .border_gradient(1., c.edge_soft, c.edge)
 }

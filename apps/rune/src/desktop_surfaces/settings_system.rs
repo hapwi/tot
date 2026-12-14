@@ -1481,17 +1481,17 @@ fn update_notes_panel<S: 'static>(
     c: &ThemeColors,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
 ) -> El {
-    let mut content = col().w_full().gap(12.).padding(10.);
+    let mut content = col().w_full().gap(12.).padding(12.);
     if let Some(history) = history {
         if let Some(notice) = &history.notice {
             content = content.child(txt(notice, META, c.secondary).w_full().wrap().role("status").label(notice));
         }
         for (index, section) in history.sections.iter().enumerate() {
-            let mut release = col().w_full().gap(6.)
-                .children((index > 0).then(|| el().w_full().h(1.).fill(c.edge_soft)))
-                .child(txt(&section.title, LABEL, c.text).w_full().wrap().role("heading").level(3));
+            let mut release = col().w_full().gap(8.)
+                .children((index > 0).then(|| el().w_full().h(1.).fill(super::ui::hairline(c))))
+                .child(txt(&section.title, SETTINGS_HEADING, c.text).w_full().wrap().role("heading").level(3));
             if let Some(notes) = &section.notes {
-                let mut list = col().w_full().gap(5.).role("list").label(&section.title);
+                let mut list = col().w_full().gap(7.).role("list").label(&section.title);
                 for item in &notes.items {
                     list = list.child(row().w_full().gap(8.).items_start().role("listitem").label(item)
                         .child(txt("•", BODY, c.secondary).w(10.).a11y_hidden())
@@ -1590,12 +1590,11 @@ fn settings_notes_inset<S: 'static>(
     if earlier.is_none() && !history.sections.iter().any(|section| section.notes.is_some() || section.full_notes_url.is_some()) {
         return history.notice.as_deref().map(compact_status);
     }
-    let heading = txt("What’s new", SETTINGS_HEADING, c.text).w_full().wrap().role("heading").level(2);
+    let heading = txt("What’s new", super::ui::SECTION_TITLE, c.text).w_full().wrap().role("heading").level(2);
     Some(well_box(col().key(key).w_full()
-        .child(row().w_full().px(10.).py(8.).border_sides([0., 0., 1., 0.], c.edge_soft).child(heading))
+        .child(row().w_full().px(12.).py(9.).border_sides([0., 0., 1., 0.], super::ui::hairline(c)).child(heading))
         .child(update_notes_panel::<S>(format!("{key}-scroll"), Some(history), false, |_: &mut S| {}, 200., c, write))
-        .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
-        .fill(c.card.mix(c.well, 0.45)))
+        .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.))
 }
 
 pub(super) fn desktop_notes_disclosure<S: 'static>(
@@ -1628,7 +1627,8 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
     let panel = open.then(|| update_notes_panel::<S>(
         format!("{key}-scroll"), history, pending,
         move |root: &mut S| write(root).open_latest_notes(), 175., c, write,
-    ).min_h(0.).shrink().scroll_edge_fade(12.).border_sides([1., 0., 0., 0.], c.edge_soft));
+    ).min_h(0.).shrink().scroll_edge_fade(12.).fill(c.settings_inset_fill())
+        .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
     let earlier = open.then(|| earlier_desktop_notes(key, s, history, write, c)).flatten();
     let stable_version_unavailable = offer.snapshot.is_some() && offer.stable_label_version.is_none();
     Some(col().w_full().min_h(0.).shrink().gap(6.).children(stable_version_unavailable.then(||
@@ -1658,7 +1658,9 @@ pub(super) fn host_notes_disclosure<S: 'static>(
         let (key, installed, target) = (key.clone(), installed.clone(), target.clone());
         move |root: &mut S| write(root).load_host_update_notes(key.clone(), installed.clone(), target.clone())
     };
-    let panel = open.then(|| update_notes_panel::<S>(format!("{key}-scroll"), history, pending, retry, height, c, write).border(1., c.edge_soft));
+    let panel = open.then(|| well_box(
+        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, retry, height, c, write), c, 8.,
+    ));
     col().w_full().gap(6.)
         .child(row().w_full().child(secondary_button(key.clone(), "What’s new", open, false, c,
             move |root: &mut S| write(root).toggle_host_update_notes(key.clone(), installed.clone(), target.clone()))
