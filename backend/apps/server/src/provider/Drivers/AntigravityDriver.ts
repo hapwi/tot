@@ -495,7 +495,9 @@ export const AntigravityDriver: ProviderDriver<
             ? { ...started.sessionSetupResult, configOptions: startupOptions }
             : started.sessionSetupResult;
           const initialModels = buildAntigravityModelsFromSession(setup);
-          let models = initialModels;
+          // Publish the selectable catalog before sampling optional per-model controls.
+          yield* provider.onSessionStarted({ ...started, sessionSetupResult: setup });
+          yield* authFlow.onSignedInElsewhere;
           // Antigravity reports thinking choices for the selected model only. As in T3 Code
           // (MIT), sample each model in the disposable session without sending a prompt.
           for (const model of initialModels) {
@@ -505,14 +507,8 @@ export const AntigravityDriver: ProviderDriver<
             const configOptions = yield* runtime.getConfigOptions;
             const reported = buildAntigravityModelsFromSession({ configOptions })
               .find((entry) => entry.isDefault && entry.slug === model.slug);
-            if (reported) {
-              models = models.map((entry) => entry.slug === model.slug
-                ? { ...entry, capabilities: reported.capabilities }
-                : entry);
-            }
+            if (reported) yield* provider.onConfigOptionsUpdated(configOptions);
           }
-          yield* provider.onSessionStarted({ ...started, sessionSetupResult: setup }, undefined, models);
-          yield* authFlow.onSignedInElsewhere;
           yield* Stream.runForEach(runtime.getEvents(), (event) => {
             if (event._tag === "EventStreamBarrier") {
               return Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid);
@@ -539,19 +535,20 @@ export const AntigravityDriver: ProviderDriver<
         codeLogin,
       });
 
-      let autoDiscoveryAttempted =
-        cachedStatus?.instanceId === instanceId &&
-        cachedStatus.driver === DRIVER &&
-        cachedStatus.auth.type === auth.authMethod &&
-        cachedStatus.auth.status === "authenticated" &&
-        cachedStatus.models.length > 0;
-      let pendingAutoDiscovery: AntigravityInstallation.AntigravityExecutable | undefined;
-      let triggerAutoDiscovery:
-        | ((executable: AntigravityInstallation.AntigravityExecutable) => Effect.Effect<void>)
-        | undefined;
+      // A cached status restores commands and version, never the live model list.
+      // A successful quota read can confirm sign-in even without a keyring hint.
+      let discovering = false;
+      let retryAfter = 0;
+      let pendingDiscovery = false;
+      let signInConfirmed = false;
+      let discover: (() => Effect.Effect<void>) | undefined;
+      const scheduleDiscovery = () =>
+        Effect.suspend(() => {
+          if (discover) return discover();
+          pendingDiscovery = true;
+          return Effect.void;
+        });
 
-      // The probe must not spawn on every health check. When an existing host or profile sign-in
-      // is detected while auth is still unchecked, it schedules one background verification pass.
       const probe = Effect.gen(function* () {
         yield* modelCatalog.refreshInBackground;
         if (authConfigIssue !== null) {
@@ -574,12 +571,8 @@ export const AntigravityDriver: ProviderDriver<
                 }),
             ),
           );
-        if (!autoDiscoveryAttempted) {
-          if (triggerAutoDiscovery) {
-            yield* triggerAutoDiscovery(executable);
-          } else {
-            pendingAutoDiscovery = executable;
-          }
+        if (!discovering && !signInConfirmed && (yield* hasStoredCredential(executable))) {
+          yield* scheduleDiscovery();
         }
         return {
           protocolVersion: 1,
@@ -631,11 +624,16 @@ export const AntigravityDriver: ProviderDriver<
             "Update the Antigravity CLI to 1.5.22 or newer to see limits.",
           );
         }
-        return yield* readAntigravityCliQuota(executable.executablePath, processEnvironment, tokenPath).pipe(
+        const limits = yield* readAntigravityCliQuota(executable.executablePath, processEnvironment, tokenPath).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
+        if (!limits.unavailable) {
+          signInConfirmed = true;
+          yield* scheduleDiscovery();
+        }
+        return limits;
       }).pipe(
         Effect.scoped,
         Effect.catch(() =>
@@ -756,23 +754,20 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
 
-      triggerAutoDiscovery = (executable) =>
-        Effect.gen(function* () {
-          if (autoDiscoveryAttempted) return;
-          const current = yield* provider.snapshot.getSnapshot;
-          if (current.auth.status !== "unknown") {
-            autoDiscoveryAttempted = true;
-            return;
-          }
-          if (!(yield* hasStoredCredential(executable))) return;
-          autoDiscoveryAttempted = true;
-          yield* refreshModels().pipe(Effect.ignore, Effect.forkIn(driverScope));
-        });
-      if (pendingAutoDiscovery) {
-        const executable = pendingAutoDiscovery;
-        pendingAutoDiscovery = undefined;
-        yield* triggerAutoDiscovery(executable);
-      }
+      discover = () => Effect.gen(function* () {
+        const current = yield* provider.snapshot.getSnapshot;
+        if (current.auth.status === "unauthenticated" || current.models.length) return;
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        if (discovering || now < retryAfter) return;
+        discovering = true;
+        retryAfter = now + 60_000;
+        yield* refreshModels().pipe(
+          Effect.ignore,
+          Effect.ensuring(Effect.sync(() => { discovering = false; })),
+          Effect.forkIn(driverScope),
+        );
+      });
+      if (pendingDiscovery) yield* discover();
 
       return {
         instanceId,

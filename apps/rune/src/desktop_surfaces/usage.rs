@@ -154,7 +154,10 @@ impl DesktopSurfacesState {
             if let Some((left, window, reset)) = account.and_then(|a| tightest_window(a, now)) {
                 Some((id.as_str(), driver, Some(left), format!("{label} · {window}: {left:.0}% left"), reset.map(reset_label)))
             } else {
-                Some((id.as_str(), driver, None, format!("{label} · Waiting for usage data"), None))
+                let notice = self.usage.as_ref().and_then(|snapshot| snapshot.notices.iter()
+                    .find(|n| n.provider.as_deref() == Some(driver) && n.label.as_deref() == Some(label)))
+                    .and_then(|n| n.message.as_deref()).unwrap_or("Waiting for usage data");
+                Some((id.as_str(), driver, None, format!("{label} · {notice}"), None))
             }
         }).take(MAX_PINNED).collect()
     }

@@ -113,6 +113,7 @@ export const readAntigravityCliQuota = Effect.fn("readAntigravityCliQuota")(
           ...(tokenPath ? {
             // Match ACP's file-backed sign-in instead of using the host keyring.
             SSH_CONNECTION: environment.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+            AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
             AGY_ACP_FORCE_FILE_STORAGE: "1",
           } : {}),
           AGY_CLI_DISABLE_AUTO_UPDATE: "true",

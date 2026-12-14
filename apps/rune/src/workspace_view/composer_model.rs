@@ -238,7 +238,7 @@ fn model_strip(s: &State, c: &Colors) -> El {
     let no_models = bot.is_none() && surfaces
         .lead_model_data
         .as_ref()
-        .is_some_and(|lm| lm.selection.is_none() && lm.ready_providers().is_empty());
+        .is_some_and(|lm| lm.selection.is_none() && !lm.providers.iter().any(|p| p.can_run_child_task));
     let no_write = !surfaces.scopes().can_write_settings;
     let switching = if bot.is_some() { s.project_model_save.is_pending() } else { surfaces.composer_model_switching };
     let reasoning = surfaces.lead_model_data.as_ref().and_then(|lm| {
@@ -569,7 +569,8 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let wide = width >= WIDE_W;
     let raw_query = &surfaces.composer_model_search.text;
     let query_empty = raw_query.trim().is_empty();
-    let ready: Vec<_> = lm.ready_providers().into_iter().filter(|provider| {
+    let visible: Vec<_> = lm.providers.iter().filter(|provider| {
+        provider.can_run_child_task &&
         !surfaces.providers_data.as_ref().is_some_and(|snapshot| snapshot.providers.iter()
             .any(|row| row.instance_id == provider.provider_instance_id && !row.enabled))
     }).collect();
@@ -577,18 +578,18 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         else { project(s).and_then(|bot| bot.model.as_ref()) }
         .map(|m| m.provider_id.as_str())
         .or_else(|| lm.selection.as_ref().map(|m| m.provider_id.as_str()));
-    let available = |id: &&str| ready.iter().any(|p| p.provider_instance_id == *id);
+    let available = |id: &&str| visible.iter().any(|p| p.provider_instance_id == *id);
     let filter = surfaces.composer_provider_filter.as_deref()
         .filter(|id| id.is_empty() || available(id))
         .or_else(|| selected.filter(available))
-        .or_else(|| ready.first().map(|p| p.provider_instance_id.as_str())).unwrap_or("");
+        .or_else(|| visible.iter().find(|p| p.is_ready()).or_else(|| visible.first()).map(|p| p.provider_instance_id.as_str())).unwrap_or("");
     let favorites = filter.is_empty() && query_empty;
     let mut rail = col().w(RAIL_W).items_center().gap(4.).py(8.)
         .border_sides([0., 1., 0., 0.], c.edge_soft)
         .child(rail_button("models-section/Favorites".into(), "Favorites", favorites,
             icon(&icons::STAR_FILLED, 15.).color(if favorites { c.paused } else { c.secondary }), c, String::new()))
         .child(el().w(22.).h(1.).my(2.).fill(c.edge_soft));
-    for provider in &ready {
+    for provider in &visible {
         let id = provider.provider_instance_id.clone();
         rail = rail.child(rail_button(format!("models-section/{}", provider.title()), provider.title(),
             query_empty && filter == id, super::provider_mark(s, Some(&provider.driver_kind), 16., c), c, id));
@@ -597,7 +598,8 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let mut groups = Vec::new();
     let mut match_keys: Vec<String> = Vec::new();
     let mut first_match: Option<(String, String, String)> = None;
-    for provider in ready {
+    let pending = visible.iter().find(|p| query_empty && filter == p.provider_instance_id && p.models.is_empty()).copied();
+    for provider in visible {
         let models: Vec<_> = provider
             .models
             .iter()
@@ -740,12 +742,22 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
             list = list.child(row().w_full().gap(2.).items_center().child(option).child(star));
         }
     }
-    if !any {
+    if let Some(provider) = pending {
+        list = list.child(picker_heading(provider.title(), c))
+            .child(text("No models reported yet. Check sign-in in Settings › Providers.").font(META).color(c.secondary).padding(8.).wrap());
+        if surfaces.scopes().can_write_settings {
+            let busy = surfaces.mutation.is_pending();
+            list = list.child(crate::desktop_surfaces::ui::secondary_button(
+                "composer-refresh-providers".into(), if busy { "Checking…" } else { "Refresh models" },
+                false, busy, c, |s: &mut State| s.surfaces.trigger_check_providers(),
+            ));
+        }
+    } else if !any {
         let empty = if favorites { "Star a model to keep it here." } else { "No models found" };
         list = list.child(text(empty).font(META).color(c.muted).padding(10.).wrap());
     }
 
-    let side = side_column(s, c);
+    let side = if pending.is_some() { None } else { side_column(s, c) };
     let options_pane = !wide && surfaces.composer_model_options_pane && side.is_some();
     let first_key = if options_pane { None } else { match_keys.first().cloned() };
     let focus_return = surfaces.model_picker_anchor();
@@ -1670,6 +1682,24 @@ mod tests {
         rt.state.surfaces.choose_lead_model("claude".into(), "claude-haiku-5-5".into(), "Haiku".into());
         pump(&mut rt, |s| !s.surfaces.composer_model_switching);
         assert_eq!(selection_posts(&posts)[1], serde_json::json!({"providerId":"claude","modelId":"claude-haiku-5-5"}));
+    }
+
+    #[test]
+    fn composer_keeps_connected_providers_visible_while_models_are_missing() {
+        let mut value: serde_json::Value = serde_json::from_str(&rich_host_state("[]", "approval-required")).unwrap();
+        value["discovery"]["providers"].as_array_mut().unwrap().push(serde_json::json!({
+            "providerInstanceId": "antigravity", "driverKind": "antigravity", "displayName": "Antigravity",
+            "canRunChildTask": true, "models": []
+        }));
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let origin = fixture(Arc::new(Mutex::new(value.to_string())), posts.clone());
+        let mut rt = runtime(&origin, Page::Main, false);
+        press(&mut rt, "composer-model");
+        pump(&mut rt, |s| !s.surfaces.lead_model_load.is_pending());
+        press(&mut rt, "models-section/Antigravity");
+        assert!(visible_model_keys(&rt).is_empty());
+        assert!(element(&rt, "composer-refresh-providers").is_some());
+        assert!(selection_posts(&posts).is_empty());
     }
 
     #[test]
