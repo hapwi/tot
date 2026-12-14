@@ -1,7 +1,13 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.26.0
+
+### Improved
+
+- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
+- The iPhone Live Voice orb responds to audio and shows the current call state.
+
+## 2.26.0 - 2026-12-14
 
 ### New
 
@@ -19,6 +25,11 @@ Candidate: 2.26.0
 - Project toolbar buttons stay compact and aligned in narrow desktop windows.
 - Scheduled personas can recover from an outdated browser selection using the connected host browser.
 - Project chats can verify direct requests to clean up other local worktrees and branches while keeping main.
+
+<!--
+Verified published Stable release 481012824 (2026-12-14), source 6ba6b999a6c7788405205d726ecc968807ec2bcc, 13 assets.
+Verified public downloads release 481016130 (hapwi/tot-releases, v2.26.0), 10 matching assets.
+-->
 
 ## 2.25.1 - 2026-12-13
 
