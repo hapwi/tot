@@ -418,7 +418,7 @@ fn addressed_label(s: &State, to: &composer_commands::Recipient, key: String, c:
 /// Lit selection used on the chrome rail and inside panels.
 /// Selection on the window chrome: a quiet lifted row, lighter than an inset panel's edge.
 fn rail_selected(node: El, c: &Colors) -> El {
-    node.fill(c.active).border(1., c.edge_soft)
+    selected_fill(node, c)
 }
 
 fn selected_fill(node: El, c: &Colors) -> El {
@@ -447,7 +447,7 @@ fn recessed(target: El, c: &Colors) -> El {
 
 /// The project list's recess, from the theme's well tokens: a shaded upper rim with a deeper
 /// inner top shadow than [`well`] gives a short control, a faint lit lower rim, soft sides.
-fn list_well(node: El, c: &Colors, radius: f32) -> El {
+pub(crate) fn list_well(node: El, c: &Colors, radius: f32) -> El {
     node.fill(c.well)
         .radius(radius)
         .continuous_corners()
@@ -905,15 +905,14 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .child(add_project::button(s, c).size(28., 28.));
     nav = nav.child(projects_header);
 
-    // The project list shares the navigation surface and scrolls independently.
-    let mut projects = col().key("project-group")
+    // Inset the rows without shifting their icon and status columns.
+    const INSET: f32 = 5.;
+    let mut projects = col().key("project-scroll")
         .w_full()
         .shrink()
         .min_h(0.)
-        .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
         .gap(2.)
-        .py(2.)
-        .clip_rounded(11.)
+        .clip_rounded(8.)
         .scroll_margin(10.)
         .scroll_edge_fade(14.)
         .scroll(ScrollSpec {
@@ -927,7 +926,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
             .hover_fill(if selected { c.active } else { c.hover })
             .min_h(row_h)
-            .pl(RAIL_ROW_PAD)
+            .pl(RAIL_ROW_PAD - INSET).pr(RAIL_TRAILING_PAD - INSET)
             .py(3.)
             .on_secondary_press(move |s: &mut State, press, tx| {
                 s.pins.open_menu(menu_id.clone(), press);
@@ -984,7 +983,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         };
         projects = projects.child(label(msg, META, c.muted).padding(10.));
     }
-    nav = nav.child(projects);
+    // Keep the rim outside the scroll viewport so its gutters never scroll or fade.
+    nav = nav.child(list_well(col().key("project-group"), c, 8. + INSET)
+        .w_full().min_h(0.).shrink().padding(INSET)
+        .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
+        .child(projects));
     if let Some(err) = &s.pins.error {
         nav = nav.child(project_pin::error_banner(
             err,
@@ -1199,7 +1202,7 @@ pub(crate) fn prose_style(c: &Colors, body: TextStyle) -> rune_kit::MarkdownStyl
 }
 
 /// How long a newly arrived word takes to fade in while a reply streams.
-pub(crate) const WORD_FADE: f32 = 0.18;
+pub(crate) const WORD_FADE: f32 = 0.11;
 
 /// The part of `body` (a slice of the message's `text`) that the stream pacer shows: its first
 /// `paced` bytes of `text`, or all of it when nothing paces it.
@@ -2973,9 +2976,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut rendered_entries = 0usize;
     let opening = s.transcript_opening.as_ref().is_some_and(|opening| !opening.previewed);
     let reconnecting = matches!(s.history_error, Some(super::HistoryNotice::Reconnecting));
-    // Rows sit in a growth stack inside the scroll view: a streaming reply's row eases taller
-    // and its newest lines reveal through a feathered edge. The stick-to-bottom view follows the
-    // stack's presented height, so it never scrolls ahead into room the text has not filled.
+    // The text pacer and Markdown fade own the reveal. Lay out complete lines immediately
+    // so a second vertical mask never wipes over words that are already visible.
     // Each conversation gets its own stack (the anchor still finds it as "transcript-rows"), so
     // opening one lands its rows at full height at once instead of growing them in.
     let mut rows = col().key(transcript_rows_key(&s.page)).w_full().gap(18.).items_center()
@@ -3079,7 +3081,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut render_outgoing = |transcript: El, entry: &outbox::OutboxEntry| {
         let primary_failed = entry.is_failed() && !first_failed_used;
         first_failed_used |= primary_failed;
-        transcript.child(outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width).arrives_whole())
+        transcript.child(sent_row(s, outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width)))
     };
     let mut latest_has_live_work = false;
     while let Some((index, message)) = entries.next() {
@@ -3300,11 +3302,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     item = item.child(message_bubble(bubble, true, &c).corners([16., 16., 16., 6.]));
                 } else if !body.is_empty() {
-                    let reply = if s.embedded { content.w_full() } else {
-                        col().w_full().px(14.).py(10.).radius(14.).continuous_corners()
-                            .fill(c.raised).child(content.w_full())
-                    };
-                    item = item.child(reply);
+                    item = item.child(content.w_full());
                 }
                 if !inset && !message.photos.is_empty() {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
@@ -3340,7 +3338,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         previous_speaker = Some(speaker_group);
         previous_project_reply = project_reply;
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
-        transcript = transcript.child(if streaming && !trailing { item.streaming(true) } else { item.arrives_whole() });
+        transcript = transcript.child(if mine || message.role == "assistant" { item.arrives_whole().instant_changes() } else { item.arrives_whole() });
         rendered_entries += 1;
     }
 
@@ -3591,7 +3589,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .pr(4.)
                 .children(attach.map(El::self_end))
                 .child(
-                    rune::auto_grow(text_input(&s.editor, BODY)
+                    el().grow(1.).min_w(0.).child(rune::auto_grow(text_input(&s.editor, BODY)
                         .w_full()
                         .wrap_anywhere()
                         .key("message")
@@ -3610,7 +3608,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })
                         .label(format!("Message {composer_title}"))
                         .color(c.text)
-                        .placeholder(suggestion.as_ref().map_or_else(|| format!("Message {composer_title}"), |hint| hint.text.clone()), c.muted)
+                        .placeholder(if suggestion.is_some() { String::new() } else { format!("Message {composer_title}") }, c.muted)
                         .on_edit(|s: &mut State| &mut s.editor)
                         .on_input_paste(composer_files::paste)
                         .on_input_change(|s: &mut State, _| automatic_period(&mut s.editor, &mut s.previous_space))
@@ -3640,11 +3638,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.scroll_to_bottom("transcript");
                             }
                         }), 1, if mini { 3 } else if narrow { 4 } else { 7 })
-                        .key("composer-text-viewport")
-                        .grow(1.)
-                        .min_w(0.),
+                        .key("composer-text-viewport").w_full().min_w(0.))
+                        .children(suggestion.as_ref().map(|hint| row()
+                            .pin(Some(0.), Some(0.), Some(0.), Some(0.)).items_center().gap(7.)
+                            .child(label(&hint.text, BODY, c.muted).shrink().min_w(0.).truncate().a11y_hidden())
+                            .child(composer_suggestion::badge(hint, &c)))),
                 )
-                .children(suggestion.as_ref().map(|hint| composer_suggestion::badge(hint, &c)))
                 .child(actions)
                 // Anchor Send to the composer, not to the row that widens to make room for it.
                 .children(action.map(|button| button.pin(None, None, Some(4.), Some(0.))));
@@ -3933,16 +3932,15 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
         let mut bot = row().key("composer-bot-activity").gap(7.).items_center().shrink().min_w(0.)
             .role("status").label(status);
         if working {
-            bot = bot.child(activity::working_glyph(&s.activity, 14., 15., reply).a11y_hidden());
+            bot = bot.child(activity::composer_glyph(&s.activity));
         }
         bot = bot.child(if working {
-            // New words roll up into place once; a fresh key per phrase replays the rise.
+            // Keep the phrase legible from the first frame, including static captures.
             let key_phrase = phrase.split(" · ").next().unwrap_or(&phrase);
-            el().key(format!("composer-phrase-{key_phrase}")).shrink().min_w(0.).clip_rounded(0.)
-                .child(el().shrink().min_w(0.)
-                    .looping(rune::LoopSpec::slide(0.26, [0., 0.7], [0., 0.]).easing(rune::Easing::EASE_OUT))
-                    .loop_times(1)
-                    .child(shimmer_text(s, key, &phrase, META, c, c.secondary)))
+            el().key(format!("composer-phrase-{key_phrase}")).shrink().min_w(0.)
+                .transition(rune::Transition::opacity())
+                .transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+                .child(shimmer_text(s, key, &phrase, META, c, c.secondary))
                 .a11y_hidden()
         } else {
             label(&phrase, META, c.secondary).key(key).max_lines(1).shrink().min_w(0.).a11y_hidden()
@@ -3987,6 +3985,17 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
         _ => card = card.role("status").label(workers),
     }
     Some(line.child(card))
+}
+
+fn sent_row(s: &State, node: El) -> El {
+    let row = node.arrives_whole().instant_changes();
+    if s.activity.motion_allowed(s.surfaces.motion_enabled()) {
+        row.transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity()))
+            .transition_motion(rune::Curve::tween(0.16, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+            .enter_in_instant()
+    } else {
+        row.transition(rune::Transition::none())
+    }
 }
 
 fn message_bubble(node: El, handoff: bool, c: &Colors) -> El {

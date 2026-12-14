@@ -74,37 +74,56 @@ fn cancel(s: &mut State, tx: &mut rune::Tx) {
     tx.focus_when_shown("message", false);
 }
 
+fn waveform(s: &State, c: &Colors) -> El {
+    let levels = s.dictation.levels();
+    let moving = s.activity.motion_allowed(s.surfaces.motion_enabled());
+    let bars = levels.iter().enumerate().map(|(i, &value)| {
+        let level = f32::from(if moving { value } else { levels.last().copied().unwrap_or(0) }) / 100.;
+        let edge = ((i + 1).min(levels.len() - i) as f32 / 6.).min(1.);
+        let tint = c.secondary.mix(c.accent, level);
+        el().w(0.).grow(1.).max_w(3.).h(3. + 27. * level * edge).radius(1.5)
+            .fill(tint.alpha((0.4 + level * 0.6) * edge))
+    });
+    row().key("dictation-waveform").h(32.).grow(1.).min_w(0.).items_center().justify_between()
+        .gap(1.).mx(8.).a11y_hidden().instant_changes().children(bars)
+}
+
 pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     let phase = s.dictation.phase()?;
     let (status, description, color) = match phase {
         Phase::Preparing => ("Preparing mic…", "Preparing microphone", c.secondary),
-        Phase::Recording => ("Recording", "Recording. Finish to transcribe on this device.", c.error),
+        Phase::Recording => ("", "Recording. Finish to transcribe on this device.", c.error),
         Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device.", c.secondary),
         Phase::Transcribing => ("Transcribing…", "Transcribing dictation", c.secondary),
     };
     let discarding = phase == Phase::Transcribing;
     let can_finish = matches!(phase, Phase::Recording | Phase::Recorded);
-    let voice_action = |key, name, accessible, primary| {
-        el().key(key).h(44.).min_w(62.).center().radius(8.)
-            .role("button").label(accessible).focusable(true).press_on_return()
-            .focus_border(c.accent).cursor(Cursor::Pointer)
+    let voice_action = |key, accessible, primary| {
+        let face = el().size(31., 31.).center().radius(15.5);
+        let face = if primary {
+            face.gradient(c.action_top, c.action).border_gradient(1., c.shine, c.edge_soft)
+                .shadow(1., 3., c.shadow.alpha(0.24)).child(glyph(&icons::CHECK, 16., c.on_action))
+        } else {
+            super::selected_fill(face, c).child(glyph(&icons::CLEAR, 14., c.text))
+        };
+        el().key(key).size(44., 44.).center().radius(22.)
+            .role("button").label(accessible).help(accessible).focusable(true).press_on_return()
+            .focus_border(c.accent).hover_fill(c.hover).cursor(Cursor::Pointer)
             .on_key(|s: &mut State, ev, tx| {
                 if ev.key != rune::Key::Escape { return false; }
                 cancel(s, tx);
                 true
             })
-            .child(row().h(28.).px(9.).items_center().radius(7.)
-                .fill(if primary { c.action } else { c.pill })
-                .child(label(name, META, if primary { c.on_action } else { c.text })))
+            .child(face.a11y_hidden())
     };
-    Some(row().key("composer-voice-row").w_full().h(44.).pl(12.).pr(6.).gap(4.).items_center()
+    Some(row().key("composer-voice-row").w_full().h(44.).pl(16.).pr(4.).items_center()
         .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description)
             .child(el().size(7., 7.).radius(3.5).fill(color).a11y_hidden())
-            .child(label(status, META, c.text).min_w(0.).truncate().a11y_hidden()))
-        .child(voice_action("dictation-cancel", if discarding { "Discard" } else { "Cancel" },
-                if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
+            .children((!status.is_empty()).then(|| label(status, META, c.text).min_w(0.).shrink().truncate().a11y_hidden()))
+            .children(matches!(phase, Phase::Recording | Phase::Recorded).then(|| waveform(s, c))))
+        .child(voice_action("dictation-cancel", if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
             .on_press_tx(cancel))
-        .child(voice_action("dictation-finish", "Finish", "Finish dictation", can_finish)
+        .child(voice_action("dictation-finish", "Finish dictation", true)
             .help("Finish recording and transcribe on this device")
             .disabled(!can_finish)
             .layer_opacity(if can_finish { 1. } else { 0.55 })
@@ -401,7 +420,7 @@ mod tests {
                     s.catalog.project_bots[0].active_run_id = Some("project-run".into());
                     if recording {
                         s.editor = rune::TextEdit::new("Keep the draft while recording.");
-                        s.dictation = crate::dictation::tests::fixture().0;
+                        s.dictation = crate::dictation::tests::waveform_fixture();
                     }
                     s
                 })

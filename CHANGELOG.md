@@ -4,6 +4,8 @@
 
 ### Improved
 
+- Desktop Projects, Review tabs, model controls and saved prompts have clearer depth and spacing. Suggestions put Tab beside the text. Dictation shows a live microphone waveform with compact cancel and finish controls.
+- Sent messages enter at full height. Agent replies stream directly on the page, and a dotted activity indicator shows when Tot is working.
 - Desktop Settings makes nested panels easier to distinguish across themes. What’s new has a clearer heading, divider and release list.
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
