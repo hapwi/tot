@@ -69,7 +69,6 @@ type ThreadOptions = {
   projectConversation?: boolean;
   voiceReadback?: boolean;
   fromTot?: boolean;
-  acknowledgeInMain?: boolean;
   threadId?: string;
   newThread?: boolean;
   jobKey?: string;
@@ -98,7 +97,6 @@ type Pending = {
   runId?: string;
   sourceMessageId?: string;
   sourceWorkId?: string;
-  mainAcknowledgment?: { threadId: string; environmentId: string };
   continuation?: boolean;
   assignment?: ProjectBotAssignment;
   at: string;
@@ -303,7 +301,6 @@ export class PersonaThreads {
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
-  private acknowledging = new Map<string, Promise<boolean>>();
   private attention = new Map<string, "approval" | "question">();
   private projectBotPhases = new Map<string, ProjectBotPhase>();
   private liveProjectBotPhases = new Map<string, ProjectBotPhase>();
@@ -930,37 +927,6 @@ export class PersonaThreads {
     );
   }
 
-  private acknowledgeHandoff(id: string, messageId: string): Promise<boolean> {
-    const inFlight = this.acknowledging.get(messageId);
-    if (inFlight) return inFlight;
-    const pending = this.pending(id).find((entry) => entry.messageId === messageId);
-    if (!pending?.mainAcknowledgment) return Promise.resolve(true);
-    const target = pending.mainAcknowledgment;
-    const isCurrent = () => {
-      const session = this.main.session();
-      return !this.closed && session?.environmentId === target.environmentId &&
-        session.threadId === target.threadId;
-    };
-    if (pending.awaitingAcceptance || !isCurrent()) return Promise.resolve(false);
-    const promise = this.main.recordFact({
-      messageId: `act-as-handoff:${messageId}`,
-      text: `Sent to the ${pending.personaName} project bot.`,
-      attempt: 1,
-    }, () => {
-      if (!isCurrent()) throw new Error("The Main conversation changed before acknowledgment.");
-    }, target.threadId).then((recorded) => {
-      if (!recorded) return false;
-      this.main.store.set(`act-as-pending:${id}`, this.pending(id).map((entry) => {
-        if (entry.messageId !== messageId) return entry;
-        const { mainAcknowledgment: _acknowledgment, ...acknowledged } = entry;
-        return acknowledged;
-      }));
-      return true;
-    }).catch(() => false).finally(() => this.acknowledging.delete(messageId));
-    this.acknowledging.set(messageId, promise);
-    return promise;
-  }
-
   private rememberRelay(id: string, threadId: string, messageId: string, workerUpdateDelivered = false) {
     this.main.store.set(`act-as-relay:${messageId}`, {
       id, threadId, ...(workerUpdateDelivered ? { workerUpdateDelivered } : {}),
@@ -1278,7 +1244,9 @@ export class PersonaThreads {
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
-        ? (options.room ? "For substantial work, " : "For implementation or multi-step investigation, briefly acknowledge the scope first, then ") +
+        ? (options.room ? "For substantial work, "
+          : options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. For substantial work, "
+          : "For implementation or multi-step investigation, briefly acknowledge the scope first, then ") +
           "develop a proportionate outcome brief and steer the unfinished owner or use delegate_task (implementation for edits, research for read-only checks). Inspect substantial results with tot_project_review. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
         : "";
       const projectRoutine = persona.projectBot
@@ -1373,9 +1341,6 @@ export class PersonaThreads {
         dispatch: { command, skillVersion, workflowVersion },
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceWorkId ? { sourceWorkId } : {}),
-        ...(options.acknowledgeInMain ? { mainAcknowledgment: {
-          threadId: session.threadId, environmentId: session.environmentId,
-        } } : {}),
         ...(options.continuation ? { continuation: true } : {}),
         ...(assignment ? { assignment } : {}),
         at: new Date().toISOString(),
@@ -1413,9 +1378,8 @@ export class PersonaThreads {
       this.watch();
       await this.main.command(command);
       this.main.store.transaction(() => this.confirm(id, pending));
-      const acknowledged = !pending.mainAcknowledgment || await this.acknowledgeHandoff(id, messageId);
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
-      if (result?.delivered && acknowledged)
+      if (result?.delivered)
         this.main.store.set(
           `act-as-pending:${id}`,
           this.pending(id).filter((item) => item.messageId !== messageId),
@@ -1984,8 +1948,6 @@ export class PersonaThreads {
             this.main.store.transaction(() => this.confirm(id, pending));
             this.actAs.changed();
           }
-          if (pending.mainAcknowledgment && !await this.acknowledgeHandoff(id, pending.messageId))
-            continue;
           if (pending.runId !== run.id) {
             pending.runId = run.id;
             this.main.store.set(
@@ -2406,7 +2368,6 @@ export class PersonaThreads {
       const anchor = projectBotOriginRun(projection, input.delegatedCompletion.parentRunId);
       const source = anchor?.userMessageId;
       if (!anchor || !source || this.main.store.get(`stopped-run:${anchor.id}`)) continue;
-      if (pending.get(source)?.mainAcknowledgment) continue;
       if (this.main.store.get(`project-assignment-target:${source}`)) continue;
       const lastInput = projection.messages.findLast((message) =>
         message.role === "user" && message.runId === anchor.id && !message.delegatedCompletion);
