@@ -1,15 +1,20 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.30.1
+
+### Improved
+
+- The desktop composer highlights just the paperclip on hover while keeping the full click target.
+- Project workers pick up interrupted assignments after updates, checking what already ran before continuing. Follow-ups skip repeated saved preferences and the lead’s review checklist.
+
+## Unreleased iPhone
 
 ### Added
 
 - Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
 
 ### Improved
-
-- The desktop composer highlights just the paperclip on hover while keeping the full click target.
-- Project workers pick up interrupted assignments after updates, checking what already ran before continuing. Follow-ups skip repeated saved preferences and the lead’s review checklist.
 
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
