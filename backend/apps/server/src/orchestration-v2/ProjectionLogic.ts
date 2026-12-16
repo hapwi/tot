@@ -749,12 +749,12 @@ function upsertById<T extends { readonly id: string }>(items: ReadonlyArray<T>, 
       break;
     }
   }
-  if (index === -1) {
-    return [...items, next];
-  }
-
   const updated = items.slice();
-  updated[index] = next;
+  if (index === -1) {
+    updated.push(next);
+  } else {
+    updated[index] = next;
+  }
   return updated;
 }
 
@@ -771,71 +771,83 @@ function findRunStatusFromEnd(
 }
 
 function applyTurnItemIncremental(
-  base: OrchestrationV2ThreadProjection,
+  projection: OrchestrationV2ThreadProjection,
+  occurredAt: DateTime.Utc,
   item: OrchestrationV2TurnItem,
 ): OrchestrationV2ThreadProjection {
+  const prevItems = projection.turnItems;
   let existingIndex = -1;
-  for (let i = base.turnItems.length - 1; i >= 0; i--) {
-    if (base.turnItems[i]!.id === item.id) {
+  for (let i = prevItems.length - 1; i >= 0; i--) {
+    if (prevItems[i]!.id === item.id) {
       existingIndex = i;
       break;
     }
   }
-  const turnItems =
-    existingIndex === -1
-      ? [...base.turnItems, item]
-      : (() => {
-          const next = base.turnItems.slice();
-          next[existingIndex] = item;
-          return next;
-        })();
+  const turnItems = prevItems.slice();
+  if (existingIndex === -1) {
+    turnItems.push(item);
+  } else {
+    turnItems[existingIndex] = item;
+  }
+  const thread = { ...projection.thread, updatedAt: occurredAt };
 
+  const prevVisible = projection.visibleTurnItems;
   if (
     item.type === "run_interrupt_request" ||
     item.type === "run_interrupt_result" ||
-    (base.visibleTurnItems.length === 0 && base.turnItems.length > 0)
+    (prevVisible.length === 0 && prevItems.length > 0)
   ) {
-    return withLocalVisibleTurnItems({ ...base, turnItems });
+    return withLocalVisibleTurnItems({
+      ...projection,
+      thread,
+      updatedAt: occurredAt,
+      turnItems,
+    });
   }
 
-  const runStatus = findRunStatusFromEnd(base.runs, item.runId);
+  const runStatus = findRunStatusFromEnd(projection.runs, item.runId);
   const visible =
     runStatus !== "rolled_back" &&
     !(runStatus === "cancelled" && item.type === "user_message" && item.inputIntent === "queued_turn");
 
   if (existingIndex === -1) {
-    const visibleTurnItems = visible
-      ? [
-          ...base.visibleTurnItems,
-          {
-            position: base.visibleTurnItems.length,
-            visibility: "local" as const,
-            sourceThreadId: item.threadId,
-            sourceItemId: item.id,
-            item,
-          },
-        ]
-      : base.visibleTurnItems;
-    return { ...base, turnItems, visibleTurnItems };
+    let visibleTurnItems = prevVisible;
+    if (visible) {
+      const nextVisible = prevVisible.slice();
+      nextVisible.push({
+        position: prevVisible.length,
+        visibility: "local",
+        sourceThreadId: item.threadId,
+        sourceItemId: item.id,
+        item,
+      });
+      visibleTurnItems = nextVisible;
+    }
+    return { ...projection, thread, updatedAt: occurredAt, turnItems, visibleTurnItems };
   }
 
   let visibleIndex = -1;
-  for (let i = base.visibleTurnItems.length - 1; i >= 0; i--) {
-    if (base.visibleTurnItems[i]!.sourceItemId === item.id) {
+  for (let i = prevVisible.length - 1; i >= 0; i--) {
+    if (prevVisible[i]!.sourceItemId === item.id) {
       visibleIndex = i;
       break;
     }
   }
   if (visible && visibleIndex !== -1) {
-    const existingRow = base.visibleTurnItems[visibleIndex]!;
-    const visibleTurnItems = base.visibleTurnItems.slice();
+    const existingRow = prevVisible[visibleIndex]!;
+    const visibleTurnItems = prevVisible.slice();
     visibleTurnItems[visibleIndex] = { ...existingRow, item };
-    return { ...base, turnItems, visibleTurnItems };
+    return { ...projection, thread, updatedAt: occurredAt, turnItems, visibleTurnItems };
   }
   if (!visible && visibleIndex === -1) {
-    return { ...base, turnItems };
+    return { ...projection, thread, updatedAt: occurredAt, turnItems };
   }
-  return withLocalVisibleTurnItems({ ...base, turnItems });
+  return withLocalVisibleTurnItems({
+    ...projection,
+    thread,
+    updatedAt: occurredAt,
+    turnItems,
+  });
 }
 
 export function upsertProviderTurn(
@@ -920,6 +932,9 @@ export function applyToProjection(
   projection: OrchestrationV2ThreadProjection,
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2ThreadProjection {
+  if (event.type === "turn-item.updated") {
+    return applyTurnItemIncremental(projection, event.occurredAt, event.payload);
+  }
   const base = {
     ...projection,
     thread: {
@@ -1061,8 +1076,6 @@ export function applyToProjection(
         ...base,
         messages: upsertById(base.messages, event.payload),
       };
-    case "turn-item.updated":
-      return applyTurnItemIncremental(base, event.payload);
     case "plan.updated":
       return {
         ...base,
