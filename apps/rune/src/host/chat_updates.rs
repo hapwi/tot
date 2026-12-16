@@ -182,12 +182,14 @@ impl ChatUpdates {
                         };
                         buf.extend_from_slice(&chunk);
                         if buf.len() > 132_000 && !buf.contains(&b'\n') { break; }
-                        while let Some(newline) = buf.iter().position(|&b| b == b'\n') {
-                            if newline >= 132_000 { break 'stream; }
-                            let raw_line: Vec<u8> = buf.drain(..=newline).collect();
-                            let Ok(line) = std::str::from_utf8(&raw_line) else { break 'stream; };
+                        let mut pos = 0usize;
+                        while let Some(rel) = buf[pos..].iter().position(|&b| b == b'\n') {
+                            if rel >= 132_000 { break 'stream; }
+                            let raw_line = &buf[pos..pos + rel];
+                            pos += rel + 1;
+                            let Ok(line) = std::str::from_utf8(raw_line) else { break 'stream; };
                             let Some(pending) = owner.upgrade() else { return };
-                            let line = line.trim_end_matches(['\n', '\r']);
+                            let line = line.trim_end_matches('\r');
                             if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
                                 history_data = Some(data.to_owned());
                                 continue;
@@ -271,6 +273,9 @@ impl ChatUpdates {
                             }
                             retry = 0;
                             if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
+                        }
+                        if pos > 0 {
+                            buf.drain(..pos);
                         }
                     }
                 }

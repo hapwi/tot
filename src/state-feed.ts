@@ -17,7 +17,9 @@ import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-ans
 
 type ProjectionRead = ReadStore & {
   selections: ReturnType<typeof acceptedSelections> | null;
+  queueByWorkId: Map<string, unknown> | null;
   preloadMessages: (page: MessageRow[]) => void;
+  preloadWork: (rows: WorkRow[]) => void;
 };
 type ProjectorOptions = {
   store: Store;
@@ -190,7 +192,44 @@ function reader(store: Store): ProjectionRead {
       CROSS JOIN settings s ON s.key = k.value`).all(JSON.stringify(keys));
     for (const row of rows) settings.set(String(row.key), JSON.parse(String(row.value)));
   };
-  return { selections: null, db: store.db, all: store.all.bind(store), get, preloadMessages };
+  const preloadWork = (workRows: WorkRow[]) => {
+    if (!workRows.length) return;
+    const keys = new Set<string>(["discovery", "queue"]);
+    for (const row of workRows) {
+      keys.add(`work-kind:${row.id}`);
+      keys.add(`workers:${row.id}`);
+      keys.add(`work-source:${row.id}`);
+      keys.add(`work-environment:${row.id}`);
+      keys.add(`provider-current-control:${row.id}`);
+      keys.add(`run-state:${row.id}`);
+      keys.add(`request-owner:${row.id}`);
+      keys.add(`request-progress:${row.id}`);
+      keys.add(`work-goal:${row.id}`);
+      keys.add(`goal:${row.id}`);
+      keys.add(`owner-requests:${row.id}`);
+      if (row.coordinator_id) keys.add(`runtime-retired:${row.coordinator_id}`);
+    }
+    const missing: string[] = [];
+    for (const key of keys) {
+      if (!settings.has(key)) {
+        settings.set(key, null);
+        missing.push(key);
+      }
+    }
+    if (!missing.length) return;
+    const rows = store.statement(`SELECT s.key, s.value FROM json_each(?) k
+      CROSS JOIN settings s ON s.key = k.value`).all(JSON.stringify(missing));
+    for (const row of rows) settings.set(String(row.key), JSON.parse(String(row.value)));
+  };
+  return {
+    selections: null,
+    queueByWorkId: null,
+    db: store.db,
+    all: store.all.bind(store),
+    get,
+    preloadMessages,
+    preloadWork,
+  };
 }
 const FEED_WORK_COLUMNS =
   "id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at";
@@ -485,7 +524,17 @@ export class StateProjector {
         { ...row, ...(control?.run_id ? { run_id: control.run_id } : {}), workers },
         store.get(`run-state:${control?.id ?? row.id}`),
       ),
-      outcome: store.get("queue", []).find((item) => item.workId === row.id) ?? null,
+      outcome: (() => {
+        if (!store.queueByWorkId) {
+          const map = new Map<string, unknown>();
+          for (const item of store.get("queue", [])) {
+            if (item && typeof item.workId === "string" && !map.has(item.workId))
+              map.set(item.workId, item);
+          }
+          store.queueByWorkId = map;
+        }
+        return store.queueByWorkId.get(row.id) ?? null;
+      })(),
       usage: {
         availability: "unavailable",
         reason: "The supported T3 thread API does not expose per-run tokens or cost.",
@@ -502,14 +551,15 @@ export class StateProjector {
         Object.assign(result, { messages, history });
       }
       // The feed never shows a work row's saved coordinator prompt; skipping it avoids reading megabytes per update.
-      if (topic === "work")
-        result.work = (
-          this.store
-            .statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`)
-            .all() as unknown as WorkRow[]
-        )
+      if (topic === "work") {
+        const workRows = this.store
+          .statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`)
+          .all() as unknown as WorkRow[];
+        store.preloadWork(workRows);
+        result.work = workRows
           .filter((row) => store.get(`work-kind:${row.id}`) !== "provider-control")
           .map((row) => this.cachedWork(row, store));
+      }
       if (topic === "agents") {
         const inventory = this.agents();
         result.agents = { ...inventory, agents: currentAgents(this.store, inventory.agents) };

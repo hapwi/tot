@@ -868,28 +868,42 @@ impl Host {
             }
             None => origin.origin().ascii_serialization(),
         };
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let sse_client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(65))
-            .build()
-            .map_err(|e| e.to_string())?;
-        // Opening a conversation waits on this client. A pooled connection that went stale
-        // while the computer slept or changed networks would otherwise hang until the timeout
-        // before the retry: drop idle connections soon, probe live ones, and fail fast on connect.
-        let history_client = reqwest::Client::builder()
+        let loopback = matches!(origin.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]"));
+        let mut client_builder = Client::builder()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(20))
             .tcp_keepalive(Duration::from_secs(10))
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
+            .tcp_nodelay(true)
+            .timeout(Duration::from_secs(15));
+        if loopback {
+            client_builder = client_builder.no_proxy();
+        }
+        let client = client_builder.build().map_err(|e| e.to_string())?;
+        let mut sse_builder = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(10))
+            .tcp_nodelay(true)
+            .read_timeout(Duration::from_secs(65));
+        if loopback {
+            sse_builder = sse_builder.no_proxy();
+        }
+        let sse_client = sse_builder.build().map_err(|e| e.to_string())?;
+        // Opening a conversation waits on this client. A pooled connection that went stale
+        // while the computer slept or changed networks would otherwise hang until the timeout
+        // before the retry: drop idle connections soon, probe live ones, and fail fast on connect.
+        let mut history_builder = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(10))
+            .tcp_nodelay(true)
+            .timeout(Duration::from_secs(15));
+        if loopback {
+            history_builder = history_builder.no_proxy();
+        }
+        let history_client = history_builder.build().map_err(|e| e.to_string())?;
         // Keep cached sidebar data local to the endpoint and pairing that supplied it.
         let cache_identity = format!("{}\n{}\n{}", origin.origin().ascii_serialization(),
             connection.instance_id, sha2::Sha256::digest(connection.access_token.as_bytes()).iter()

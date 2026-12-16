@@ -98,6 +98,7 @@ import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceCommitOnly, sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases, newerVersion, latestGitHubProjectRelease } from "./desktop-releases.ts";
 import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
@@ -876,6 +877,68 @@ stateFeed = new StateFeed(projector, (frame) => {
   for (const response of clients) writeEvent(response, text);
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
+const BROTLI_STATE_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 } };
+const stateResponseCache = new Map<
+  string,
+  { etag: string; raw: Buffer; gzip?: Buffer | null; br?: Buffer | null }
+>();
+function encodedStateResponse(limit: number, native: boolean) {
+  const snapshot = state(limit);
+  const rev = Number(snapshot.rev ?? 0);
+  const key = `${rev}:${native ? 1 : 0}:${limit}`;
+  let entry = stateResponseCache.get(key);
+  if (!entry) {
+    const payload = native ? nativeStateView(snapshot) : snapshot;
+    const raw = Buffer.from(JSON.stringify(payload));
+    entry = {
+      etag: `"state-${rev}-${native ? "n" : "f"}-${limit}"`,
+      raw,
+    };
+    if (stateResponseCache.size >= 4) stateResponseCache.clear();
+    stateResponseCache.set(key, entry);
+  }
+  return entry;
+}
+function preferredStateEncoding(header: string): "br" | "gzip" | null {
+  let brQ = -1;
+  let gzipQ = -1;
+  let starQ = -1;
+  for (const part of header.toLowerCase().split(",")) {
+    const [rawName, rawQ] = part.trim().split(/\s*;\s*q=/);
+    const q = rawQ === undefined ? 1 : Number(rawQ);
+    if (!Number.isFinite(q)) continue;
+    if (rawName === "br") brQ = q;
+    else if (rawName === "gzip") gzipQ = q;
+    else if (rawName === "*") starQ = q;
+  }
+  if (brQ > 0 && brQ >= Math.max(gzipQ, 0)) return "br";
+  if (gzipQ > 0) return "gzip";
+  if (gzipQ === -1 && starQ > 0) return "gzip";
+  return null;
+}
+function stateResponseBytes(
+  entry: { raw: Buffer; gzip?: Buffer | null; br?: Buffer | null },
+  acceptEncoding: string,
+): { bytes: Buffer; encoding: "br" | "gzip" | null } {
+  if (entry.raw.length >= 1024) {
+    const preferred = preferredStateEncoding(acceptEncoding);
+    if (preferred === "br") {
+      if (entry.br === undefined) {
+        const encoded = brotliCompressSync(entry.raw, BROTLI_STATE_OPTIONS);
+        entry.br = encoded.length < entry.raw.length ? encoded : null;
+      }
+      if (entry.br) return { bytes: entry.br, encoding: "br" };
+    }
+    if (preferred === "gzip") {
+      if (entry.gzip === undefined) {
+        const encoded = gzipSync(entry.raw, { level: 9 });
+        entry.gzip = encoded.length < entry.raw.length ? encoded : null;
+      }
+      if (entry.gzip) return { bytes: entry.gzip, encoding: "gzip" };
+    }
+  }
+  return { bytes: entry.raw, encoding: null };
+}
 async function refreshAgents() {
   agentsRequest ??= allAgents(connections, store, pendingInputs.view(), async (client) => {
     if (client === t3) {
@@ -3466,8 +3529,28 @@ const server = createServer(async (req, res) => {
       // still lands through the state feed.
       if (nativeView) void chatProvider.syncPublicFacts().catch(() => {});
       else await chatProvider.syncPublicFacts();
-      const snapshot = state(pageLimit(url.searchParams.get("messages")));
-      return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot);
+      const limit = pageLimit(url.searchParams.get("messages"));
+      const entry = encodedStateResponse(limit, nativeView);
+      res.setHeader("etag", entry.etag);
+      if (req.headers["if-none-match"] === entry.etag) {
+        res.writeHead(304, { etag: entry.etag, vary: "Accept-Encoding" });
+        res.end();
+        return;
+      }
+      const { bytes, encoding } = stateResponseBytes(
+        entry,
+        String(req.headers["accept-encoding"] ?? ""),
+      );
+      const headers: Record<string, string | number> = {
+        "content-type": "application/json",
+        "content-length": bytes.length,
+        etag: entry.etag,
+        vary: "Accept-Encoding",
+      };
+      if (encoding) headers["content-encoding"] = encoding;
+      res.writeHead(200, headers);
+      res.end(req.method === "HEAD" ? undefined : bytes);
+      return;
     }
     if (url.pathname === "/api/state/delta") {
       const delta = stateFeed.delta(

@@ -187,6 +187,7 @@ export class HapstackUpdates {
   busy: Promise<ReturnType<HapstackUpdates["view"]>> | null;
   fallback: InstalledHapstackBundle;
   active: InstalledHapstackBundle;
+  private cachedContents: { key: string; value: ReturnType<typeof hapstackContents> } | null = null;
 
   constructor(
     store: Store,
@@ -269,9 +270,13 @@ export class HapstackUpdates {
       update = this.store.get("hapstack-update", {});
     const lastSuccessfulAt =
       update.lastSuccessfulAt ?? (update.status === "up_to_date" ? update.lastChecked : null);
+    const contentsKey = `${this.active.root}\0${this.active.commit}`;
+    if (this.cachedContents?.key !== contentsKey) {
+      this.cachedContents = { key: contentsKey, value: hapstackContents(this.active) };
+    }
     return {
       ...active,
-      contents: hapstackContents(this.active),
+      contents: this.cachedContents.value,
       usage: this.usage(),
       update: {
         status: "unchecked",
