@@ -1,11 +1,8 @@
-import { closeOfficeSessions } from "./office-tool.ts";
 import { OfficeSessions, editableOffice, officePolicy } from "./office-files.ts";
 import { retryWorkerLinks } from "./task-pull-requests.ts";
 import { pruneChatTemporaryCache } from "./chat/temporary-cache.ts";
-import { speechUnits } from "./voice/speakable.ts";
 import { readFile } from "node:fs/promises";
 import { totFactProof } from "./worker-facts.ts";
-import { changeMemory, memoryPage } from "./memory-settings.ts";
 import { associateRequest, ownerRequestId } from "./request-owner.ts";
 import { DeploymentCatchup } from "./deployment-catchup.ts";
 import { deliverDeploymentNotice } from "./chat/deployment-notices.ts";
@@ -27,7 +24,6 @@ import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { routineRelayWake } from "./routine-relay-wake.ts";
 import { githubRoutineSecretKey, isGitHubRoutineEvent, rotateGitHubRoutineWebhook, rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
-import { readGitHubRoutineEvent } from "./github-routine-ingress.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
 import { inFlightSnapshot, manageInFlight, unfinishedWork } from "./in-flight-work.ts";
@@ -47,17 +43,9 @@ import {
 } from "./voice/live-voice.ts";
 import { VoiceKey } from "./voice/voice-key.ts";
 import { voiceModelSelection, VoiceSettings, type VoiceCallConfig } from "./voice/settings.ts";
-import { startVoiceCall } from "./voice/session.ts";
-import { mainVoiceChat } from "./voice/main-chat.ts";
-import { openAIVoiceWebSearch } from "./voice/web-search.ts";
 import { sameVoiceCallBinding, VoiceCallThreads, type VoiceDeviceGrant } from "./voice/call-thread.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
-import {
-  appSessions,
-  appConnectionGateway,
-  oauthCallbackPage,
-} from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
 import { readHostUpdateDecision } from "./chat/update-decision.ts";
 import { stableHostMigrationBlocker } from "./host-update-compatibility.ts";
@@ -103,12 +91,11 @@ import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
-import { editProjectContext, projectContext } from "./project-context.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { CursorReviews, ORIGIN_HOST } from "./cursor-reviews.ts";
 import { ReviewQueue, type Detail as ReviewDetail } from "./review-queue.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
-import { sourceIdentity } from "./source-identity.ts";
+import { sourceCommitOnly, sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases, newerVersion, latestGitHubProjectRelease } from "./desktop-releases.ts";
 import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -116,18 +103,6 @@ import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
-import {
-  workbenchCapabilities,
-  changedProjects,
-  projectFiles,
-  workspace as officeWorkspace,
-  projectFile,
-  projectContent,
-  projectChanges,
-  projectTargets,
-  projectServers,
-  projectChangelogs,
-} from "./workbench.ts";
 import { readResultPreview } from "./chat/result-previews.ts";
 import { StateProjector, StateFeed, pageLimit, nativeStateView } from "./state-feed.ts";
 import { GitHubPullRequests } from "./github-pull-requests.ts";
@@ -185,11 +160,9 @@ import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { controlProjectWorker, dismissProjectWorker, projectWorkerQuestions } from "./chat/project-worker-control.ts";
 import { DocumentPreviews, sendAttachmentDownload } from "./document-preview.ts";
-import { isOfficeDocument, officeToPdf } from "./office-preview.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos, photoPreviewIds, nativePhotoPreview } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
-import { antigravitySetupStatus } from "./antigravity-setup.ts";
 import { ProviderPlugins } from "./provider-plugins.ts";
 import type { ExtensionRequest } from "./shared/provider-plugins.ts";
 import { handleEnvironmentRequest, watchEnvironments } from "./environment-api.ts";
@@ -679,7 +652,7 @@ function bindChatWindow(id: string, input: Record<string, unknown>, access: Para
 chatProvider.nativeMcp.browsers = desktopBrowsers;
 const appConnections = new AppConnections({
   store,
-  sessions: () => appSessions(chatProvider),
+  sessions: async () => (await import("./chat/app-connection-gateway.ts")).appSessions(chatProvider),
   changed: () => notify(["connection"]),
 });
 chatProvider.appConnections = appConnections;
@@ -788,7 +761,30 @@ const servicePackage = objectJson(
 if (typeof servicePackage.version !== "string")
   throw new Error("The installed Tot package has no version.");
 const serviceVersion = servicePackage.version;
-const serviceIdentity = sourceIdentity();
+let cachedServiceIdentity: ReturnType<typeof sourceIdentity> | undefined;
+let cachedSourceCommit: string | null | undefined;
+const getSourceCommit = () =>
+  cachedSourceCommit !== undefined
+    ? cachedSourceCommit
+    : (cachedSourceCommit = cachedServiceIdentity?.sourceCommit ?? sourceCommitOnly());
+const getServiceIdentity = () => {
+  if (!cachedServiceIdentity) {
+    cachedServiceIdentity = sourceIdentity();
+    cachedSourceCommit = cachedServiceIdentity.sourceCommit;
+  }
+  return cachedServiceIdentity;
+};
+const serviceIdentity: ReturnType<typeof sourceIdentity> = {
+  get sourceCommit() {
+    return getSourceCommit();
+  },
+  get sourceDirty() {
+    return getServiceIdentity().sourceDirty;
+  },
+  get sourceDigest() {
+    return getServiceIdentity().sourceDigest;
+  },
+};
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const hostAppUpdates = new HostAppUpdates(
   store,
@@ -994,6 +990,7 @@ const server = createServer(async (req, res) => {
     const githubHook = /^\/hooks\/github\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
     if (githubHook) {
       const id = githubHook[1];
+      const { readGitHubRoutineEvent } = await import("./github-routine-ingress.ts");
       const input = await readGitHubRoutineEvent(req, () => store.get<string>(githubRoutineSecretKey(id)));
       if ("status" in input) {
         if (input.status === 429) res.setHeader("Retry-After", "5");
@@ -1051,6 +1048,7 @@ const server = createServer(async (req, res) => {
       }
     }
     if (url.pathname === "/oauth/apps/callback" && req.method === "GET") {
+      const { oauthCallbackPage } = await import("./chat/app-connection-gateway.ts");
       const page = oauthCallbackPage();
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
@@ -1061,8 +1059,10 @@ const server = createServer(async (req, res) => {
       res.end(page.html);
       return;
     }
-    if (url.pathname === "/chat/apps-mcp")
+    if (url.pathname === "/chat/apps-mcp") {
+      const { appConnectionGateway } = await import("./chat/app-connection-gateway.ts");
       return await appConnectionGateway(chatProvider, appConnections, req, res, await body(req), workerGateway);
+    }
     if (url.pathname === "/chat/project-limit-recovery") {
       const allowed = await authorizeProjectRecovery(chatProvider, req, await body(req, 40 * 1024));
       return allowed === null ? json(res, 403, { error: "Invalid recovery authority request." })
@@ -1164,7 +1164,7 @@ const server = createServer(async (req, res) => {
       const projectId = url.searchParams.get("projectId");
       const target = url.searchParams.get("target");
       const path = url.searchParams.get("path") ?? "";
-      const resolveFile = async () => ({ root: (await officeWorkspace(store, projectId, { t3, target })).root, path });
+      const resolveFile = async () => ({ root: (await (await import("./workbench.ts")).workspace(store, projectId, { t3, target })).root, path });
       return json(res, 200, await officeSessions.issue(resolveFile, requestOrigin, access.device?.deviceId ?? null));
     }
     if (req.method === "GET" && url.pathname === "/api/desktop-updates")
@@ -1263,13 +1263,13 @@ const server = createServer(async (req, res) => {
         return json(
           res,
           200,
-          await antigravitySetupStatus(rpc, "provider.install.subscribe", instanceId),
+          await (await import("./antigravity-setup.ts")).antigravitySetupStatus(rpc, "provider.install.subscribe", instanceId),
         );
       if (req.method === "GET" && action === "sign-in")
         return json(
           res,
           200,
-          await antigravitySetupStatus(rpc, "provider.auth.subscribe", instanceId),
+          await (await import("./antigravity-setup.ts")).antigravitySetupStatus(rpc, "provider.auth.subscribe", instanceId),
         );
       if (req.method === "POST" && action === "install")
         return json(
@@ -1631,6 +1631,12 @@ const server = createServer(async (req, res) => {
           return pairing.active(current) && current.tokenHash === device.tokenHash &&
             current.origin === device.origin && current.scopes.includes("chat:write");
         };
+        const [{ mainVoiceChat }, { startVoiceCall }, { openAIVoiceWebSearch }, { speechUnits }] = await Promise.all([
+          import("./voice/main-chat.ts"),
+          import("./voice/session.ts"),
+          import("./voice/web-search.ts"),
+          import("./voice/speakable.ts"),
+        ]);
         const ticket = voiceSockets.ticket((client, closed) => {
           const identity = { assistant: botName(store), caller: rememberedOwnerName(store) };
           const voiceChat = sameVoiceCallBinding(voiceBinding(), binding) &&
@@ -2518,8 +2524,11 @@ const server = createServer(async (req, res) => {
         const environmentId = store.get("chat-t3-runtime")?.environmentId;
         if (!environmentId || !actAs.projectBots().some((project) => project.projectId === projectId))
           return json(res, 404, { error: "This project is unavailable on this host." });
-        if (input.change === undefined)
+        if (input.change === undefined) {
+          const { projectContext } = await import("./project-context.ts");
           return json(res, 200, projectContext(store, environmentId, projectId));
+        }
+        const { editProjectContext } = await import("./project-context.ts");
         return json(res, 200, editProjectContext(store, environmentId, projectId, input.change));
       }
       if (url.pathname === "/api/projects/browse") {
@@ -2606,7 +2615,7 @@ const server = createServer(async (req, res) => {
         void hapstackUpdates.check();
         return json(res, 202, hapstackUpdates.view());
       }
-      if (url.pathname === "/api/memory/fact") return json(res, 200, isRecord(input) && input.action ? changeMemory(store, input) : correctFact(store, input));
+      if (url.pathname === "/api/memory/fact") return json(res, 200, isRecord(input) && input.action ? (await import("./memory-settings.ts")).changeMemory(store, input) : correctFact(store, input));
       if (url.pathname === "/api/memory/forget") return json(res, 200, forgetFromSettings(store, input));
       if (url.pathname === "/api/memory/journal/forget")
         return json(res, 200, forgetJournalEntry(store, input));
@@ -3502,6 +3511,7 @@ const server = createServer(async (req, res) => {
         return json(res, 200, { service: "tot-workbench", ready: true });
       const discovery = store.get("discovery"),
         environmentId = t3.connection()?.environmentId ?? null;
+      const { workbenchCapabilities } = await import("./workbench.ts");
       return json(res, 200, {
         ...workbenchCapabilities,
         instanceId: pairing.instanceId,
@@ -3513,7 +3523,7 @@ const server = createServer(async (req, res) => {
       });
     }
     if (url.pathname === "/api/workbench/changed-projects")
-      return json(res, 200, await changedProjects(store));
+      return json(res, 200, await (await import("./workbench.ts")).changedProjects(store));
     if (url.pathname.startsWith("/api/workbench/")) {
       const projectId = url.searchParams.get("projectId"),
         path = url.searchParams.get("path") ?? "";
@@ -3530,7 +3540,7 @@ const server = createServer(async (req, res) => {
         return json(
           res,
           200,
-          await projectChangelogs(store, projectId, {
+          await (await import("./workbench.ts")).projectChangelogs(store, projectId, {
             ...options,
             includeFile: url.searchParams.get("includeFile") === "1",
             preferredPath: url.searchParams.get("preferredPath"),
@@ -3566,23 +3576,23 @@ const server = createServer(async (req, res) => {
         }));
       }
       if (url.pathname === "/api/workbench/targets")
-        return json(res, 200, await projectTargets(store, t3, projectId));
+        return json(res, 200, await (await import("./workbench.ts")).projectTargets(store, t3, projectId));
       if (url.pathname === "/api/workbench/servers")
-        return json(res, 200, await projectServers(store, projectId));
+        return json(res, 200, await (await import("./workbench.ts")).projectServers(store, projectId));
       if (url.pathname === "/api/workbench/live-pages")
         return json(res, 200, await chatProvider.terminals.livePages());
       if (url.pathname === "/api/workbench/files")
-        return json(res, 200, await projectFiles(store, projectId, path, options));
+        return json(res, 200, await (await import("./workbench.ts")).projectFiles(store, projectId, path, options));
       if (url.pathname === "/api/workbench/file")
-        return json(res, 200, await projectFile(store, projectId, path, options));
+        return json(res, 200, await (await import("./workbench.ts")).projectFile(store, projectId, path, options));
       if (url.pathname === "/api/workbench/changes" || url.pathname === "/api/workbench/diff")
         return json(
           res,
           200,
-          await projectChanges(store, projectId, url.searchParams.get("path"), options),
+          await (await import("./workbench.ts")).projectChanges(store, projectId, url.searchParams.get("path"), options),
         );
       if (url.pathname === "/api/workbench/content") {
-        const file = await projectContent(store, projectId, path, options);
+        const file = await (await import("./workbench.ts")).projectContent(store, projectId, path, options);
         res.setHeader("content-type", file.mimeType);
         res.setHeader("content-security-policy", "default-src 'none'; sandbox");
         return res.end(file.bytes);
@@ -3670,9 +3680,10 @@ const server = createServer(async (req, res) => {
           requestOrigin, access.device?.deviceId ?? null));
       }
       // Older clients and legacy Office formats use the read-only PDF fallback.
-      if (isOfficeDocument(file.name, mime)) {
+      const officePreview = await import("./office-preview.ts");
+      if (officePreview.isOfficeDocument(file.name, mime)) {
         try {
-          file = await officeToPdf(file);
+          file = await officePreview.officeToPdf(file);
           mime = "application/pdf";
         } catch (error) {
           return json(res, 422, { error: error instanceof Error ? error.message : String(error) });
@@ -3743,7 +3754,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { history: store.get("instruction-history") ?? [] });
     if (url.pathname === "/api/profile/name")
       return json(res, 200, { name: rememberedOwnerName(store) });
-    if (url.pathname === "/api/memory/facts") return json(res, 200, url.searchParams.has("view") ? memoryPage(store, url.searchParams) : listMemory(store));
+    if (url.pathname === "/api/memory/facts") return json(res, 200, url.searchParams.has("view") ? (await import("./memory-settings.ts")).memoryPage(store, url.searchParams) : listMemory(store));
     if (url.pathname === "/api/memory/export") {
       const text = await exportPersonalMemory(store, {
         projectId: url.searchParams.get("projectId") ?? "__workspace__",
@@ -4659,7 +4670,7 @@ function close() {
   // Intake persists writes synchronously. Exit as soon as owned resources drain,
   // even when unrelated upstream sockets are still referenced. The native worker
   // engine has its own separate, ordered restart checkpoint.
-  void Promise.allSettled([listenerStopped, tailnetStopped, transportStopped, appConnections.close(), closeOfficeSessions()]).then(() => process.exit(0));
+  void Promise.allSettled([listenerStopped, tailnetStopped, transportStopped, appConnections.close(), import("./office-tool.ts").then((m) => m.closeOfficeSessions())]).then(() => process.exit(0));
   // Keep the bound for hung sockets or a helper that refuses to exit.
   setTimeout(() => process.exit(0), 2000).unref();
 }

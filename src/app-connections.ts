@@ -1,16 +1,20 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import {
-  auth,
+import type {
   Client,
-  StreamableHTTPClientTransport,
-  UnauthorizedError,
-  type OAuthClientProvider,
-  type OAuthDiscoveryState,
-  type StoredOAuthClientInformation,
-  type StoredOAuthTokens,
-  type Tool,
+  OAuthClientProvider,
+  OAuthDiscoveryState,
+  StoredOAuthClientInformation,
+  StoredOAuthTokens,
+  Tool,
 } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+let mcpClientModule: typeof import("@modelcontextprotocol/client") | undefined;
+async function loadMcpClient() {
+  return (mcpClientModule ??= await import("@modelcontextprotocol/client"));
+}
+let mcpStdioModule: typeof import("@modelcontextprotocol/client/stdio") | undefined;
+async function loadMcpStdio() {
+  return (mcpStdioModule ??= await import("@modelcontextprotocol/client/stdio"));
+}
 import { appConnectionFetch, appHttpsUrl } from "./app-connection-network.ts";
 import {
   sessionKey,
@@ -101,9 +105,11 @@ export class AppConnections {
       for (const name of inherit ?? [])
         if (process.env[name] !== undefined) env[name] = process.env[name]!;
       Object.assign(env, stdio.env);
+      const { StdioClientTransport } = await loadMcpStdio();
       return new StdioClientTransport({ ...stdio, env, stderr: "ignore" });
     }
     const [command, ...args] = record.command!;
+    const { StdioClientTransport } = await loadMcpStdio();
     return new StdioClientTransport({ command, args, stderr: "ignore" });
   }
   // Server-side handles (for example, an open document) belong to one exact agent session.
@@ -121,6 +127,7 @@ export class AppConnections {
         if (!idle) throw new Error("Too many active local MCP sessions.");
         void this.stopLocal(idle.id, idle.session);
       }
+      const { Client } = await loadMcpClient();
       const client = new Client({ name: "tot-connections", version: "1.0.0" });
 
       client.onclose = () => {
@@ -477,6 +484,7 @@ export class AppConnections {
           ...(init?.signal ? [init.signal] : []),
         ]),
       });
+    const { Client, StreamableHTTPClientTransport, auth } = await loadMcpClient();
     const client = new Client({ name: "tot-connections", version: "1.0.0" }, { capabilities: {} });
     try {
       const transport = record.local
@@ -508,7 +516,7 @@ export class AppConnections {
   private failed(record: SavedConnection, error: unknown) {
     this.assertCurrent(record);
     const signIn =
-      error instanceof UnauthorizedError ||
+      (mcpClientModule !== undefined && error instanceof mcpClientModule.UnauthorizedError) ||
       error instanceof SignInRequired ||
       Boolean(record.attempt?.authorizationUrl);
     record.status = signIn ? "needs-sign-in" : "unavailable";
@@ -669,6 +677,7 @@ export class AppConnections {
           throw new Error("Sign-in was cancelled.");
         return response;
       };
+      const { auth } = await loadMcpClient();
       if (
         (await auth(provider, {
           serverUrl: record.url,
