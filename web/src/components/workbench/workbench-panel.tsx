@@ -1,6 +1,7 @@
 // Tab strip and resize edge follow T3 Code RightPanelTabs and RightPanelResizeHandle
 // (MIT, see vendor/t3/LICENSE), revision 9c161462c94f7d9d6d9169da5c841457cbadf213.
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -67,7 +68,7 @@ const inlineToolbar = {
 const tabId = (surface: Surface) => `workbench-tab-${surface.id.replace(/[^\w-]/g, "_")}`;
 
 /** One work area beside the conversation: a tab per open surface, one surface shown at a time. */
-export function WorkbenchPanel({
+export const WorkbenchPanel = memo(function WorkbenchPanel({
   state,
   dispatch,
   overlay,
@@ -271,7 +272,7 @@ export function WorkbenchPanel({
   useLayoutEffect(() => {
     const work = panel.current;
     const row = work?.parentElement;
-    if (overlay || !work || !row) return;
+    if (!state.open || overlay || !work || !row) return;
     const measure = () => {
       const conversation = row.querySelector<HTMLElement>(".tot-conversation-pane");
       setRowWidth(conversation ? conversation.offsetWidth + work.offsetWidth : row.clientWidth);
@@ -284,7 +285,6 @@ export function WorkbenchPanel({
   const maxWidth = workbenchMaxWidth(rowWidth);
   const minWidth = workbenchMinWidth(rowWidth);
   const width = Math.min(maxWidth, Math.max(minWidth, state.width));
-  if (!state.open) return null;
 
   function focusTab(id: string) {
     requestAnimationFrame(() =>
@@ -402,6 +402,8 @@ export function WorkbenchPanel({
       ref={panel}
       id="workbench"
       aria-label="Work area"
+      hidden={!state.open || undefined}
+      inert={!state.open || undefined}
       data-overlay={overlay || undefined}
       data-mac-workbench-expanded={macExpanded || undefined}
       data-browser-borderless={(floatingToolbar && !mac) || undefined}
@@ -441,7 +443,7 @@ export function WorkbenchPanel({
           {/* A small grip, like shadcn's Resizable handle: quiet until hovered, clear while dragging. */}
           <span
             aria-hidden
-            className="pointer-events-none h-8 w-1 rounded-full bg-border transition-[background-color,height] group-hover:h-12 group-hover:bg-muted-foreground/50 group-focus-visible:h-12 group-focus-visible:bg-ring group-active:h-12 group-active:bg-muted-foreground/70 motion-reduce:transition-none"
+            className="pointer-events-none h-8 w-1 origin-center rounded-full bg-border transition-[transform,background-color] duration-150 ease-out group-hover:scale-y-150 group-hover:bg-muted-foreground/50 group-focus-visible:scale-y-150 group-focus-visible:bg-ring group-active:scale-y-150 group-active:bg-muted-foreground/70 motion-reduce:transition-none"
           />
         </div>
       )}
@@ -589,7 +591,7 @@ export function WorkbenchPanel({
       </div>
     </aside>
   );
-}
+});
 
 const WHEEL_LINE_PX = 16;
 

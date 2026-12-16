@@ -614,10 +614,10 @@ function UpdateBar({ percent, label }: { percent?: number; label: string }) {
     >
       <div
         className={cn(
-          "h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
-          !measured && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
+          "h-full origin-left rounded-full bg-primary transition-transform duration-150 ease-out motion-reduce:transition-none",
+          measured ? "w-full" : "w-full animate-pulse opacity-60 motion-reduce:animate-none",
         )}
-        style={measured ? { width: `${percent}%` } : undefined}
+        style={measured ? { transform: `scaleX(${percent / 100})` } : undefined}
       />
     </div>
   );
@@ -650,10 +650,10 @@ function UpdateDetailsDetails({
       >
         <div
           className={cn(
-            "h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
-            !transferring && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
+            "h-full origin-left rounded-full bg-primary transition-transform duration-150 ease-out motion-reduce:transition-none",
+            transferring ? "w-full" : "w-full animate-pulse opacity-60 motion-reduce:animate-none",
           )}
-          style={transferring ? { width: `${progress}%` } : undefined}
+          style={transferring ? { transform: `scaleX(${progress / 100})` } : undefined}
         />
       </div>
     </div>

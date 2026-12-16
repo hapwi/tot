@@ -358,25 +358,25 @@ function useComposerInset(
   useLayoutEffect(() => {
     const node = composerOverlay.current;
     if (!enabled || !node) return;
-    const measure = () => {
-      const activity = node.querySelector('[data-slot="work-summary"]');
-      const reserve =
-        activity && getComputedStyle(activity).display === "none" ? ACTIVITY_RESERVE : 0;
-      setComposerInset(Math.ceil(node.getBoundingClientRect().height) + reserve);
+    const measure = (height: number) => {
+      const row = node.querySelector('[data-slot="composer-activity-row"]');
+      const reserve = row && row.childElementCount === 0 ? ACTIVITY_RESERVE : 0;
+      setComposerInset(Math.ceil(height) + reserve);
     };
     let frame = 0;
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.borderBoxSize?.[0]?.blockSize ?? entries[0]?.contentRect.height ?? 0;
       if (!floating) {
-        flushSync(measure);
+        flushSync(() => measure(box));
         return;
       }
       // The PiP guest also observes the panel. Apply timeline padding outside
       // that delivery pass so it can't force nested layout.
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
+      frame = requestAnimationFrame(() => measure(box));
     });
     observer.observe(node);
-    measure();
+    measure(node.getBoundingClientRect().height);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
@@ -911,6 +911,34 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const bot = channel && channel.environment === chat?.environmentId
     ? bots.find(item => item.projectBot && item.id === channel.id)
     : undefined;
+  const [heldChannelIds, setHeldChannelIds] = useState<string[]>([]);
+  const [workAreaHeld, setWorkAreaHeld] = useState(false);
+  const navHandoff = useRef(false);
+  const channelEnvironment = chat?.environmentId ?? "";
+  useEffect(() => {
+    setHeldChannelIds([]);
+  }, [channelEnvironment]);
+  useEffect(() => {
+    if (!bot) return;
+    setHeldChannelIds((ids) =>
+      ids[0] === bot.id ? ids : [bot.id, ...ids.filter((id) => id !== bot.id)].slice(0, 3),
+    );
+  }, [bot]);
+  useEffect(() => {
+    if (bench.open) setWorkAreaHeld(true);
+  }, [bench.open]);
+  const wasRailOpen = useRef(railOpen);
+  useEffect(() => {
+    if (wasRailOpen.current && !railOpen) {
+      if (!navHandoff.current) {
+        document
+          .querySelector<HTMLElement>('button[aria-label="Open conversations and activity"]')
+          ?.focus({ preventScroll: true });
+      }
+      navHandoff.current = false;
+    }
+    wasRailOpen.current = railOpen;
+  }, [railOpen]);
   const simulator = useSimulatorState(chat?.thread.rpc ?? null);
   const simulatorVisible = bench.open && current?.kind === "simulator";
   const revealedSimulators = useRef<{ rpc: NonNullable<typeof simulator>["rpc"]; keys: Set<string> }>(null);
@@ -966,6 +994,14 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     attachRef,
   );
   const miniChat = overlay && !composerCollapsed && composerHost.domComposer;
+  const projectPane = Boolean(bot && chat && !miniChat);
+  const heldBots = heldChannelIds.flatMap((id) => {
+    const match =
+      bots.find((item) => item.projectBot && item.id === id) ?? (bot?.id === id ? bot : undefined);
+    return match ? [match] : [];
+  });
+  const shownBots =
+    bot && !heldBots.some((item) => item.id === bot.id) ? [bot, ...heldBots].slice(0, 3) : heldBots;
   const miniChatExpanded = miniChat && !composerHost.minimized;
   const measureDock = !overlay || miniChatExpanded;
   const measuredInset = useComposerInset(composerOverlay, measureDock, miniChatExpanded);
@@ -1177,12 +1213,16 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const showNavigation = directChat && !onboarding && Boolean(chat);
   const channelNav = showNavigation && <ChannelNavigation name={name} selected={channel?.environment === chat?.environmentId ? channel?.id ?? null : null}
     onSelect={id => {
+      if (!wide) navHandoff.current = true;
       dispatch({ type: "hide" });
       setChannel(id && chat ? {environment: chat.environmentId, id} : null);
       setDrawerOpen(false);
       if (!id) returnToComposer();
     }}
-    onThreadOpen={() => setDrawerOpen(false)}
+    onThreadOpen={() => {
+      if (!wide) navHandoff.current = true;
+      setDrawerOpen(false);
+    }}
     onClose={() => wide ? setRailOpen(false) : setDrawerOpen(false)} />;
   const openNavigation = showNavigation && !(wide && railOpen)
     ? () => (wide ? setRailOpen(true) : setDrawerOpen(true))
@@ -1190,10 +1230,43 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   return (
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
-        {showNavigation && (wide ? railOpen && <aside className="w-52 shrink-0 border-r border-sidebar-border bg-sidebar">{channelNav}</aside> :
-          <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}><SheetContent side="left" aria-describedby={undefined} showCloseButton={false} className="max-w-72 bg-sidebar pt-[var(--tot-safe-top)]">
-            <SheetTitle className="sr-only">Conversations and activity</SheetTitle>{channelNav}
-          </SheetContent></Sheet>)}
+        {showNavigation && (wide ? (
+          <aside
+            data-tot-channel-nav=""
+            aria-hidden={!railOpen || undefined}
+            inert={!railOpen || undefined}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.defaultPrevented) return;
+              if (document.querySelector('[data-slot="project-context-menu"]')) return;
+              event.preventDefault();
+              setRailOpen(false);
+            }}
+            className={cn(
+              "h-full shrink-0 overflow-hidden bg-sidebar",
+              railOpen ? "w-52 min-w-52 border-r border-sidebar-border" : "w-0 min-w-0",
+            )}
+          >
+            <div className="flex h-full w-52 min-h-0 flex-col">{channelNav}</div>
+          </aside>
+        ) : (
+          <Sheet
+            open={drawerOpen}
+            onOpenChange={(open) => {
+              setDrawerOpen(open);
+              if (open || navHandoff.current) {
+                navHandoff.current = false;
+                return;
+              }
+              document
+                .querySelector<HTMLElement>('button[aria-label="Open conversations and activity"]')
+                ?.focus({ preventScroll: true });
+            }}
+          >
+            <SheetContent side="left" aria-describedby={undefined} showCloseButton={false} className="max-w-72 bg-sidebar pt-[var(--tot-safe-top)]">
+              <SheetTitle className="sr-only">Conversations and activity</SheetTitle>{channelNav}
+            </SheetContent>
+          </Sheet>
+        ))}
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <MiniChatPortals target={miniChatExpanded ? composerHost.panel : null}>
             <div
@@ -1241,7 +1314,21 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                   onShowWorkArea={() => dispatch({ type: "show" })}
                 />
               )}
-              {channel && chat && channel.environment === chat.environmentId && !miniChat && !bot ? <section className="m-auto p-4 text-ui"><p>This project channel is unavailable.</p><button className="mt-3 underline" onClick={() => setChannel(null)}>Return to {name}</button></section> : bot && chat && !miniChat ? <ProjectChannel key={chat.environmentId + ":" + bot.id} environment={chat.environmentId} bot={bot}/> : <>
+              {channel && chat && channel.environment === chat.environmentId && !miniChat && !bot ? <section className="m-auto p-4 text-ui"><p>This project channel is unavailable.</p><button className="mt-3 underline" onClick={() => setChannel(null)}>Return to {name}</button></section> : <>
+              {chat && !miniChat && shownBots.map((held) => {
+                const active = projectPane && bot?.id === held.id;
+                return (
+                  <div
+                    key={chat.environmentId + ":" + held.id}
+                    hidden={active ? undefined : true}
+                    className={active ? "contents" : undefined}
+                    inert={active ? undefined : true}
+                  >
+                    <ProjectChannel environment={chat.environmentId} bot={held} />
+                  </div>
+                );
+              })}
+              <div hidden={projectPane ? true : undefined} className={projectPane ? undefined : "contents"} inert={projectPane ? true : undefined}>
               <ShellStage
                 directChat={directChat}
                 covered={overlay && !miniChat}
@@ -1272,10 +1359,11 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                 replyTo={replyTo}
                 onClearReply={clearReply}
               />
+              </div>
               </>}
             </div>
           </MiniChatPortals>
-          {bench.open && !onboarding && (
+          {(workAreaHeld || bench.open) && !onboarding && (
             <WorkbenchPanel
               state={bench}
               dispatch={dispatch}

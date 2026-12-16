@@ -59,13 +59,13 @@ function UploadProgress({ item }: { item: DraftPhoto }) {
     <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-border/60">
       <span
         className={cn(
-          "block h-full bg-primary transition-[width] duration-200",
+          "block h-full origin-left bg-primary transition-transform duration-150 ease-out motion-reduce:transition-none",
           item.progress === undefined && "w-1/3 animate-pulse",
         )}
         style={
           item.progress === undefined
             ? undefined
-            : { width: `${Math.max(6, item.progress * 100)}%` }
+            : { width: "100%", transform: `scaleX(${Math.max(0.06, item.progress)})` }
         }
       />
     </span>

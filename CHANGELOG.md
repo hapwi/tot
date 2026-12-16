@@ -3,6 +3,10 @@
 ## Unreleased
 Candidate: 2.30.2
 
+### Improved
+
+- Opening and closing the work area, the conversation sidebar, dialogs, and popovers stays put: panels fade without sliding the layout, and a recent project or thread is still there when you come back.
+
 ### Fixed
 
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.

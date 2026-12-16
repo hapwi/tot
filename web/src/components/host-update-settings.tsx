@@ -225,8 +225,8 @@ export function HostUpdateSettings({
             className="h-1 overflow-hidden rounded-full bg-foreground/10"
           >
             <div
-              className="h-full rounded-full bg-foreground/75 transition-[width] duration-300 motion-reduce:transition-none"
-              style={{ width: `${progress}%` }}
+              className="h-full w-full origin-left rounded-full bg-foreground/75 transition-transform duration-150 ease-out motion-reduce:transition-none"
+              style={{ transform: `scaleX(${progress / 100})` }}
             />
           </div>
         )}

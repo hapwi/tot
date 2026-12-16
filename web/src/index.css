@@ -897,7 +897,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 /* T3's insertion-only opacity transition smooths new streaming blocks without reflow or replay. */
 @media (prefers-reduced-motion: no-preference) {
   .tot-chat-markdown[data-streaming] > * {
-    transition: opacity 600ms ease-out;
+    transition: opacity 160ms ease-out;
     @starting-style {
       opacity: 0;
     }
@@ -1162,9 +1162,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 
 @keyframes tot-station-pulse {
   50% {
-    box-shadow:
-      inset 0 0 0 2px var(--primary),
-      0 0 0 7px color-mix(in oklab, var(--primary) 8%, transparent);
+    opacity: 0.55;
   }
 }
 
@@ -1225,6 +1223,73 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   }
   to {
     opacity: 1;
+  }
+}
+
+/* Overlays fade in place. Zoom and slide set `transform` for the whole animation and
+   override the centering or popper translate, so the panel snapped when the animation ended. */
+@keyframes tot-overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes tot-overlay-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes tot-sheet-in {
+  from {
+    opacity: 0;
+    translate: var(--tot-sheet-from);
+  }
+}
+@keyframes tot-sheet-out {
+  to {
+    opacity: 0;
+    translate: var(--tot-sheet-from);
+  }
+}
+[data-slot="sheet-content"][data-side="left"] {
+  --tot-sheet-from: -8px 0;
+}
+[data-slot="sheet-content"][data-side="right"] {
+  --tot-sheet-from: 8px 0;
+}
+[data-slot="sheet-content"][data-side="top"] {
+  --tot-sheet-from: 0 -8px;
+}
+[data-slot="sheet-content"][data-side="bottom"] {
+  --tot-sheet-from: 0 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(
+    [data-slot="dialog-overlay"],
+    [data-slot="dialog-content"],
+    [data-slot="popover-content"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"]:not([data-align-trigger="true"]),
+    [data-slot="sheet-overlay"]
+  )[data-state="open"] {
+    animation: tot-overlay-in 120ms ease-out;
+  }
+  :is(
+    [data-slot="dialog-overlay"],
+    [data-slot="dialog-content"],
+    [data-slot="popover-content"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"]:not([data-align-trigger="true"]),
+    [data-slot="sheet-overlay"]
+  )[data-state="closed"] {
+    animation: tot-overlay-out 90ms ease-in;
+  }
+  [data-slot="sheet-content"][data-state="open"] {
+    animation: tot-sheet-in 120ms ease-out;
+  }
+  [data-slot="sheet-content"][data-state="closed"] {
+    animation: tot-sheet-out 90ms ease-in;
   }
 }
 
