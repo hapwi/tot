@@ -1,3 +1,7 @@
+import * as NodeModule from "node:module";
+try {
+  NodeModule.enableCompileCache?.();
+} catch {}
 import { OfficeSessions, editableOffice, officePolicy } from "./office-files.ts";
 import { retryWorkerLinks } from "./task-pull-requests.ts";
 import { pruneChatTemporaryCache } from "./chat/temporary-cache.ts";
@@ -36,11 +40,9 @@ import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
 import { supervisorDirectory } from "./host-service.ts";
 import { watchServiceLease } from "./service-lease.ts";
-import {
-  VoiceSockets,
-  VOICE_PROTOCOL,
-  VOICE_SOCKET_PATH,
-} from "./voice/live-voice.ts";
+import type { VoiceSockets } from "./voice/live-voice.ts";
+const VOICE_PROTOCOL = "tot-voice-v1";
+const VOICE_SOCKET_PATH = "/api/voice/socket";
 import { VoiceKey } from "./voice/voice-key.ts";
 import { voiceModelSelection, VoiceSettings, type VoiceCallConfig } from "./voice/settings.ts";
 import { sameVoiceCallBinding, VoiceCallThreads, type VoiceDeviceGrant } from "./voice/call-thread.ts";
@@ -602,7 +604,14 @@ const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider, Boolean(supervisorDirectory()));
 routines.hostBrowserClientId = () => desktopBrowsers.backgroundClientId(true);
-const voiceSockets = new VoiceSockets();
+let voiceSocketsInstance: VoiceSockets | null = null;
+async function ensureVoiceSockets() {
+  if (!voiceSocketsInstance) {
+    const { VoiceSockets } = await import("./voice/live-voice.ts");
+    voiceSocketsInstance = new VoiceSockets();
+  }
+  return voiceSocketsInstance;
+}
 const voiceBinding = () => chatProvider.active() ? chatProvider.session() : null;
 const permitsVoice = ({ deviceId, tokenHash }: VoiceDeviceGrant) => {
   const device = pairing.devices().find((row) => row.deviceId === deviceId);
@@ -1694,7 +1703,8 @@ const server = createServer(async (req, res) => {
           return pairing.active(current) && current.tokenHash === device.tokenHash &&
             current.origin === device.origin && current.scopes.includes("chat:write");
         };
-        const [{ mainVoiceChat }, { startVoiceCall }, { openAIVoiceWebSearch }, { speechUnits }] = await Promise.all([
+        const [voiceSockets, { mainVoiceChat }, { startVoiceCall }, { openAIVoiceWebSearch }, { speechUnits }] = await Promise.all([
+          ensureVoiceSockets(),
           import("./voice/main-chat.ts"),
           import("./voice/session.ts"),
           import("./voice/web-search.ts"),
@@ -4442,7 +4452,8 @@ server.on("upgrade", (req, socket, head) => {
   const path = new URL(req.url ?? "/", origin).pathname;
   if (path === VOICE_SOCKET_PATH) {
     if (!req.headers.host || !allowedHosts.has(req.headers.host)) return socket.destroy();
-    voiceSockets.upgrade(req, socket, head);
+    if (!voiceSocketsInstance) return socket.destroy();
+    voiceSocketsInstance.upgrade(req, socket, head);
     return;
   }
   if (path === "/api/desktop-browser/socket" || path === "/chat/browser-runtime/socket") {
@@ -4740,7 +4751,7 @@ function close() {
   provider.close();
   pairing.close();
   desktopBrowsers.close();
-  voiceSockets.closeAll("Tot is restarting. Start voice again in a moment.");
+  voiceSocketsInstance?.closeAll("Tot is restarting. Start voice again in a moment.");
   clearInterval(heartbeat);
   clearInterval(recovery);
   clearInterval(hapstackRefresh);

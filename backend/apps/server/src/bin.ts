@@ -4,6 +4,11 @@
  * Both dispatch here before the full CLI module graph (seconds of evaluation) loads; everything
  * else defers to the real CLI in ./binCli.ts.
  */
+// @effect-diagnostics nodeBuiltinImport:off -- Entrypoint enables V8 compile cache before importing modules.
+import * as NodeModule from "node:module";
+try {
+  NodeModule.enableCompileCache?.();
+} catch {}
 import { isEntrypoint } from "./entrypoint.ts";
 
 if (
