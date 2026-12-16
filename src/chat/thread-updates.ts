@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { writeEvent } from "../event-stream.ts";
 import type { T3ChatClient } from "./t3-client.ts";
@@ -17,7 +16,7 @@ type Reader = {
     base?: NonNullable<Parameters<typeof scopedHistoryFrame>[0]>;
     pending?: number;
     loading?: boolean;
-    digest?: string;
+    lastData?: string;
   };
 };
 type Subscription = {
@@ -141,16 +140,15 @@ export class ThreadUpdates {
           const boundedPage = this.compactReaders.has(reader) ? boundedRecentHistory(page) : null;
           const data = page == null ? null : JSON.stringify(boundedPage ?? page);
           if (!data || Buffer.byteLength(data) > maxThreadHistoryFrameBytes) {
-            content.digest = undefined;
+            content.lastData = undefined;
             content.base = undefined;
             writeEvent(reader.response, changed);
             continue;
           }
-          const digest = createHash("sha256").update(data).digest("hex");
-          if (digest === content.digest) continue;
-          content.digest = digest;
+          if (data === content.lastData) continue;
+          content.lastData = data;
           if (boundedPage) {
-            const payload = scopedHistoryFrame(content.base, id, boundedPage);
+            const payload = scopedHistoryFrame(content.base, id, boundedPage, data);
             if (Buffer.byteLength(payload) <= maxThreadHistoryFrameBytes) {
               if (writeEvent(reader.response, `id: ${id}\nevent: thread-history-v1\ndata: ${payload}\n\n`))
                 content.base = { sequence: id, page: boundedPage };
@@ -162,7 +160,7 @@ export class ThreadUpdates {
         }
       } catch {
         // Projection unavailable. Let the existing history reader classify the failure.
-        content.digest = undefined;
+        content.lastData = undefined;
         content.base = undefined;
         this.write(reader, changed);
       } finally {

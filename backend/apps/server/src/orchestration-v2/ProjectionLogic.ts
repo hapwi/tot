@@ -742,14 +742,100 @@ export function needsRecovery(
 }
 
 function upsertById<T extends { readonly id: string }>(items: ReadonlyArray<T>, next: T): Array<T> {
-  const index = items.findIndex((item) => item.id === next.id);
+  let index = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.id === next.id) {
+      index = i;
+      break;
+    }
+  }
   if (index === -1) {
     return [...items, next];
   }
 
-  const updated = [...items];
+  const updated = items.slice();
   updated[index] = next;
   return updated;
+}
+
+function findRunStatusFromEnd(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  runId: OrchestrationV2TurnItem["runId"],
+): OrchestrationV2Run["status"] | undefined {
+  if (runId === null) return undefined;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]!;
+    if (run.id === runId) return run.status;
+  }
+  return undefined;
+}
+
+function applyTurnItemIncremental(
+  base: OrchestrationV2ThreadProjection,
+  item: OrchestrationV2TurnItem,
+): OrchestrationV2ThreadProjection {
+  let existingIndex = -1;
+  for (let i = base.turnItems.length - 1; i >= 0; i--) {
+    if (base.turnItems[i]!.id === item.id) {
+      existingIndex = i;
+      break;
+    }
+  }
+  const turnItems =
+    existingIndex === -1
+      ? [...base.turnItems, item]
+      : (() => {
+          const next = base.turnItems.slice();
+          next[existingIndex] = item;
+          return next;
+        })();
+
+  if (
+    item.type === "run_interrupt_request" ||
+    item.type === "run_interrupt_result" ||
+    (base.visibleTurnItems.length === 0 && base.turnItems.length > 0)
+  ) {
+    return withLocalVisibleTurnItems({ ...base, turnItems });
+  }
+
+  const runStatus = findRunStatusFromEnd(base.runs, item.runId);
+  const visible =
+    runStatus !== "rolled_back" &&
+    !(runStatus === "cancelled" && item.type === "user_message" && item.inputIntent === "queued_turn");
+
+  if (existingIndex === -1) {
+    const visibleTurnItems = visible
+      ? [
+          ...base.visibleTurnItems,
+          {
+            position: base.visibleTurnItems.length,
+            visibility: "local" as const,
+            sourceThreadId: item.threadId,
+            sourceItemId: item.id,
+            item,
+          },
+        ]
+      : base.visibleTurnItems;
+    return { ...base, turnItems, visibleTurnItems };
+  }
+
+  let visibleIndex = -1;
+  for (let i = base.visibleTurnItems.length - 1; i >= 0; i--) {
+    if (base.visibleTurnItems[i]!.sourceItemId === item.id) {
+      visibleIndex = i;
+      break;
+    }
+  }
+  if (visible && visibleIndex !== -1) {
+    const existingRow = base.visibleTurnItems[visibleIndex]!;
+    const visibleTurnItems = base.visibleTurnItems.slice();
+    visibleTurnItems[visibleIndex] = { ...existingRow, item };
+    return { ...base, turnItems, visibleTurnItems };
+  }
+  if (!visible && visibleIndex === -1) {
+    return { ...base, turnItems };
+  }
+  return withLocalVisibleTurnItems({ ...base, turnItems });
 }
 
 export function upsertProviderTurn(
@@ -879,17 +965,21 @@ export function applyToProjection(
         thread: event.payload,
       };
     case "run.created":
-    case "run.updated":
-      return withLocalVisibleTurnItems({
+    case "run.updated": {
+      const existingRun = base.runs.find((run) => run.id === event.payload.id);
+      const nextRun = preserveRunRecordedFields(existingRun, event.payload);
+      const nextProjection = {
         ...base,
-        runs: upsertById(
-          base.runs,
-          preserveRunRecordedFields(
-            base.runs.find((run) => run.id === event.payload.id),
-            event.payload,
-          ),
-        ),
-      });
+        runs: upsertById(base.runs, nextRun),
+      };
+      const visibilityMayChange =
+        existingRun?.status !== nextRun.status &&
+        (existingRun?.status === "rolled_back" ||
+          existingRun?.status === "cancelled" ||
+          nextRun.status === "rolled_back" ||
+          nextRun.status === "cancelled");
+      return visibilityMayChange ? withLocalVisibleTurnItems(nextProjection) : nextProjection;
+    }
     case "run.background-work-cancelled":
       return {
         ...base,
@@ -903,11 +993,17 @@ export function applyToProjection(
         ),
       };
     case "run-attempt.created":
-    case "run-attempt.updated":
-      return withLocalVisibleTurnItems({
+    case "run-attempt.updated": {
+      const existingAttempt = base.attempts.find((attempt) => attempt.id === event.payload.id);
+      const nextProjection = {
         ...base,
         attempts: upsertById(base.attempts, event.payload),
-      });
+      };
+      const visibilityMayChange =
+        existingAttempt?.status !== event.payload.status &&
+        (existingAttempt?.status === "superseded" || event.payload.status === "superseded");
+      return visibilityMayChange ? withLocalVisibleTurnItems(nextProjection) : nextProjection;
+    }
     case "node.updated":
       return {
         ...base,
@@ -966,10 +1062,7 @@ export function applyToProjection(
         messages: upsertById(base.messages, event.payload),
       };
     case "turn-item.updated":
-      return withLocalVisibleTurnItems({
-        ...base,
-        turnItems: upsertById(base.turnItems, event.payload),
-      });
+      return applyTurnItemIncremental(base, event.payload);
     case "plan.updated":
       return {
         ...base,
@@ -1176,12 +1269,10 @@ export type ShellRunItemCountRow = {
   readonly item_count: number;
 };
 
-export const encodeTimelineSources = Schema.encodeEffect(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ threadId: Schema.String, id: Schema.String })),
-  ),
-);
-export const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+export const encodeTimelineSources = (
+  sources: ReadonlyArray<{ readonly threadId: string; readonly id: string }>,
+) => Effect.succeed(JSON.stringify(sources));
+export const encodeIdList = (ids: ReadonlyArray<string>): string => JSON.stringify(ids);
 
 export const encodeThreadPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
@@ -1214,15 +1305,25 @@ export const encodeProviderTurnPayload = Schema.encodeEffect(
 export const encodeRuntimeRequestPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RuntimeRequestJsonSchema),
 );
-export const encodeMessagePayload = Schema.encodeEffect(
+const strictEncodeMessagePayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJsonSchema),
 );
+export const encodeMessagePayload = (
+  payload: OrchestrationV2ConversationMessage,
+) =>
+  DateTime.isDateTime(payload.createdAt) && DateTime.isDateTime(payload.updatedAt)
+    ? Effect.succeed(JSON.stringify(payload))
+    : strictEncodeMessagePayload(payload);
 export const encodePlanPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2PlanArtifactSchema),
 );
-export const encodeTurnItemPayload = Schema.encodeEffect(
+const strictEncodeTurnItemPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2TurnItemJsonSchema),
 );
+export const encodeTurnItemPayload = (payload: OrchestrationV2TurnItem) =>
+  DateTime.isDateTime(payload.updatedAt)
+    ? Effect.succeed(JSON.stringify(payload))
+    : strictEncodeTurnItemPayload(payload);
 export const encodeCheckpointScopePayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2CheckpointScopeJsonSchema),
 );
@@ -1236,52 +1337,473 @@ export const encodeContextTransferPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2ContextTransferJsonSchema),
 );
 
-export const decodeThreadPayload = Schema.decodeUnknownEffect(
+export const strictDecodeThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
-export const decodeRunPayload = Schema.decodeUnknownEffect(
+export const strictDecodeRunPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema),
 );
-export const decodeRunAttemptPayload = Schema.decodeUnknownEffect(
+export const strictDecodeRunAttemptPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2RunAttemptJsonSchema),
 );
-export const decodeNodePayload = Schema.decodeUnknownEffect(
+export const strictDecodeNodePayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ExecutionNodeJsonSchema),
 );
-export const decodeSubagentPayload = Schema.decodeUnknownEffect(
+export const strictDecodeSubagentPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2SubagentJsonSchema),
 );
-export const decodeProviderSessionPayload = Schema.decodeUnknownEffect(
+export const strictDecodeProviderSessionPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJsonSchema),
 );
-export const decodeProviderThreadPayload = Schema.decodeUnknownEffect(
+export const strictDecodeProviderThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderThreadJsonSchema),
 );
-export const decodeProviderTurnPayload = Schema.decodeUnknownEffect(
+export const strictDecodeProviderTurnPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderTurnJsonSchema),
 );
-export const decodeRuntimeRequestPayload = Schema.decodeUnknownEffect(
+export const strictDecodeRuntimeRequestPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2RuntimeRequestJsonSchema),
 );
-export const decodeMessagePayload = Schema.decodeUnknownEffect(
+export const strictDecodeMessagePayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJsonSchema),
 );
 const decodePlanArtifact = Schema.decodeUnknownEffect(OrchestrationV2PlanArtifactSchema);
-export const decodePlanPayload = (json: string) => decodePlanArtifact(parseEncodedPayload(json));
-export const decodeTurnItemPayload = Schema.decodeUnknownEffect(
+export const strictDecodePlanPayload = (json: string) => decodePlanArtifact(parseEncodedPayload(json));
+export const strictDecodeTurnItemPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2TurnItemJsonSchema),
 );
-export const decodeCheckpointScopePayload = Schema.decodeUnknownEffect(
+export const strictDecodeCheckpointScopePayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2CheckpointScopeJsonSchema),
 );
-export const decodeCheckpointPayload = Schema.decodeUnknownEffect(
+export const strictDecodeCheckpointPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2CheckpointJsonSchema),
 );
-export const decodeContextHandoffPayload = Schema.decodeUnknownEffect(
+export const strictDecodeContextHandoffPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ContextHandoffJsonSchema),
 );
-export const decodeContextTransferPayload = Schema.decodeUnknownEffect(
+export const strictDecodeContextTransferPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ContextTransferJsonSchema),
+);
+
+type FastPayloadDecoder<A, E> = ((json: string) => Effect.Effect<A, E>) & {
+  readonly syncFast?: (json: string) => A | undefined;
+};
+
+function parseIsoUtcFast(value: unknown): DateTime.Utc | undefined {
+  if (typeof value !== "string" || value.length < 10) return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : DateTime.makeUnsafe(ms);
+}
+
+function hydrateRequiredDate(raw: Record<string, unknown>, key: string): boolean {
+  const dt = parseIsoUtcFast(raw[key]);
+  if (dt === undefined) return false;
+  raw[key] = dt;
+  return true;
+}
+
+function hydrateNullableDate(raw: Record<string, unknown>, key: string): boolean {
+  const value = raw[key];
+  if (value === null) return true;
+  const dt = parseIsoUtcFast(value);
+  if (dt === undefined) return false;
+  raw[key] = dt;
+  return true;
+}
+
+function hydrateDefaultNullDate(raw: Record<string, unknown>, key: string): boolean {
+  const value = raw[key];
+  if (value === undefined || value === null) {
+    raw[key] = null;
+    return true;
+  }
+  const dt = parseIsoUtcFast(value);
+  if (dt === undefined) return false;
+  raw[key] = dt;
+  return true;
+}
+
+function hydrateOptionalNullableDate(raw: Record<string, unknown>, key: string): boolean {
+  if (!(key in raw) || raw[key] === undefined || raw[key] === null) return true;
+  const dt = parseIsoUtcFast(raw[key]);
+  if (dt === undefined) return false;
+  raw[key] = dt;
+  return true;
+}
+
+function parseJsonObjectFast(json: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function makeFastDecoder<A, E>(
+  strict: (json: string) => Effect.Effect<A, E>,
+  syncFast: (json: string) => A | undefined,
+): FastPayloadDecoder<A, E> {
+  const decoder = ((json: string) => {
+    const fast = syncFast(json);
+    return fast !== undefined ? Effect.succeed(fast) : strict(json);
+  }) as FastPayloadDecoder<A, E>;
+  (decoder as { syncFast?: (json: string) => A | undefined }).syncFast = syncFast;
+  return decoder;
+}
+
+const VALID_TURN_ITEM_TYPES = new Set([
+  "notification",
+  "user_message",
+  "assistant_message",
+  "reasoning",
+  "proposed_plan",
+  "todo_list",
+  "user_input_request",
+  "file_change",
+  "command_execution",
+  "file_search",
+  "web_search",
+  "approval_request",
+  "checkpoint",
+  "run_interrupt_request",
+  "run_interrupt_result",
+  "system_notice",
+  "error",
+  "compaction",
+  "handoff",
+  "fork",
+  "thread_created",
+  "secret_request",
+  "subagent",
+  "dynamic_tool",
+]);
+
+export const decodeThreadPayload = makeFastDecoder(strictDecodeThreadPayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.projectId !== "string" ||
+    typeof raw.title !== "string" ||
+    typeof raw.providerInstanceId !== "string" ||
+    !hydrateRequiredDate(raw, "createdAt") ||
+    !hydrateRequiredDate(raw, "updatedAt") ||
+    !hydrateNullableDate(raw, "archivedAt") ||
+    !hydrateNullableDate(raw, "deletedAt") ||
+    !hydrateDefaultNullDate(raw, "settledAt") ||
+    !hydrateDefaultNullDate(raw, "lastVisitedAt") ||
+    !hydrateOptionalNullableDate(raw, "unsettledAt") ||
+    !hydrateOptionalNullableDate(raw, "snoozedUntil") ||
+    !hydrateOptionalNullableDate(raw, "snoozedAt") ||
+    !hydrateOptionalNullableDate(raw, "lastSnoozeWakeAt") ||
+    !hydrateOptionalNullableDate(raw, "pinnedAt") ||
+    !hydrateOptionalNullableDate(raw, "autoSettleDisabledAt")
+  ) {
+    return undefined;
+  }
+  if (raw.settledOverride === undefined) raw.settledOverride = null;
+  if (raw.runtimePolicy === undefined) raw.runtimePolicy = { enforcement: "client-boundary" };
+  const regen = raw.titleRegeneration;
+  if (regen !== undefined && regen !== null) {
+    if (
+      typeof regen !== "object" ||
+      Array.isArray(regen) ||
+      !hydrateRequiredDate(regen as Record<string, unknown>, "startedAt")
+    ) {
+      return undefined;
+    }
+  }
+  return raw as unknown as OrchestrationV2ThreadProjection["thread"];
+});
+
+export const decodeRunPayload = makeFastDecoder(strictDecodeRunPayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.threadId !== "string" ||
+    typeof raw.status !== "string" ||
+    typeof raw.ordinal !== "number" ||
+    !hydrateRequiredDate(raw, "requestedAt") ||
+    !hydrateNullableDate(raw, "startedAt") ||
+    !hydrateNullableDate(raw, "completedAt")
+  ) {
+    return undefined;
+  }
+  if ("workStartedAt" in raw && raw.workStartedAt !== undefined) {
+    if (!hydrateRequiredDate(raw, "workStartedAt")) return undefined;
+  }
+  return raw as unknown as OrchestrationV2Run;
+});
+
+export const decodeRunAttemptPayload = makeFastDecoder(strictDecodeRunAttemptPayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.runId !== "string" ||
+    typeof raw.status !== "string" ||
+    !hydrateNullableDate(raw, "startedAt") ||
+    !hydrateNullableDate(raw, "completedAt")
+  ) {
+    return undefined;
+  }
+  return raw as unknown as OrchestrationV2ThreadProjection["attempts"][number];
+});
+
+export const decodeNodePayload = makeFastDecoder(strictDecodeNodePayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.threadId !== "string" ||
+    typeof raw.kind !== "string" ||
+    !hydrateNullableDate(raw, "startedAt") ||
+    !hydrateNullableDate(raw, "completedAt")
+  ) {
+    return undefined;
+  }
+  return raw as unknown as OrchestrationV2ThreadProjection["nodes"][number];
+});
+
+export const decodeSubagentPayload = makeFastDecoder(strictDecodeSubagentPayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.threadId !== "string" ||
+    typeof raw.status !== "string" ||
+    !hydrateNullableDate(raw, "startedAt") ||
+    !hydrateNullableDate(raw, "completedAt") ||
+    !hydrateRequiredDate(raw, "updatedAt")
+  ) {
+    return undefined;
+  }
+  return raw as unknown as OrchestrationV2Subagent;
+});
+
+export const decodeProviderSessionPayload = makeFastDecoder(
+  strictDecodeProviderSessionPayload,
+  (json) => {
+    const raw = parseJsonObjectFast(json);
+    if (
+      raw === undefined ||
+      typeof raw.id !== "string" ||
+      typeof raw.providerInstanceId !== "string" ||
+      !hydrateRequiredDate(raw, "createdAt") ||
+      !hydrateRequiredDate(raw, "updatedAt")
+    ) {
+      return undefined;
+    }
+    return raw as unknown as OrchestrationV2ThreadProjection["providerSessions"][number];
+  },
+);
+
+export const decodeProviderThreadPayload = makeFastDecoder(
+  strictDecodeProviderThreadPayload,
+  (json) => {
+    const raw = parseJsonObjectFast(json);
+    if (
+      raw === undefined ||
+      typeof raw.id !== "string" ||
+      typeof raw.providerInstanceId !== "string" ||
+      typeof raw.status !== "string" ||
+      !hydrateRequiredDate(raw, "createdAt") ||
+      !hydrateRequiredDate(raw, "updatedAt")
+    ) {
+      return undefined;
+    }
+    if (raw.pendingBackgroundTasks === undefined) raw.pendingBackgroundTasks = [];
+    if (raw.contextUsage === undefined) raw.contextUsage = null;
+    if (raw.nativeMetadata === undefined) raw.nativeMetadata = null;
+    if (raw.goal === undefined) raw.goal = null;
+    return raw as unknown as OrchestrationV2ProviderThread;
+  },
+);
+
+export const decodeProviderTurnPayload = makeFastDecoder(
+  strictDecodeProviderTurnPayload,
+  (json) => {
+    const raw = parseJsonObjectFast(json);
+    if (
+      raw === undefined ||
+      typeof raw.id !== "string" ||
+      typeof raw.providerThreadId !== "string" ||
+      !hydrateNullableDate(raw, "startedAt") ||
+      !hydrateNullableDate(raw, "completedAt")
+    ) {
+      return undefined;
+    }
+    return raw as unknown as OrchestrationV2ProviderTurn;
+  },
+);
+
+export const decodeRuntimeRequestPayload = makeFastDecoder(
+  strictDecodeRuntimeRequestPayload,
+  (json) => {
+    const raw = parseJsonObjectFast(json);
+    if (
+      raw === undefined ||
+      typeof raw.id !== "string" ||
+      typeof raw.nodeId !== "string" ||
+      typeof raw.status !== "string" ||
+      !hydrateRequiredDate(raw, "createdAt") ||
+      !hydrateNullableDate(raw, "resolvedAt")
+    ) {
+      return undefined;
+    }
+    return raw as unknown as OrchestrationV2ThreadProjection["runtimeRequests"][number];
+  },
+);
+
+export const decodeMessagePayload = makeFastDecoder(strictDecodeMessagePayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.threadId !== "string" ||
+    typeof raw.role !== "string" ||
+    typeof raw.text !== "string" ||
+    !hydrateRequiredDate(raw, "createdAt") ||
+    !hydrateRequiredDate(raw, "updatedAt")
+  ) {
+    return undefined;
+  }
+  return raw as unknown as OrchestrationV2ConversationMessage;
+});
+
+export const decodePlanPayload = makeFastDecoder(strictDecodePlanPayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.threadId !== "string" ||
+    typeof raw.kind !== "string"
+  ) {
+    return undefined;
+  }
+  return raw as unknown as OrchestrationV2ThreadProjection["plans"][number];
+});
+
+export const decodeTurnItemPayload = makeFastDecoder(strictDecodeTurnItemPayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.threadId !== "string" ||
+    typeof raw.type !== "string" ||
+    !VALID_TURN_ITEM_TYPES.has(raw.type) ||
+    typeof raw.ordinal !== "number" ||
+    typeof raw.status !== "string" ||
+    !hydrateNullableDate(raw, "startedAt") ||
+    !hydrateNullableDate(raw, "completedAt") ||
+    !hydrateRequiredDate(raw, "updatedAt")
+  ) {
+    return undefined;
+  }
+  switch (raw.type) {
+    case "user_message":
+      if (
+        typeof raw.createdBy !== "string" ||
+        typeof raw.creationSource !== "string" ||
+        typeof raw.inputIntent !== "string" ||
+        typeof raw.messageId !== "string" ||
+        typeof raw.text !== "string" ||
+        !Array.isArray(raw.attachments)
+      ) {
+        return undefined;
+      }
+      break;
+    case "assistant_message":
+      if (
+        typeof raw.messageId !== "string" ||
+        typeof raw.text !== "string" ||
+        typeof raw.streaming !== "boolean"
+      ) {
+        return undefined;
+      }
+      break;
+    case "reasoning":
+      if (typeof raw.text !== "string" || typeof raw.streaming !== "boolean") return undefined;
+      break;
+    case "command_execution":
+      if (typeof raw.input !== "string") return undefined;
+      break;
+    case "file_change":
+      if (typeof raw.fileName !== "string" || raw.fileName.trim().length === 0) return undefined;
+      break;
+    case "error":
+      if (typeof raw.failure !== "object" || raw.failure === null) return undefined;
+      break;
+    default:
+      break;
+  }
+  return raw as unknown as OrchestrationV2TurnItem;
+});
+
+export const decodeCheckpointScopePayload = makeFastDecoder(
+  strictDecodeCheckpointScopePayload,
+  (json) => {
+    const raw = parseJsonObjectFast(json);
+    if (
+      raw === undefined ||
+      typeof raw.id !== "string" ||
+      typeof raw.threadId !== "string" ||
+      !hydrateRequiredDate(raw, "createdAt")
+    ) {
+      return undefined;
+    }
+    return raw as unknown as OrchestrationV2ThreadProjection["checkpointScopes"][number];
+  },
+);
+
+export const decodeCheckpointPayload = makeFastDecoder(strictDecodeCheckpointPayload, (json) => {
+  const raw = parseJsonObjectFast(json);
+  if (
+    raw === undefined ||
+    typeof raw.id !== "string" ||
+    typeof raw.scopeId !== "string" ||
+    !hydrateRequiredDate(raw, "capturedAt")
+  ) {
+    return undefined;
+  }
+  return raw as unknown as OrchestrationV2ThreadProjection["checkpoints"][number];
+});
+
+export const decodeContextHandoffPayload = makeFastDecoder(
+  strictDecodeContextHandoffPayload,
+  (json) => {
+    const raw = parseJsonObjectFast(json);
+    if (
+      raw === undefined ||
+      typeof raw.id !== "string" ||
+      !hydrateRequiredDate(raw, "createdAt") ||
+      !hydrateRequiredDate(raw, "updatedAt")
+    ) {
+      return undefined;
+    }
+    return raw as unknown as OrchestrationV2ThreadProjection["contextHandoffs"][number];
+  },
+);
+
+export const decodeContextTransferPayload = makeFastDecoder(
+  strictDecodeContextTransferPayload,
+  (json) => {
+    const raw = parseJsonObjectFast(json);
+    if (
+      raw === undefined ||
+      typeof raw.id !== "string" ||
+      !hydrateRequiredDate(raw, "createdAt") ||
+      !hydrateRequiredDate(raw, "updatedAt") ||
+      !hydrateNullableDate(raw, "consumedAt")
+    ) {
+      return undefined;
+    }
+    return raw as unknown as OrchestrationV2ThreadProjection["contextTransfers"][number];
+  },
 );
 
 export const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
@@ -1309,9 +1831,30 @@ export function booleanInt(value: boolean): 0 | 1 {
 }
 
 export const decodeRows =
-  <A, E>(decode: (json: string) => Effect.Effect<A, E>, threadId: ThreadId) =>
-  (rows: ReadonlyArray<PayloadRow>): Effect.Effect<Array<A>, ProjectionStoreReadError> =>
-    Effect.forEach(rows, (row) => decode(row.payload_json)).pipe(
+  <A, E>(decode: FastPayloadDecoder<A, E>, threadId: ThreadId) =>
+  (rows: ReadonlyArray<PayloadRow>): Effect.Effect<Array<A>, ProjectionStoreReadError> => {
+    if (rows.length === 0) return Effect.succeed([]);
+    const syncFast = decode.syncFast;
+    if (syncFast !== undefined) {
+      return Effect.suspend(() => {
+        const result = new Array<A>(rows.length);
+        for (let i = 0; i < rows.length; i++) {
+          const decoded = syncFast(rows[i]!.payload_json);
+          if (decoded === undefined) {
+            return Effect.forEach(rows.slice(i), (row) => decode(row.payload_json)).pipe(
+              Effect.map((tail) => {
+                for (let j = 0; j < tail.length; j++) result[i + j] = tail[j]!;
+                return result;
+              }),
+              Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+            );
+          }
+          result[i] = decoded;
+        }
+        return Effect.succeed(result);
+      });
+    }
+    return Effect.forEach(rows, (row) => decode(row.payload_json)).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectionStoreReadError({
@@ -1320,6 +1863,7 @@ export const decodeRows =
           }),
       ),
     );
+  };
 
 function messageIdForTurnItem(item: OrchestrationV2TurnItem): string | null {
   switch (item.type) {

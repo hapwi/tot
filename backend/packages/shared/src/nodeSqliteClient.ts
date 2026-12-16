@@ -216,6 +216,8 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  next.exec("PRAGMA temp_store = MEMORY;");
+  next.exec("PRAGMA cache_size = -16000;");
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -227,18 +229,27 @@ try {
 } catch (error) {
   parentPort.postMessage({ type: "unavailable", ...describe(error) });
 }
+const received = workerData.received;
 const statements = new Map();
+const buildEntry = (statement) => {
+  const cols = statement.columns();
+  return {
+    statement,
+    hasRows: cols.length > 0,
+    singleKey: cols.length === 1 ? cols[0].name : null,
+  };
+};
 const prepare = (sql, cached) => {
-  if (!cached) return db.prepare(sql);
-  let statement = statements.get(sql);
-  if (statement === undefined) {
-    statement = db.prepare(sql);
+  if (!cached) return buildEntry(db.prepare(sql));
+  let entry = statements.get(sql);
+  if (entry === undefined) {
+    entry = buildEntry(db.prepare(sql));
     if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
   } else {
     statements.delete(sql);
   }
-  statements.set(sql, statement);
-  return statement;
+  statements.set(sql, entry);
+  return entry;
 };
 parentPort.on("message", (request) => {
   if (request.type === "close") {
@@ -249,7 +260,7 @@ parentPort.on("message", (request) => {
     parentPort.close();
     return;
   }
-  const { id, sql, params, cached, values, raw, safeIntegers, received, savepoints } = request;
+  const { id, sql, params, cached, values, raw, safeIntegers, savepoints } = request;
   let operation = "open";
   let iterator;
   try {
@@ -257,21 +268,29 @@ parentPort.on("message", (request) => {
     operation = "execute";
     for (const savepoint of savepoints) db.exec(savepoint);
     operation = "prepare";
-    const statement = prepare(sql, cached);
+    const entry = prepare(sql, cached);
+    const statement = entry.statement;
     operation = "execute";
     statement.setReadBigInts(safeIntegers);
-    if (statement.columns().length > 0) {
+    if (entry.hasRows) {
       statement.setReturnArrays(values);
       let rows = [];
       let bytes = 0;
       let pendingBatch = false;
+      const singleKey = values ? null : entry.singleKey;
       iterator = statement.iterate(...params);
       for (const row of iterator) {
         let rowBytes = 0;
-        for (const key in row) {
-          const value = row[key];
-          rowBytes += typeof value === "string" ? value.length * 2
+        if (singleKey !== null) {
+          const value = row[singleKey];
+          rowBytes = typeof value === "string" ? value.length * 2
             : ArrayBuffer.isView(value) ? value.byteLength : 8;
+        } else {
+          for (const key in row) {
+            const value = row[key];
+            rowBytes += typeof value === "string" ? value.length * 2
+              : ArrayBuffer.isView(value) ? value.byteLength : 8;
+          }
         }
         if (rows.length > 0 && (rows.length >= 16384 || bytes + rowBytes > 8 * 1024 * 1024)) {
           // Build the next batch during receipt, but allow only one unacknowledged message.
@@ -382,6 +401,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   let writerStopped: string | undefined;
 
   const start = () => {
+    const received = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     const worker = new NodeWorkerThreads.Worker(workerSource, {
       eval: true,
       workerData: {
@@ -390,6 +410,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         requireWal: options.role === "reader",
         allowExtension: false,
         prepareCacheSize: 200,
+        received,
       },
     });
     let announce: (startup: WorkerStartup) => void = () => {};
@@ -401,7 +422,6 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       number,
       {
         readonly endsTransaction: boolean;
-        readonly received: Int32Array;
         readonly rows: Array<unknown>;
         readonly resume: (reply: WorkerReply) => void;
       }
@@ -430,8 +450,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       if (request === undefined) return;
       if ("rows" in reply && reply.more) {
         for (const row of reply.rows) request.rows.push(row);
-        Atomics.store(request.received, 0, 1);
-        Atomics.notify(request.received, 0);
+        Atomics.store(received, 0, 1);
+        Atomics.notify(received, 0);
         return;
       }
       pending.delete(reply.id);
@@ -461,10 +481,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         const safeIntegers = Boolean(Context.get(fiber.context, Client.SafeIntegers));
         const reply = Effect.callback<ReadonlyArray<any>, SqlError>((resume) => {
           const id = nextRequestId++;
-          const received = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
           pending.set(id, {
             endsTransaction,
-            received,
             rows: [],
             resume: (reply) =>
               resume(
@@ -480,8 +498,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             safeIntegers,
             ...input,
             cached,
-            received,
-            savepoints: [...pendingSavepoints],
+            savepoints: pendingSavepoints.length === 0 ? [] : [...pendingSavepoints],
           };
           // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
           worker.postMessage(message);
