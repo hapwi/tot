@@ -2317,7 +2317,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       assert.include(
         nodePlan.map((row) => row.detail),
-        "SEARCH orchestration_v2_projection_nodes USING INDEX orchestration_v2_projection_nodes_live_idx (thread_id=?)",
+        "SEARCH orchestration_v2_projection_nodes USING INDEX orchestration_v2_projection_nodes_unfinished_idx (thread_id=?)",
       );
       // A window stops at maxTurnItems rows; turns that fit stay whole.
       const initialIds = initial.projection.turnItems.map((item) => String(item.id));
