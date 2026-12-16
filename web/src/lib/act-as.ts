@@ -182,6 +182,10 @@ const subscribe = (listener: () => void) => {
 export function usePersonaSettings() {
   return useSyncExternalStore(subscribe, catalog.getStatus, catalog.getStatus);
 }
+/** Same catalog without transient background-poll loading flips. */
+export function usePersonaCatalog() {
+  return useSyncExternalStore(subscribe, catalog.getCatalog, catalog.getCatalog);
+}
 export function usePersonas() {
   return useSyncExternalStore(subscribe, catalog.getSnapshot, catalog.getSnapshot);
 }

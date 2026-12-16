@@ -6,19 +6,50 @@ import type { ChatCommand } from "../../../../src/chat/contracts";
 import { taskMessage, attachTaskReferences } from "@/lib/task-context";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { useDirectChat, useDirectChatState } from "./chat-context";
+import { useDirectChat, useDirectChatSelector } from "./chat-context";
+import { arrayElementsEqual } from "@/state/share";
+
+const NO_QUEUED = {
+  status: "connecting" as const,
+  activeId: null as string | null,
+  entries: [] as const,
+};
 
 export function QueueControls({ onError }: { onError: (message: string) => void }) {
   const session = useDirectChat()!;
-  const state = useDirectChatState();
+  const { status, activeId, entries } = useDirectChatSelector(
+    (state) => {
+      const projection = state.projection;
+      const runs = projection?.runs
+        .filter((run) => run.status === "queued")
+        .sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+      if (!runs?.length) return NO_QUEUED;
+      return {
+        status: state.status,
+        activeId: activeChatRun(projection ?? null)?.id ?? null,
+        entries: runs.map((run) => ({
+          run,
+          message: projection!.messages.find((message) => message.id === run.userMessageId),
+        })),
+      };
+    },
+    (a, b) =>
+      a === b ||
+      (a.status === b.status &&
+        a.activeId === b.activeId &&
+        a.entries.length === b.entries.length &&
+        arrayElementsEqual(
+          a.entries.map((entry) => entry.run),
+          b.entries.map((entry) => entry.run),
+        ) &&
+        arrayElementsEqual(
+          a.entries.map((entry) => entry.message),
+          b.entries.map((entry) => entry.message),
+        )),
+  );
   const [waiting, setWaiting] = useState<Record<string, true | string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [text, setText] = useState("");
-  const runs =
-    state.projection?.runs
-      .filter((run) => run.status === "queued")
-      .sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal)) ?? [];
-  const active = activeChatRun(state.projection);
   async function dispatch(key: string, command: ChatCommand) {
     if (waiting[key]) return;
     setWaiting((previous) => ({ ...previous, [key]: true }));
@@ -45,7 +76,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
       onError(error instanceof Error ? error.message : "The queue change was not confirmed.");
     }
   }
-  if (!runs.length) return null;
+  if (!entries.length) return null;
   const base = () => ({ commandId: crypto.randomUUID(), threadId: session.thread.threadId });
   return (
     <section
@@ -53,24 +84,21 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
       className="tot-card mb-2 max-h-56 space-y-2 overflow-y-auto p-3 text-xs shadow-(--tot-shadow-popover)"
     >
       <div className="flex items-center justify-between">
-        <span className="text-muted-foreground">{runs.length} queued</span>
-        {!active && runs.some((run) => run.queueHeld) && (
+        <span className="text-muted-foreground">{entries.length} queued</span>
+        {!activeId && entries.some(({ run }) => run.queueHeld) && (
           <Button
             type="button"
             size="sm"
             variant="outline"
-            disabled={!!waiting.resume || state.status !== "live"}
+            disabled={!!waiting.resume || status !== "live"}
             onClick={() => void dispatch("resume", { ...base(), type: "queue.resume" })}
           >
             Resume queue
           </Button>
         )}
       </div>
-      {runs.map((run, index) => {
-        const message = state.projection?.messages.find(
-          (message) => message.id === run.userMessageId,
-        );
-        const disabled = !!waiting[run.id] || state.status !== "live";
+      {entries.map(({ run, message }, index) => {
+        const disabled = !!waiting[run.id] || status !== "live";
         return (
           <div key={run.id} className="space-y-1 border-t pt-2" aria-busy={waiting[run.id] === true}>
             {editing === run.id ? (
@@ -106,7 +134,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
               </p>
             )}
             <div className="flex flex-wrap items-center gap-1">
-              {active && (
+              {activeId && (
                 <Button
                   type="button"
                   size="sm"
@@ -117,7 +145,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
                       ...base(),
                       type: "queued-message.promote-to-steer",
                       queuedRunId: run.id,
-                      targetRunId: active.id,
+                      targetRunId: activeId,
                     })
                   }
                 >
@@ -148,7 +176,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
                       ...base(),
                       type: "queued-run.reorder",
                       runId: run.id,
-                      beforeRunId: runs[index - 1].id,
+                      beforeRunId: entries[index - 1]!.run.id,
                     })
                   }
                 >

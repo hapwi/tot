@@ -13,7 +13,8 @@ import { machineStorageKey } from "@/lib/machines";
 import { compactModelLabel } from "@/lib/model-label";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
-import { useMeta, useChatModelMeta } from "@/state/selectors";
+import { useStoreSelector, useChatModelMeta } from "@/state/selectors";
+import { shallowEqual } from "@/state/share";
 import type { Meta } from "@/state/tot-store";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -256,12 +257,22 @@ function ModelPickerResults({
   );
 }
 
+const selectCoordinatorOverride = (store: import("@/state/tot-store").TotClientState) => {
+  const coord = store.meta?.coordinator;
+  return coord?.backend === "tot-provider" || coord?.backend === "paused"
+    ? { backend: coord.backend, selection: coord.selection }
+    : null;
+};
+
+const sameCoordinatorOverride = <T extends object>(a: T | null, b: T | null) =>
+  a === b || (a !== null && b !== null && shallowEqual(a, b));
+
 export function ModelPicker(props: ModelPickerProps) {
-  const state = useMeta();
-  if (state.coordinator?.backend === "tot-provider" || state.coordinator?.backend === "paused") {
-    const selection = state.coordinator.selection;
+  const coordinator = useStoreSelector(selectCoordinatorOverride, sameCoordinatorOverride);
+  if (coordinator) {
+    const selection = coordinator.selection;
     const label =
-      state.coordinator.backend === "paused"
+      coordinator.backend === "paused"
         ? "Coordinator paused"
         : selection
           ? `${compactModelLabel(selection.modelId)} ${selection.effort}`

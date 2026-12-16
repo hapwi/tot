@@ -560,8 +560,8 @@ export class TotStore {
       meta: rest as Meta,
       work,
       lists: { knowledge, pullRequests, releases, pendingInputs },
+      agents,
     });
-    if (agents) this.applyAgents(agents);
   }
 
   /** Applies a delta. Returns false when it cannot be applied exactly, so the caller reads a full snapshot. */
@@ -606,8 +606,14 @@ export class TotStore {
         hasOlder: Boolean(delta.history.hasOlder),
         cursor: delta.history.cursor ?? null,
       };
-    this.integrate({ fresh: false, rev: revision, meta, work, lists });
-    if (delta.agents) this.applyAgents(delta.agents as AgentsResponse);
+    this.integrate({
+      fresh: false,
+      rev: revision,
+      meta,
+      work,
+      lists,
+      agents: delta.agents as AgentsResponse | undefined,
+    });
     return true;
   }
 
@@ -694,6 +700,7 @@ export class TotStore {
     meta: Meta;
     work: Work[];
     lists: Lists;
+    agents?: AgentsResponse;
   }) {
     const old = this.state;
     const prev = input.fresh ? initial : old;
@@ -713,6 +720,7 @@ export class TotStore {
       ? nextWork.map((item) => `${item.id}:${item.status}`).join("|")
       : prev.workSignature;
     const history = this.currentHistory();
+    const nextAgents = input.agents ? this.reconcileAgents(input.agents) : old.agents;
     const base: TotClientState = {
       ...prev,
       loaded: true,
@@ -738,8 +746,8 @@ export class TotStore {
       live: old.live,
       hostUpdate: old.hostUpdate?.instanceId === meta.instanceId ? old.hostUpdate : null,
       topicFeed: old.topicFeed || input.rev !== null,
-      agents: old.agents,
-      agentsError: old.agentsError,
+      agents: nextAgents,
+      agentsError: input.agents ? null : old.agentsError,
     };
     this.applying = true;
     this.state = base;
@@ -1005,7 +1013,7 @@ export class TotStore {
       refresh: () => Promise.all([this.loadAgents(), this.refresh()]),
     });
 
-  private applyAgents(data: AgentsResponse, resumeRevision = -1) {
+  private reconcileAgents(data: AgentsResponse, resumeRevision = -1): AgentsData {
     let active = data.agents ?? [],
       paused = data.paused ?? [];
     for (const [key, receipt] of this.agentResumes) {
@@ -1031,14 +1039,18 @@ export class TotStore {
       errors: share(previous?.errors, data.errors ?? []),
       projectActivity: share(previous?.projectActivity, data.projectActivity),
     };
-    const agents =
-      previous &&
+    return previous &&
       previous.agents === next.agents &&
       previous.paused === next.paused &&
       previous.errors === next.errors &&
       previous.projectActivity === next.projectActivity
-        ? previous
-        : next;
+      ? previous
+      : next;
+  }
+
+  private applyAgents(data: AgentsResponse, resumeRevision = -1) {
+    const previous = this.state.agents;
+    const agents = this.reconcileAgents(data, resumeRevision);
     if (agents !== previous || this.state.agentsError) this.set({ agents, agentsError: null });
   }
 

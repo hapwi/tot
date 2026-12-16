@@ -69,7 +69,6 @@ import {
   useStoreSelector,
   useTotWorking,
   useWork,
-  useWorkSignature,
 } from "@/state/selectors";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useVisualViewport } from "@/hooks/use-visual-viewport";
@@ -895,6 +894,48 @@ function Shell() {
   );
 }
 
+function SharedBrowserReveal({ dispatch }: { dispatch: Dispatch<WorkbenchAction> }) {
+  const browsers = useSharedBrowsers();
+  const sharedBrowserState = useSharedBrowserState();
+  const revealedBrowsers = useRef(new Set<string>());
+  useEffect(() => {
+    if (!browsers) return;
+    for (const tab of sharedBrowserState.tabs) {
+      const key = browsers.key(tab);
+      const reveal = `${key}:${tab.revealRequest?.id ?? "opened"}`;
+      if (revealedBrowsers.current.has(reveal)) continue;
+      revealedBrowsers.current.add(reveal);
+      dispatch({ type: tab.reveal ? "open" : "register", surface: surfaces.browser(key) });
+    }
+  }, [browsers, sharedBrowserState.tabs, dispatch]);
+  return null;
+}
+
+function SelectedProjectChannel({
+  channelId,
+  environmentId,
+  name,
+  onClear,
+}: {
+  channelId: string;
+  environmentId: string;
+  name: string;
+  onClear: () => void;
+}) {
+  const bots = usePersonas();
+  const bot = bots.find((item) => item.projectBot && item.id === channelId);
+  if (!bot)
+    return (
+      <section className="m-auto p-4 text-ui">
+        <p>This project channel is unavailable.</p>
+        <button className="mt-3 underline" onClick={onClear}>
+          Return to {name}
+        </button>
+      </section>
+    );
+  return <ProjectChannel key={`${environmentId}:${bot.id}`} environment={environmentId} bot={bot} />;
+}
+
 function ShellContent({ directChat }: { directChat: boolean }) {
   const store = useTotStore();
   const { onboarding } = useShellFrame();
@@ -904,13 +945,9 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const [railOpen, setRailOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [channel, setChannel] = useState<{ environment: string; id: string } | null>(null);
-  const bots = usePersonas();
   const narrow = useMediaQuery("(max-width: 1023px)");
   const { bench, savedBench, dispatch, overlay, current, mobile } = useWorkbenchFrame(narrow);
   const chat = useDirectChat();
-  const bot = channel && channel.environment === chat?.environmentId
-    ? bots.find(item => item.projectBot && item.id === channel.id)
-    : undefined;
   const simulator = useSimulatorState(chat?.thread.rpc ?? null);
   const simulatorVisible = bench.open && current?.kind === "simulator";
   const revealedSimulators = useRef<{ rpc: NonNullable<typeof simulator>["rpc"]; keys: Set<string> }>(null);
@@ -931,18 +968,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     if (opened) dispatch({ type: "open", surface: surfaces.simulator(simulatorSessionKey(opened)) });
   }, [chat, simulator, dispatch]);
   const browsers = useSharedBrowsers();
-  const sharedBrowserState = useSharedBrowserState();
-  const revealedBrowsers = useRef(new Set<string>());
-  useEffect(() => {
-    if (!browsers) return;
-    for (const tab of sharedBrowserState.tabs) {
-      const key = browsers.key(tab);
-      const reveal = `${key}:${tab.revealRequest?.id ?? "opened"}`;
-      if (revealedBrowsers.current.has(reveal)) continue;
-      revealedBrowsers.current.add(reveal);
-      dispatch({ type: tab.reveal ? "open" : "register", surface: surfaces.browser(key) });
-    }
-  }, [browsers, sharedBrowserState.tabs, dispatch]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -975,10 +1000,10 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
 
   const connected = useConnected();
-  const workSignature = useWorkSignature();
   const topicFeed = useStoreSelector((state) => state.topicFeed);
+  const workSignature = useStoreSelector((state) => (state.topicFeed ? "" : state.workSignature));
   const harnessPending = useStoreSelector((state) => state.meta?.harnessPending === true);
-  useAgentsPolling(connected && !harnessPending, topicFeed, topicFeed ? "" : workSignature);
+  useAgentsPolling(connected && !harnessPending, topicFeed, workSignature);
   const connectionKey = useStoreSelector((state) =>
     connected && !state.meta?.harnessPending && state.meta?.connection
       ? `${state.meta.connection.endpoint}:${state.meta.connection.environmentId ?? ""}`
@@ -1048,8 +1073,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     if (composerHost.native) showContextComposer();
     else requestAnimationFrame(() => suggest(text));
   });
-  // One derived activity value drives both the header companion and the chat's working line.
-  const working = useTotWorking();
   const projects = useDiscoveryProjects();
   const openWork = useCallback((workId: string) => open(surfaces.work(workId)), [open]);
   const openAgent = useCallback((agent: Agent) => open(surfaces.agent(agent)), [open]);
@@ -1189,6 +1212,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     : undefined;
   return (
     <LocalNavigationContext.Provider value={navigation}>
+      <SharedBrowserReveal dispatch={dispatch} />
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
         {showNavigation && (wide ? railOpen && <aside className="w-52 shrink-0 border-r border-sidebar-border bg-sidebar">{channelNav}</aside> :
           <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}><SheetContent side="left" aria-describedby={undefined} showCloseButton={false} className="max-w-72 bg-sidebar pt-[var(--tot-safe-top)]">
@@ -1233,7 +1257,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                   onNavigation={openNavigation}
                   onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
                   name={name}
-                  working={working}
                   bench={bench}
                   onOpenSettings={() => setSettingsOpen(true)}
                   onOpenUsage={() => setUsageOpen(true)}
@@ -1241,13 +1264,19 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                   onShowWorkArea={() => dispatch({ type: "show" })}
                 />
               )}
-              {channel && chat && channel.environment === chat.environmentId && !miniChat && !bot ? <section className="m-auto p-4 text-ui"><p>This project channel is unavailable.</p><button className="mt-3 underline" onClick={() => setChannel(null)}>Return to {name}</button></section> : bot && chat && !miniChat ? <ProjectChannel key={chat.environmentId + ":" + bot.id} environment={chat.environmentId} bot={bot}/> : <>
+              {channel && chat && channel.environment === chat.environmentId && !miniChat ? (
+                <SelectedProjectChannel
+                  channelId={channel.id}
+                  environmentId={chat.environmentId}
+                  name={name}
+                  onClear={() => setChannel(null)}
+                />
+              ) : <>
               <ShellStage
                 directChat={directChat}
                 covered={overlay && !miniChat}
                 miniChatExpanded={miniChatExpanded}
                 name={name}
-                working={working}
                 scrollToEndRef={scrollToEndRef}
                 reply={reply}
                 retryMessage={retryMessage}
@@ -1394,7 +1423,6 @@ function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
 function ShellHeader({
   onNavigation,
   name,
-  working,
   bench,
   onShowWorkArea,
   onOpenChanges,
@@ -1404,7 +1432,6 @@ function ShellHeader({
 }: {
   onNavigation?: () => void;
   name: string;
-  working: boolean;
   bench: WorkbenchState;
   onShowWorkArea: () => void;
   onOpenSettings: () => void;
@@ -1429,7 +1456,7 @@ function ShellHeader({
       <h1 className="sr-only">Conversation with {name}</h1>
       <span aria-hidden className="tot-chat-header-fade" />
       <div className="pointer-events-none absolute left-[var(--tot-conversation-center,50%)] flex -translate-x-1/2 select-none items-center max-sm:left-12 max-sm:translate-x-0">
-        <HeaderCompanion working={working} />
+        <HeaderCompanion />
       </div>
       {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
       <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">
@@ -1480,10 +1507,45 @@ function ShellHeader({
   );
 }
 
-/** Its own component, so mood timers re-render only the companion. */
-function HeaderCompanion({ working }: { working: boolean }) {
+/** Its own component, so working and mood updates re-render only the companion. */
+function HeaderCompanion() {
+  const working = useTotWorking();
   const { animate } = usePreferences();
   return <HeaderMotion mood={useCompanionMood(working)} animate={animate} />;
+}
+
+function LegacyConversationStage({
+  name,
+  scrollToEndRef,
+  openAtLatest,
+  onReply,
+  onOpenWork,
+  onRetryMessage,
+  composerInset,
+}: {
+  name: string;
+  scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
+  openAtLatest: boolean;
+  onReply: (message: ChatMessage, kind?: "message" | "group") => void;
+  onOpenWork: (workId: string) => void;
+  onRetryMessage: (id: string) => void;
+  composerInset: number;
+}) {
+  const working = useTotWorking();
+  return (
+    <div className="absolute inset-0 flex min-h-0 flex-col">
+      <Conversation
+        name={name}
+        working={working}
+        scrollToEndRef={scrollToEndRef}
+        openAtLatest={openAtLatest}
+        onReply={onReply}
+        onOpenWork={onOpenWork}
+        onRetryMessage={onRetryMessage}
+        composerInset={composerInset}
+      />
+    </div>
+  );
 }
 
 function ShellStage({
@@ -1491,7 +1553,6 @@ function ShellStage({
   covered,
   miniChatExpanded,
   name,
-  working,
   scrollToEndRef,
   reply,
   retryMessage,
@@ -1504,7 +1565,6 @@ function ShellStage({
   covered: boolean;
   miniChatExpanded: boolean;
   name: string;
-  working: boolean;
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
   reply: (message: ChatMessage, kind?: "message" | "group") => void;
   retryMessage: (id: string) => void;
@@ -1545,18 +1605,15 @@ function ShellStage({
           />
         </div>
       ) : (
-        <div className="absolute inset-0 flex min-h-0 flex-col">
-          <Conversation
-            name={name}
-            working={working}
-            scrollToEndRef={scrollToEndRef}
-            openAtLatest={miniChatExpanded}
-            onReply={reply}
-            onOpenWork={onOpenWork}
-            onRetryMessage={retryMessage}
-            composerInset={composerInset}
-          />
-        </div>
+        <LegacyConversationStage
+          name={name}
+          scrollToEndRef={scrollToEndRef}
+          openAtLatest={miniChatExpanded}
+          onReply={reply}
+          onOpenWork={onOpenWork}
+          onRetryMessage={retryMessage}
+          composerInset={composerInset}
+        />
       )}
     </div>
   );
@@ -1699,7 +1756,6 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
   const panel = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const store = useTotStore();
-  const working = useTotWorking();
   const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
@@ -1749,7 +1805,6 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
             covered={false}
             miniChatExpanded={miniChatExpanded}
             name={name}
-            working={working}
             scrollToEndRef={scrollToEndRef}
             reply={reply}
             retryMessage={(id) =>

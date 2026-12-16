@@ -1,9 +1,10 @@
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { post, type Agent } from "@/lib/api";
 import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { watchForeground } from "@/lib/chat/foreground";
 import { DirectTimeline } from "@/components/chat/timeline";
-import { ThreadConversationProvider } from "@/components/chat/chat-context";
+import { ThreadConversationProvider, useSessionSelector } from "@/components/chat/chat-context";
+import { shallowEqual } from "@/state/share";
 import { AgentElapsed } from "@/components/agent-task";
 import { LockIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
@@ -43,6 +44,47 @@ type WorkerSelection = {
 
 const modelKey = (instanceId: string, model: string) => JSON.stringify([instanceId, model]);
 
+function selectNativeThreadView(s: import("@/lib/chat/session").ChatSessionState | null) {
+  const projection = s?.projection ?? null;
+  const projectionRun = activeChatRun(projection);
+  const latestRun = projection?.runs.findLast((item) => item.status !== "queued") ?? null;
+  const lastReply =
+    !projectionRun && latestRun
+      ? projection?.messages.findLast(
+          (m) => m.runId === latestRun.id && m.role === "assistant" && !m.streaming,
+        )?.text
+      : undefined;
+  const subagents = projection?.subagents ?? null;
+  const handoffRunId =
+    subagents?.length && projection
+      ? projection.runs.findLast((candidate) =>
+          subagents.some((task) => task.origin === "app_owned" && task.runId === candidate.id),
+        )?.id
+      : undefined;
+  return {
+    status: s?.status ?? ("connecting" as const),
+    error: s?.error ?? null,
+    loaded: Boolean(projection),
+    nativeThread: projection?.thread ?? null,
+    providerThreads: projection?.providerThreads ?? null,
+    projectionRun,
+    latestRun,
+    lastReply,
+    hasPendingDecision: Boolean(
+      projection?.runtimeRequests.some(
+        (request) => request.status === "pending" && request.responseCapability.type !== "message",
+      ),
+    ),
+    hasQueued: Boolean(projection?.runs.some((candidate) => candidate.status === "queued")),
+    missingWorktree:
+      latestRun?.status === "failed" && projection
+        ? missingWorktreePath(projection.thread, rootProviderFailure(projection, latestRun))
+        : null,
+    subagents,
+    handoffRunId,
+  };
+}
+
 export function NativeAgentThread({
   agent,
   environmentId,
@@ -60,7 +102,7 @@ export function NativeAgentThread({
     () => nativeThreadSessions.get(environmentId, agent.threadId),
     [environmentId, agent.threadId],
   );
-  const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
+  const threadView = useSessionSelector(session, selectNativeThreadView, shallowEqual);
   const [error, setError] = useState<string | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
   const [pauseRunId, setPauseRunId] = useState<string | null>(null);
@@ -69,7 +111,15 @@ export function NativeAgentThread({
     null,
   );
   const jump = useRef<((animated?: boolean) => void) | null>(null);
-  const projectionRun = activeChatRun(state.projection);
+  const {
+    projectionRun,
+    latestRun,
+    nativeThread,
+    hasPendingDecision,
+    hasQueued,
+    missingWorktree,
+    handoffRunId,
+  } = threadView;
   // The surface's agent is a navigation snapshot; the shell list carries the host's live status.
   const shellAgent =
     useStoreSelector((shell) =>
@@ -79,16 +129,14 @@ export function NativeAgentThread({
           (!item.environmentId || item.environmentId === environmentId),
       ),
     ) ?? agent;
-  const latestRun = state.projection?.runs.findLast((item) => item.status !== "queued");
   const { label, running } = nativeThreadStatus({
-    stream: state.status,
-    loaded: Boolean(state.projection),
+    stream: threadView.status,
+    loaded: threadView.loaded,
     lastRunStatus: latestRun?.status,
-    lastReply: !projectionRun && latestRun ? state.projection?.messages.findLast(m => m.runId === latestRun.id && m.role === "assistant" && !m.streaming)?.text : undefined,
+    lastReply: threadView.lastReply,
     run: projectionRun,
     agent: shellAgent,
   });
-  const nativeThread = state.projection?.thread;
   const parentThreadId = nativeThread?.lineage.parentThreadId ?? shellAgent.parentThreadId;
   const parentTitle = useStoreSelector((shell) => shell.agents?.agents.find((item) =>
     item.threadId === parentThreadId && item.environmentId === environmentId)?.title);
@@ -99,7 +147,7 @@ export function NativeAgentThread({
   const workerProviders = catalog?.providers.filter((provider) => provider.canRunChildTask) ?? [];
   const draft = handoff && handoff.runId === projectionRun?.id ? handoff.selection : null;
   const nextSelection = draft ??
-    (state.status === "live" ? projectionRun?.modelSelection : undefined) ??
+    (threadView.status === "live" ? projectionRun?.modelSelection : undefined) ??
     nativeThread?.modelSelection;
   const nextModel = nextSelection?.model;
   const nextProvider = workerProviders.find(
@@ -107,7 +155,7 @@ export function NativeAgentThread({
   );
   const canControl = Boolean(
     catalog &&
-    state.status === "live" &&
+    threadView.status === "live" &&
     nativeThread &&
     !nativeThread.archivedAt &&
     !nativeThread.deletedAt &&
@@ -133,11 +181,17 @@ export function NativeAgentThread({
         ? "Settled"
         : label;
   // Saved history can hold a run that has since ended; only a live stream supplies the run itself.
-  const run = state.status === "live" ? projectionRun : null;
+  const run = threadView.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
   const totName = prefs.nickname.trim() || "Tot";
   const displayedRun = projectionRun ?? latestRun ?? null;
-  const modelIdentity = nativeThreadModel(state.projection, displayedRun, shellAgent);
+  const modelIdentity = nativeThreadModel(
+    nativeThread && threadView.providerThreads
+      ? { thread: nativeThread, providerThreads: threadView.providerThreads }
+      : null,
+    displayedRun,
+    shellAgent,
+  );
   const displayedSelection = displayedRun?.modelSelection ?? nativeThread?.modelSelection;
   const model = useThreadModel(
     {
@@ -170,7 +224,7 @@ export function NativeAgentThread({
   ]
     .filter(Boolean)
     .join(" ");
-  const title = state.projection?.thread.title ?? agent.title;
+  const title = nativeThread?.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
   useEffect(
@@ -200,18 +254,8 @@ export function NativeAgentThread({
       current = false;
     };
   }, [active, agent.threadId, environmentId, interruptedRunId]);
-  const hasPendingDecision = state.projection?.runtimeRequests.some(
-    (request) => request.status === "pending" && request.responseCapability.type !== "message",
-  );
-  const missingWorktree =
-    latestRun?.status === "failed" && state.projection
-      ? missingWorktreePath(state.projection.thread, rootProviderFailure(state.projection, latestRun))
-      : null;
-  const showRecovery = canControl && !run && !hasPendingDecision && missingWorktree !== null &&
-    !state.projection?.runs.some((candidate) => candidate.status === "queued");
-  const tasks = state.projection?.subagents ?? [];
-  const handoffRunId = state.projection?.runs.findLast((candidate) =>
-    tasks.some((task) => task.origin === "app_owned" && task.runId === candidate.id))?.id;
+  const showRecovery = canControl && !run && !hasPendingDecision && missingWorktree !== null && !hasQueued;
+  const tasks = threadView.subagents ?? [];
   async function control(
     action: "pause" | "resume" | "set-model" | "settle" | "recover-worktree",
     selection?: WorkerSelection,
@@ -249,7 +293,7 @@ export function NativeAgentThread({
     <ThreadConversationProvider session={session}>
       <section
         aria-label={`Conversation: ${title}`}
-        data-work-area-ready={Boolean(state.projection)}
+        data-work-area-ready={threadView.loaded}
         className="relative flex min-h-0 flex-1 flex-col"
       >
         <header
@@ -454,7 +498,7 @@ export function NativeAgentThread({
               liveRunId={run?.id}
               runId={handoffRunId}
               tasks={tasks}
-              canStop={state.status === "live" && Boolean(nativeThread && !nativeThread.archivedAt && !nativeThread.deletedAt)}
+              canStop={threadView.status === "live" && Boolean(nativeThread && !nativeThread.archivedAt && !nativeThread.deletedAt)}
             />
             {!embedded && onBack && (
               <Button variant="ghost" size="xs" onClick={onBack}>
@@ -486,9 +530,9 @@ export function NativeAgentThread({
             <AlertDescription>{controlError}</AlertDescription>
           </Alert>
         )}
-        {(error || state.error) && (
+        {(error || threadView.error) && (
           <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
-            <AlertDescription>{error ?? state.error}</AlertDescription>
+            <AlertDescription>{error ?? threadView.error}</AlertDescription>
             <AlertAction>
               <Button
                 variant="outline"

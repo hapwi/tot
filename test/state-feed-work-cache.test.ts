@@ -162,3 +162,41 @@ test("each message page matches individual reads after metadata changes and roll
   }), /roll back/);
   check();
 });
+
+test("queue setting updates invalidate every cached work record, not only the first row in the batch", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-feed-queue-cache-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  for (const [id, at] of [
+    ["first", "2026-06-01T10:00:01Z"],
+    ["second", "2026-06-01T10:00:02Z"],
+    ["third", "2026-06-01T10:00:03Z"],
+  ]) {
+    store.put("work", {
+      id,
+      project_id: "__workspace__",
+      coordinator_id: "coordinator",
+      request: id,
+      prompt: "",
+      status: "completed",
+      activity: "[]",
+      created_at: at,
+      updated_at: at,
+    });
+  }
+  store.set("queue", [{ workId: "second", summary: "initial" }]);
+  const projector = new StateProjector({ store } as never);
+  const readOutcome = (id: string) =>
+    (projector.read(["work"]).work as { id: string; outcome: { summary: string } | null }[]).find(
+      (row) => row.id === id,
+    )?.outcome;
+
+  assert.deepEqual(readOutcome("second"), { workId: "second", summary: "initial" });
+  store.set("queue", [{ workId: "second", summary: "updated" }]);
+  assert.deepEqual(readOutcome("second"), { workId: "second", summary: "updated" });
+  store.set("queue", []);
+  assert.equal(readOutcome("second"), null);
+});

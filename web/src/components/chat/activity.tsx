@@ -6,10 +6,15 @@ import { Markdown } from "@/components/markdown";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useDirectChat, useDirectChatSelector } from "./chat-context";
-import { useAgentList, useDiscoveryProjects, useWorkList } from "@/state/selectors";
+import { useStoreSelector } from "@/state/selectors";
+import { arrayElementsEqual } from "@/state/share";
 import { ProjectFavicon } from "@/components/agent-task";
 import { projectActivityGroups, projectActivityLabel } from "@/lib/chat/project-activity";
-import type { Project } from "@/lib/api";
+import type { Agent, Project, Work } from "@/lib/api";
+
+const NO_PROJECTS: Project[] = [];
+const NO_AGENTS: Agent[] = [];
+const NO_WORKS: Work[] = [];
 
 type Row = Projection["visibleTurnItems"][number];
 const RUNNING = ["running", "pending", "waiting"];
@@ -221,9 +226,37 @@ export function ConversationNotices({ rows }: { rows: Row[] }) {
 }
 
 export function Activity({ rows, current = false }: { rows: Row[]; current?: boolean }) {
-  const projects = useDiscoveryProjects();
-  const agents = useAgentList();
-  const works = useWorkList();
+  const { projects, agents, works } = useStoreSelector(
+    (state) => {
+      const projects = state.meta?.discovery?.projects ?? NO_PROJECTS;
+      let workIds: Set<string> | null = null;
+      let threadIds: Set<string> | null = null;
+      for (const { item } of rows) {
+        const input =
+          "input" in item && item.input && typeof item.input === "object"
+            ? (item.input as Record<string, unknown>)
+            : null;
+        if (!input || typeof input.projectId === "string") continue;
+        if (typeof input.workId === "string") (workIds ??= new Set()).add(input.workId);
+        if (typeof input.threadId === "string") (threadIds ??= new Set()).add(input.threadId);
+      }
+      const works = workIds
+        ? state.work.filter((work) => workIds.has(work.id) && Boolean(work.project_id))
+        : NO_WORKS;
+      const agents =
+        threadIds && state.agents?.agents.length
+          ? state.agents.agents.filter(
+              (agent) => threadIds.has(agent.threadId) && Boolean(agent.projectId),
+            )
+          : NO_AGENTS;
+      return { projects, agents, works };
+    },
+    (a, b) =>
+      a === b ||
+      (arrayElementsEqual(a.projects, b.projects) &&
+        arrayElementsEqual(a.agents, b.agents) &&
+        arrayElementsEqual(a.works, b.works)),
+  );
   // Only public request text for these runs participates. The string snapshot stays
   // identical through assistant token updates, so settled activity does not re-render.
   const requests = useDirectChatSelector(

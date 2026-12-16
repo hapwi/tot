@@ -696,7 +696,7 @@ export class StateProjector {
   private cachedWork(row: WorkRow, store: ProjectionRead) {
     const cached = this.workCache.get(row.id);
     if (cached) return cached.value;
-    const dependencies = new Set([`work:${row.id}`]);
+    const dependencies = new Set([`work:${row.id}`, "settings:queue"]);
     const tracked = {
       ...store,
       get: (key: string, fallback?: unknown) => {

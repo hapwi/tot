@@ -116,21 +116,37 @@ export function useDirectChatState() {
   return useDirectChatSelector((state) => state);
 }
 
+const subscribeNothing = () => () => {};
+
 /** Keep message controls subscribed to the facts they use, rather than every streamed token. */
-export function useDirectChatSelector<T>(selector: (state: ChatSessionState) => T): T {
-  const session = useDirectChat();
-  if (!session) throw new Error("Tot's direct conversation is unavailable.");
-  const cache = useRef<{ state: ChatSessionState; selector: typeof selector; value: T } | null>(
-    null,
-  );
+export function useSessionSelector<T>(
+  session: ChatSession | null,
+  selector: (state: ChatSessionState | null) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const cache = useRef<{
+    state: ChatSessionState | null;
+    selector: typeof selector;
+    value: T;
+  } | null>(null);
   const snapshot = () => {
-    const state = session.getState();
+    const state = session ? session.getState() : null;
     const prior = cache.current;
-    if (prior?.state === state && prior.selector === selector) return prior.value;
+    if (prior && prior.state === state && prior.selector === selector) return prior.value;
     const value = selector(state);
-    const kept = prior && Object.is(prior.value, value) ? prior.value : value;
+    const kept = prior && isEqual(prior.value, value) ? prior.value : value;
     cache.current = { state, selector, value: kept };
     return kept;
   };
-  return useSyncExternalStore(session.subscribe, snapshot, snapshot);
+  return useSyncExternalStore(session?.subscribe ?? subscribeNothing, snapshot, snapshot);
+}
+
+/** Keep message controls subscribed to the facts they use, rather than every streamed token. */
+export function useDirectChatSelector<T>(
+  selector: (state: ChatSessionState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const session = useDirectChat();
+  if (!session) throw new Error("Tot's direct conversation is unavailable.");
+  return useSessionSelector(session, (state) => selector(state!), isEqual);
 }
