@@ -22,7 +22,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useDirectChat, useDirectChatState } from "./chat-context";
+import { useDirectChat, useDirectChatSelector } from "./chat-context";
+import { shallowEqual } from "@/state/share";
 import {
   activeChatRun,
   foregroundChatRun,
@@ -30,7 +31,7 @@ import {
   chatWorking,
   type MessageCommand,
 } from "@/lib/chat/session";
-import { nudgePersonas, refreshPersonas, usePersonaSettings, withActAs } from "@/lib/act-as";
+import { nudgePersonas, refreshPersonas, usePersonaCatalog, withActAs } from "@/lib/act-as";
 import { totClientToken } from "@/lib/work-area-client";
 import { PersonaIcon } from "@/components/act-as";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -117,6 +118,36 @@ import {
   type BrowserReference,
 } from "@/lib/chat/browser-references";
 
+function selectComposerChatState(s: import("@/lib/chat/session").ChatSessionState) {
+  const activeRun = activeChatRun(s.projection);
+  const suggestionRun = s.projection?.runs.findLast(
+    (run) => run.status !== "cancelled" || run.startedAt != null,
+  );
+  const unconfirmedCount = s.pendingSends.reduce(
+    (count, item) => count + (item.phase === "unconfirmed" ? 1 : 0),
+    0,
+  );
+  return {
+    status: s.status,
+    messageReady: canSendChatMessage(s),
+    modelInstanceId:
+      typeof s.projection?.thread.modelSelection.instanceId === "string"
+        ? s.projection.thread.modelSelection.instanceId
+        : null,
+    modelId:
+      typeof s.projection?.thread.modelSelection.model === "string"
+        ? s.projection.thread.modelSelection.model
+        : undefined,
+    activeId: activeRun?.id ?? null,
+    working: Boolean(foregroundChatRun(s.projection)) || chatWorking(s),
+    suggestionRunId: suggestionRun?.id ?? null,
+    suggestionRunStatus: suggestionRun?.status ?? null,
+    pendingPhase: s.pending?.phase ?? null,
+    unconfirmedCount,
+    personaSends: s.personaSends,
+  };
+}
+
 export function DirectComposer({
   compact,
   editorRef,
@@ -150,7 +181,7 @@ function useDirectComposerController({
   onError: (message: string) => void;
 }) {
   const session = useDirectChat()!;
-  const state = useDirectChatState();
+  const chatSlice = useDirectChatSelector(selectComposerChatState, shallowEqual);
   const shell = useTotStore();
   const paused = useStoreSelector((store) => store.meta?.coordinator?.backend === "paused");
   const assertIntake = () => {
@@ -273,7 +304,7 @@ function useDirectComposerController({
   } | null>(null);
   const pasteAsTextUntil = useRef(0);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
-  const personaCatalog = usePersonaSettings();
+  const personaCatalog = usePersonaCatalog();
   const personas = personaCatalog.items;
   const projects = useDiscoveryProjects();
   // Typing "/" anywhere offers /actas and each persona; picking one attaches it as a chip.
@@ -445,10 +476,7 @@ function useDirectComposerController({
     selectedApps.length +
     records.filter((record) => isRoutineReference(record) || isBrowserReference(record)).length;
   const configuredProvider = useStoreSelector((store) => store.meta?.selection?.providerId ?? null);
-  const providerInstance =
-    typeof state.projection?.thread.modelSelection.instanceId === "string"
-      ? state.projection.thread.modelSelection.instanceId
-      : configuredProvider;
+  const providerInstance = chatSlice.modelInstanceId ?? configuredProvider;
   const mentionApps = useMentionApps(providerInstance, appOpen);
   const appQuery = appToken?.[2]?.toLowerCase() ?? "";
   const appOptions = mentionApps.options
@@ -511,12 +539,10 @@ function useDirectComposerController({
   };
   const sendStarted = useRef(false);
   const stagingOwner = useRef(0);
-  const active = activeChatRun(state.projection);
-  const working = Boolean(foregroundChatRun(state.projection)) || chatWorking(state);
+  const activeId = chatSlice.activeId;
+  const working = chatSlice.working;
   const attachments = useAttachmentDraft(
-    typeof state.projection?.thread.modelSelection.model === "string"
-      ? state.projection.thread.modelSelection.model
-      : undefined,
+    chatSlice.modelId,
     busy,
     onError,
     keys.photos,
@@ -581,14 +607,11 @@ function useDirectComposerController({
     (store) => store.meta?.coordinator?.promptSuggestion ?? null,
   );
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
-  const suggestionRun = promptSuggestion
-    ? state.projection?.runs.findLast((run) => run.status !== "cancelled" || run.startedAt != null)
-    : undefined;
   const suggestion =
     prefs.promptSuggestions &&
     promptSuggestion &&
-    suggestionRun?.status === "completed" &&
-    promptSuggestion.runId === suggestionRun.id &&
+    chatSlice.suggestionRunStatus === "completed" &&
+    promptSuggestion.runId === chatSlice.suggestionRunId &&
     dismissedSuggestion !== promptSuggestion.runId &&
     !working &&
     !busy &&
@@ -649,11 +672,11 @@ function useDirectComposerController({
   const stopPendingRun = useEffectEvent((id: string) => stopRun(id));
   useEffect(() => {
     if (stopping === "pending") {
-      if (active) void stopPendingRun(active.id);
+      if (activeId) void stopPendingRun(activeId);
       else if (!working) setStopping(null);
-    } else if (stopping && active?.id !== stopping) setStopping(null);
-  }, [active?.id, stopping, working]);
-  const messageReady = canSendChatMessage(state);
+    } else if (stopping && activeId !== stopping) setStopping(null);
+  }, [activeId, stopping, working]);
+  const messageReady = chatSlice.messageReady;
   const personaBlocked =
     deriveDirectComposerControllerPersonaBlocked(
       !reply && styleRequest === null ? missingPersona : undefined,
@@ -665,7 +688,7 @@ function useDirectComposerController({
   const quietStartup =
     !paused &&
     !personaBlocked &&
-    (state.status === "connecting" || state.status === "synchronizing") &&
+    (chatSlice.status === "connecting" || chatSlice.status === "synchronizing") &&
     !draft.trim() &&
     !photos.length &&
     !sendableReferences;
@@ -673,7 +696,7 @@ function useDirectComposerController({
     paused,
     personaBlocked,
     messageReady,
-    state,
+    chatSlice.status,
   );
   const hasReadyDraft = deriveDirectComposerControllerHasReadyDraft(
     busy,
@@ -685,7 +708,7 @@ function useDirectComposerController({
   const canStash = hasReadyDraft;
   const needsStyleRequest = styleRequest === "" && !photos.length;
   const ready = !blocked && hasReadyDraft && !needsStyleRequest;
-  const unconfirmed = state.pendingSends.filter((item) => item.phase === "unconfirmed");
+  const unconfirmedCount = chatSlice.unconfirmedCount;
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
 
@@ -830,9 +853,10 @@ function useDirectComposerController({
   }
   async function send() {
     if (shell.getState().meta?.coordinator?.backend === "paused") return;
+    const currentProjection = session.getState().projection;
     if (
       !ready ||
-      !state.projection ||
+      !currentProjection ||
       sendStarted.current ||
       (!latest.current.draft.trim() &&
         !latest.current.photos.length &&
@@ -891,7 +915,7 @@ function useDirectComposerController({
           "\\u003c",
         );
         const command = chatMessageCommand({
-          thread: state.projection.thread,
+          thread: currentProjection.thread,
           text: `${personaText}\n\n<tot-act-as>${note}</tot-act-as>`,
           attachments: uploaded,
         });
@@ -954,7 +978,7 @@ function useDirectComposerController({
           )
         : [];
       const command = chatMessageCommand({
-        thread: state.projection.thread,
+        thread: currentProjection.thread,
         text: scoped
           ? withChatRecipients(
               text,
@@ -964,7 +988,7 @@ function useDirectComposerController({
             )
           : withActAs(text, personas, invoked),
         attachments: [],
-        projection: state.projection,
+        projection: currentProjection,
       });
       const context = (uploaded: MessageCommand["attachments"]) =>
         records.length
@@ -1189,7 +1213,7 @@ function useDirectComposerController({
   }
   async function stop() {
     if (stopping) return;
-    if (active) await stopRun(active.id);
+    if (activeId) await stopRun(activeId);
     else if (working) setStopping("pending");
   }
   async function stopRun(id: string) {
@@ -1213,7 +1237,7 @@ function useDirectComposerController({
     acceptSuggestion,
     dismissSuggestion,
     suggestion,
-    active,
+    activeId,
     appOpen,
     appOptions,
     appPick,
@@ -1284,11 +1308,11 @@ function useDirectComposerController({
     slashPick,
     slashToken,
     stash,
-    state,
+    chatSlice,
     stop,
     stopping,
     tasks,
-    unconfirmed,
+    unconfirmedCount,
     update,
     viewing,
     working,
@@ -1329,8 +1353,8 @@ function DirectComposerContent(
     slashOptions,
     slashPick,
     slashToken,
-    state,
-    unconfirmed,
+    chatSlice,
+    unconfirmedCount,
     viewing,
   } = viewState;
 
@@ -1341,7 +1365,7 @@ function DirectComposerContent(
           {session.draftImportWarning}
         </p>
       )}
-      {state.personaSends
+      {chatSlice.personaSends
         .filter((item) => item.phase === "unconfirmed")
         .map((item) => (
           <div
@@ -1366,10 +1390,10 @@ function DirectComposerContent(
             </Button>
           </div>
         ))}
-      {unconfirmed.length > 0 && (
+      {unconfirmedCount > 0 && (
         <SendRecovery
-          count={unconfirmed.length}
-          status={state.status}
+          count={unconfirmedCount}
+          status={chatSlice.status}
           checking={retryingSend}
           canRetry={messageReady}
           onRetry={() => void retrySend()}
@@ -1539,7 +1563,7 @@ function ComposerInput({
   draftDetails?: ReactNode;
 }) {
   const {
-    active,
+    activeId,
     blocked,
     busy,
     canStash,
@@ -1558,7 +1582,7 @@ function ComposerInput({
     sendableReferences,
     shell,
     stash,
-    state,
+    chatSlice,
     stop,
     stopping,
     working,
@@ -1586,7 +1610,7 @@ function ComposerInput({
             onError={onError}
           />
         }
-        locked={active ? "Applies after the active turn finishes." : null}
+        locked={activeId ? "Applies after the active turn finishes." : null}
         modelLocked={blocked}
         canReconcile={false}
         onError={onError}
@@ -1603,9 +1627,9 @@ function ComposerInput({
         label={
           working && !draft.trim() && !photos.length && !sendableReferences
             ? "Stop response"
-            : busy && state.pending?.phase === "sending"
+            : busy && chatSlice.pendingPhase === "sending"
               ? "Waiting for message acceptance"
-              : state.pending?.phase === "sending"
+              : chatSlice.pendingPhase === "sending"
                 ? "Queue follow-up"
                 : "Send message"
         }
@@ -1846,7 +1870,7 @@ function deriveDirectComposerControllerBlocked(
   paused: boolean,
   personaBlocked: string | null,
   messageReady: boolean,
-  state: import("@/lib/chat/session").ChatSessionState,
+  status: import("@/lib/chat/session").ChatSessionState["status"],
 ): string | null {
   return paused
     ? "Tot is paused. Resume in Settings."
@@ -1859,7 +1883,7 @@ function deriveDirectComposerControllerBlocked(
               synchronizing: "Syncing conversation…",
               disconnected: "Reconnecting to Tot…",
               closed: "Conversation unavailable",
-            }[state.status]);
+            }[status]);
 }
 
 function deriveDirectComposerControllerPersonaBlocked(
@@ -1867,7 +1891,6 @@ function deriveDirectComposerControllerPersonaBlocked(
   personaCatalog: {
     items: import("@/lib/act-as").PersonaSummary[];
     loaded: boolean;
-    loading: boolean;
     error: string | null;
   },
 ): string | null {

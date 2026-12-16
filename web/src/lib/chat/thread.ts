@@ -41,12 +41,13 @@ export class ChatThreadStore {
     this.releaseConnection =
       rpc.subscribeConnection?.((connected) => {
         if (this.state.status === "closed") return;
+        const nextStatus =
+          !connected && this.state.status === "live" ? ("disconnected" as const) : this.state.status;
+        if (this.state.connected === connected && this.state.status === nextStatus) return;
         this.set({
           ...this.state,
           connected,
-          ...(!connected && this.state.status === "live"
-            ? { status: "disconnected" as const }
-            : {}),
+          status: nextStatus,
         });
       }) ?? (() => {});
     this.sync = new ThreadSync(rpc, {

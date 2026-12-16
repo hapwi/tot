@@ -1,24 +1,50 @@
 import { useState } from "react";
-import { useDirectChat, useDirectChatState } from "./chat-context";
+import { useDirectChat, useDirectChatSelector } from "./chat-context";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { Button } from "@/components/ui/button";
 import { approvalOptions, approvalTitle, type ApprovalDecision } from "@/lib/chat/approval-options";
 import { RequestHeading } from "@/components/request-heading";
+import { arrayElementsEqual, shallowEqual } from "@/state/share";
+
+const NO_APPROVALS = { status: "connecting" as const, items: [] as const };
 
 /** Each approval keeps its own failure beside its buttons, so recovery happens where it failed. */
 export function ChatApprovals({ owner = "Tot" }: { owner?: string }) {
   const session = useDirectChat()!;
-  const state = useDirectChatState();
+  const { status, items } = useDirectChatSelector(
+    (state) => {
+      const pending = state.projection?.runtimeRequests.filter(
+        (request) => request.status === "pending" && request.kind !== "user_input",
+      );
+      if (!pending?.length) return NO_APPROVALS;
+      const turnItems = state.projection!.turnItems;
+      return {
+        status: state.status,
+        items: pending.map((request) => ({
+          request,
+          item: turnItems.find((item) => "requestId" in item && item.requestId === request.id),
+        })),
+      };
+    },
+    (a, b) =>
+      a === b ||
+      (a.status === b.status &&
+        a.items.length === b.items.length &&
+        arrayElementsEqual(
+          a.items.map((entry) => entry.request),
+          b.items.map((entry) => entry.request),
+        ) &&
+        a.items.every(
+          (entry, i) =>
+            entry.item === b.items[i]?.item ||
+            (entry.item !== undefined &&
+              b.items[i]?.item !== undefined &&
+              shallowEqual(entry.item, b.items[i]!.item)),
+        )),
+  );
   const [responding, setResponding] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const requests =
-    state.projection?.runtimeRequests.filter(
-      (request) => request.status === "pending" && request.kind !== "user_input",
-    ) ?? [];
-  return requests.map((request) => {
-    const item = state.projection?.turnItems.find(
-      (item) => "requestId" in item && item.requestId === request.id,
-    );
+  return items.map(({ request, item }) => {
     const resumable = request.responseCapability.type !== "not_resumable";
     const approval = item?.type === "approval_request" ? item : undefined;
     const respond = async (decision: ApprovalDecision) => {
@@ -85,7 +111,7 @@ export function ChatApprovals({ owner = "Tot" }: { owner?: string }) {
                     size="sm"
                     className="min-h-11 rounded-lg px-4 md:min-h-8"
                     variant={option.decision === "accept" ? "default" : "outline"}
-                    disabled={responding.has(request.id) || state.status !== "live"}
+                    disabled={responding.has(request.id) || status !== "live"}
                     onClick={() => void respond(option.decision)}
                   >
                     {option.label}

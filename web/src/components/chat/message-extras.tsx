@@ -1,7 +1,8 @@
 import { useContext } from "react";
 import type { TurnItem } from "@/lib/chat/projection";
 import { messageTaskReference } from "@/lib/chat/task-references";
-import { useStoreSelector, usePullRequests, useReleases } from "@/state/selectors";
+import { useStoreSelector } from "@/state/selectors";
+import { arrayElementsEqual } from "@/state/share";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { ListChecksIcon } from "@/components/icons";
 import { conciseTaskTitle } from "../../../../src/shared/task-title.ts";
@@ -9,6 +10,16 @@ import { PullRequestCard } from "@/components/pull-request-card";
 import { ReleaseCard } from "@/components/release-card";
 import { ResultPreviewEntry } from "@/components/result-preview-entry";
 import { cn } from "@/lib/utils";
+import type { PullRequest, ReleaseEvent } from "@/lib/api";
+import type { Meta } from "@/state/tot-store";
+
+type ResultPreview = NonNullable<NonNullable<Meta["coordinator"]>["resultPreviews"]>[number];
+
+const EMPTY_RESULTS: {
+  prs: readonly PullRequest[];
+  releases: readonly ReleaseEvent[];
+  previews: readonly ResultPreview[];
+} = { prs: [], releases: [], previews: [] };
 
 /** An older message's task reference. It opens the project thread that owned that work. */
 export function MessageTask({ text, className }: { text: string; className?: string }) {
@@ -33,37 +44,49 @@ export function MessageTask({ text, className }: { text: string; className?: str
 }
 
 export function MessageResults({ item }: { item: TurnItem }) {
-  const workId = useStoreSelector((state) => {
-    const environmentId = state.meta?.coordinator?.session?.environmentId;
-    const messageId = "messageId" in item ? item.messageId : null;
-    return messageId
-      ? state.messageById.get(`tot-chat-message:${environmentId}:${messageId}`)?.work_id
-      : undefined;
-  });
-  const displays = useStoreSelector((state) => state.meta?.coordinator?.resultCardDisplays);
-  const previews = useStoreSelector((state) => state.meta?.coordinator?.resultPreviews);
-  const prs = usePullRequests();
-  const releases = useReleases();
-  const display = displays?.find((entry) => entry.workId === workId);
-  const pullRequestIds = new Set(display?.pullRequests);
-  const releaseIds = new Set(display?.releases);
+  const messageId = "messageId" in item ? item.messageId : null;
+  const { prs, releases, previews } = useStoreSelector(
+    (state) => {
+      if (!messageId) return EMPTY_RESULTS;
+      const coordinator = state.meta?.coordinator;
+      const displays = coordinator?.resultCardDisplays;
+      const allPreviews = coordinator?.resultPreviews;
+      if (!displays?.length && !allPreviews?.length) return EMPTY_RESULTS;
+      const environmentId = coordinator?.session?.environmentId;
+      const workId = state.messageById.get(`tot-chat-message:${environmentId}:${messageId}`)?.work_id;
+      if (!workId) return EMPTY_RESULTS;
+      const display = displays?.find((entry) => entry.workId === workId);
+      const prIds = display?.pullRequests.length ? new Set(display.pullRequests) : null;
+      const relIds = display?.releases.length ? new Set(display.releases) : null;
+      const matchedPrs = prIds ? state.pullRequests.filter((pr) => prIds.has(pr.id)) : EMPTY_RESULTS.prs;
+      const matchedReleases = relIds
+        ? state.releases.filter((release) => relIds.has(release.id))
+        : EMPTY_RESULTS.releases;
+      const matchedPreviews = allPreviews?.length
+        ? allPreviews.filter((preview) => preview.displayWorkId === workId)
+        : EMPTY_RESULTS.previews;
+      if (!matchedPrs.length && !matchedReleases.length && !matchedPreviews.length)
+        return EMPTY_RESULTS;
+      return { prs: matchedPrs, releases: matchedReleases, previews: matchedPreviews };
+    },
+    (a, b) =>
+      a === b ||
+      (arrayElementsEqual(a.prs, b.prs) &&
+        arrayElementsEqual(a.releases, b.releases) &&
+        arrayElementsEqual(a.previews, b.previews)),
+  );
+  if (!prs.length && !releases.length && !previews.length) return null;
   return (
     <div className="space-y-2">
-      {prs
-        .filter((pr) => pullRequestIds.has(pr.id))
-        .map((pr) => (
-          <PullRequestCard key={pr.id} pr={pr} />
-        ))}
-      {releases
-        .filter((release) => releaseIds.has(release.id))
-        .map((release) => (
-          <ReleaseCard key={release.id} release={release} />
-        ))}
-      {previews
-        ?.filter((preview) => preview.displayWorkId === workId)
-        .map((preview) => (
-          <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />
-        ))}
+      {prs.map((pr) => (
+        <PullRequestCard key={pr.id} pr={pr} />
+      ))}
+      {releases.map((release) => (
+        <ReleaseCard key={release.id} release={release} />
+      ))}
+      {previews.map((preview) => (
+        <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />
+      ))}
     </div>
   );
 }

@@ -9,7 +9,7 @@ import {
   recordProjectVisit,
   refreshPersonas,
   setProjectPinned,
-  usePersonaSettings,
+  usePersonaCatalog,
 } from "@/lib/act-as";
 import { sortProjectBots } from "@/lib/project-pin";
 import { activityTitle, isPausedWorker } from "@/lib/chat/background-activity";
@@ -76,7 +76,7 @@ export function ChannelNavigation({
   onClose: () => void;
   onThreadOpen: () => void;
 }) {
-  const catalog = usePersonaSettings();
+  const catalog = usePersonaCatalog();
   const agents = useAgentList();
   const error = useAgentsError();
   const loaded = useStoreSelector((s) => s.agents !== null && s.agents !== undefined);

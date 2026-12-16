@@ -1,11 +1,19 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { usePersonas } from "@/lib/act-as";
 import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { useAgentList } from "@/state/selectors";
-import { ThreadConversationProvider, useDirectChat, useDirectChatState } from "./chat-context";
+import {
+  ThreadConversationProvider,
+  useDirectChat,
+  useDirectChatSelector,
+  useSessionSelector,
+} from "./chat-context";
 import { ChatApprovals } from "./requests";
 import { QuestionCard } from "@/components/pending-input";
 import type { PendingInput } from "@/lib/api";
+import { arrayElementsEqual, shallowEqual } from "@/state/share";
+
+const NO_QUESTIONS = { status: "connecting" as const, items: [] as const };
 
 /** Responses use the source thread's native transport, never Tot's main conversation. */
 export function BackgroundRequests() {
@@ -47,9 +55,10 @@ function SourceRequests({
     () => nativeThreadSessions.retain(environmentId, threadId),
     [session, environmentId, threadId],
   );
-  const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
-  if (!state.projection?.runtimeRequests.some((request) => request.status === "pending"))
-    return null;
+  const hasPending = useSessionSelector(session, (state) =>
+    Boolean(state?.projection?.runtimeRequests.some((request) => request.status === "pending")),
+  );
+  if (!hasPending) return null;
   return (
     <ThreadConversationProvider session={session}>
       <section aria-label={`${title} needs your response`} className="contents">
@@ -62,14 +71,41 @@ function SourceRequests({
 
 export function NativeQuestions({ title }: { title: string }) {
   const session = useDirectChat()!;
-  const state = useDirectChatState();
-  const [answered, setAnswered] = useState<Set<string>>(() => new Set());
-  return (state.projection?.runtimeRequests ?? [])
-    .filter((request) => request.status === "pending" && request.kind === "user_input")
-    .map((request) => {
-      const item = state.projection?.turnItems.find(
-        (item) => item.type === "user_input_request" && item.requestId === request.id,
+  const { status, items } = useDirectChatSelector(
+    (state) => {
+      const pending = state.projection?.runtimeRequests.filter(
+        (request) => request.status === "pending" && request.kind === "user_input",
       );
+      if (!pending?.length) return NO_QUESTIONS;
+      const turnItems = state.projection!.turnItems;
+      return {
+        status: state.status,
+        items: pending.map((request) => ({
+          request,
+          item: turnItems.find(
+            (item) => item.type === "user_input_request" && item.requestId === request.id,
+          ),
+        })),
+      };
+    },
+    (a, b) =>
+      a === b ||
+      (a.status === b.status &&
+        a.items.length === b.items.length &&
+        arrayElementsEqual(
+          a.items.map((entry) => entry.request),
+          b.items.map((entry) => entry.request),
+        ) &&
+        a.items.every(
+          (entry, i) =>
+            entry.item === b.items[i]?.item ||
+            (entry.item !== undefined &&
+              b.items[i]?.item !== undefined &&
+              shallowEqual(entry.item, b.items[i]!.item)),
+        )),
+  );
+  const [answered, setAnswered] = useState<Set<string>>(() => new Set());
+  return items.map(({ request, item }) => {
       if (item?.type !== "user_input_request" || !item.questions.length) return null;
       const schema = JSON.stringify(item.questions);
       const identity = JSON.stringify([
@@ -88,7 +124,7 @@ export function NativeQuestions({ title }: { title: string }) {
         questions: item.questions,
         schemaHash: schema,
         status:
-          state.status === "live" && request.responseCapability.type !== "not_resumable"
+          status === "live" && request.responseCapability.type !== "not_resumable"
             ? "pending"
             : "unverified",
         firstSeenAt: request.createdAt,

@@ -3,14 +3,26 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
   let items: T[] = [];
   let generation = 0;
   let status = { items, loaded: false, loading: false, error: null as string | null };
+  let stable = { items, loaded: false, error: null as string | null };
   let flight: { again: boolean; promise: Promise<void> } | null = null;
   const listeners = new Set<() => void>();
+  const syncStable = () => {
+    if (
+      stable.items !== status.items ||
+      stable.loaded !== status.loaded ||
+      stable.error !== status.error
+    ) {
+      stable = { items: status.items, loaded: status.loaded, error: status.error };
+    }
+  };
   const emit = () => {
+    syncStable();
     for (const listener of listeners) listener();
   };
   return {
     getSnapshot: () => items,
     getStatus: () => status,
+    getCatalog: () => stable,
     get subscriberCount() {
       return listeners.size;
     },

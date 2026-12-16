@@ -1,10 +1,11 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { refreshPersonas, usePersonas, type PersonaSummary, type PersonaWorkerSummary } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
 import { MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
-import { useDirectChat } from "./chat-context";
+import { useDirectChat, useSessionSelector } from "./chat-context";
+import { shallowEqual } from "@/state/share";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { useWarmThread } from "@/hooks/use-native-thread";
 import { ProviderIcon } from "@/components/provider-icon";
@@ -42,8 +43,6 @@ import {
   personaWorkerActive,
 } from "@/lib/persona-presentation";
 
-const subscribeNothing = () => () => {};
-
 /** Exact native threads in this chat's environment, keyed by thread id. */
 function nativeThreads(agents: readonly Agent[], environmentId: string | undefined) {
   return new Map(
@@ -52,22 +51,64 @@ function nativeThreads(agents: readonly Agent[], environmentId: string | undefin
       .map((agent) => [agent.threadId, agent]),
   );
 }
-const noChat = () => null;
 
 /** A grouped activity row is working unless every member waits on the user or is paused. */
 const groupWorking = (members: BackgroundActivityItem[]) =>
   members.some((member) => !member.attention && !(member.agent && isPausedWorker(member.agent)));
+
+function selectBackgroundActivityChat(
+  state: import("@/lib/chat/session").ChatSessionState | null,
+) {
+  if (!state) return null;
+  const projection = state.projection;
+  const run = foregroundChatRun(projection ?? null, true);
+  const local = chatWorking(state);
+  const incoming = local
+    ? (state.pending?.command.messageId ?? state.accepted?.messageId)
+    : undefined;
+  const provider = run
+    ? projection?.providerThreads.find((item) => item.id === run.providerThreadId)
+    : undefined;
+  const latest = run
+    ? (projection?.turnItems.findLast(
+        (item) =>
+          item.runId === run.id && item.type === "error" && item.retry && item.status === "running",
+      ) ??
+      projection?.turnItems.findLast(
+        (item) => item.runId === run.id && !["user_message", "checkpoint"].includes(item.type),
+      ))
+    : undefined;
+  const userMessage = run
+    ? projection?.messages.find((item) => item.id === run.userMessageId)
+    : undefined;
+  return {
+    status: state.status,
+    personaSends: state.personaSends,
+    pendingSubmittedAt: state.pending?.submittedAt,
+    run,
+    local,
+    awaiting: chatNeedsInput(projection, incoming),
+    subagents: projection?.subagents ?? null,
+    latestRunId: projection?.runs.at(-1)?.id,
+    driver: typeof provider?.driver === "string" ? provider.driver : null,
+    requestText: userMessage?.text ?? "",
+    runHasNotification: Boolean(userMessage?.notification),
+    latestType: latest?.type,
+    latestStatus: latest && typeof latest.status === "string" ? latest.status : undefined,
+    latestRetryAttempt: latest?.type === "error" ? latest.retry?.attempt : undefined,
+    latestRetryMax: latest?.type === "error" ? latest.retry?.maxAttempts : undefined,
+  };
+}
+
+const sameNullableShallow = <T extends object>(a: T | null, b: T | null) =>
+  a === b || (a !== null && b !== null && shallowEqual(a, b));
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
 export function BackgroundActivity() {
   const store = useTotStore();
   const navigation = useContext(LocalNavigationContext);
   const session = useDirectChat();
-  const chat = useSyncExternalStore(
-    session?.subscribe ?? subscribeNothing,
-    session?.getState ?? noChat,
-    session?.getState ?? noChat,
-  );
+  const chat = useSessionSelector(session, selectBackgroundActivityChat, sameNullableShallow);
   const agents = useAgentList();
   const projects = useDiscoveryProjects();
   const agentsError = useAgentsError();
@@ -108,10 +149,13 @@ export function BackgroundActivity() {
     return { sections, groupedThreads, threads };
   }, [agents, delivery, environmentId, personas]);
   const sectionIds = new Set(sections.map(({ persona }) => persona.id));
-  const { projection, run, local, rows } = chatActivityRows({
-    chat,
-    session,
-    groupedThreads,
+  const run = chat?.run ?? null;
+  const local = Boolean(chat?.local);
+  const rows = backgroundActivity({
+    children:
+      chat?.subagents?.filter(
+        (child) => !child.childThreadId || !groupedThreads.has(child.childThreadId),
+      ) ?? [],
     agents:
       environmentId && groupedThreads.size
         ? agents.filter(
@@ -119,14 +163,34 @@ export function BackgroundActivity() {
           )
         : agents,
     projects,
+    chatEnvironmentId: session?.environmentId,
+    latestRunId: chat?.latestRunId,
+    chatStatus: chat?.status ?? "connecting",
     agentsLive,
-    name,
+    coordinator:
+      !waitingForDelegation(run) && (run || local)
+        ? {
+            id: session!.thread.threadId,
+            title: name,
+            driver: chat?.driver ?? null,
+            model: typeof run?.modelSelection.model === "string" ? run.modelSelection.model : "",
+            status: run?.status ?? "starting",
+            request: chat?.requestText ?? "",
+            latest: chat?.latestType
+              ? {
+                  type: chat.latestType,
+                  status: chat.latestStatus,
+                  retry:
+                    chat.latestRetryAttempt !== undefined
+                      ? { attempt: chat.latestRetryAttempt, maxAttempts: chat.latestRetryMax }
+                      : undefined,
+                }
+              : undefined,
+          }
+        : undefined,
   });
   // Tot's run is waiting on the user's approval or answer, not working.
-  const incoming = local
-    ? (chat?.pending?.command.messageId ?? chat?.accepted?.messageId)
-    : undefined;
-  const awaiting = chatNeedsInput(projection, incoming);
+  const awaiting = Boolean(chat?.awaiting);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
   const foregroundWorking = Boolean(coordinator && (run || local) && !awaiting);
   const internalWork = rows.some((row) => row.id.startsWith("child:") && row.spinning);
@@ -173,10 +237,9 @@ export function BackgroundActivity() {
     />
   );
   const since =
-    run &&
-    projection?.messages.some((message) => message.id === run.userMessageId && message.notification)
+    run && chat?.runHasNotification
       ? (run.startedAt ?? run.requestedAt)
-      : workStartedAt(run, chat?.pending?.submittedAt);
+      : workStartedAt(run, chat?.pendingSubmittedAt);
   return (
     <>
       <WorkingCard
@@ -665,69 +728,4 @@ function ActivityCardDetails({
       )}
     </button>
   );
-}
-
-function chatActivityRows({
-  chat,
-  session,
-  agents,
-  projects,
-  agentsLive,
-  groupedThreads,
-  name,
-}: {
-  chat: ReturnType<NonNullable<ReturnType<typeof useDirectChat>>["getState"]> | null;
-  session: ReturnType<typeof useDirectChat>;
-  agents: Parameters<typeof backgroundActivity>[0]["agents"];
-  projects: Parameters<typeof backgroundActivity>[0]["projects"];
-  agentsLive: boolean;
-  groupedThreads: ReadonlySet<string>;
-  name: string;
-}) {
-  const projection = chat?.projection;
-  const run = foregroundChatRun(projection ?? null, true);
-  const provider = projection?.providerThreads.find((item) => item.id === run?.providerThreadId);
-  const latest =
-    projection?.turnItems.findLast(
-      (item) =>
-        item.runId === run?.id && item.type === "error" && item.retry && item.status === "running",
-    ) ??
-    projection?.turnItems.findLast(
-      (item) => item.runId === run?.id && !["user_message", "checkpoint"].includes(item.type),
-    );
-  const model = run?.modelSelection.model;
-  const local = Boolean(chat && chatWorking(chat));
-  const rows = backgroundActivity({
-    children:
-      projection?.subagents.filter(
-        (child) => !child.childThreadId || !groupedThreads.has(child.childThreadId),
-      ) ?? [],
-    agents,
-    projects,
-    chatEnvironmentId: session?.environmentId,
-    latestRunId: projection?.runs.at(-1)?.id,
-    chatStatus: chat?.status ?? "connecting",
-    agentsLive,
-    coordinator:
-      !waitingForDelegation(run) && (run || local)
-        ? {
-            id: session!.thread.threadId,
-            title: name,
-            driver: typeof provider?.driver === "string" ? provider.driver : null,
-            model: typeof model === "string" ? model : "",
-            status: run?.status ?? "starting",
-            request:
-              projection?.messages.find((item) => item.id === run?.userMessageId)?.text ?? "",
-            latest: latest
-              ? {
-                  type: latest.type,
-                  status: typeof latest.status === "string" ? latest.status : undefined,
-                  retry: latest.type === "error" ? latest.retry : undefined,
-                }
-              : undefined,
-          }
-        : undefined,
-  });
-
-  return { projection, run, local, rows };
 }

@@ -208,21 +208,26 @@ export class ChatSession {
       this.personas.observe(visible);
     });
     this.release = this.thread.subscribe(() => {
-      const projection = this.thread.getState().projection;
-      this.confirm(projection);
-      const visible = new Set(
-        projection?.visibleTurnItems.flatMap(({ item }) =>
-          item.type === "user_message" ? [item.messageId] : [],
-        ),
-      );
-      const previous = this.state.optimistic;
-      const optimistic = previous.filter((item) => !visible.has(item.command.messageId));
+      const threadState = this.thread.getState();
+      const projection = threadState.projection;
+      if (this.state.pendingSends.length) this.confirm(projection);
+      let optimistic = this.state.optimistic;
+      if (optimistic.length) {
+        const visible = new Set(
+          projection?.visibleTurnItems.flatMap(({ item }) =>
+            item.type === "user_message" ? [item.messageId] : [],
+          ),
+        );
+        const filtered = optimistic.filter((item) => !visible.has(item.command.messageId));
+        if (filtered.length !== optimistic.length) optimistic = filtered;
+      }
       this.set({
         ...this.state,
-        ...this.thread.getState(),
-        optimistic: optimistic.length === previous.length ? previous : optimistic,
+        ...threadState,
+        optimistic,
       });
-      this.personas.observe(new Set(projection?.messages.map((message) => message.id)));
+      if (this.state.personaSends.length)
+        this.personas.observe(new Set(projection?.messages.map((message) => message.id)));
     });
   }
 

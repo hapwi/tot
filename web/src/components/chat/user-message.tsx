@@ -2,7 +2,7 @@ import { MessageTimestamp } from "./message-timestamp";
 // Stable optimistic/confirmed user presentation follows T3's TimelineUserMessageRow (MIT).
 import { memo, useSyncExternalStore, type ComponentProps } from "react";
 import { CopyButton } from "@/components/copy-button";
-import type { TurnItem } from "@/lib/chat/projection";
+import type { Projection, TurnItem } from "@/lib/chat/projection";
 import type { PendingMessage } from "@/lib/chat/session";
 import { taskMessage } from "@/lib/task-context";
 import { messageReply, stripReplyLink } from "@/lib/chat/reply-context";
@@ -59,6 +59,7 @@ export const UserMessageRow = memo(function UserMessageRow({
   text,
   attachments,
   item,
+  source: providedSource,
   phase,
   localAttachments,
   submittedAt,
@@ -68,6 +69,7 @@ export const UserMessageRow = memo(function UserMessageRow({
   text: string;
   attachments: readonly ComponentProps<typeof ChatAttachment>["attachment"][];
   item?: Extract<TurnItem, { type: "user_message" }>;
+  source?: Projection["messages"][number];
   phase?: PendingMessage["phase"];
   localAttachments?: PendingMessage["localAttachments"];
   submittedAt?: string;
@@ -77,11 +79,18 @@ export const UserMessageRow = memo(function UserMessageRow({
   const { text: body, cards } = routineMessage(
     stripAppMentionLinks(stripReplyLink(taskMessage(text).text)),
   );
-  const source = useSyncExternalStore(
-    session?.subscribe ?? noSubscription,
-    () => session?.getState().projection?.messages.find((message) => message.id === messageId),
+  // Confirmed timeline rows already receive `source` from the timeline's O(1) lookup; only
+  // standalone/optimistic callers without a resolved source need a session fallback.
+  const needLookup = providedSource === undefined && item === undefined;
+  const fallbackSource = useSyncExternalStore(
+    needLookup && session ? session.subscribe : noSubscription,
+    () =>
+      needLookup
+        ? session?.getState().projection?.messages.find((message) => message.id === messageId)
+        : undefined,
     () => undefined,
   );
+  const source = providedSource ?? fallbackSource;
   const visibleText = annotationMessageText(body, source?.context ?? context);
   const reply = messageReply(taskMessage(text).text, source?.context ?? context);
   const apps = messageAppMentions(text, source?.context ?? context);
