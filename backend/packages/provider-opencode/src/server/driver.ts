@@ -9,22 +9,23 @@ import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as OpenCode2TextGeneration from "./v2/textGeneration.ts";
+import type * as OpenCode2TextGeneration from "./v2/textGeneration.ts";
 import { makeOpenCodeTextGeneration } from "./textGeneration.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCodeAdapterV2 from "./adapter.ts";
-import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
+import type * as OpenCode2AdapterV2 from "./v2/adapter.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
-import { loadOpenCode2Catalog } from "./openCode2Catalog.ts";
+import type { loadOpenCode2Catalog } from "./openCode2Catalog.ts";
 import {
   checkOpenCodeProviderStatus,
   loadOpenCode2Workspace,
@@ -43,8 +44,43 @@ import {
   type ProbedOpenCode,
 } from "./versionProbe.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
-import * as OpenCode2Client from "./v2/OpenCode2Client.ts";
-import * as OpenCode2Server from "./v2/OpenCode2Server.ts";
+import type * as OpenCode2Client from "./v2/OpenCode2Client.ts";
+import type * as OpenCode2Server from "./v2/OpenCode2Server.ts";
+
+interface OpenCode2Modules {
+  readonly OpenCode2Client: typeof OpenCode2Client;
+  readonly OpenCode2Server: typeof OpenCode2Server;
+  readonly OpenCode2AdapterV2: typeof OpenCode2AdapterV2;
+  readonly OpenCode2TextGeneration: typeof OpenCode2TextGeneration;
+  readonly loadOpenCode2Catalog: typeof loadOpenCode2Catalog;
+}
+
+let openCode2ModulesPromise: Promise<OpenCode2Modules> | undefined;
+const loadOpenCode2Modules = (): Effect.Effect<OpenCode2Modules> =>
+  Effect.promise(
+    () =>
+      (openCode2ModulesPromise ??= Promise.all([
+        import("./v2/OpenCode2Client.ts"),
+        import("./v2/OpenCode2Server.ts"),
+        import("./v2/adapter.ts"),
+        import("./v2/textGeneration.ts"),
+        import("./openCode2Catalog.ts"),
+      ]).then(
+        ([
+          clientMod,
+          serverMod,
+          adapterMod,
+          textGenMod,
+          catalogMod,
+        ]): OpenCode2Modules => ({
+          OpenCode2Client: clientMod,
+          OpenCode2Server: serverMod,
+          OpenCode2AdapterV2: adapterMod,
+          OpenCode2TextGeneration: textGenMod,
+          loadOpenCode2Catalog: catalogMod.loadOpenCode2Catalog,
+        }),
+      )),
+  );
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -128,10 +164,10 @@ export function openCodeCoordinatorVariables(): Record<string, string> | undefin
 function selectOpenCodeRuntimeAdapter(input: {
   readonly probe: OpenCodeRuntimeProbe;
   readonly v1: ProviderAdapter.ProviderAdapterV2["Service"];
-  readonly v2: ProviderAdapter.ProviderAdapterV2["Service"];
+  readonly v2: Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"]>;
 }): ProviderAdapter.ProviderAdapterV2["Service"] {
   const pick = <PE>(probed: Effect.Effect<ProbedOpenCode | undefined, PE>) =>
-    byOpenCodeRuntime(probed, { v1: Effect.succeed(input.v1), v2: Effect.succeed(input.v2) });
+    byOpenCodeRuntime(probed, { v1: Effect.succeed(input.v1), v2: input.v2 });
   const hot = pick(Effect.map(input.probe.lastSuccess, Option.getOrUndefined));
   return {
     instanceId: input.v1.instanceId,
@@ -147,33 +183,33 @@ function selectOpenCodeRuntimeAdapter(input: {
 function selectOpenCodeRuntimeTextGeneration(
   probe: OpenCodeRuntimeProbe,
   v1: ProviderTextGeneration,
-  v2: ProviderTextGeneration,
+  v2: Effect.Effect<ProviderTextGeneration>,
 ): ProviderTextGeneration {
   return {
     generateCommitMessage: (input) =>
       byOpenCodeRuntime(probe.get, {
         v1: v1.generateCommitMessage(input),
-        v2: v2.generateCommitMessage(input),
+        v2: Effect.flatMap(v2, (tg) => tg.generateCommitMessage(input)),
       }),
     generatePrContent: (input) =>
       byOpenCodeRuntime(probe.get, {
         v1: v1.generatePrContent(input),
-        v2: v2.generatePrContent(input),
+        v2: Effect.flatMap(v2, (tg) => tg.generatePrContent(input)),
       }),
     generateBranchName: (input) =>
       byOpenCodeRuntime(probe.get, {
         v1: v1.generateBranchName(input),
-        v2: v2.generateBranchName(input),
+        v2: Effect.flatMap(v2, (tg) => tg.generateBranchName(input)),
       }),
     generateThreadTitle: (input) =>
       byOpenCodeRuntime(probe.get, {
         v1: v1.generateThreadTitle(input),
-        v2: v2.generateThreadTitle(input),
+        v2: Effect.flatMap(v2, (tg) => tg.generateThreadTitle(input)),
       }),
     generateReviewGuide: (input) =>
       byOpenCodeRuntime(probe.get, {
         v1: v1.generateReviewGuide(input),
-        v2: v2.generateReviewGuide(input),
+        v2: Effect.flatMap(v2, (tg) => tg.generateReviewGuide(input)),
       }),
   };
 }
@@ -281,27 +317,39 @@ export const OpenCodeDriver: ProviderDriver<
             }),
         ),
       );
-      const openCode2Server = yield* OpenCode2Server.make({
-        binaryPath: effectiveConfig.binaryPath,
-        serverUrl: effectiveConfig.serverUrl,
-        serverPassword: effectiveConfig.serverPassword,
-        directory: host.paths.cwd,
-        environment: processEnv,
-      }).pipe(
-        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
-        Effect.provideService(
-          OpenCode2Client.OpenCode2Client,
-          yield* OpenCode2Client.make.pipe(
+      const driverScope = yield* Effect.scope;
+      const driverContext = yield* Effect.context<OpenCodeDriverEnv>();
+      const getOpenCode2Server = yield* Effect.cached(
+        Effect.gen(function* () {
+          const mods = yield* loadOpenCode2Modules();
+          const client = yield* mods.OpenCode2Client.make.pipe(
             Effect.provideService(HttpClient.HttpClient, httpClient),
-          ),
-        ),
+          );
+          const server = yield* mods.OpenCode2Server.make({
+            binaryPath: effectiveConfig.binaryPath,
+            serverUrl: effectiveConfig.serverUrl,
+            serverPassword: effectiveConfig.serverPassword,
+            directory: host.paths.cwd,
+            environment: processEnv,
+          }).pipe(
+            Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
+            Effect.provideService(mods.OpenCode2Client.OpenCode2Client, client),
+          );
+          return { mods, server };
+        }).pipe(Effect.provide(driverContext), Effect.provideService(Scope.Scope, driverScope)),
+      );
+      const getNormalV2Adapter = yield* Effect.cached(
+        Effect.gen(function* () {
+          const { mods, server } = yield* getOpenCode2Server;
+          return yield* mods.OpenCode2AdapterV2.make(instanceId).pipe(
+            Effect.provideService(mods.OpenCode2Server.OpenCode2Server, server),
+          );
+        }).pipe(Effect.provide(driverContext)),
       );
       const normalAdapter = selectOpenCodeRuntimeAdapter({
         probe: runtimeProbe,
         v1: openCodeV1Adapter,
-        v2: yield* OpenCode2AdapterV2.make(instanceId).pipe(
-          Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
-        ),
+        v2: getNormalV2Adapter,
       });
       // Tot's coordinator runs as its own harness: a separate local server that loads none of the
       // user's global OpenCode config, AGENTS.md, skills, plugins or Claude Code files. Logins in
@@ -309,8 +357,35 @@ export const OpenCodeDriver: ProviderDriver<
       const coordinatorVariables = effectiveConfig.serverUrl
         ? undefined
         : openCodeCoordinatorVariables();
-      const coordinatorAdapter =
+      const getCoordinatorV2Adapter =
         coordinatorVariables === undefined
+          ? undefined
+          : yield* Effect.cached(
+              Effect.gen(function* () {
+                const mods = yield* loadOpenCode2Modules();
+                const client = yield* mods.OpenCode2Client.make.pipe(
+                  Effect.provideService(HttpClient.HttpClient, httpClient),
+                );
+                const server = yield* mods.OpenCode2Server.make({
+                  binaryPath: effectiveConfig.binaryPath,
+                  serverUrl: effectiveConfig.serverUrl,
+                  serverPassword: effectiveConfig.serverPassword,
+                  directory: host.paths.cwd,
+                  environment: { ...processEnv, ...coordinatorVariables },
+                }).pipe(
+                  Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
+                  Effect.provideService(mods.OpenCode2Client.OpenCode2Client, client),
+                );
+                return yield* mods.OpenCode2AdapterV2.make(instanceId).pipe(
+                  Effect.provideService(mods.OpenCode2Server.OpenCode2Server, server),
+                );
+              }).pipe(
+                Effect.provide(driverContext),
+                Effect.provideService(Scope.Scope, driverScope),
+              ),
+            );
+      const coordinatorAdapter =
+        coordinatorVariables === undefined || getCoordinatorV2Adapter === undefined
           ? undefined
           : selectOpenCodeRuntimeAdapter({
               probe: runtimeProbe,
@@ -339,65 +414,48 @@ export const OpenCodeDriver: ProviderDriver<
                     }),
                 ),
               ),
-              v2: yield* OpenCode2AdapterV2.make(instanceId).pipe(
-                Effect.provideService(
-                  OpenCode2Server.OpenCode2Server,
-                  yield* OpenCode2Server.make({
-                    binaryPath: effectiveConfig.binaryPath,
-                    serverUrl: effectiveConfig.serverUrl,
-                    serverPassword: effectiveConfig.serverPassword,
-                    directory: host.paths.cwd,
-                    environment: { ...processEnv, ...coordinatorVariables },
-                  }).pipe(
-                    Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
-                    Effect.provideService(
-                      OpenCode2Client.OpenCode2Client,
-                      yield* OpenCode2Client.make.pipe(
-                        Effect.provideService(HttpClient.HttpClient, httpClient),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              v2: getCoordinatorV2Adapter,
             });
       const orchestrationAdapter = routeTotCoordinatorSessions(normalAdapter, coordinatorAdapter);
       const loadOpenCode2Models = yield* makeOpenCode2ModelLoader(
-        openCode2Server.withConnection(({ client }) =>
-          loadOpenCode2Catalog(client, host.paths.cwd),
+        Effect.flatMap(getOpenCode2Server, ({ mods, server }) =>
+          server.withConnection(({ client }) => mods.loadOpenCode2Catalog(client, host.paths.cwd)),
         ),
       );
       const listOpenCode2Workspace = (cwd: string) =>
-        openCode2Server.withConnection(({ client, events }) =>
-          Effect.gen(function* () {
-            const location = { directory: cwd };
-            const scanned = yield* Deferred.make<void>();
-            const pending = new Set(["command.updated", "skill.updated"]);
-            const stream = yield* events.pipe(Effect.option);
-            if (stream._tag === "Some") {
-              yield* stream.value.pipe(
-                Stream.runForEach((event) =>
-                  "location" in event &&
-                  event.location?.directory === cwd &&
-                  pending.delete(event.type) &&
-                  pending.size === 0
-                    ? Deferred.succeed(scanned, undefined)
-                    : Effect.void,
+        Effect.flatMap(getOpenCode2Server, ({ server }) =>
+          server.withConnection(({ client, events }) =>
+            Effect.gen(function* () {
+              const location = { directory: cwd };
+              const scanned = yield* Deferred.make<void>();
+              const pending = new Set(["command.updated", "skill.updated"]);
+              const stream = yield* events.pipe(Effect.option);
+              if (stream._tag === "Some") {
+                yield* stream.value.pipe(
+                  Stream.runForEach((event) =>
+                    "location" in event &&
+                    event.location?.directory === cwd &&
+                    pending.delete(event.type) &&
+                    pending.size === 0
+                      ? Deferred.succeed(scanned, undefined)
+                      : Effect.void,
+                  ),
+                  Effect.ignore,
+                  Effect.forkScoped,
+                );
+              }
+              return yield* loadOpenCode2Workspace(
+                Effect.all(
+                  {
+                    skills: client.skill.list({ location }).pipe(Effect.map((list) => list.data)),
+                    commands: client.command.list({ location }).pipe(Effect.map((list) => list.data)),
+                  },
+                  { concurrency: "unbounded" },
                 ),
-                Effect.ignore,
-                Effect.forkScoped,
+                Deferred.await(scanned),
               );
-            }
-            return yield* loadOpenCode2Workspace(
-              Effect.all(
-                {
-                  skills: client.skill.list({ location }).pipe(Effect.map((list) => list.data)),
-                  commands: client.command.list({ location }).pipe(Effect.map((list) => list.data)),
-                },
-                { concurrency: "unbounded" },
-              ),
-              Deferred.await(scanned),
-            );
-          }).pipe(Effect.scoped),
+            }).pipe(Effect.scoped),
+          ),
         );
       const serverOwner = yield* OpenCodeServerOwner.make({
         binaryPath: effectiveConfig.binaryPath,
@@ -407,14 +465,20 @@ export const OpenCodeDriver: ProviderDriver<
           : {}),
         environment: processEnv,
       });
+      const getV2TextGeneration = yield* Effect.cached(
+        Effect.gen(function* () {
+          const { mods, server } = yield* getOpenCode2Server;
+          return yield* mods.OpenCode2TextGeneration.make().pipe(
+            Effect.provideService(mods.OpenCode2Server.OpenCode2Server, server),
+          );
+        }).pipe(Effect.provide(driverContext)),
+      );
       const textGeneration = selectOpenCodeRuntimeTextGeneration(
         runtimeProbe,
         yield* makeOpenCodeTextGeneration(effectiveConfig).pipe(
           Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
         ),
-        yield* OpenCode2TextGeneration.make().pipe(
-          Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
-        ),
+        getV2TextGeneration,
       );
 
       const checkProvider = Effect.all(

@@ -3,21 +3,23 @@ import { UsageDay, type UsageResolution, type UsageSummaryInput } from "@t3tools
 
 import type { UsageContractMismatch } from "./usageMerge.ts";
 
-const CURRENCY = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-const INTEGER = new Intl.NumberFormat("en-US");
+let currencyFormatter: Intl.NumberFormat | undefined;
+let integerFormatter: Intl.NumberFormat | undefined;
+const getCurrencyFormatter = () =>
+  (currencyFormatter ??= new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }));
+const getIntegerFormatter = () => (integerFormatter ??= new Intl.NumberFormat("en-US"));
 
 export function formatUsd(value: number): string {
-  return CURRENCY.format(value);
+  return getCurrencyFormatter().format(value);
 }
 
 export function formatCount(value: number): string {
-  return INTEGER.format(Math.round(value));
+  return getIntegerFormatter().format(Math.round(value));
 }
 
 export function formatTokens(value: number): string {
@@ -26,7 +28,7 @@ export function formatTokens(value: number): string {
   if (abs >= 1e9) return `${trim(value / 1e9)}B`;
   if (abs >= 1e6) return `${trim(value / 1e6)}M`;
   if (abs >= 1e3) return `${trim(value / 1e3)}K`;
-  return INTEGER.format(Math.round(value));
+  return getIntegerFormatter().format(Math.round(value));
 }
 
 function trim(value: number): string {

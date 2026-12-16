@@ -101,7 +101,9 @@ export interface ProjectCommandState {
   readonly workspaceOwner: ProjectRow | undefined;
 }
 
-const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+let monogramSegmenter: Intl.Segmenter | undefined;
+const getMonogramSegmenter = () =>
+  (monogramSegmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" }));
 const isScriptRunCommand = Schema.is(SCRIPT_RUN_COMMAND_PATTERN);
 
 /**
@@ -175,7 +177,7 @@ export function planProjectCommand(input: {
       if (project === undefined) return missingProject();
       if (
         command.projectIcon?.kind === "monogram" &&
-        Array.from(monogramSegmenter.segment(command.projectIcon.text)).length > 2
+        Array.from(getMonogramSegmenter().segment(command.projectIcon.text)).length > 2
       ) {
         return invariant("Project monograms must contain at most two characters.");
       }

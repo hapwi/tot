@@ -735,13 +735,13 @@ const layerMakeServer = Layer.unwrap(
     const routesReady = yield* Deferred.make<void>();
     const layerLauncher = ServiceLauncherClient.layer;
 
-    // Hydrate HOME immediately (microseconds), then hydrate login-shell PATH in background
+    // Hydrate HOME immediately (microseconds), then hydrate login-shell PATH after HTTP activation
     // so slow login shells (~130-1000 ms) never delay HTTP server readiness.
     yield* Effect.sync(() => hydratePosixHome(process.env));
     yield* Effect.forkScoped(
-      Effect.delay(
+      Effect.andThen(
+        awaitActivation,
         fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared }),
-        Duration.millis(50),
       ),
     );
 

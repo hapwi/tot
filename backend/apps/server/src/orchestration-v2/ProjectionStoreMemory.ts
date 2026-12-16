@@ -790,13 +790,11 @@ return (service
           Effect.flatMap(({ projection, snapshotSequence }) =>
             projection.thread.deletedAt !== null
               ? Effect.fail(new ProjectionStoreThreadNotFoundError({ threadId: input.threadId }))
-              : Effect.succeed(
-                  findProjectedThreadItems(
-                    projection.visibleTurnItems,
-                    input,
-                    snapshotSequence,
-                    projection.thread.worktreePath ?? undefined,
-                  ),
+              : findProjectedThreadItems(
+                  projection.visibleTurnItems,
+                  input,
+                  snapshotSequence,
+                  projection.thread.worktreePath ?? undefined,
                 ),
           ),
         ),

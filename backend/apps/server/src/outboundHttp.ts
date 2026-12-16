@@ -39,5 +39,19 @@ export function installHttp1FetchDispatcher(): void {
  * exits the server (https://github.com/nodejs/undici/issues/5936).
  */
 export function keepOutboundFetchOnHttp1(): void {
-  if (builtinFetchUsesHttp2(process.versions.undici)) installHttp1FetchDispatcher();
+  if (!builtinFetchUsesHttp2(process.versions.undici)) return;
+  const nativeFetch = globalThis.fetch;
+  if (typeof nativeFetch !== "function") {
+    installHttp1FetchDispatcher();
+    return;
+  }
+  let installed = false;
+  globalThis.fetch = function http1LazyFetch(input, init) {
+    if (!installed) {
+      installed = true;
+      globalThis.fetch = nativeFetch;
+      installHttp1FetchDispatcher();
+    }
+    return nativeFetch.call(this, input, init);
+  };
 }
