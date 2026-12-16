@@ -111,7 +111,7 @@ export function PullRequestDetailView({
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <Header pr={pr} />
           <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="gap-0">
-            <div className="sticky top-0 z-10 border-b border-border bg-background/95 px-4 backdrop-blur">
+            <div className="sticky top-0 z-10 border-b border-border bg-background px-4">
               <TabsList variant="line" className="h-9">
                 <TabsTrigger value="conversation">
                   <MessageSquareTextIcon data-icon="inline-start" />

@@ -277,7 +277,7 @@ export function drawMarble(
     const size = Math.max(
       1,
       Math.min(
-        rasterLimit,
+        Math.min(rasterLimit, 48),
         Math.round(canvas.getBoundingClientRect().width * window.devicePixelRatio),
       ),
     );
@@ -323,11 +323,17 @@ export function drawMarble(
       last = time;
       paint();
     }
-    handle = requestAnimationFrame(tick);
+    if (!document.hidden) handle = requestAnimationFrame(tick);
   }
+  const onVisibility = () => {
+    cancelAnimationFrame(handle);
+    if (moving && !document.hidden) handle = requestAnimationFrame(tick);
+  };
+  document.addEventListener("visibilitychange", onVisibility);
   if (moving) handle = requestAnimationFrame(tick);
   return () => {
     cancelAnimationFrame(handle);
+    document.removeEventListener("visibilitychange", onVisibility);
     observer.disconnect();
     density.removeEventListener("change", densityChanged);
   };

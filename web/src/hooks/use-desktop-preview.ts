@@ -56,15 +56,21 @@ export function useOverlayOpen(enabled = true, covers?: (element: Element) => bo
       if (!frame) frame = requestAnimationFrame(check);
     };
     // Mutation observers run before paint: hide the entire opening overlay immediately.
+    const inTimeline = (node: Node) => {
+      const element = node instanceof Element ? node : node.parentElement;
+      return Boolean(element?.closest("[data-timeline-surface]"));
+    };
     const observer = new MutationObserver((records) => {
-      // Streaming text alone cannot open or close a portal.
+      if (records.every((record) => inTimeline(record.target))) return;
       if (
         records.some(
           (record) =>
             (record.type === "attributes" &&
               (record.attributeName === "data-state" ||
                 (record.target instanceof Element && record.target.matches(OVERLAYS)))) ||
-            [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element),
+            [...record.addedNodes, ...record.removedNodes].some(
+              (node) => node instanceof Element && !inTimeline(node),
+            ),
         )
       )
         check();

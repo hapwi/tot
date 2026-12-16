@@ -15,7 +15,20 @@ export function HeaderMotion({ mood, animate }: { mood: CompanionMood; animate: 
   const motion = useRef<MarbleMotion | null>(null);
   const reduced = useReducedMotion();
   useEffect(() => {
-    if (canvas.current) return drawMarble(canvas.current, mood, animate && !reduced, motion);
+    const element = canvas.current;
+    if (!element) return;
+    let stop: (() => void) | undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      stop?.();
+      stop = entry?.isIntersecting
+        ? drawMarble(element, mood, animate && !reduced, motion, 48)
+        : undefined;
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      stop?.();
+    };
   }, [animate, mood, reduced]);
   return (
     <span className="tot-astral" data-header-motion={mood} data-motion={animate ? "on" : "off"}>

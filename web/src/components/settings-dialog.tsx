@@ -331,7 +331,7 @@ export function SettingsDialog({
         <header
           className={
             wide
-              ? "tot-settings-page-header sticky top-0 z-10 bg-background/92 px-8 pt-5 pb-3.5 backdrop-blur-md"
+              ? "tot-settings-page-header sticky top-0 z-10 bg-background px-8 pt-5 pb-3.5"
               : "sr-only"
           }
         >

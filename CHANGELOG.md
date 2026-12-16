@@ -6,6 +6,7 @@ Candidate: 2.30.2
 ### Improved
 
 - Opening and closing the work area, the conversation sidebar, dialogs, and popovers stays put: panels fade without sliding the layout, and a recent project or thread is still there when you come back.
+- The header companion stops painting while it is off screen or the window is hidden, and streaming text no longer wakes overlay measurement.
 
 ### Fixed
 
