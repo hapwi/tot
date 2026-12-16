@@ -5355,6 +5355,8 @@ export const makeProjectionStoreSql: Effect.Effect<
     return { runOrdinalsByThreadId, itemCountsByThreadId };
   };
 
+  const EMPTY_RUN_MAP: ReadonlyMap<RunId, number> = new Map();
+
   const pendingBackgroundDataByThreadId = (input: {
     readonly providerThreadRows: ReadonlyArray<PayloadRow & { readonly thread_id: string }>;
     readonly pendingTurnItemRows: ReadonlyArray<ShellPendingTurnItemRow>;
@@ -5364,34 +5366,45 @@ export const makeProjectionStoreSql: Effect.Effect<
         ThreadId,
         Array<OrchestrationV2ThreadProjection["providerThreads"][number]>
       >();
+      const syncProviderThread = decodeProviderThreadPayload.syncFast;
       for (const row of input.providerThreadRows) {
-        const providerThread = yield* decodeProviderThreadPayload(row.payload_json);
+        const providerThread =
+          syncProviderThread?.(row.payload_json) ??
+          (yield* decodeProviderThreadPayload(row.payload_json));
         const threadId =
           row.thread_id.length > 0 ? ThreadId.make(row.thread_id) : providerThread.appThreadId;
         if (threadId === null) {
           continue;
         }
-        const existing = providerThreadsByThreadId.get(threadId) ?? [];
+        let existing = providerThreadsByThreadId.get(threadId);
+        if (existing === undefined) {
+          existing = [];
+          providerThreadsByThreadId.set(threadId, existing);
+        }
         existing.push(providerThread);
-        providerThreadsByThreadId.set(threadId, existing);
       }
 
       const pendingTurnItemsByThreadId = new Map<ThreadId, Array<OrchestrationV2TurnItem>>();
+      const syncTurnItem = decodeTurnItemPayload.syncFast;
       for (const row of input.pendingTurnItemRows) {
-        const turnItem = {
-          ...(yield* decodeTurnItemPayload(row.payload_json)),
-          ...(row.owning_provider_instance_id === null
-            ? {}
+        const decoded =
+          syncTurnItem?.(row.payload_json) ?? (yield* decodeTurnItemPayload(row.payload_json));
+        const turnItem =
+          row.owning_provider_instance_id === null
+            ? decoded
             : {
+                ...decoded,
                 owningProviderInstanceId: ProviderInstanceId.make(
                   row.owning_provider_instance_id,
                 ),
-              }),
-        };
+              };
         const threadId = ThreadId.make(row.thread_id);
-        const existing = pendingTurnItemsByThreadId.get(threadId) ?? [];
+        let existing = pendingTurnItemsByThreadId.get(threadId);
+        if (existing === undefined) {
+          existing = [];
+          pendingTurnItemsByThreadId.set(threadId, existing);
+        }
         existing.push(turnItem);
-        pendingTurnItemsByThreadId.set(threadId, existing);
       }
 
       return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
@@ -5713,10 +5726,161 @@ export const makeProjectionStoreSql: Effect.Effect<
         itemCount: row.item_count,
         runlessItemCount: row.runless_item_count,
         updatedAt: thread.updatedAt,
-        runOrdinalById: runOrdinalsByThreadId.get(ThreadId.make(row.thread_id)) ?? new Map(),
-        itemCountByRunId: itemCountsByThreadId.get(ThreadId.make(row.thread_id)) ?? new Map(),
+        runOrdinalById: runOrdinalsByThreadId.get(ThreadId.make(row.thread_id)) ?? EMPTY_RUN_MAP,
+        itemCountByRunId: itemCountsByThreadId.get(ThreadId.make(row.thread_id)) ?? EMPTY_RUN_MAP,
       } satisfies ShellThreadState;
     });
+
+  const shellThreadStateFromRowSync = (input: {
+    readonly row: ShellThreadRow;
+    readonly runOrdinalsByThreadId: ReadonlyMap<ThreadId, Map<RunId, number>>;
+    readonly itemCountsByThreadId: ReadonlyMap<ThreadId, Map<RunId, number>>;
+    readonly providerThreadsByThreadId: ReadonlyMap<
+      ThreadId,
+      ReadonlyArray<OrchestrationV2ThreadProjection["providerThreads"][number]>
+    >;
+    readonly pendingTurnItemsByThreadId: ReadonlyMap<
+      ThreadId,
+      ReadonlyArray<OrchestrationV2TurnItem>
+    >;
+  }): ShellThreadState | undefined => {
+    const {
+      row,
+      runOrdinalsByThreadId,
+      itemCountsByThreadId,
+      providerThreadsByThreadId,
+      pendingTurnItemsByThreadId,
+    } = input;
+    const thread = decodeThreadPayload.syncFast?.(row.payload_json);
+    if (thread === undefined) return undefined;
+    let pendingRuntimeRequest: OrchestrationV2ThreadProjection["runtimeRequests"][number] | null =
+      null;
+    if (row.pending_request_payload_json !== null) {
+      const req = decodeRuntimeRequestPayload.syncFast?.(row.pending_request_payload_json);
+      if (req === undefined) return undefined;
+      pendingRuntimeRequest = req;
+    } else if (row.pending_secret_request_payload_json !== null) {
+      const item = decodeTurnItemPayload.syncFast?.(row.pending_secret_request_payload_json);
+      if (item === undefined) return undefined;
+      pendingRuntimeRequest = secretRequestAsPendingInput(item);
+    }
+    let terminalFailureItem: OrchestrationV2TurnItem | null = null;
+    if (row.terminal_failure_payload_json !== null) {
+      const item = decodeTurnItemPayload.syncFast?.(row.terminal_failure_payload_json);
+      if (item === undefined) return undefined;
+      terminalFailureItem = item;
+    }
+    let latestRunId = row.latest_run_id === null ? null : RunId.make(row.latest_run_id);
+    let latestRunStatus = shellStatusFromStoredRunStatus(row.latest_run_status);
+    let displayedRunModel = row.displayed_run_model;
+    let displayedRunProviderInstanceId = row.displayed_run_provider_instance_id;
+    let latestRunRequestedAt =
+      row.latest_run_requested_at === null
+        ? null
+        : DateTime.makeUnsafe(row.latest_run_requested_at);
+    let latestRunStartedAt =
+      row.latest_run_started_at === null ? null : DateTime.makeUnsafe(row.latest_run_started_at);
+    let latestRunCompletedAt =
+      row.latest_run_completed_at === null
+        ? null
+        : DateTime.makeUnsafe(row.latest_run_completed_at);
+    if (row.blocking_run_id !== null && row.blocking_failure_payload_json !== null) {
+      const blockingFailure =
+        decodeTurnItemPayload.syncFast?.(row.blocking_failure_payload_json) ?? null;
+      if (blockingFailure === null) return undefined;
+      const blocksQueue =
+        threadErrorSummary(
+          blockingFailure.type === "error" ? blockingFailure.failure : null,
+          row.last_error,
+        ).lastErrorClass === "usage_limit";
+      if (blocksQueue) {
+        if (row.activity_run_status === null) {
+          displayedRunModel = row.blocking_run_model;
+          displayedRunProviderInstanceId = row.blocking_run_provider_instance_id;
+        }
+        terminalFailureItem = blockingFailure;
+        latestRunId = RunId.make(row.blocking_run_id);
+        latestRunStatus = "failed";
+        latestRunRequestedAt =
+          row.blocking_run_requested_at === null
+            ? null
+            : DateTime.makeUnsafe(row.blocking_run_requested_at);
+        latestRunStartedAt =
+          row.blocking_run_started_at === null
+            ? null
+            : DateTime.makeUnsafe(row.blocking_run_started_at);
+        latestRunCompletedAt =
+          row.blocking_run_completed_at === null
+            ? null
+            : DateTime.makeUnsafe(row.blocking_run_completed_at);
+      }
+    }
+    const providerThreads = providerThreadsByThreadId.get(thread.id) ?? [];
+    const pendingBackgroundTasks = [
+      ...derivePendingBackgroundWork({
+        latestRun:
+          latestRunId === null || latestRunStatus === "idle"
+            ? null
+            : { id: latestRunId, ordinal: 0, status: latestRunStatus },
+        providerThreads,
+        turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
+        activeProviderThreadId: thread.activeProviderThreadId,
+        hasActiveRun: row.active_run_id !== null,
+        pullRequests: thread.pullRequests,
+      }),
+    ];
+    return {
+      thread,
+      latestRunId,
+      latestRunStatus,
+      displayedRunModel,
+      displayedRunProviderInstanceId:
+        displayedRunProviderInstanceId === null
+          ? null
+          : ProviderInstanceId.make(displayedRunProviderInstanceId),
+      latestRunRequestedAt,
+      latestRunStartedAt,
+      latestRunCompletedAt,
+      activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
+      heldQueueCount: row.held_queue_count,
+      activityRunStartedAt:
+        row.activity_run_started_at === null
+          ? null
+          : DateTime.makeUnsafe(row.activity_run_started_at),
+      activityRunStatus:
+        row.activity_run_status === "preparing" ||
+        row.activity_run_status === "starting" ||
+        row.activity_run_status === "running" ||
+        row.activity_run_status === "waiting"
+          ? row.activity_run_status
+          : null,
+      ...threadErrorSummary(
+        terminalFailureItem?.type === "error" ? terminalFailureItem.failure : null,
+        row.last_error,
+      ),
+      pendingRuntimeRequest,
+      latestUserMessageAt:
+        row.latest_user_message_at === null
+          ? null
+          : DateTime.makeUnsafe(row.latest_user_message_at),
+      latestUserAuthoredMessageAt:
+        row.latest_user_authored_message_at === null
+          ? null
+          : DateTime.makeUnsafe(row.latest_user_authored_message_at),
+      hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
+      pendingBackgroundTasks,
+      providerInstanceHistory: providerInstanceHistoryForShell({
+        threadId: thread.id,
+        providerThreads,
+      }),
+      goal: activeProviderGoalForShell(providerThreads, thread.activeProviderThreadId),
+      itemCount: row.item_count,
+      runlessItemCount: row.runless_item_count,
+      updatedAt: thread.updatedAt,
+      runOrdinalById: runOrdinalsByThreadId.get(ThreadId.make(row.thread_id)) ?? EMPTY_RUN_MAP,
+      itemCountByRunId: itemCountsByThreadId.get(ThreadId.make(row.thread_id)) ?? EMPTY_RUN_MAP,
+    } satisfies ShellThreadState;
+  };
 
   const shellSnapshotReadError = (cause: unknown) =>
     new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
@@ -5752,6 +5916,11 @@ export const makeProjectionStoreSql: Effect.Effect<
         read: (ids: ReadonlyArray<ThreadId>) => Effect.Effect<ReadonlyArray<A>, unknown>,
         ids: ReadonlyArray<ThreadId> = threadIds,
       ) => (ids.length === 0 ? Effect.succeed([] as ReadonlyArray<A>) : read(ids));
+      const unfiltered =
+        options === undefined ||
+        (options.location === undefined &&
+          options.projectId === undefined &&
+          !options.unsettledOnly);
       const [runRows, itemCountRows, sequenceRows, providerThreadRows, pendingTurnItemRows] =
         yield* Effect.all([
           readForThreadIds(selectShellRunRows, forkSourceIds),
@@ -5762,8 +5931,16 @@ export const makeProjectionStoreSql: Effect.Effect<
       WHERE application_event_version = 2
         AND aggregate_kind = 'thread'
     `,
-          readForThreadIds(selectShellProviderThreadRows),
-          readForThreadIds(selectShellPendingTurnItemRows),
+          threadIds.length === 0
+            ? Effect.succeed([] as ReadonlyArray<PayloadRow & { readonly thread_id: string }>)
+            : unfiltered
+              ? selectShellProviderThreadRows()
+              : selectShellProviderThreadRows(threadIds),
+          threadIds.length === 0
+            ? Effect.succeed([] as ReadonlyArray<ShellPendingTurnItemRow>)
+            : unfiltered
+              ? selectShellPendingTurnItemRows()
+              : selectShellPendingTurnItemRows(threadIds),
         ], { concurrency: "unbounded" });
       return {
         targetThreadIds,
@@ -5792,15 +5969,19 @@ export const makeProjectionStoreSql: Effect.Effect<
       });
       const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
         yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
-      const states = yield* Effect.forEach(threadRows, (row) =>
-        shellThreadStateFromRow({
+      const states = new Array<ShellThreadState>(threadRows.length);
+      for (let i = 0; i < threadRows.length; i++) {
+        const row = threadRows[i]!;
+        const stateInput = {
           row,
           runOrdinalsByThreadId,
           itemCountsByThreadId,
           providerThreadsByThreadId,
           pendingTurnItemsByThreadId,
-        }),
-      );
+        };
+        states[i] =
+          shellThreadStateFromRowSync(stateInput) ?? (yield* shellThreadStateFromRow(stateInput));
+      }
       const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
 
       const shells = states

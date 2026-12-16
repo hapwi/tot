@@ -3,6 +3,12 @@
 ## Unreleased
 Candidate: 2.30.2
 
+### Improved
+
+- Faster app and backend startup by lazy-loading optional voice, Office, provider SDK, and database migration modules and enabling bytecode compile caching.
+- Faster host connections and reconnects over local networks and Tailscale with pre-encoded state snapshots, Brotli compression, conditional ETag validation, and tuned HTTP keep-alive and gzip decoding in the desktop client.
+- Faster thread opening, scrolling, sidebar hydration, and event replay through fast projection payload decoding, pipelined SQLite reads, incremental replay updates, and indexed message paging.
+
 ### Fixed
 
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.

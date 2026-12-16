@@ -11,7 +11,7 @@ import { connect as tcpConnect, createServer as createTcpServer, type Socket } f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Store } from "../src/store.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -149,6 +149,7 @@ function getJson(
 ) {
   return new Promise<{
     status: number;
+    etag: string | undefined;
     json: any;
     wireBytes: number;
     rawBytes: number;
@@ -177,11 +178,19 @@ function getJson(
         res.on("error", rejectReq);
         res.on("end", () => {
           const encoded = Buffer.concat(chunks);
+          const enc = res.headers["content-encoding"];
           const decoded =
-            res.headers["content-encoding"] === "gzip" ? gunzipSync(encoded) : encoded;
+            encoded.length === 0
+              ? encoded
+              : enc === "br"
+                ? brotliDecompressSync(encoded)
+                : enc === "gzip"
+                  ? gunzipSync(encoded)
+                  : encoded;
           resolveReq({
             status: res.statusCode ?? 0,
-            json: JSON.parse(decoded.toString("utf8")),
+            etag: typeof res.headers.etag === "string" ? res.headers.etag : undefined,
+            json: decoded.length ? JSON.parse(decoded.toString("utf8")) : null,
             wireBytes: encoded.length,
             rawBytes: decoded.length,
             ms: performance.now() - start,
@@ -307,14 +316,17 @@ try {
       const targetPort = shaper ? shaper.port : port;
       try {
         const coldSamples: number[] = [];
+        const coldBrSamples: number[] = [];
         const pairedConnectSamples: number[] = [];
         const reconnectQuietSamples: number[] = [];
         const reconnectFullSamples: number[] = [];
+        const reconnectEtag304Samples: number[] = [];
         let wireBytes = {
           machines: 0,
           actAs: 0,
           messages: 0,
           nativeState: 0,
+          nativeStateBr: 0,
           nativeStateRaw: 0,
           sseEvent: 0,
         };
@@ -345,8 +357,18 @@ try {
           ]);
           const coldMs = performance.now() - tCold;
           assert.equal(nativeState.status, 200);
-          const rev = Number(nativeState.json.rev ?? 0);
+          const rev = Number(nativeState.json?.rev ?? 0);
           coldSamples.push(coldMs);
+
+          // B2. Native web / PWA cold connect with Brotli (accept-encoding: br, gzip)
+          const tColdBr = performance.now();
+          const [nativeStateBr, nativeSseBr] = await Promise.all([
+            getJson(targetPort, origin, "/api/state?native=1", { "accept-encoding": "br, gzip" }),
+            openSseFirstEvent(targetPort, origin, "/api/events?native=1"),
+          ]);
+          coldBrSamples.push(performance.now() - tColdBr);
+          assert.equal(nativeStateBr.status, 200);
+          assert.ok(nativeSseBr.bytes > 0);
 
           // C. Reconnect quiet (with valid lastEventId / afterRev -> delta or empty catchup)
           const tQuiet = performance.now();
@@ -371,11 +393,22 @@ try {
           assert.equal(a2.status, 200);
           assert.equal(m2.status, 200);
 
+          // E. Conditional reconnect using ETag / If-None-Match -> 304 Not Modified
+          assert.ok(nativeState.etag, "expected /api/state ETag");
+          const tEtag = performance.now();
+          const s304 = await getJson(targetPort, origin, "/api/state?native=1", {
+            "if-none-match": nativeState.etag!,
+          });
+          reconnectEtag304Samples.push(performance.now() - tEtag);
+          assert.equal(s304.status, 304);
+          assert.equal(s304.wireBytes, 0);
+
           wireBytes = {
             machines: machines.wireBytes,
             actAs: actAs.wireBytes,
             messages: messages.wireBytes,
             nativeState: nativeState.wireBytes,
+            nativeStateBr: nativeStateBr.wireBytes,
             nativeStateRaw: nativeState.rawBytes,
             sseEvent: sse.bytes + nativeSse.bytes,
           };
@@ -386,8 +419,10 @@ try {
           bytesPerSec: profile.bytesPerSec,
           pairedConnect: stats(pairedConnectSamples),
           nativeStateConnect: stats(coldSamples),
+          nativeStateConnectBr: stats(coldBrSamples),
           reconnectQuiet: stats(reconnectQuietSamples),
           reconnectFull: stats(reconnectFullSamples),
+          reconnectEtag304: stats(reconnectEtag304Samples),
           wireBytes,
         };
       } finally {
