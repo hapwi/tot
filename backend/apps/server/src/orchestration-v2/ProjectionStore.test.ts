@@ -5216,6 +5216,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         latestRunId: runId,
       });
 
+      const singleShell = yield* projectionStore
+        .getThreadShell(threadId)
+        .pipe(Effect.withTracer(tracer));
+      assert.equal(singleShell?.lastError, failure.message);
+
       for (const marker of ["AS blocking_failure_payload_json", "AS failure_payload_json"]) {
         const statement = statements.find((query) => query.includes(marker));
         assert.isDefined(statement, marker);
@@ -5241,6 +5246,41 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.include(errorLookup, "(thread_id=? AND run_id=? AND node_id=?)");
         }
       }
+
+      // Bulk shell snapshot also keeps indexed lookups for session bindings and failed error items.
+      const bulkSessionStmt = statements.find(
+        (query) =>
+          query.includes("AS last_error") && !query.includes("AS blocking_failure_payload_json"),
+      );
+      assert.isDefined(bulkSessionStmt, "bulk shell last_error");
+      const bulkSessionPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${bulkSessionStmt}`,
+      )).map((row) => row.detail);
+      const bulkBindingLookup = bulkSessionPlan.findIndex((detail) =>
+        detail.startsWith("SEARCH binding "),
+      );
+      const bulkSessionLookup = bulkSessionPlan.findIndex((detail) =>
+        detail.startsWith("SEARCH session "),
+      );
+      assert.isAtLeast(bulkBindingLookup, 0, "bulk shell binding lookup");
+      assert.include(
+        bulkSessionPlan[bulkBindingLookup],
+        "orchestration_v2_projection_provider_session_bindings_thread_idx (thread_id=?)",
+      );
+      assert.isAbove(bulkSessionLookup, bulkBindingLookup, "bulk shell session lookup");
+      assert.include(bulkSessionPlan[bulkSessionLookup], "(provider_session_id=?)");
+
+      const bulkFailureStmt = statements.find((query) =>
+        query.includes("AS shell_failure_payload_json"),
+      );
+      assert.isDefined(bulkFailureStmt, "bulk shell failure lookup");
+      const bulkFailurePlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${bulkFailureStmt}`,
+      )).map((row) => row.detail);
+      const bulkErrorLookup = bulkFailurePlan.find((detail) => detail.startsWith("SEARCH item "));
+      assert.isDefined(bulkErrorLookup, "bulk shell error index lookup");
+      assert.include(bulkErrorLookup, "turn_items_failed_error_idx");
+      assert.include(bulkErrorLookup, "(thread_id=? AND run_id=? AND node_id=?)");
     }),
   );
 

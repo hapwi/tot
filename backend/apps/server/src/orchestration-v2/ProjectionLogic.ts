@@ -1286,6 +1286,13 @@ export const encodeTimelineSources = (
   sources: ReadonlyArray<{ readonly threadId: string; readonly id: string }>,
 ) => Effect.succeed(JSON.stringify(sources));
 export const encodeIdList = (ids: ReadonlyArray<string>): string => JSON.stringify(ids);
+export const encodeFailedRunLookups = (
+  lookups: ReadonlyArray<{
+    readonly threadId: string;
+    readonly runId: string;
+    readonly nodeId: string | null;
+  }>,
+): string => JSON.stringify(lookups);
 
 export const encodeThreadPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
@@ -1402,10 +1409,81 @@ type FastPayloadDecoder<A, E> = ((json: string) => Effect.Effect<A, E>) & {
   readonly syncFast?: (json: string) => A | undefined;
 };
 
+const ISO_CACHE_SIZE = 4;
+const isoCacheKeys: Array<string> = ["", "", "", ""];
+const isoCacheValues: Array<DateTime.Utc | undefined> = [undefined, undefined, undefined, undefined];
+let isoCacheNext = 0;
+
 function parseIsoUtcFast(value: unknown): DateTime.Utc | undefined {
   if (typeof value !== "string" || value.length < 10) return undefined;
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? undefined : DateTime.makeUnsafe(ms);
+  for (let i = 0; i < ISO_CACHE_SIZE; i++) {
+    if (isoCacheKeys[i] === value) return isoCacheValues[i];
+  }
+  let ms: number;
+  if (
+    value.length === 24 &&
+    value.charCodeAt(4) === 45 &&
+    value.charCodeAt(7) === 45 &&
+    value.charCodeAt(10) === 84 &&
+    value.charCodeAt(13) === 58 &&
+    value.charCodeAt(16) === 58 &&
+    value.charCodeAt(19) === 46 &&
+    value.charCodeAt(23) === 90
+  ) {
+    const c0 = value.charCodeAt(0) - 48;
+    const c1 = value.charCodeAt(1) - 48;
+    const c2 = value.charCodeAt(2) - 48;
+    const c3 = value.charCodeAt(3) - 48;
+    const m0 = value.charCodeAt(5) - 48;
+    const m1 = value.charCodeAt(6) - 48;
+    const d0 = value.charCodeAt(8) - 48;
+    const d1 = value.charCodeAt(9) - 48;
+    const h0 = value.charCodeAt(11) - 48;
+    const h1 = value.charCodeAt(12) - 48;
+    const n0 = value.charCodeAt(14) - 48;
+    const n1 = value.charCodeAt(15) - 48;
+    const s0 = value.charCodeAt(17) - 48;
+    const s1 = value.charCodeAt(18) - 48;
+    const f0 = value.charCodeAt(20) - 48;
+    const f1 = value.charCodeAt(21) - 48;
+    const f2 = value.charCodeAt(22) - 48;
+    if (
+      (c0 | c1 | c2 | c3 | m0 | m1 | d0 | d1 | h0 | h1 | n0 | n1 | s0 | s1 | f0 | f1 | f2) >= 0 &&
+      c0 <= 9 && c1 <= 9 && c2 <= 9 && c3 <= 9 &&
+      m0 <= 9 && m1 <= 9 && d0 <= 9 && d1 <= 9 &&
+      h0 <= 9 && h1 <= 9 && n0 <= 9 && n1 <= 9 &&
+      s0 <= 9 && s1 <= 9 && f0 <= 9 && f1 <= 9 && f2 <= 9
+    ) {
+      const month = m0 * 10 + m1;
+      const day = d0 * 10 + d1;
+      const hour = h0 * 10 + h1;
+      const minute = n0 * 10 + n1;
+      const second = s0 * 10 + s1;
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59 && second <= 59) {
+        ms = Date.UTC(
+          c0 * 1000 + c1 * 100 + c2 * 10 + c3,
+          month - 1,
+          day,
+          hour,
+          minute,
+          second,
+          f0 * 100 + f1 * 10 + f2,
+        );
+      } else {
+        ms = Date.parse(value);
+      }
+    } else {
+      ms = Date.parse(value);
+    }
+  } else {
+    ms = Date.parse(value);
+  }
+  if (Number.isNaN(ms)) return undefined;
+  const dt = DateTime.makeUnsafe(ms);
+  isoCacheKeys[isoCacheNext] = value;
+  isoCacheValues[isoCacheNext] = dt;
+  isoCacheNext = (isoCacheNext + 1) & (ISO_CACHE_SIZE - 1);
+  return dt;
 }
 
 function hydrateRequiredDate(raw: Record<string, unknown>, key: string): boolean {

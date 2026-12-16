@@ -37,6 +37,7 @@ const layerSetup = Layer.effectDiscard(
     // largest size until the last connection closes.
     // Keep statement journals and sort spills off the disk.
     yield* sql`PRAGMA temp_store = MEMORY;`;
+    yield* sql`PRAGMA mmap_size = 67108864;`;
     yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
     yield* runMigrations();
     yield* sql`PRAGMA optimize = 0x10012;`;

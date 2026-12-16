@@ -218,6 +218,7 @@ try {
   next.exec("PRAGMA busy_timeout = 5000;");
   next.exec("PRAGMA temp_store = MEMORY;");
   next.exec("PRAGMA cache_size = -16000;");
+  next.exec("PRAGMA mmap_size = 67108864;");
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -237,6 +238,8 @@ const buildEntry = (statement) => {
     statement,
     hasRows: cols.length > 0,
     singleKey: cols.length === 1 ? cols[0].name : null,
+    readBigInts: false,
+    returnArrays: false,
   };
 };
 const prepare = (sql, cached) => {
@@ -271,9 +274,15 @@ parentPort.on("message", (request) => {
     const entry = prepare(sql, cached);
     const statement = entry.statement;
     operation = "execute";
-    statement.setReadBigInts(safeIntegers);
     if (entry.hasRows) {
-      statement.setReturnArrays(values);
+      if (entry.readBigInts !== safeIntegers) {
+        statement.setReadBigInts(safeIntegers);
+        entry.readBigInts = safeIntegers;
+      }
+      if (entry.returnArrays !== values) {
+        statement.setReturnArrays(values);
+        entry.returnArrays = values;
+      }
       let rows = [];
       let bytes = 0;
       let pendingBatch = false;
@@ -308,7 +317,11 @@ parentPort.on("message", (request) => {
       parentPort.postMessage({ id, rows });
     } else {
       // A discarded result is read as BigInt: see the same line in the in-process client.
-      if (!raw) statement.setReadBigInts(true);
+      const wantBigInts = !raw ? true : safeIntegers;
+      if (entry.readBigInts !== wantBigInts) {
+        statement.setReadBigInts(wantBigInts);
+        entry.readBigInts = wantBigInts;
+      }
       const result = statement.run(...params);
       parentPort.postMessage({ id, rows: raw ? result : [] });
     }
