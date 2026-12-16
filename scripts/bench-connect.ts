@@ -308,6 +308,9 @@ try {
 
     const results: Record<string, unknown> = {};
 
+    // Let async post-listen host warmup (e.g. source identity digest) settle before steady-state connect trials.
+    await new Promise((r) => setTimeout(r, 250));
+
     for (const profile of profiles) {
       const shaper =
         profile.oneWayMs || profile.bytesPerSec
@@ -394,13 +397,18 @@ try {
           assert.equal(m2.status, 200);
 
           // E. Conditional reconnect using ETag / If-None-Match -> 304 Not Modified
-          assert.ok(nativeState.etag, "expected /api/state ETag");
+          const stateEtag = s2.etag ?? nativeState.etag;
+          assert.ok(stateEtag, "expected /api/state ETag");
           const tEtag = performance.now();
           const s304 = await getJson(targetPort, origin, "/api/state?native=1", {
-            "if-none-match": nativeState.etag!,
+            "if-none-match": stateEtag,
           });
           reconnectEtag304Samples.push(performance.now() - tEtag);
-          assert.equal(s304.status, 304);
+          assert.equal(
+            s304.status,
+            304,
+            `expected 304 on ${profile.name} r=${r} (sent=${stateEtag}, got=${s304.etag})`,
+          );
           assert.equal(s304.wireBytes, 0);
 
           wireBytes = {

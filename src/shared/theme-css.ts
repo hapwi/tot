@@ -94,7 +94,7 @@ export const THEME_GUIDE = [
   "Prefer overriding CSS variables on :root (light) and .dark (dark) over styling elements.",
   `Variables: ${THEME_COLOR_VARIABLES.join(", ")}.`,
   "It cannot load files: no @import, no image-set(), and url() only with data: or #id.",
-  `It holds ${THEME_CSS_MAX.toLocaleString("en-US")} characters, so keep any data: image near 30 KB.`,
+  `It holds ${String(THEME_CSS_MAX).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} characters, so keep any data: image near 30 KB.`,
   "Tot's own rules can be more specific. If a rule has no effect, add !important.",
   "Icons are `svg`; stroke-width restyles them.",
   "",
