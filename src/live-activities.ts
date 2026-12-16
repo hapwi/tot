@@ -143,12 +143,12 @@ function readable(key: string, inventory: LiveActivityInventory) {
       (scope.projectId ? entry.projectId === scope.projectId : entry.threadId === scope.threadId),
   );
 }
-const graphemes = new Intl.Segmenter();
+let graphemes: Intl.Segmenter | undefined;
 /** Swift's `prefix` counts characters, not UTF-16 units. */
 function prefix(text: string, length: number) {
   let result = "",
     count = 0;
-  for (const { segment } of graphemes.segment(text)) {
+  for (const { segment } of (graphemes ??= new Intl.Segmenter()).segment(text)) {
     if (count++ === length) break;
     result += segment;
   }

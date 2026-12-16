@@ -97,7 +97,7 @@ import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.
 import { CursorReviews, ORIGIN_HOST } from "./cursor-reviews.ts";
 import { ReviewQueue, type Detail as ReviewDetail } from "./review-queue.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
-import { sourceCommitOnly, sourceIdentity } from "./source-identity.ts";
+import { sourceCommitOnly, sourceIdentity, sourceIdentityAsync } from "./source-identity.ts";
 import { DesktopReleases, newerVersion, latestGitHubProjectRelease } from "./desktop-releases.ts";
 import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
@@ -785,15 +785,9 @@ const getServiceIdentity = () => {
   return cachedServiceIdentity;
 };
 const serviceIdentity: ReturnType<typeof sourceIdentity> = {
-  get sourceCommit() {
-    return getSourceCommit();
-  },
-  get sourceDirty() {
-    return getServiceIdentity().sourceDirty;
-  },
-  get sourceDigest() {
-    return getServiceIdentity().sourceDigest;
-  },
+  sourceCommit: getSourceCommit(),
+  sourceDirty: null,
+  sourceDigest: "",
 };
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const hostAppUpdates = new HostAppUpdates(
@@ -806,11 +800,14 @@ const hostAppUpdates = new HostAppUpdates(
     return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
   },
   () => serviceIdentity.sourceCommit,
-  () => stableHostMigrationBlocker(
-    new URL("./tot-chat-migrations.json", import.meta.url),
-    serviceIdentity.sourceDirty === false ? serviceIdentity.sourceCommit : null,
-    store.get("chat-t3-runtime"),
-  ),
+  () => {
+    const id = cachedServiceIdentity ?? getServiceIdentity();
+    return stableHostMigrationBlocker(
+      new URL("./tot-chat-migrations.json", import.meta.url),
+      id.sourceDirty === false ? id.sourceCommit : null,
+      store.get("chat-t3-runtime"),
+    );
+  },
 );
 const hostUpdateFrame = (view: ReturnType<HostAppUpdates["view"]>) =>
   `event: host-update\ndata: ${JSON.stringify(hostUpdateNotice(view))}\n\n`;
@@ -844,8 +841,12 @@ const pwaMetadataPaths = new Set([
 let agentsCache: Awaited<ReturnType<typeof allAgents>> | null = null;
 let agentsRequest: ReturnType<typeof allAgents> | null = null;
 
-for (const work of store.all("work"))
-  persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`) ?? undefined);
+for (const { id } of store.db
+  .prepare("SELECT substr(key, 11) AS id FROM settings WHERE key >= 'artifacts:' AND key < 'artifacts;'")
+  .all() as { id: string }[]) {
+  const work = store.all("work", "id=?", id)[0];
+  if (work) persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`) ?? undefined);
+}
 const projector = new StateProjector({
   store,
   t3,
@@ -886,7 +887,12 @@ stateFeed = new StateFeed(projector, (frame) => {
   for (const response of clients) writeEvent(response, text);
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
-const BROTLI_STATE_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 } };
+const BROTLI_STATE_OPTIONS = {
+  params: {
+    [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+    [zlibConstants.BROTLI_PARAM_QUALITY]: 6,
+  },
+};
 const stateResponseCache = new Map<
   string,
   { etag: string; raw: Buffer; gzip?: Buffer | null; br?: Buffer | null }
@@ -4520,6 +4526,17 @@ privateSettlement.start();
 keepIdleConnections(server);
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
+  if (!startup.signal.aborted && !cachedServiceIdentity) {
+    void sourceIdentityAsync().then((id) => {
+      if (startup.signal.aborted) return;
+      cachedServiceIdentity = id;
+      cachedSourceCommit = id.sourceCommit;
+      serviceIdentity.sourceCommit = id.sourceCommit;
+      serviceIdentity.sourceDirty = id.sourceDirty;
+      serviceIdentity.sourceDigest = id.sourceDigest;
+      stateFeed.invalidate(["connection"]);
+    });
+  }
   webhookRelays.online();
   if (!process.env.TOT_PUBLIC_ORIGIN && savedNetwork?.enabled && savedNetwork.mode === "embedded") {
     try {
@@ -4537,7 +4554,9 @@ server.listen(port, "127.0.0.1", () => {
         .refreshInstructions()
         .catch((error: unknown) => store.set("chat-instruction-error", errorMessage(error)));
     void pendingInputs.refresh();
-    void hapstackUpdates.check();
+    setTimeout(() => {
+      if (!startup.signal.aborted) void hapstackUpdates.check();
+    }, 500).unref();
     void engine.restoreReferences().catch((error) => {
       store.set("tracking-recovery-error", errorMessage(error));
       notify();
