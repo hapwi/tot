@@ -1850,19 +1850,19 @@ export const decodeRows =
     const syncFast = decode.syncFast;
     if (syncFast !== undefined) {
       return Effect.suspend(() => {
-        const result = new Array<A>(rows.length);
+        const result: Array<A> = [];
         for (let i = 0; i < rows.length; i++) {
           const decoded = syncFast(rows[i]!.payload_json);
           if (decoded === undefined) {
             return Effect.forEach(rows.slice(i), (row) => decode(row.payload_json)).pipe(
               Effect.map((tail) => {
-                for (let j = 0; j < tail.length; j++) result[i + j] = tail[j]!;
+                for (let j = 0; j < tail.length; j++) result.push(tail[j]!);
                 return result;
               }),
               Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
             );
           }
-          result[i] = decoded;
+          result.push(decoded);
         }
         return Effect.succeed(result);
       });

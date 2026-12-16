@@ -4101,7 +4101,7 @@ export const makeProjectionStoreSql: Effect.Effect<
       byIdentity.set(`${row.thread_id}\0${row.turn_item_id}`, row.payload_json);
     }
     const syncFast = decodeTurnItemPayload.syncFast;
-    const result = new Array<OrchestrationV2ProjectedTurnItem>(rows.length);
+    const result: Array<OrchestrationV2ProjectedTurnItem> = [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!;
       let item = row.synthetic;
@@ -4115,14 +4115,14 @@ export const makeProjectionStoreSql: Effect.Effect<
         }
         item = syncFast?.(payload) ?? (yield* decodeTurnItemPayload(payload));
       }
-      result[i] = {
+      result.push({
         position: row.position,
         sourceThreadId: row.sourceThreadId,
         ...(row.workerOrder === undefined ? {} : { workerOrder: row.workerOrder }),
         sourceItemId: row.sourceItemId,
         visibility: row.visibility,
         item,
-      };
+      });
     }
     return result;
   });
@@ -4331,18 +4331,18 @@ export const makeProjectionStoreSql: Effect.Effect<
             selectedRows.every((row) => row.preloadedPayloadJson !== undefined)
           ) {
             const syncFast = decodeTurnItemPayload.syncFast;
-            items = new Array<OrchestrationV2ProjectedTurnItem>(selectedRows.length);
+            items = [];
             for (let i = 0; i < selectedRows.length; i++) {
               const row = selectedRows[i]!;
               const payloadJson = row.preloadedPayloadJson!;
               const item = syncFast?.(payloadJson) ?? (yield* decodeTurnItemPayload(payloadJson));
-              items[i] = {
+              items.push({
                 position: row.canonicalPosition,
                 sourceThreadId: row.sourceThreadId,
                 sourceItemId: row.sourceItemId,
                 visibility: row.visibility,
                 item: projectTurnItemForWire(item),
-              };
+              });
             }
           } else {
             items = (
@@ -5969,7 +5969,7 @@ export const makeProjectionStoreSql: Effect.Effect<
       });
       const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
         yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
-      const states = new Array<ShellThreadState>(threadRows.length);
+      const states: Array<ShellThreadState> = [];
       for (let i = 0; i < threadRows.length; i++) {
         const row = threadRows[i]!;
         const stateInput = {
@@ -5979,8 +5979,9 @@ export const makeProjectionStoreSql: Effect.Effect<
           providerThreadsByThreadId,
           pendingTurnItemsByThreadId,
         };
-        states[i] =
-          shellThreadStateFromRowSync(stateInput) ?? (yield* shellThreadStateFromRow(stateInput));
+        states.push(
+          shellThreadStateFromRowSync(stateInput) ?? (yield* shellThreadStateFromRow(stateInput)),
+        );
       }
       const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
 
