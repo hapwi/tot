@@ -13,7 +13,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { makeCursorAuth, type CursorAuthOptions } from "./auth.ts";
-import { InMemoryCredentialStore } from "./sdk.ts";
+import { loadCursorSdk } from "./sdk.ts";
 
 const instanceId = ProviderInstanceId.make("cursor-personal");
 const owner = "owner-client";
@@ -23,7 +23,7 @@ const authorizationUrl = "https://cursor.com/loginDeepControl?challenge=test-cha
 const makeHarness = Effect.fn("makeCursorAuthHarness")(function* (
   overrides: Partial<CursorAuthOptions> = {},
 ) {
-  const store = new InMemoryCredentialStore();
+  const store = new (loadCursorSdk().InMemoryCredentialStore)();
   const complete = Promise.withResolvers<void>();
   const returned = Promise.withResolvers<void>();
   const now = yield* Clock.currentTimeMillis;
@@ -200,7 +200,7 @@ it.layer(NodeServices.layer)("CursorAuth", (it) => {
 
   it.effect("finishes saving a completed login atomically across the timeout", () =>
     Effect.gen(function* () {
-      const store = new InMemoryCredentialStore();
+      const store = new (loadCursorSdk().InMemoryCredentialStore)();
       const saving = Promise.withResolvers<void>();
       const finishSave = Promise.withResolvers<void>();
       const scope = yield* Scope.make();

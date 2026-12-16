@@ -3,8 +3,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import {
   officeBytes,
   officePath,
@@ -62,6 +60,10 @@ async function start(target: string, revision?: string) {
   await checkOffice(target, file.bytes);
   const ext = extname(target).toLowerCase();
   const root = await mkdtemp(join(tmpdir(), "tot-office-"));
+  const [{ Client }, { StdioClientTransport }] = await Promise.all([
+    import("@modelcontextprotocol/client"),
+    import("@modelcontextprotocol/client/stdio"),
+  ]);
   const client = new Client({ name: "tot", version: "1" });
   const id = randomUUID();
   const close = async () => {

@@ -1,8 +1,60 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+
+/** Fast commit lookup without hashing every source file or spawning git. */
+export function sourceCommitOnly(root = fileURLToPath(new URL("../", import.meta.url))): string | null {
+  try {
+    const release = JSON.parse(readFileSync(join(root, "tot-host-release.json"), "utf8"));
+    const metadata = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    if (
+      release.product === "Tot" &&
+      release.version === metadata.version &&
+      /^[a-f0-9]{40}$/.test(release.sourceCommit)
+    )
+      return release.sourceCommit as string;
+  } catch {
+    /* Fall through to reading git HEAD directly. */
+  }
+  try {
+    let gitDir = join(root, ".git");
+    const st = statSync(gitDir);
+    if (st.isFile()) {
+      const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitDir, "utf8"));
+      if (!match) return null;
+      gitDir = resolve(root, match[1].trim());
+    }
+    const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+    if (/^[a-f0-9]{40}$/.test(head)) return head;
+    const refMatch = /^ref:\s*(.+)$/.exec(head);
+    if (!refMatch) return null;
+    const ref = refMatch[1].trim();
+    const commonDir = (() => {
+      try {
+        return resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim());
+      } catch {
+        return gitDir;
+      }
+    })();
+    for (const base of [gitDir, commonDir]) {
+      try {
+        const sha = readFileSync(join(base, ref), "utf8").trim();
+        if (/^[a-f0-9]{40}$/.test(sha)) return sha;
+      } catch {}
+    }
+    try {
+      const packed = readFileSync(join(commonDir, "packed-refs"), "utf8");
+      for (const line of packed.split("\n")) {
+        if (line.startsWith("#") || line.startsWith("^")) continue;
+        const [sha, name] = line.trim().split(/\s+/);
+        if (name === ref && sha && /^[a-f0-9]{40}$/.test(sha)) return sha;
+      }
+    } catch {}
+  } catch {}
+  return null;
+}
 
 export function sourceIdentity(root = fileURLToPath(new URL("../", import.meta.url))) {
   const directory = join(root, "src");

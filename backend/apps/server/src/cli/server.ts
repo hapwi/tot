@@ -1,12 +1,18 @@
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Command, GlobalFlag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
+import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
+import { keepOutboundFetchOnHttp1 } from "../outboundHttp.ts";
 import { runServer } from "../server.ts";
 import { type CliServerFlags, resolveServerConfig, sharedServerCommandFlags } from "./config.ts";
 
@@ -67,3 +73,16 @@ export const serveCommand = Command.make("serve", { ...sharedServerCommandFlags 
     }),
   ),
 );
+
+export function runServerCliFastPath(commandName: "serve" | "start") {
+  keepOutboundFetchOnHttp1();
+  const rootCommand = Command.make("tot-chat", { ...sharedServerCommandFlags }).pipe(
+    Command.withDescription("Run the T3 Code server."),
+    Command.withSubcommands([commandName === "serve" ? serveCommand : startCommand]),
+  );
+  Command.run(rootCommand, { version: packageJson.version }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NetService.layer)),
+    NodeRuntime.runMain,
+  );
+}

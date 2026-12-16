@@ -46,7 +46,9 @@ type PushSend = (
 ) => Promise<unknown>;
 type VapidDetails = NonNullable<webpush.RequestOptions["vapidDetails"]>;
 import { createECDH, createHash, randomBytes } from "node:crypto";
-import * as webpush from "web-push";
+import { createRequire } from "node:module";
+import type * as webpush from "web-push";
+const loadWebPush = () => createRequire(import.meta.url)("web-push") as typeof webpush;
 import { workerEnvironment } from "./connections.ts";
 import { environmentClient, workerEnvironmentIds } from "./shipment-closeout.ts";
 import { taskResumeAuthorization, taskReview } from "./task-lifecycle.ts";
@@ -143,7 +145,8 @@ export class PushNotifications {
     pairing: Pick<Pairing, "instanceId" | "devices" | "active">,
     {
       env = process.env,
-      send = webpush.sendNotification.bind(webpush),
+      send = (subscription, payload, options) =>
+        loadWebPush().sendNotification(subscription, payload, options),
       now = Date.now,
     }: { env?: NodeJS.ProcessEnv; send?: PushSend; now?: () => number } = {},
   ) {
@@ -165,7 +168,7 @@ export class PushNotifications {
     this.enabled = false;
     if (env.TOT_PUSH_ENABLED === "1" && this.vapid) {
       try {
-        webpush.getVapidHeaders(
+        loadWebPush().getVapidHeaders(
           "https://web.push.apple.com",
           this.vapid.subject,
           this.vapid.publicKey,

@@ -32,7 +32,7 @@ import * as ServerConfig from "./config.ts";
 import { withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import { guardHttpResponseWriteErrors } from "./httpResponseErrorGuard.ts";
-import { fixPath } from "./os-jank.ts";
+import { fixPath, hydratePosixHome } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -735,7 +735,15 @@ const layerMakeServer = Layer.unwrap(
     const routesReady = yield* Deferred.make<void>();
     const layerLauncher = ServiceLauncherClient.layer;
 
-    yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
+    // Hydrate HOME immediately (microseconds), then hydrate login-shell PATH in background
+    // so slow login shells (~130-1000 ms) never delay HTTP server readiness.
+    yield* Effect.sync(() => hydratePosixHome(process.env));
+    yield* Effect.forkScoped(
+      Effect.delay(
+        fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared }),
+        Duration.millis(50),
+      ),
+    );
 
     const layerHttpListening = Layer.effectDiscard(
       Effect.gen(function* () {
