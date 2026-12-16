@@ -3,7 +3,6 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm, writeFile, link } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { relativePath } from "./workbench.ts";
 
 export const officeLimit = 50 * 1024 * 1024;
 export const editableOffice = (name: string) => /\.(docx|xlsx|pptx)$/i.test(name);
@@ -15,6 +14,7 @@ export type OfficeTarget = { root: string; path: string };
 export type ResolveOffice = () => Promise<OfficeTarget>;
 
 export async function officePath({ root, path }: OfficeTarget) {
+  const { relativePath } = await import("./workbench.ts");
   const name = relativePath(path);
   if (!editableOffice(name)) throw new Error("Choose a DOCX, XLSX or PPTX file.");
   const target = resolve(await realpath(root), name);

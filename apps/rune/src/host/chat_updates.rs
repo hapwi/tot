@@ -63,16 +63,35 @@ struct HistoryFrame {
 
 #[derive(Default)]
 struct ScopedHistory {
-    base: Option<(u64, Map<String, Value>)>,
+    base: Option<(u64, Value)>,
+}
+
+struct SizeCounter {
+    len: usize,
+    limit: usize,
+}
+
+impl std::io::Write for SizeCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.len = self.len.saturating_add(buf.len());
+        if self.len > self.limit {
+            return Err(std::io::Error::other("limit"));
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 impl ScopedHistory {
-    fn apply(&mut self, data: &str) -> Result<Option<(String, bool)>, ()> {
+    fn apply(&mut self, data: &str) -> Result<Option<(&Value, bool)>, ()> {
         let frame: HistoryFrame = serde_json::from_str(data).map_err(|_| ())?;
         if frame.v != 1 { return Err(()); }
         if self.base.as_ref().is_some_and(|(sequence, _)| *sequence >= frame.sequence) { return Ok(None); }
         let page = if let Some(base) = frame.base {
-            let (_, prior) = self.base.as_ref().filter(|(sequence, _)| *sequence == base).ok_or(())?;
+            let (_, prior_val) = self.base.as_ref().filter(|(sequence, _)| *sequence == base).ok_or(())?;
+            let prior = prior_val.as_object().ok_or(())?;
             if frame.reset || frame.page.is_some() { return Err(()); }
             let items = prior.get("items").and_then(Value::as_array).ok_or(())?;
             let drop = frame.drop.ok_or(())?;
@@ -93,10 +112,12 @@ impl ScopedHistory {
             page.get("items").and_then(Value::as_array).ok_or(())?;
             page
         };
-        let data = serde_json::to_string(&page).map_err(|_| ())?;
-        if data.len() > 128 * 1024 { return Err(()); }
-        self.base = Some((frame.sequence, page));
-        Ok(Some((data, frame.reset)))
+        let value = Value::Object(page);
+        let mut counter = SizeCounter { len: 0, limit: 128 * 1024 };
+        serde_json::to_writer(&mut counter, &value).map_err(|_| ())?;
+        self.base = Some((frame.sequence, value));
+        let (_, stored) = self.base.as_ref().unwrap();
+        Ok(Some((stored, frame.reset)))
     }
 
     fn identities(&self) -> Vec<(u64, String)> {
@@ -232,22 +253,24 @@ impl ChatUpdates {
                             if line.is_empty() && let Some(versioned) = history_event.take() {
                                 let Some((_, None, project, _)) = &scope else { break 'stream };
                                 let Some(data) = history_data.take() else { break 'stream };
-                                let (data, reset) = if versioned {
-                                    match compact.apply(&data) {
+                                let (page, reset) = if versioned {
+                                    let (page, reset) = match compact.apply(&data) {
                                         Ok(Some((window, reset))) => {
-                                            let identity = compact.identities();
-                                            let replaced = replaces_history(&observed, &identity);
-                                            observed = identity;
-                                            (window, reset || replaced)
+                                            let Ok(page) = HistoryPage::from_thread_value(window, *project) else { break 'stream };
+                                            (page, reset)
                                         }
                                         Ok(None) => continue,
                                         Err(()) => break 'stream,
-                                    }
+                                    };
+                                    let identity = compact.identities();
+                                    let replaced = replaces_history(&observed, &identity);
+                                    observed = identity;
+                                    (page, reset || replaced)
                                 } else {
                                     compact = ScopedHistory::default();
-                                    (data, false)
+                                    let Ok(page) = HistoryPage::from_thread_event(&data, *project) else { break 'stream };
+                                    (page, false)
                                 };
-                                let Ok(page) = HistoryPage::from_thread_event(&data, *project) else { break 'stream };
                                 let mut latest = pending.history.lock().unwrap();
                                 latest.0 = Some(page);
                                 latest.1 |= reset;
