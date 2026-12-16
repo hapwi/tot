@@ -5,7 +5,10 @@ import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { parse as parseYamlDocument } from "yaml";
+
+let yamlParsePromise: Promise<typeof import("yaml").parse> | undefined;
+const loadYamlParse = () =>
+  Effect.promise(() => (yamlParsePromise ??= import("yaml").then((m) => m.parse)));
 
 /**
  * The home directory the agent expands `~` against, matching Python's
@@ -89,7 +92,11 @@ const readIfPresent = <A, R>(
     }),
   );
 
-function parseSkillFrontmatter(contents: string, fileName: string) {
+function parseSkillFrontmatter(
+  contents: string,
+  fileName: string,
+  parseYamlDocument: typeof import("yaml").parse,
+) {
   const start = contents.indexOf("---");
   if (start === -1) return undefined;
   const end = contents.indexOf("---", start + 3);
@@ -201,7 +208,8 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       const skillPath = path.join(directory, skillFileName);
       const contents = yield* readSkill(skillPath, budget);
       if (contents === undefined) return;
-      const skill = parseSkillFrontmatter(contents, skillFileName);
+      const parseYaml = yield* loadYamlParse();
+      const skill = parseSkillFrontmatter(contents, skillFileName, parseYaml);
       if (!skill || skillsByName.has(skill.name)) return;
       skillsByName.set(skill.name, {
         ...skill,
