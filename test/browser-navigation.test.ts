@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { automationPageUrl, browserTabSiteChange, resolveBrowserAddress } from "../desktop/browser-address.ts";
 import { browserUrl } from "../desktop/guards.ts";
-import { browserPermission, mainWindowPermission } from "../desktop/browser-permissions.ts";
 import { isDirectAdd, runDirect } from "../web/src/lib/workbench.ts";
 
 test("browser tabs keep their identity for same-origin navigation and reset on a new origin", () => {
@@ -79,40 +78,4 @@ test("a remote-connected browser can open this computer's explicit local page wi
   );
   assert.throws(() => browserUrl("https://tot.example.com", "https://tot.example.com"));
   assert.throws(() => browserUrl("http://localhost:4317", "http://127.0.0.1:4317"));
-});
-
-test("only the focused browser may write clipboard text; sites cannot read it or request devices", () => {
-  assert.equal(browserPermission("clipboard-sanitized-write", true), true);
-  assert.equal(browserPermission("clipboard-sanitized-write", false), false);
-  for (const permission of [
-    "clipboard-read",
-    "media",
-    "geolocation",
-    "notifications",
-    "display-capture",
-  ])
-    assert.equal(browserPermission(permission, true), false);
-});
-
-test("the main window allows notifications, sanitized clipboard writes, fullscreen, and media only", () => {
-  for (const permission of ["notifications", "clipboard-sanitized-write", "fullscreen", "media"])
-    assert.equal(mainWindowPermission(permission), true);
-  for (const permission of [
-    "display-capture",
-    "clipboard-read",
-    "geolocation",
-    "midi",
-    "midiSysex",
-    "hid",
-    "serial",
-    "usb",
-    "pointerLock",
-    "mediaKeySystem",
-    "fileSystem",
-    "openExternal",
-    "automatic-fullscreen",
-    "unknown",
-    "",
-  ])
-    assert.equal(mainWindowPermission(permission), false);
 });

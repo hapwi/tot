@@ -80,7 +80,7 @@ export type BrowserLoginStatus = {
   profile: "Tot on this device";
   partition: "persist:tot-project-preview";
   storage: StorageCapability;
-  passkeys?: import("./browser-passkeys.ts").PasskeyStatus;
+  passkeys?: { status: "system" | "touch-id" | "unavailable"; message: string };
   import: CookieImportState;
 };
 export type BrowserLoginRequest =

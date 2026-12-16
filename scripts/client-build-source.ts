@@ -10,7 +10,6 @@ const shellInputs = [
   "public/push-worker.ts",
   "src",
   ":(exclude)src/theme-init.js",
-  "scripts/source-build.ts",
   "scripts/client-build-source.ts",
   "vite.config.ts",
   "LICENSE",

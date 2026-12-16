@@ -1,4 +1,4 @@
-import { runtimeSource } from "./scripts/source-build.ts";
+import { runtimeSource } from "./src/runtime-source.ts";
 import { shellBuildSource, writeShellBuildManifest } from "./scripts/client-build-source.ts";
 import {
   cpSync,

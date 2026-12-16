@@ -1,4 +1,3 @@
-import type { IpcMainInvokeEvent, Rectangle } from "electron";
 import { normalizeBrowserUrl } from "./browser-address.ts";
 export function serviceOrigin(value: string | URL) {
   const url = new URL(value);
@@ -35,7 +34,8 @@ export function browserUrl(value: unknown, blockedOrigin?: string) {
     throw new Error("The Tot app cannot be opened inside its own browser. Choose another address.");
   return url.href;
 }
-type SenderFrame = Pick<NonNullable<IpcMainInvokeEvent["senderFrame"]>, "url">;
+type SenderFrame = { url: string };
+type BoundsRect = { x: number; y: number; width: number; height: number };
 export function trustedSender(
   event: { sender: object; senderFrame: SenderFrame | null },
   webContents: { mainFrame: SenderFrame },
@@ -50,7 +50,7 @@ export function trustedSender(
     throw new Error("Desktop controls are only available to the trusted Tot app frame.");
 }
 export function previewBounds(
-  input: Partial<Rectangle> | null | undefined,
+  input: Partial<BoundsRect> | null | undefined,
   size: readonly number[],
   zoom = 1,
   rounding: "nearest" | "inside" = "nearest",
