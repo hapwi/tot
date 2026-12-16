@@ -170,12 +170,22 @@ fn token_shaped(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
-fn client() -> Result<Client, String> {
-    Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())
+fn client() -> Result<&'static Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .redirect(Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .pool_idle_timeout(Duration::from_secs(20))
+                .tcp_keepalive(Duration::from_secs(10))
+                .tcp_nodelay(true)
+                .timeout(Duration::from_secs(15))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 /// The serialized origin of an HTTPS address with no path, query, fragment or credentials.
 fn https_origin(value: &str) -> Option<String> {

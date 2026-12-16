@@ -127,11 +127,17 @@ impl DesktopClient {
             }
             None => origin.origin().ascii_serialization(),
         };
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(10))
+            .tcp_nodelay(true);
+        if local {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build().map_err(|e| e.to_string())?;
         Ok(Self {
             origin,
             request_origin,
@@ -164,6 +170,7 @@ impl DesktopClient {
     fn execute<T: serde::de::DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
         let mut request = request
             .header("accept", "application/json")
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
             .header("origin", &self.request_origin);
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
@@ -171,13 +178,16 @@ impl DesktopClient {
         if !self.instance.is_empty() {
             request = request.header("x-tot-instance", &self.instance);
         }
-        let response = request
+        let mut response = request
             .send()
             .map_err(|_| "Could not reach the Tot host.")?;
+        let is_gzip = response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"gzip"));
         if !response.status().is_success() {
             let status = response.status();
-            let detail = response
-                .json::<Value>()
+            let detail = Self::decode_json::<Value>(&mut response, is_gzip)
                 .ok()
                 .and_then(|v| {
                     v.get("error")?
@@ -197,9 +207,26 @@ impl DesktopClient {
         {
             return Err("The host identity changed. Reconnect to Tot.".into());
         }
-        response
-            .json()
+        Self::decode_json(&mut response, is_gzip)
             .map_err(|_| "The host returned an unreadable response.".into())
+    }
+
+    fn decode_json<T: serde::de::DeserializeOwned>(
+        response: &mut reqwest::blocking::Response,
+        is_gzip: bool,
+    ) -> Result<T, ()> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        response.read_to_end(&mut bytes).map_err(|_| ())?;
+        if is_gzip {
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut decoded)
+                .map_err(|_| ())?;
+            serde_json::from_slice(&decoded).map_err(|_| ())
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| ())
+        }
     }
 
     pub(super) fn post_json<T: serde::de::DeserializeOwned>(

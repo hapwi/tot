@@ -160,6 +160,7 @@ fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result
     use supervisor::{ListenError, RequestError};
 
     let deadline = Instant::now() + grace;
+    let mut poll_ms = 15u64;
     loop {
         {
             let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -206,7 +207,8 @@ fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result
                 "Tot’s service supervisor didn’t become ready. Try starting the host again.".into(),
             );
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms * 2).min(150);
     }
 }
 
@@ -214,12 +216,15 @@ fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result
 pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
     let client = Client::builder()
         .redirect(Policy::none())
+        .no_proxy()
+        .tcp_nodelay(true)
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| e.to_string())?;
     let directory = receipt.base.join("supervisor");
     let mut owned = start_supervised(&directory, &receipt.instance_id, Duration::from_secs(75))?;
     let deadline = Instant::now() + Duration::from_secs(45);
+    let mut poll_ms = 10u64;
     loop {
         let identity = identity(&client, &receipt.origin, &receipt.instance_id);
         if matches!(identity, Identity::Other) {
@@ -250,7 +255,8 @@ pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
         if Instant::now() >= deadline {
             break;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms * 2).min(100);
     }
     if owned {
         stop_owned(false);
