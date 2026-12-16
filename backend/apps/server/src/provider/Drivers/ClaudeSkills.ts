@@ -5,7 +5,10 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
-import { parse as parseYamlDocument } from "yaml";
+
+let yamlParsePromise: Promise<typeof import("yaml").parse> | undefined;
+const loadYamlParse = () =>
+  Effect.promise(() => (yamlParsePromise ??= import("yaml").then((m) => m.parse)));
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
@@ -50,7 +53,10 @@ function parseFrontmatterBoolean(value: unknown): boolean | undefined {
   }
 }
 
-function parseSkillFrontmatter(contents: string): SkillFrontmatter {
+function parseSkillFrontmatter(
+  contents: string,
+  parseYamlDocument: typeof import("yaml").parse,
+): SkillFrontmatter {
   const match = FRONTMATTER_PATTERN.exec(contents);
   if (!match) {
     return { kind: "missing" };
@@ -296,7 +302,8 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         continue;
       }
 
-      const frontmatter = parseSkillFrontmatter(contents);
+      const parseYaml = yield* loadYamlParse();
+      const frontmatter = parseSkillFrontmatter(contents, parseYaml);
       if (frontmatter.kind === "malformed") {
         continue;
       }

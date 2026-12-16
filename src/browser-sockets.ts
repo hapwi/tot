@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocketServer, WebSocket } from "ws";
+import type { WebSocket, WebSocketServer } from "ws";
+
+const WS_OPEN = 1;
 
 export type BrowserSink = {
   readonly destroyed: boolean;
@@ -20,13 +22,13 @@ export function socketSink(socket: WebSocket, role: "device" | "runtime" = "devi
     );
   return {
     get destroyed() {
-      return socket.readyState !== WebSocket.OPEN;
+      return socket.readyState !== WS_OPEN;
     },
     get writableLength() {
       return socket.bufferedAmount;
     },
     write(value) {
-      if (socket.readyState !== WebSocket.OPEN) return false;
+      if (socket.readyState !== WS_OPEN) return false;
       const bytes = Buffer.byteLength(value);
       if (socket.bufferedAmount + bytes > 32 * 1024 * 1024) {
         socket.terminate();
@@ -56,13 +58,20 @@ export class BrowserSockets {
     string,
     { expires: number; path: string; owner?: string; accept: (socket: WebSocket) => void }
   >();
-  private server = new WebSocketServer({
-    noServer: true,
-    clientTracking: false,
-    maxPayload: 32 * 1024 * 1024,
-    perMessageDeflate: false,
-    handleProtocols: (protocols) => (protocols.has("tot-browser-v1") ? "tot-browser-v1" : false),
-  });
+  private serverPromise: Promise<WebSocketServer> | undefined;
+  private getServer() {
+    return (this.serverPromise ??= import("ws").then(
+      ({ WebSocketServer: Server }) =>
+        new Server({
+          noServer: true,
+          clientTracking: false,
+          maxPayload: 32 * 1024 * 1024,
+          perMessageDeflate: false,
+          handleProtocols: (protocols) =>
+            protocols.has("tot-browser-v1") ? "tot-browser-v1" : false,
+        }),
+    ));
+  }
   ticket(path: string, accept: (socket: WebSocket) => void, owner?: string) {
     for (const [ticket, value] of this.tickets)
       if (value.expires <= Date.now() || (owner && value.owner === owner))
@@ -91,24 +100,28 @@ export class BrowserSockets {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       return;
     }
-    this.server.handleUpgrade(req, socket, head, (peer) => {
-      peer.on("error", () => peer.terminate());
-      let alive = true;
-      peer.on("pong", () => {
-        alive = true;
-      });
-      const heartbeat = setInterval(() => {
-        if (!alive) return peer.terminate();
-        alive = false;
-        if (peer.readyState === WebSocket.OPEN) peer.ping();
-      }, 15000);
-      heartbeat.unref();
-      peer.once("close", () => clearInterval(heartbeat));
-      try {
-        value.accept(peer);
-      } catch {
-        peer.terminate();
-      }
-    });
+    void this.getServer().then(
+      (server) =>
+        server.handleUpgrade(req, socket, head, (peer) => {
+          peer.on("error", () => peer.terminate());
+          let alive = true;
+          peer.on("pong", () => {
+            alive = true;
+          });
+          const heartbeat = setInterval(() => {
+            if (!alive) return peer.terminate();
+            alive = false;
+            if (peer.readyState === WS_OPEN) peer.ping();
+          }, 15000);
+          heartbeat.unref();
+          peer.once("close", () => clearInterval(heartbeat));
+          try {
+            value.accept(peer);
+          } catch {
+            peer.terminate();
+          }
+        }),
+      () => socket.destroy(),
+    );
   }
 }

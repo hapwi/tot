@@ -12,8 +12,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
-import { parse as parseYamlDocument } from "yaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+
+let yamlParsePromise: Promise<typeof import("yaml").parse> | undefined;
+const loadYamlParse = () =>
+  Effect.promise(() => (yamlParsePromise ??= import("yaml").then((m) => m.parse)));
 
 const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const SKILL_MENTION_PATTERN =
@@ -84,7 +87,10 @@ function parseFrontmatterBoolean(value: unknown): boolean | undefined {
   }
 }
 
-function parseSkillFrontmatter(contents: string): CursorSkillFrontmatter | undefined {
+function parseSkillFrontmatter(
+  contents: string,
+  parseYamlDocument: typeof import("yaml").parse,
+): CursorSkillFrontmatter | undefined {
   const match = FRONTMATTER_PATTERN.exec(contents);
   if (!match) return { cliVisible: true };
 
@@ -164,7 +170,8 @@ const discoverSkillsInRoot = Effect.fn("discoverCursorSkillsInRoot")(function* (
         const contents = yield* orUndefined(fileSystem.readFileString(skillPath));
         if (contents !== undefined) {
           input.budget.remainingBytes -= skillInfo.size;
-          frontmatter = parseSkillFrontmatter(contents);
+          const parseYaml = yield* loadYamlParse();
+          frontmatter = parseSkillFrontmatter(contents, parseYaml);
         }
       }
       const name = path.basename(directory).trim();
