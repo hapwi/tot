@@ -1,4 +1,3 @@
-import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
@@ -129,10 +128,16 @@ function jsonByteLength(value: unknown): number {
     case "boolean":
       return value ? 4 : 5;
     case "object": {
-      if (DateTime.isDateTime(value)) {
-        const ms = DateTime.toEpochMillis(value);
-        if (ms >= ISO_UTC_MS_MIN && ms <= ISO_UTC_MS_MAX) return 26;
-        return jsonStringByteLength(DateTime.formatIso(value));
+      const epochMs = (value as { readonly epochMilliseconds?: unknown }).epochMilliseconds;
+      if (
+        typeof epochMs === "number" &&
+        typeof (value as { readonly toJSON?: unknown }).toJSON === "function"
+      ) {
+        if (epochMs >= ISO_UTC_MS_MIN && epochMs <= ISO_UTC_MS_MAX) return 26;
+        const serialized = (value as { readonly toJSON: () => unknown }).toJSON();
+        return typeof serialized === "string"
+          ? jsonStringByteLength(serialized)
+          : jsonByteLength(serialized);
       }
       if (Array.isArray(value)) {
         let bytes = 2;

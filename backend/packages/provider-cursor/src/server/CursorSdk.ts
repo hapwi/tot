@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 
 import type { Agent, createAgentPlatform } from "@cursor/sdk";
 import type { SqliteLocalAgentStore } from "@cursor/sdk/sqlite";
-import { loadCursorSdk, loadCursorSdkSqlite } from "./sdk.ts";
+import * as sdkModule from "./sdk.ts";
 
 /**
  * The SDK listens for that error, then rejects an internal promise nothing awaits.
@@ -76,13 +76,19 @@ export const layer = Layer.effect(
     Effect.as(
       CursorSdk.of({
         get Agent() {
-          return loadCursorSdk().Agent;
+          const mock = (sdkModule as { readonly Agent?: typeof Agent }).Agent;
+          return mock ?? sdkModule.loadCursorSdk().Agent;
         },
         get createAgentPlatform() {
-          return loadCursorSdk().createAgentPlatform;
+          const mock = (sdkModule as { readonly createAgentPlatform?: typeof createAgentPlatform })
+            .createAgentPlatform;
+          return mock ?? sdkModule.loadCursorSdk().createAgentPlatform;
         },
         get SqliteLocalAgentStore() {
-          return loadCursorSdkSqlite().SqliteLocalAgentStore;
+          const mock = (
+            sdkModule as { readonly SqliteLocalAgentStore?: typeof SqliteLocalAgentStore }
+          ).SqliteLocalAgentStore;
+          return mock ?? sdkModule.loadCursorSdkSqlite().SqliteLocalAgentStore;
         },
       }),
     ),
