@@ -52,7 +52,37 @@ export function boundedRecentHistory(value: unknown): Page | null {
   );
 }
 
-export function scopedHistoryFrame(previous: Base | undefined, sequence: number, page: Page) {
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  let aCount = 0;
+  for (const key in ao) {
+    if (!Object.prototype.hasOwnProperty.call(ao, key) || ao[key] === undefined) continue;
+    aCount++;
+    if (!jsonEqual(ao[key], bo[key])) return false;
+  }
+  let bCount = 0;
+  for (const key in bo) {
+    if (!Object.prototype.hasOwnProperty.call(bo, key) || bo[key] === undefined) continue;
+    bCount++;
+  }
+  return aCount === bCount;
+}
+
+export function scopedHistoryFrame(
+  previous: Base | undefined,
+  sequence: number,
+  page: Page,
+  pageJson?: string,
+) {
   let reset = false;
   let patch: Patch | undefined;
   if (previous) {
@@ -72,14 +102,17 @@ export function scopedHistoryFrame(previous: Base | undefined, sequence: number,
     if (!reset && drop >= 0) {
       let keep = 0;
       while (keep < page.items.length && drop + keep < old.length &&
-        JSON.stringify(old[drop + keep]) === JSON.stringify(page.items[keep])) keep++;
+        jsonEqual(old[drop + keep], page.items[keep])) keep++;
       const { items: _old, ...oldMeta } = previous.page;
       const { items, ...meta } = page;
       patch = { base: previous.sequence, drop, keep, items: items.slice(keep),
-        ...(JSON.stringify(meta) === JSON.stringify(oldMeta) ? {} : { meta }) };
+        ...(jsonEqual(meta, oldMeta) ? {} : { meta }) };
     }
   }
-  const snapshot = JSON.stringify({ v: 1, sequence, page, ...(reset ? { reset } : {}) });
+  const snapshot =
+    pageJson !== undefined
+      ? `{"v":1,"sequence":${sequence},"page":${pageJson}${reset ? ',"reset":true' : ""}}`
+      : JSON.stringify({ v: 1, sequence, page, ...(reset ? { reset } : {}) });
   const delta = patch && JSON.stringify({ v: 1, sequence, ...patch });
   return delta && Buffer.byteLength(delta) + 64 < Buffer.byteLength(snapshot) ? delta : snapshot;
 }

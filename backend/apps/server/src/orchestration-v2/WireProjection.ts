@@ -103,16 +103,22 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
         item.outputIndicatesFailure === true ||
         (item.exitCode !== undefined && item.exitCode !== 0) ||
         (output !== undefined &&
-          toolOutputIndicatesFailure(output.slice(0, MAX_DETAIL_STRING_BYTES)));
+          toolOutputIndicatesFailure(
+            output.length > MAX_DETAIL_STRING_BYTES
+              ? output.slice(0, MAX_DETAIL_STRING_BYTES)
+              : output,
+          ));
       return {
         ...projected,
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() ? { outputOmitted: true } : {}),
+        ...(output !== undefined && output.length > 0 && /\S/.test(output)
+          ? { outputOmitted: true }
+          : {}),
       };
     }
     case "file_change": {
       const { diffStr, oldStr: _old, newStr: _new, ...projected } = item;
-      return item.status === "failed" && diffStr?.trim()
+      return item.status === "failed" && diffStr !== undefined && /\S/.test(diffStr)
         ? { ...projected, diffStr: truncateDetail(diffStr) }
         : projected;
     }
@@ -140,7 +146,7 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
 
 function hasDynamicValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;
-  if (typeof value === "string") return value.trim().length > 0;
+  if (typeof value === "string") return value.length > 0 && /\S/.test(value);
   if (Array.isArray(value)) return value.length > 0;
   return typeof value !== "object" || Object.keys(value).length > 0;
 }

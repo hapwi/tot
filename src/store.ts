@@ -110,6 +110,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS messages_project ON messages(project_id, created_at);`);
     this.db.exec("CREATE INDEX IF NOT EXISTS messages_work ON messages(work_id)");
     this.db.exec("CREATE INDEX IF NOT EXISTS messages_timeline ON messages(created_at)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS work_status ON work(status)");
     // Task settlement finds a worker run's report by its run on every state refresh. Without this
     // index each lookup parses every stored report, which stalled the host for seconds at a time.
     this.db.exec(`CREATE INDEX IF NOT EXISTS settings_worker_report_run ON settings(

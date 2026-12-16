@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
@@ -81,12 +82,96 @@ export class InvalidThreadHistoryCursorError extends Error {
   }
 }
 
+function jsonStringByteLength(value: string): number {
+  let bytes = 2;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      if (code === 0x22 || code === 0x5c) {
+        bytes += 2;
+      } else if (code < 0x20) {
+        bytes +=
+          code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d ? 2 : 6;
+      } else {
+        bytes += 1;
+      }
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i += 1;
+          continue;
+        }
+      }
+      bytes += 6;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+const ISO_UTC_MS_MIN = -62167219200000; // 0000-01-01T00:00:00.000Z
+const ISO_UTC_MS_MAX = 253402300799999; // 9999-12-31T23:59:59.999Z
+
+function jsonByteLength(value: unknown): number {
+  if (value === null) return 4;
+  switch (typeof value) {
+    case "string":
+      return jsonStringByteLength(value);
+    case "number":
+      return Number.isFinite(value) ? String(value).length : 4;
+    case "boolean":
+      return value ? 4 : 5;
+    case "object": {
+      if (DateTime.isDateTime(value)) {
+        const ms = DateTime.toEpochMillis(value);
+        if (ms >= ISO_UTC_MS_MIN && ms <= ISO_UTC_MS_MAX) return 26;
+        return jsonStringByteLength(DateTime.formatIso(value));
+      }
+      if (Array.isArray(value)) {
+        let bytes = 2;
+        for (let i = 0; i < value.length; i++) {
+          if (i > 0) bytes += 1;
+          const el = value[i];
+          bytes += el === undefined || typeof el === "function" || typeof el === "symbol"
+            ? 4
+            : jsonByteLength(el);
+        }
+        return bytes;
+      }
+      if (typeof (value as { toJSON?: unknown }).toJSON === "function") {
+        const serialized = (value as { toJSON: () => unknown }).toJSON();
+        return serialized === undefined ? 0 : jsonByteLength(serialized);
+      }
+      let bytes = 2;
+      let first = true;
+      for (const key in value as Record<string, unknown>) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+        const prop = (value as Record<string, unknown>)[key];
+        if (prop === undefined || typeof prop === "function" || typeof prop === "symbol") continue;
+        if (!first) bytes += 1;
+        first = false;
+        bytes += jsonStringByteLength(key) + 1 + jsonByteLength(prop);
+      }
+      return bytes;
+    }
+    default:
+      return 0;
+  }
+}
+
 function bytesOfJson(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
+  return jsonByteLength(value);
 }
 
 export function projectedRowEncodedBytes(row: HistoryRow): number {
-  return bytesOfJson(row);
+  return jsonByteLength(row);
 }
 
 /**
@@ -98,9 +183,25 @@ export function projectedRowBoundedSnapshotEncodedBytes(
   row: OrchestrationV2ProjectedTurnItem,
   threadId: ThreadId | string,
 ): number {
-  const rowBytes = projectedRowEncodedBytes(row);
+  const itemBytes = jsonByteLength(row.item);
+  // Wrapper fields: position, visibility, sourceThreadId, sourceItemId, optional workerOrder, item
+  let wrapperBytes =
+    2 + // {}
+    11 + // "position":
+    String(row.position).length +
+    14 + // ,"visibility":
+    jsonStringByteLength(row.visibility) +
+    18 + // ,"sourceThreadId":
+    jsonStringByteLength(String(row.sourceThreadId)) +
+    16 + // ,"sourceItemId":
+    jsonStringByteLength(String(row.sourceItemId)) +
+    8; // ,"item":
+  if (row.workerOrder !== undefined) {
+    wrapperBytes += 15 + String(row.workerOrder).length; // ,"workerOrder":
+  }
+  const rowBytes = wrapperBytes + itemBytes;
   if (row.visibility === "local" || String(row.sourceThreadId) === String(threadId)) {
-    return rowBytes + bytesOfJson(row.item);
+    return rowBytes + itemBytes;
   }
   return rowBytes;
 }

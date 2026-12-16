@@ -447,37 +447,48 @@ export class StateProjector {
       position: position as number | null,
     }));
     if (!before) {
-      const answered = new Set(
-        messages
-          .filter((row: { role: string }) => row.role === "assistant")
-          .map((row) => row.work_id),
-      );
-      for (const work of store.all(
-        "work",
-        "status NOT IN ('completed','failed','cancelled','interrupted','rolled_back','blocked')",
-      )) {
-        const preview = !answered.has(work.id) ? store.get(`live-response:${work.id}`) : null;
-        if (
-          preview?.text &&
-          !messages.some((row: { id: string }) => row.id === `${work.id}:result`)
+      const activeWork = this.store
+        .statement(
+          "SELECT id, project_id FROM work WHERE status NOT IN ('completed','failed','cancelled','interrupted','rolled_back','blocked')",
         )
-          messages.push({
-            ...this.message(
-              {
-                id: `${work.id}:result`,
-                project_id: work.project_id,
-                role: "assistant",
-                text: preview.text,
-                work_id: work.id,
-                created_at: preview.createdAt,
-                streaming: true,
-              },
-              store,
-            ),
-            position: null,
-          });
+        .all() as unknown as { id: string; project_id: string }[];
+      if (activeWork.length) {
+        const answered = new Set(
+          messages
+            .filter((row: { role: string }) => row.role === "assistant")
+            .map((row) => row.work_id),
+        );
+        let appended = false;
+        for (const work of activeWork) {
+          const preview = !answered.has(work.id) ? store.get(`live-response:${work.id}`) : null;
+          if (
+            preview?.text &&
+            !messages.some((row: { id: string }) => row.id === `${work.id}:result`)
+          ) {
+            appended = true;
+            messages.push({
+              ...this.message(
+                {
+                  id: `${work.id}:result`,
+                  project_id: work.project_id,
+                  role: "assistant",
+                  text: preview.text,
+                  work_id: work.id,
+                  created_at: preview.createdAt,
+                  streaming: true,
+                },
+                store,
+              ),
+              position: null,
+            });
+          }
+        }
+        if (appended) {
+          messages.sort((a: { created_at: string }, b) =>
+            a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
+          );
+        }
       }
-      messages.sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
     }
     return { messages, hasOlder, cursor };
   }
@@ -682,6 +693,7 @@ export class StateProjector {
     } as ProjectionRead;
     const value = this.work(row, tracked);
     store.selections = tracked.selections;
+    store.queueByWorkId = tracked.queueByWorkId;
     this.workCache.set(row.id, { value, dependencies });
     return value;
   }
