@@ -181,15 +181,16 @@ export type DesktopBridge = {
     tabId: string;
     feed?: boolean;
     page?: boolean;
-  }): Promise<
-    import("../../../desktop/video-picture-in-picture.ts").VideoPictureInPictureResult | void
-  >;
+  }): Promise<"opened" | "closed" | "unavailable" | "blocked" | void>;
   closeWindow?(): Promise<void>;
   getBrowserClientId?(): Promise<string | undefined>;
   setMiniChatShortcut?(enabled: boolean): Promise<void>;
   subscribeWorkbenchShortcut?(
     listener: (shortcut:
-      | import("../../../desktop/rune-workspace.ts").WorkspaceDestination
+      | "main-chat"
+      | "work-area"
+      | "usage"
+      | "settings"
       | "close-tab"
       | "new-browser-tab"
       | "show-browser-toolbar"
