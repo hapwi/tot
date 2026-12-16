@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - OAuth loopback listener and PKCE use Node APIs.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
-import type { createRemoteJWKSet, jwtVerify } from "jose";
+import type { createRemoteJWKSet } from "jose";
 let josePromise: Promise<typeof import("jose")> | undefined;
 const loadJose = () => (josePromise ??= import("jose"));
 import {
