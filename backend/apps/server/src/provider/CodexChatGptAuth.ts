@@ -1,7 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - OAuth loopback listener and PKCE use Node APIs.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import type { createRemoteJWKSet, jwtVerify } from "jose";
+let josePromise: Promise<typeof import("jose")> | undefined;
+const loadJose = () => (josePromise ??= import("jose"));
 import {
   ProviderSetupError,
   type ChatGptReconnectProfile,
@@ -145,8 +147,9 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         ].some((url) => new URL(url).origin !== result.issuer))
     )
       return yield* failure("discover", "ChatGPT sign-in configuration could not be verified.");
+    const jose = yield* Effect.promise(loadJose);
     metadata = result;
-    jwks = createRemoteJWKSet(new URL(result.jwks_uri));
+    jwks = jose.createRemoteJWKSet(new URL(result.jwks_uri));
     return result;
   });
   const readSessions = store.get.pipe(
@@ -509,7 +512,8 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         );
       const identity = yield* Effect.tryPromise({
         try: async () => {
-          const { payload } = await jwtVerify(tokens.id_token!, jwks!, {
+          const { jwtVerify: verify } = await loadJose();
+          const { payload } = await verify(tokens.id_token!, jwks!, {
             issuer: endpoints.issuer,
             audience: clientId,
             algorithms: ["RS256", "ES256"],
@@ -810,13 +814,15 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
           "The transferred ChatGPT connection is invalid or expired.",
         );
       const identity = yield* Effect.tryPromise({
-        try: () =>
-          jwtVerify(credentials.idToken, jwks!, {
+        try: async () => {
+          const { jwtVerify: verify } = await loadJose();
+          return verify(credentials.idToken, jwks!, {
             issuer: endpoints.issuer,
             audience: credentials.clientId,
             algorithms: ["RS256", "ES256"],
             clockTolerance: 5,
-          }),
+          });
+        },
         catch: () => failure("import", "The transferred ChatGPT identity could not be verified."),
       });
       if (

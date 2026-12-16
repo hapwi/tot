@@ -22,7 +22,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import * as EffectAcpClient from "effect-acp/client";
+import type * as EffectAcpClient from "effect-acp/client";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
@@ -1668,6 +1668,7 @@ export const make = (
       Effect.forkIn(runtimeScope),
     );
 
+    const EffectAcpClient = yield* Effect.promise(() => import("effect-acp/client"));
     const acpContext = yield* Layer.build(
       EffectAcpClient.layerChildProcess(child, {
         ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),

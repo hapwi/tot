@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
-import * as AcpWireSchema from "effect-acp/schema-v1";
+import type * as AcpWireSchema from "effect-acp/schema-v1";
 
 import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
 
@@ -37,7 +37,96 @@ const decodeNativeToolFields = Schema.decodeUnknownOption(NativeToolFields);
 const decodeSingleAnswer = Schema.decodeUnknownOption(
   Schema.Union([Schema.String, Schema.Tuple([Schema.String])]),
 );
-const decodeToolCallContent = Schema.decodeUnknownOption(AcpWireSchema.ToolCallContent);
+const isOptionalMeta = (value: unknown): boolean =>
+  value === undefined || value === null || (typeof value === "object" && !Array.isArray(value));
+const isOptionalNullableString = (value: unknown): boolean =>
+  value === undefined || value === null || typeof value === "string";
+const isOptionalAnnotations = (value: unknown): boolean => {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  const a = value as Record<string, unknown>;
+  if (
+    a.audience !== undefined &&
+    a.audience !== null &&
+    (!Array.isArray(a.audience) ||
+      !a.audience.every((role) => role === "assistant" || role === "user"))
+  ) {
+    return false;
+  }
+  if (!isOptionalNullableString(a.lastModified)) return false;
+  if (a.priority !== undefined && a.priority !== null && typeof a.priority !== "number") {
+    return false;
+  }
+  return isOptionalMeta(a._meta);
+};
+const isContentBlock = (value: unknown): boolean => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const block = value as Record<string, unknown>;
+  if (!isOptionalAnnotations(block.annotations) || !isOptionalMeta(block._meta)) return false;
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string";
+    case "image":
+      return (
+        typeof block.data === "string" &&
+        typeof block.mimeType === "string" &&
+        isOptionalNullableString(block.uri)
+      );
+    case "audio":
+      return typeof block.data === "string" && typeof block.mimeType === "string";
+    case "resource_link":
+      return (
+        typeof block.name === "string" &&
+        typeof block.uri === "string" &&
+        isOptionalNullableString(block.description) &&
+        isOptionalNullableString(block.mimeType) &&
+        isOptionalNullableString(block.title) &&
+        (block.size === undefined ||
+          block.size === null ||
+          (typeof block.size === "number" && Number.isInteger(block.size)))
+      );
+    case "resource": {
+      const resource = block.resource;
+      if (typeof resource !== "object" || resource === null || Array.isArray(resource)) {
+        return false;
+      }
+      const r = resource as Record<string, unknown>;
+      return (
+        typeof r.uri === "string" &&
+        isOptionalNullableString(r.mimeType) &&
+        isOptionalMeta(r._meta) &&
+        (typeof r.text === "string" || typeof r.blob === "string")
+      );
+    }
+    default:
+      return false;
+  }
+};
+const decodeToolCallContent = (
+  value: unknown,
+): Option.Option<AcpWireSchema.ToolCallContent> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return Option.none();
+  const entry = value as Record<string, unknown>;
+  if (!isOptionalMeta(entry._meta)) return Option.none();
+  switch (entry.type) {
+    case "content":
+      return isContentBlock(entry.content)
+        ? Option.some(entry as unknown as AcpWireSchema.ToolCallContent)
+        : Option.none();
+    case "diff":
+      return typeof entry.path === "string" &&
+        typeof entry.newText === "string" &&
+        isOptionalNullableString(entry.oldText)
+        ? Option.some(entry as unknown as AcpWireSchema.ToolCallContent)
+        : Option.none();
+    case "terminal":
+      return typeof entry.terminalId === "string"
+        ? Option.some(entry as unknown as AcpWireSchema.ToolCallContent)
+        : Option.none();
+    default:
+      return Option.none();
+  }
+};
 
 /** Native questions share the permission method, but their choices are not approvals. */
 export function isAntigravityUserInputRequest(

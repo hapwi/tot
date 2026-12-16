@@ -82,9 +82,9 @@ import type {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
-import * as CodexClient from "effect-codex-app-server/client";
+import type * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
-import * as CodexSchema from "effect-codex-app-server/schema";
+import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -722,29 +722,65 @@ function webSearchPatterns(item: CodexWebSearchItem): ReadonlyArray<string> {
   }
 }
 
-const decodeTurnApprovalPolicy = Schema.decodeUnknownEffect(
-  Schema.Union([CodexSchema.V2TurnStartParams__AskForApproval, Schema.Null]),
-);
-const decodeTurnSandboxPolicy = Schema.decodeUnknownEffect(
-  Schema.Union([CodexSchema.V2TurnStartParams__SandboxPolicy, Schema.Null]),
-);
-const decodeTurnReasoningEffort = Schema.decodeUnknownEffect(
-  Schema.Union([CodexSchema.V2TurnStartParams__ReasoningEffort, Schema.Null]),
-);
-
-const CodexTurnStartParamsWithCollaborationMode = CodexSchema.V2TurnStartParams.pipe(
-  Schema.fieldsAssign({
-    collaborationMode: Schema.optionalKey(CodexSchema.ClientRequest__CollaborationMode),
-    additionalContext: Schema.optionalKey(
-      Schema.Record(Schema.String, CodexSchema.V2TurnStartParams__AdditionalContextEntry),
-    ),
-  }),
-);
-type CodexTurnStartParamsWithCollaborationMode =
-  typeof CodexTurnStartParamsWithCollaborationMode.Type;
-const decodeCodexTurnStartParamsWithCollaborationMode = Schema.decodeUnknownEffect(
-  CodexTurnStartParamsWithCollaborationMode,
-);
+type CodexTurnStartParamsWithCollaborationMode = CodexSchema.V2TurnStartParams & {
+  readonly collaborationMode?: CodexSchema.ClientRequest__CollaborationMode;
+  readonly additionalContext?: Readonly<
+    Record<string, CodexSchema.V2TurnStartParams__AdditionalContextEntry>
+  >;
+};
+type CodexTurnDecoders = {
+  readonly decodeTurnApprovalPolicy: (
+    u: unknown,
+  ) => Effect.Effect<CodexSchema.V2TurnStartParams__AskForApproval | null, Schema.SchemaError>;
+  readonly decodeTurnSandboxPolicy: (
+    u: unknown,
+  ) => Effect.Effect<CodexSchema.V2TurnStartParams__SandboxPolicy | null, Schema.SchemaError>;
+  readonly decodeTurnReasoningEffort: (
+    u: unknown,
+  ) => Effect.Effect<CodexSchema.V2TurnStartParams__ReasoningEffort | null, Schema.SchemaError>;
+  readonly decodeCodexTurnStartParamsWithCollaborationMode: (
+    u: unknown,
+  ) => Effect.Effect<CodexTurnStartParamsWithCollaborationMode, Schema.SchemaError>;
+};
+let codexTurnDecodersPromise: Promise<CodexTurnDecoders> | undefined;
+const loadCodexTurnDecoders = (): Effect.Effect<CodexTurnDecoders> =>
+  Effect.promise(
+    () =>
+      (codexTurnDecodersPromise ??= import("effect-codex-app-server/schema").then((CodexSchema) => {
+        const CodexTurnStartParamsWithCollaborationMode = CodexSchema.V2TurnStartParams.pipe(
+          Schema.fieldsAssign({
+            collaborationMode: Schema.optionalKey(CodexSchema.ClientRequest__CollaborationMode),
+            additionalContext: Schema.optionalKey(
+              Schema.Record(Schema.String, CodexSchema.V2TurnStartParams__AdditionalContextEntry),
+            ),
+          }),
+        );
+        return {
+          decodeTurnApprovalPolicy: Schema.decodeUnknownEffect(
+            Schema.Union([CodexSchema.V2TurnStartParams__AskForApproval, Schema.Null]),
+          ),
+          decodeTurnSandboxPolicy: Schema.decodeUnknownEffect(
+            Schema.Union([CodexSchema.V2TurnStartParams__SandboxPolicy, Schema.Null]),
+          ),
+          decodeTurnReasoningEffort: Schema.decodeUnknownEffect(
+            Schema.Union([CodexSchema.V2TurnStartParams__ReasoningEffort, Schema.Null]),
+          ),
+          decodeCodexTurnStartParamsWithCollaborationMode: Schema.decodeUnknownEffect(
+            CodexTurnStartParamsWithCollaborationMode,
+          ),
+        };
+      })),
+  );
+const decodeTurnApprovalPolicy = (u: unknown) =>
+  Effect.flatMap(loadCodexTurnDecoders(), (d) => d.decodeTurnApprovalPolicy(u));
+const decodeTurnSandboxPolicy = (u: unknown) =>
+  Effect.flatMap(loadCodexTurnDecoders(), (d) => d.decodeTurnSandboxPolicy(u));
+const decodeTurnReasoningEffort = (u: unknown) =>
+  Effect.flatMap(loadCodexTurnDecoders(), (d) => d.decodeTurnReasoningEffort(u));
+const decodeCodexTurnStartParamsWithCollaborationMode = (u: unknown) =>
+  Effect.flatMap(loadCodexTurnDecoders(), (d) =>
+    d.decodeCodexTurnStartParamsWithCollaborationMode(u),
+  );
 const isProviderAdapterRuntimeRequestResponseError = Schema.is(
   ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
 );
@@ -1628,6 +1664,7 @@ export const layerAppServerClientFactory: Layer.Layer<
                   logOutgoing: true,
                   logger: protocolLogger,
                 };
+          const CodexClient = yield* Effect.promise(() => import("effect-codex-app-server/client"));
           const context = yield* Layer.build(CodexClient.layerChildProcess(handle, clientOptions));
           return yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
             Effect.provide(context),

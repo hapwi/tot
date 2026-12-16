@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - Synchronous Linux libc probe runs inside Context.Reference.defaultValue.
+import * as NodeFs from "node:fs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -64,7 +66,31 @@ function binaryName(platform: NodeJS.Platform): string {
 
 export type ResourceMonitorLinuxLibc = "gnu" | "musl";
 
+let cachedLinuxLibc: ResourceMonitorLinuxLibc | undefined;
+
 function detectResourceMonitorLinuxLibc(): ResourceMonitorLinuxLibc {
+  if (cachedLinuxLibc !== undefined) return cachedLinuxLibc;
+  // Avoid process.report.getReport() (~14ms full V8/libuv diagnostic dump) on standard Linux systems.
+  if (process.platform === "linux") {
+    try {
+      if (
+        NodeFs.existsSync("/lib64/ld-linux-x86-64.so.2") ||
+        NodeFs.existsSync("/lib/ld-linux-aarch64.so.1") ||
+        NodeFs.existsSync("/lib/x86_64-linux-gnu/libc.so.6") ||
+        NodeFs.existsSync("/lib/aarch64-linux-gnu/libc.so.6")
+      ) {
+        return (cachedLinuxLibc = "gnu");
+      }
+      if (
+        NodeFs.existsSync("/lib/ld-musl-x86_64.so.1") ||
+        NodeFs.existsSync("/lib/ld-musl-aarch64.so.1")
+      ) {
+        return (cachedLinuxLibc = "musl");
+      }
+    } catch {
+      // Fall through to process.report.
+    }
+  }
   try {
     const report = process.report?.getReport() as
       | {
@@ -73,9 +99,10 @@ function detectResourceMonitorLinuxLibc(): ResourceMonitorLinuxLibc {
           };
         }
       | undefined;
-    return typeof report?.header?.glibcVersionRuntime === "string" ? "gnu" : "musl";
+    return (cachedLinuxLibc =
+      typeof report?.header?.glibcVersionRuntime === "string" ? "gnu" : "musl");
   } catch {
-    return "musl";
+    return (cachedLinuxLibc = "musl");
   }
 }
 

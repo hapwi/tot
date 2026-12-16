@@ -4,8 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as EffectAcpSchema from "effect-acp/compat";
-import * as EffectAcpSchemaV1 from "effect-acp/schema-v1";
+import type * as EffectAcpSchema from "effect-acp/compat";
+import type * as EffectAcpSchemaV1 from "effect-acp/schema-v1";
 import {
   deriveToolActivityPresentation,
   mergeToolActivityData,
@@ -21,9 +21,39 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const LegacyMetaSchema = Schema.optionalKey(
+  Schema.Union([Schema.Record(Schema.String, Schema.Json), Schema.Null]),
+);
+const SessionModelStateSchema = Schema.Struct({
+  currentModelId: Schema.String,
+  availableModels: Schema.Array(
+    Schema.Struct({
+      modelId: Schema.String,
+      name: Schema.String,
+      description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      _meta: LegacyMetaSchema,
+    }),
+  ),
+  _meta: LegacyMetaSchema,
+});
+const SessionModeStateSchema = Schema.Struct({
+  currentModeId: Schema.String,
+  availableModes: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      _meta: LegacyMetaSchema,
+    }),
+  ),
+  _meta: LegacyMetaSchema,
+});
+
 // Modes were removed from ACP v2, so the v1 wire schema is the source of truth.
-const isSessionModelState = Schema.is(EffectAcpSchema.SessionModelState);
-const isSessionModeState = Schema.is(EffectAcpSchemaV1.SessionModeState);
+const isSessionModelState = (u: unknown): u is EffectAcpSchema.SessionModelState =>
+  Schema.is(SessionModelStateSchema)(u);
+const isSessionModeState = (u: unknown): u is EffectAcpSchemaV1.SessionModeState =>
+  Schema.is(SessionModeStateSchema)(u);
 
 export interface AcpSessionMode {
   readonly id: string;

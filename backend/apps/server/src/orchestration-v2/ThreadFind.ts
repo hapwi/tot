@@ -7,7 +7,6 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
@@ -67,10 +66,15 @@ function textKey(
   });
 }
 
-function parseText(key: TextKey): readonly string[] {
+type ThreadFindTextModule = typeof import("@t3tools/shared/threadFindText");
+let threadFindTextPromise: Promise<ThreadFindTextModule> | undefined;
+const loadThreadFindText = (): Effect.Effect<ThreadFindTextModule> =>
+  Effect.promise(() => (threadFindTextPromise ??= import("@t3tools/shared/threadFindText")));
+
+function parseTextWithModule(mod: ThreadFindTextModule, key: TextKey): readonly string[] {
   return key.role === "plan"
-    ? searchablePlanSegments(key.text, key.cwd)
-    : (searchableMessageSegments(
+    ? mod.searchablePlanSegments(key.text, key.cwd)
+    : (mod.searchableMessageSegments(
         {
           role: key.role,
           text: key.text,
@@ -81,6 +85,9 @@ function parseText(key: TextKey): readonly string[] {
         key.skills,
       ) ?? []);
 }
+
+const parseTextEffect = (key: TextKey): Effect.Effect<readonly string[]> =>
+  Effect.map(loadThreadFindText(), (mod) => parseTextWithModule(mod, key));
 
 function searchableRows(items: readonly OrchestrationV2ProjectedTurnItem[]) {
   const foldedAnswers = new Set(
@@ -149,15 +156,17 @@ export function findProjectedThreadItems(
   input: OrchestrationV2SearchThreadInput,
   snapshotSequence: number,
   cwd?: string,
-): OrchestrationV2SearchThreadResult {
-  const rows = searchableRows(items);
-  const docs = rows.map((row) =>
-    documentFor(
-      row,
-      countSegments(parseText(textKey(row.item, cwd, input.skills ?? [])), input.query),
-    ),
-  );
-  return resultForSelection(selectMatch(docs, input), docs, snapshotSequence);
+): Effect.Effect<OrchestrationV2SearchThreadResult> {
+  return Effect.map(loadThreadFindText(), (mod) => {
+    const rows = searchableRows(items);
+    const docs = rows.map((row) =>
+      documentFor(
+        row,
+        countSegments(parseTextWithModule(mod, textKey(row.item, cwd, input.skills ?? [])), input.query),
+      ),
+    );
+    return resultForSelection(selectMatch(docs, input), docs, snapshotSequence);
+  });
 }
 
 function resultForSelection(
@@ -266,13 +275,13 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   const textCache = yield* Cache.make({
     capacity: 512,
     timeToLive: "1 minute",
-    lookup: (key: TextKey) => Effect.sync(() => parseText(key)),
+    lookup: parseTextEffect,
   });
   // Bounded separately because each entry can hold a large body; typing reuses the parse.
   const largeTextCache = yield* Cache.make({
     capacity: 32,
     timeToLive: "1 minute",
-    lookup: (key: TextKey) => Effect.sync(() => parseText(key)),
+    lookup: parseTextEffect,
   });
   const scans = new Map<
     string,
