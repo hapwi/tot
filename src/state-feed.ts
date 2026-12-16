@@ -194,15 +194,17 @@ function reader(store: Store): ProjectionRead {
   };
   const preloadWork = (workRows: WorkRow[]) => {
     if (!workRows.length) return;
-    const keys = new Set<string>(["discovery", "queue"]);
+    const keys = new Set<string>(["discovery", "queue", "connection"]);
     for (const row of workRows) {
       keys.add(`work-kind:${row.id}`);
       keys.add(`workers:${row.id}`);
       keys.add(`work-source:${row.id}`);
       keys.add(`work-environment:${row.id}`);
+      keys.add(`work-worker-environment:${row.id}`);
       keys.add(`provider-current-control:${row.id}`);
       keys.add(`run-state:${row.id}`);
       keys.add(`request-owner:${row.id}`);
+      keys.add(`request-association:${row.id}`);
       keys.add(`request-progress:${row.id}`);
       keys.add(`work-goal:${row.id}`);
       keys.add(`goal:${row.id}`);
@@ -447,46 +449,61 @@ export class StateProjector {
       position: position as number | null,
     }));
     if (!before) {
-      const activeWork = this.store
+      // Only inspect active work when at least one live-response preview exists in settings.
+      const liveRows = this.store
         .statement(
-          "SELECT id, project_id FROM work WHERE status NOT IN ('completed','failed','cancelled','interrupted','rolled_back','blocked')",
+          "SELECT substr(key, 15) AS work_id, value FROM settings WHERE key >= 'live-response:' AND key < 'live-response;'",
         )
-        .all() as unknown as { id: string; project_id: string }[];
-      if (activeWork.length) {
-        const answered = new Set(
-          messages
-            .filter((row: { role: string }) => row.role === "assistant")
-            .map((row) => row.work_id),
-        );
-        let appended = false;
-        for (const work of activeWork) {
-          const preview = !answered.has(work.id) ? store.get(`live-response:${work.id}`) : null;
-          if (
-            preview?.text &&
-            !messages.some((row: { id: string }) => row.id === `${work.id}:result`)
-          ) {
-            appended = true;
-            messages.push({
-              ...this.message(
-                {
-                  id: `${work.id}:result`,
-                  project_id: work.project_id,
-                  role: "assistant",
-                  text: preview.text,
-                  work_id: work.id,
-                  created_at: preview.createdAt,
-                  streaming: true,
-                },
-                store,
-              ),
-              position: null,
-            });
-          }
+        .all() as unknown as { work_id: string; value: string }[];
+      if (liveRows.length) {
+        const liveByWork = new Map<string, { text?: string; createdAt: string }>();
+        for (const row of liveRows) {
+          try {
+            const parsed = JSON.parse(row.value) as { text?: string; createdAt: string } | null;
+            if (parsed?.text) liveByWork.set(row.work_id, parsed);
+          } catch {}
         }
-        if (appended) {
-          messages.sort((a: { created_at: string }, b) =>
-            a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
+        if (liveByWork.size) {
+          const activeWork = this.store
+            .statement(
+              "SELECT id, project_id FROM work WHERE status NOT IN ('completed','failed','cancelled','interrupted','rolled_back','blocked')",
+            )
+            .all() as unknown as { id: string; project_id: string }[];
+          const answered = new Set(
+            messages
+              .filter((row: { role: string }) => row.role === "assistant")
+              .map((row) => row.work_id),
           );
+          let appended = false;
+          for (const work of activeWork) {
+            const preview = !answered.has(work.id) ? liveByWork.get(work.id) : null;
+            if (
+              preview?.text &&
+              !messages.some((row: { id: string }) => row.id === `${work.id}:result`)
+            ) {
+              appended = true;
+              messages.push({
+                ...this.message(
+                  {
+                    id: `${work.id}:result`,
+                    project_id: work.project_id,
+                    role: "assistant",
+                    text: preview.text,
+                    work_id: work.id,
+                    created_at: preview.createdAt,
+                    streaming: true,
+                  },
+                  store,
+                ),
+                position: null,
+              });
+            }
+          }
+          if (appended) {
+            messages.sort((a: { created_at: string }, b) =>
+              a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
+            );
+          }
         }
       }
     }
