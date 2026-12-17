@@ -72,6 +72,7 @@ export function contextUsage(p: Projection, meterOnly = false) {
       case "proposed_plan": count("Messages", "Plans", item.markdown); break;
       case "subagent": count("Tools", "Agents", item.prompt); count("Tools", "Agents", item.result, 0); break;
       case "web_search": count("Tools", "Web searches", item.patterns); count("Tools", "Web searches", item.results, 0); break;
+      case "file_search": count("Files", "File searches", item.pattern); count("Files", "File searches", item.results, 0); break;
       case "command_execution": count("Shell", "Commands", item.input); count("Shell", "Commands", item.output, 0); break;
       case "file_change": count("Files", "Changes", item.diffStr ?? item.newStr); break;
       case "dynamic_tool": count("Tools", "Tool calls", item.input); count("Tools", "Tool calls", item.output, 0); break;
@@ -115,17 +116,26 @@ function breakdown(used: number | null, report: ContextSizes, thinking: number |
   return categories;
 }
 
-// Only a full, authorized Context request reads the native session. The
-// composer meter stays on the small projection path.
-export async function contextReport(p: Projection, home?: string) {
+type ProviderProfiles = {
+  contextHome(instanceId: string): Promise<string | undefined>;
+};
+
+// Resolve only the active instance on full requests. Never guess another
+// account's home when the profile is missing, private or ambiguous.
+export async function contextReport(p: Projection, profiles: ProviderProfiles) {
   const report = contextUsage(p);
   const provider = activeProvider(p);
   const ref = provider?.nativeThreadRef;
   const latest = report.turns.at(-1);
-  if (provider?.driver === "codex" && ref?.driver === "codex" && ref.strength === "strong" &&
-      ref.nativeId && latest && latest.input !== null && latest.output !== null) {
-    const native = await codexContext(ref.nativeId, latest, home);
-    if (native) report.categories = breakdown(report.used, native.report, native.thinking, true);
-  }
+  if (provider?.driver !== "codex" || ref?.driver !== "codex" || ref.strength !== "strong" ||
+      !ref.nativeId || !latest || latest.input === null || latest.output === null ||
+      !provider.providerInstanceId || (provider.appThreadId && provider.appThreadId !== p.thread.id)) return report;
+  const home = await profiles.contextHome(provider.providerInstanceId).catch(() => undefined);
+  if (!home) return report;
+  const turn = p.providerTurns.find(t => t.providerThreadId === provider.id && t.ordinal === latest.ordinal);
+  const turnRef = turn?.nativeTurnRef;
+  const turnId = turnRef?.driver === "codex" && turnRef.strength === "strong" ? turnRef.nativeId : null;
+  const native = await codexContext(ref.nativeId, latest, home, turnId);
+  if (native) report.categories = breakdown(report.used, native.report, native.thinking, true);
   return report;
 }

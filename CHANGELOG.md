@@ -14,6 +14,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- The Context panel separates provider-reported usage from itemized estimates and explains missing coverage without letting it dominate the breakdown.
 - Adding a desktop provider preserves the form if the host rejects the save, so you can correct it and retry. Host & devices distinguishes disabled or unavailable workers from connected ones.
 - Attachments on desktop replies appear after the reply text finishes revealing.
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.

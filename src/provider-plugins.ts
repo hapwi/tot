@@ -161,7 +161,23 @@ export class ProviderPlugins {
     const config = await this.host.config();
     const provider = config.providers.find((p) => p.instanceId === instanceId);
     if (!provider) fail(404, "This provider instance is not configured on the Tot host.");
-    const instance = config.settings?.providerInstances?.[instanceId];
+    return this.resolveProfile(config, provider);
+  }
+  async contextHome(instanceId: string): Promise<string | undefined> {
+    const config = await this.host.config();
+    const provider = config.providers.find((p) => p.instanceId === instanceId);
+    if (provider?.driver !== "codex") return;
+    // Managed Codex reports its shared rollout directory, including when the
+    // process runs with an isolated login. No private environment values are needed.
+    if (provider.runtimePaths) {
+      const home = provider.runtimePaths.homePath;
+      return isAbsolute(home) ? home : undefined;
+    }
+    const profile = this.resolveProfile(config, provider);
+    return profile.launchBlocked ? undefined : profile.home;
+  }
+  private resolveProfile(config: Config, provider: NativeProvider): Profile {
+    const instance = config.settings?.providerInstances?.[provider.instanceId];
     const settings = obj(instance?.config);
     const baseHome = this.host.home ?? homedir();
     const env = { ...(this.host.env ?? process.env) };

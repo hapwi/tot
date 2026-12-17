@@ -73,17 +73,24 @@ test("Context uses only the active, matching Codex history through the measured 
   const path = join(dir, "rollout-2026-02-03T12-00-00-" + id + ".jsonl");
   const usage = { usedTokens: 100, inputTokens: 85, outputTokens: 15, cachedInputTokens: 40,
     reasoningOutputTokens: 5, updatedAt: date };
-  const active = { ...projection, providerThreads: [{ id: "active", driver: "codex",
+  const resolved: string[] = [];
+  const profiles = { contextHome: async (id: string) => {
+    resolved.push(id);
+    return id === "work" ? home : undefined;
+  } };
+  const active = { ...projection, providerThreads: [{ id: "active", driver: "codex", providerInstanceId: "work",
     nativeThreadRef: { driver: "codex", strength: "strong", nativeId: id } }],
-    providerTurns: [{ providerThreadId: "active", ordinal: 5264, tokenUsage: usage }] } as unknown as ChatOutput5;
+    providerTurns: [{ providerThreadId: "active", ordinal: 5264, tokenUsage: usage,
+      nativeTurnRef: { driver: "codex", strength: "strong", nativeId: "current" } }] } as unknown as ChatOutput5;
   const item = (payload: object) => ({ type: "response_item", payload });
   const measure = { type: "event_msg", timestamp: date, payload: { type: "token_count", info: {
     last_token_usage: { total_tokens: 100, input_tokens: 85, cached_input_tokens: 40, output_tokens: 15, reasoning_output_tokens: 5 },
     total_token_usage: { total_tokens: 700 } } } };
   const base = "secret rules";
   const meta = { type: "session_meta", payload: { id, base_instructions: { text: base } } };
+  const turn = { type: "turn_context", payload: { turn_id: "current" } };
   const events = [
-    meta, item({ type: "additional_tools", tools: [{ name: "secret" }] }),
+    meta, turn, item({ type: "additional_tools", tools: [{ name: "secret" }] }),
     item({ type: "function_call", name: "apply_patch", arguments: "secret".repeat(500) }),
     { type: "compacted", payload: { replacement_history: [
       { type: "message", role: "developer", content: [{ text: base }, { text: "<skills_instructions>secret" }] },
@@ -96,7 +103,8 @@ test("Context uses only the active, matching Codex history through the measured 
   ];
   const write = () => writeFileSync(path, events.map(e => JSON.stringify(e)).join("\n"));
   write();
-  const report = await contextReport(active, home);
+  const report = await contextReport(active, profiles);
+  assert.deepEqual(resolved, ["work"]);
   const sizes = Object.fromEntries(report.categories.map(c => [c.label, c.tokens]));
   assert.equal(sizes.System, 3);
   assert.equal(sizes.Shell, 3);
@@ -114,7 +122,7 @@ test("Context uses only the active, matching Codex history through the measured 
     item({ type: "function_call", name: "tot_project_read", arguments: "secret", call_id: "read" }),
     item({ type: "function_call_output", output: "secret".repeat(2), call_id: "read" }));
   write();
-  const updated = await contextReport(active, home);
+  const updated = await contextReport(active, profiles);
   const catalog = updated.categories.find(c => c.label === "Tool catalog")!;
   assert.equal(catalog.details?.find(part => part.label === "Browser")?.count, 1);
   assert.equal(catalog.details?.find(part => part.label === "Projects")?.count, 1);
@@ -122,6 +130,22 @@ test("Context uses only the active, matching Codex history through the measured 
   assert.deepEqual(updated.categories.find(c => c.label === "Tools")?.details?.map(p => [p.label, p.count]), [["Projects", 1]]);
   assert.doesNotMatch(JSON.stringify(updated), /secret|tot_project_read|tot_browser_open/);
   const fallback = contextUsage(active);
+  events.splice(events.indexOf(measure), 0,
+    item({ type: "tool_search_call", arguments: { query: "secret" } }),
+    item({ type: "tool_search_output", tools: [{ name: "secret_tool", description: "secret" }] }),
+    item({ type: "web_search_call", action: { query: "secret" } }));
+  write();
+  const searched = await contextReport(active, profiles);
+  const detail = searched.categories.flatMap(c => c.details ?? []);
+  assert.equal(detail.find(d => d.label === "Provider tools")?.count, 2);
+  assert.ok(detail.some(d => d.label === "Tool discovery") && detail.some(d => d.label === "Web searches"));
+  assert.doesNotMatch(JSON.stringify(searched), /secret|current|work/);
+  for (const unavailable of [async () => { throw new Error("secret"); }, async () => undefined])
+    assert.deepEqual(await contextReport(active, { contextHome: unavailable }), fallback);
+  turn.payload.turn_id = "different";
+  write();
+  assert.deepEqual(await contextReport(active, profiles), fallback);
+  turn.payload.turn_id = "current";
   // A sparse discarded prefix represents a long-running project. Only the
   // latest valid replacement window and its matching reading may contribute.
   const large = (sessionId: string) => {
@@ -139,17 +163,29 @@ test("Context uses only the active, matching Codex history through the measured 
     }
   };
   large(id);
-  const replay = await contextReport(active, home);
+  const replay = await contextReport(active, profiles);
   assert.equal(replay.categories.find(c => c.label === "Messages")?.tokens, 2);
   assert.equal(replay.categories.find(c => c.label === "System")?.tokens, 3);
   assert.doesNotMatch(JSON.stringify(replay), /secret/);
   large("other");
-  assert.deepEqual(await contextReport(active, home), fallback);
+  assert.deepEqual(await contextReport(active, profiles), fallback);
   for (const change of [() => { meta.payload.id = "different"; },
     () => { meta.payload.id = id; measure.timestamp = "2026-02-04T12:00:00Z"; },
     () => { measure.timestamp = date; measure.payload.info.last_token_usage.input_tokens = 84; }]) {
     change();
     write();
-    assert.deepEqual(await contextReport(active, home), fallback);
+    assert.deepEqual(await contextReport(active, profiles), fallback);
   }
+});
+
+test("total-only windows keep the provider total separate from visible transcript estimates", async () => {
+  const sample = { ...projection, providerThreads: [{ id: "active", driver: "antigravity",
+    contextUsage: { usedTokens: 23611, maxTokens: 1048576 } }], providerTurns: [], turnItems: [],
+    messages: [{ role: "user", text: "x".repeat(56), createdAt: "2026-02-01" }] } as unknown as ChatOutput5;
+  let reads = 0;
+  const report = await contextReport(sample, { contextHome: async () => { reads++; throw new Error(); } });
+  assert.equal(reads, 0);
+  assert.equal(report.used, 23611);
+  assert.deepEqual(report.categories.map(c => [c.label, c.tokens]), [["Unattributed", 23597], ["Messages", 14]]);
+  assert.deepEqual([report.input, report.cached, report.turns], [null, null, []]);
 });

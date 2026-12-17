@@ -1,8 +1,7 @@
 import { ContextSizes, ToolCatalog, toolGroup } from "./context-details.ts";
 import { constants } from "node:fs";
 import { open, readdir, type FileHandle } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 type Reading = {
   used: number; input: number | null; cached: number | null;
@@ -49,17 +48,17 @@ async function replayStart(file: FileHandle, size: number, at: number) {
 
 type Item = {
   type: string; name?: string; role?: string; call_id?: string;
-  tools?: Parameters<ToolCatalog["update"]>[0]; arguments?: string; input?: string; output?: unknown;
+  tools?: Parameters<ToolCatalog["update"]>[0]; arguments?: unknown; input?: string; output?: unknown;
+  action?: unknown;
   content?: { text?: string }[];
 };
 
 // The UI projection is paged and omits tool schemas and instructions. Replay
 // only the matching native history up to the provider reading. Return sizes
 // and fixed labels only, never message contents, tool names or arguments.
-export async function codexContext(id: string, reading: Reading,
-  home = process.env.CODEX_HOME || join(homedir(), ".codex")) {
+export async function codexContext(id: string, reading: Reading, home: string, turnId: string | null) {
   const at = Date.parse(reading.updated);
-  if (!Number.isFinite(at) || !/^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)) return;
+  if (!isAbsolute(home) || !Number.isFinite(at) || !/^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)) return;
   const file = await rollout(home, id).catch(() => undefined);
   if (!file) return;
   try {
@@ -74,10 +73,20 @@ export async function codexContext(id: string, reading: Reading,
     const catalog = new ToolCatalog();
     let thinking = 0;
     let previousTotal = 0;
+    let currentTurn: string | undefined;
     function add(item: Item) {
       switch (item.type) {
         case "additional_tools":
           if (Array.isArray(item.tools)) catalog.update(item.tools);
+          break;
+        case "tool_search_call":
+          report.add("Tools", "Tool discovery", item.arguments);
+          break;
+        case "tool_search_output":
+          if (Array.isArray(item.tools)) catalog.update(item.tools);
+          break;
+        case "web_search_call":
+          report.add("Tools", "Web searches", item.action);
           break;
         case "message":
           for (const { text } of item.content ?? []) {
@@ -132,6 +141,8 @@ export async function codexContext(id: string, reading: Reading,
         if (type !== "session_meta" || payload.id !== id) return;
         verified = true;
         base = payload.base_instructions?.text ?? "";
+      } else if (type === "turn_context" || (type === "event_msg" && payload.type === "task_started")) {
+        currentTurn = payload.turn_id;
       } else if (type === "compacted") {
         report = new ContextSizes();
         calls.clear();
@@ -151,7 +162,8 @@ export async function codexContext(id: string, reading: Reading,
           thinking += Math.max(0, usage.reasoning_output_tokens);
           previousTotal = total;
         }
-        if (!(Math.abs(Date.parse(timestamp) - at) <= 5000) || usage.total_tokens !== reading.used ||
+        if ((turnId && currentTurn && currentTurn !== turnId) ||
+            !(Math.abs(Date.parse(timestamp) - at) <= 5000) || usage.total_tokens !== reading.used ||
             usage.input_tokens !== reading.input || usage.output_tokens !== reading.output ||
             (reading.cached !== null && reading.cached !== usage.cached_input_tokens) ||
             (reading.reasoning !== null && reading.reasoning !== usage.reasoning_output_tokens)) continue;
