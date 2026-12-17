@@ -688,7 +688,7 @@ function entities(before: Entity[], after: Entity[], patches = false): EntityDel
   };
 }
 export function changeTopics(table: string, key = "") {
-  if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack"];
+  if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack", "work"];
   if (key === "act-as-revision") return ["personas"];
   if (table === "routines" || table === "routine-runs") return ["routines"];
   if (/^act-as-(routine|runs|outcome):/.test(key)) return ["routines"];
@@ -710,7 +710,7 @@ export function changeTopics(table: string, key = "") {
     return ["connection", "discovery", "work"];
   if (key === "connection" || key === "connectionError" || key === "selection")
     return ["connection", "agents"];
-  if (key === "discovery") return ["discovery", "connection", "agents"];
+  if (key === "discovery") return ["discovery", "connection", "agents", "work"];
   if (key === "preferences") return ["preferences", "connection"];
   if (key === "ui-theme") return ["preferences"];
   if (key.startsWith("pending-input")) return ["pendingInputs", "agents"];
