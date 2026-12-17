@@ -8,16 +8,32 @@ fn count(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1000..=9999 => format!("{:.1}k", n as f64 / 1000.),
-        _ => format!("{:.0}k", n as f64 / 1000.),
+        10_000..=999_999 => format!("{:.0}k", n as f64 / 1000.),
+        _ => format!("{:.2}M", n as f64 / 1_000_000.),
     }
 }
-fn share_text(pct: f32) -> String {
-    if pct > 0. && pct < 0.1 {
+fn exact(n: u64) -> String {
+    let mut digits = n.to_string();
+    let mut end = digits.len();
+    while end > 3 {
+        end -= 3;
+        digits.insert(end, ',');
+    }
+    digits
+}
+fn share_text(tokens: u64, total: u64) -> String {
+    if total == 0 {
+        return "—".into();
+    }
+    let pct = 100. * tokens as f64 / total as f64;
+    if tokens > 0 && pct < 0.1 {
         "<0.1%".into()
-    } else if pct < 1. {
-        format!("{pct:.1}%")
+    } else if tokens < total && pct > 99.9 {
+        ">99.9%".into()
+    } else if tokens > total && pct < 100.1 {
+        ">100%".into()
     } else {
-        format!("{pct:.0}%")
+        format!("{}%", (pct * 10.).round() / 10.)
     }
 }
 fn style(label: &str, c: &ThemeColors) -> (&'static Icon, Color) {
@@ -54,16 +70,13 @@ fn track(n: u64, total: u64, color: Color, c: &ThemeColors) -> El {
 }
 fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, get: fn(&mut S) -> &mut WorkAreaState) -> El {
     let name = cat.label.clone();
+    let qualifier = if cat.estimated { "about " } else { "" };
+    let description = format!("{name} · {qualifier}{} tokens", exact(cat.tokens));
     node.role("button")
-        .label(&name)
+        .label(&description)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .help(format!(
-            "{} · {}{} tokens",
-            name,
-            if cat.estimated { "≈" } else { "" },
-            cat.tokens
-        ))
+        .help(description)
         .on_press(move |s: &mut S| {
             if let Some(t) = get(s).context_mut() {
                 t.selected = (t.from_tile != from_tile || t.selected.as_ref() != Some(&name))
@@ -74,15 +87,15 @@ fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, get: fn(&mut S)
 }
 fn details(cat: &Category, c: &ThemeColors, small: bool) -> El {
     let (_, tone) = style(&cat.label, c);
-    let total: u64 = cat.details.iter().map(|part| part.count).sum();
+    let total: u64 = cat.details.iter().map(|part| part.count).fold(0, u64::saturating_add);
     let caption = match cat.label.as_str() {
-        "Unattributed" => "The provider reported more tokens than the available records explain.".into(),
+        "Thinking" if cat.estimated => "Estimated reasoning tokens. Private reasoning stays hidden.".into(),
         "Thinking" => "Reasoning tokens reported by the provider. Private reasoning stays hidden.".into(),
         _ if cat.details.is_empty() => "No itemized data for this reading.".into(),
         "Tool catalog" => format!("{total} tool definitions · available to the model"),
         "Tools" => format!("{total} direct calls · includes input and results"),
         "Code Mode" => format!("{total} code cells · includes nested tool results"),
-        _ => format!("{} · {} tokens", cat.label, cat.tokens),
+        _ => format!("{} · {}{} tokens", cat.label, if cat.estimated { "≈" } else { "" }, exact(cat.tokens)),
     };
     let mut panel = col()
         .key(format!("context-details-{}", cat.label))
@@ -221,6 +234,91 @@ fn chart<S: 'static>(
     )
 }
 
+fn provider_usage(data: &Report, used: u64, c: &ThemeColors) -> El {
+    let mut summary = col().w_full().gap(6.);
+    if let Some(limit) = data.limit.filter(|n| *n > 0) {
+        summary = summary.child(track(used, limit, c.secondary, c).w_full());
+    }
+    if let Some(input) = data.input {
+        let mut text = format!("Input {}", exact(input));
+        if let Some(cached) = data.cached.filter(|n| input > 0 && *n <= input) {
+            text.push_str(&format!(" ({} cached)", share_text(cached, input)));
+        }
+        if let Some(turn) = data.turns.last()
+            && turn.used == used && turn.input == Some(input)
+            && let Some(output) = turn.output
+            && input.checked_add(output) == Some(used)
+        {
+            text.push_str(&format!("  ·  Output {}", exact(output)));
+        }
+        summary = summary.child(txt(text, META, c.secondary).w_full().wrap());
+    }
+    summary
+}
+
+fn breakdown<S: 'static>(
+    tab: &ContextTab,
+    categories: &[&Category],
+    used: u64,
+    c: &ThemeColors,
+    small: bool,
+    get: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let known = categories.iter().map(|cat| cat.tokens).fold(0, u64::saturating_add);
+    let remaining = used.saturating_sub(known);
+    let mut section = col().key("context-coverage").w_full().gap(6.);
+    let mut heading = row().w_full().items_center()
+        .child(txt("Token breakdown", LABEL, c.text).grow(1.));
+    if known > 0 && remaining > 0 {
+        heading = heading.child(txt(format!("≈{} of {}", exact(known), exact(used)), META, c.secondary));
+    }
+    section = section.child(heading);
+    if remaining > 0 {
+        let note = if known == 0 {
+            format!("The provider reported {} tokens without a category breakdown.", exact(used))
+        } else {
+            format!("About {} tokens are included in the provider total but not itemized.", exact(remaining))
+        };
+        section = section.child(txt(note, BODY, c.secondary).w_full().wrap());
+    }
+    if categories.len() < 2 || remaining > known {
+        return section;
+    }
+
+    let compact = small || BODY_W.with(|w| w.get() < 560.);
+    let columns = if compact { 2 } else { 4 };
+    let cards = if compact && categories.len() == 3 { 2 } else { categories.len().min(4) };
+    let mut tiles = col().key("context-tiles").w_full().gap(5.);
+    for group in categories[..cards].chunks(columns) {
+        let mut line = row().w_full().gap(5.);
+        for cat in group {
+            let (glyph, tone) = style(&cat.label, c);
+            let selected = tab.selected.as_ref() == Some(&cat.label);
+            let tile = col()
+                .key(format!("context-tile-{}", cat.label))
+                .w(0.).grow(1.).min_w(0.).padding(9.).gap(7.)
+                .radius(8.)
+                .border(1., if selected { tone } else { c.edge })
+                .fill(c.panel.mix(tone, if selected { 0.23 } else { 0.08 }))
+                .hover_fill(c.panel.mix(tone, 0.17))
+                .child(row().w_full().items_center().gap(5.)
+                    .child(icon(glyph, 14.).color(tone))
+                    .child(txt(&cat.label, TAB_FONT, c.text).min_w(0.).shrink().truncate()))
+                .child(row().w_full().items_center()
+                    .child(txt(share_text(cat.tokens, used), TITLE, c.text))
+                    .child(el().grow(1.))
+                    .child(txt(count(cat.tokens), META, c.secondary)));
+            line = line.child(select(tile, cat, true, get));
+        }
+        tiles = tiles.child(line);
+    }
+    section = section.child(tiles);
+    if tab.from_tile && let Some(cat) = categories[..cards].iter().find(|cat| tab.selected.as_ref() == Some(&cat.label)) {
+        section = section.child(details(cat, c, small));
+    }
+    section
+}
+
 pub(super) fn view<S: 'static>(
     tab: &ContextTab,
     c: &ThemeColors,
@@ -265,36 +363,31 @@ pub(super) fn view<S: 'static>(
     };
     let mut head = row().key("context-header").items_center().w_full().gap(6.);
     let used = data.used.unwrap_or(0);
-    if let (Some(n), Some(max)) = (data.used, data.limit.filter(|m| *m > 0)) {
+    let limit = data.limit.filter(|m| *m > 0);
+    if let (Some(n), Some(max)) = (data.used, limit) {
         let pct = n as f32 * 100. / max as f32;
         head = head
             .child(crate::desktop_surfaces::ui::meter_arc(
                 pct, 17., 2., c.text, c,
             ))
-            .child(txt(format!("{pct:.0}%"), TextStyle::new(16., 600.), c.text));
+            .child(txt(share_text(n, max), TextStyle::new(16., 600.), c.text));
     }
-    let totals = match (data.used, data.limit) {
-        (Some(n), Some(max)) => format!("{} / {}", count(n), count(max)),
-        (Some(n), _) => format!("{} tokens", count(n)),
+    let totals = match (data.used, limit) {
+        (Some(n), Some(max)) => format!("{} / {}", exact(n), exact(max)),
+        (Some(n), _) => format!("{} tokens", exact(n)),
         _ => "Context".into(),
     };
+    let visible = match (small, data.used, limit) {
+        (true, Some(n), Some(max)) => format!("{} / {}", count(n), count(max)),
+        _ => totals.clone(),
+    };
     head = head.child(
-        txt(totals, LABEL, c.secondary)
+        txt(visible, LABEL, c.secondary)
+            .help(totals)
             .truncate()
             .shrink()
             .min_w(0.),
     );
-    let cache = match (data.cached, data.input) {
-        (Some(n), Some(all)) if all > 0 && n <= all => Some(txt(
-            format!("Cache hit {:.2}%", 100. * n as f64 / all as f64),
-            BODY,
-            c.muted,
-        )),
-        _ => None,
-    };
-    if !small && let Some(label) = cache.clone() {
-        head = head.child(txt("·", LABEL, c.muted)).child(label);
-    }
     head = head
         .child(el().grow(1.))
         .child(chip_button(
@@ -369,186 +462,27 @@ pub(super) fn view<S: 'static>(
             .wrap(),
         );
     }
-    let mut bar = row().w_full().h(5.).gap(1.).radius(2.).fill(c.edge_soft);
-    let mut tiles = (if small { col() } else { row() })
-        .key("context-tiles")
-        .w_full()
-        .h(if small && data.categories.len() > 2 {
-            136.
-        } else if small {
-            70.
-        } else {
-            102.
-        })
-        .padding(4.)
-        .gap(3.)
-        .fill(c.card)
-        .border(1., c.edge_soft)
-        .radius(9.);
-    let mut minor = vec![];
-    let mut other = 0.;
-    let mut mobile = vec![];
-    let pane = BODY_W.with(|w| if w.get().is_finite() { w.get() } else { 620. }) - 64.;
-    for (index, cat) in data.categories.iter().enumerate() {
-        let (glyph, tone) = style(&cat.label, c);
-        let selected = tab.selected.as_ref() == Some(&cat.label);
-        let pct = 100. * cat.tokens as f32 / used.max(1) as f32;
-        bar = bar.child(el().h_full().grow(cat.tokens as f32).fill(tone).radius(1.));
-        let tile = col()
-            .key(format!("context-tile-{}", cat.label))
-            .radius(5.)
-            .border(1., if selected { tone } else { c.edge })
-            .fill(c.panel.mix(tone, if selected { 0.25 } else { 0.105 }))
-            .hover_fill(c.panel.mix(tone, 0.19));
-        let width = pane * pct / 100.;
-        let tile_label = if !small && cat.label == "Project context" && width < 135. {
-            "Project"
-        } else {
-            cat.label.as_str()
-        };
-        let top = row()
-            .w_full()
-            .gap(5.)
-            .items_center()
-            .child(icon(glyph, 14.).color(tone))
-            .child(
-                txt(tile_label, TAB_FONT, c.text)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-            );
-        let share = txt(
-            share_text(pct),
-            TITLE,
-            c.text,
-        );
-        let tokens = txt(count(cat.tokens), META, c.secondary);
-        if small {
-            // A readable two-column summary instead of compressing the desktop mosaic.
-            if index < 4 {
-                let card = tile
-                    .w(0.)
-                    .grow(1.)
-                    .h_full()
-                    .padding(9.)
-                    .child(top)
-                    .child(el().grow(1.))
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .child(share)
-                            .child(el().grow(1.))
-                            .child(tokens),
-                    );
-                mobile.push(select(card, cat, true, get));
-            }
-        } else if pct < 11. && index > 0 {
-            other += pct;
-            minor.push(select(
-                tile.grow(1.)
-                    .w_full()
-                    .center()
-                    .child(icon(glyph, 14.).color(tone)),
-                cat,
-                true,
-                get,
-            ));
-        } else {
-            let mut bottom = row().w_full().gap(5.).items_center().child(share);
-            if width > 106. {
-                bottom = bottom.child(tokens);
-            }
-            let head = if width >= 37. + tile_label.len() as f32 * 7. {
-                top
-            } else {
-                icon(glyph, 14.).color(tone)
-            };
-            tiles = tiles.child(select(
-                tile.w(0.)
-                    .grow(pct)
-                    .h_full()
-                    .padding(8.)
-                    .child(head)
-                    .child(el().grow(1.))
-                    .child(bottom),
-                cat,
-                true,
-                get,
-            ));
-        }
-    }
-    if small {
-        let mut children = mobile.into_iter();
-        while let Some(first) = children.next() {
-            let mut line = row().w_full().h(0.).grow(1.).gap(4.).child(first);
-            if let Some(next) = children.next() {
-                line = line.child(next);
-            }
-            tiles = tiles.child(line);
-        }
-    } else if !minor.is_empty() {
-        let cols = minor.len().div_ceil(3);
-        let mut children = minor.into_iter();
-        for _ in 0..cols {
-            let mut column = col()
-                .h_full()
-                .w(0.)
-                .min_w(32.)
-                .grow(other.max(6.) / cols as f32)
-                .gap(3.);
-            for child in children.by_ref().take(3) {
-                column = column.child(child);
-            }
-            tiles = tiles.child(column);
-        }
-    }
-    if let Some(limit) = data.limit {
-        bar = bar.child(el().grow(limit.saturating_sub(used) as f32));
-    }
-    if used > 0 {
-        let mut caption = row().w_full().items_center().child(
-            txt(
-                if small && data.categories.len() > 4 {
-                    "Top categories"
-                } else {
-                    "Used context"
-                },
-                LABEL,
-                c.secondary,
-            )
-            .grow(1.),
-        );
-        if small && let Some(label) = cache {
-            caption = caption.child(label);
-        }
-        body = body
-            .child(bar)
-            .child(col().w_full().gap(6.).child(caption).child(tiles));
-    }
-    if tab.from_tile && let Some(cat) = data.categories.iter().find(|cat| tab.selected.as_ref() == Some(&cat.label)) {
-        body = body.child(details(cat, c, small));
+    if limit.is_some() || data.input.is_some() {
+        body = body.child(provider_usage(data, used, c));
     }
     if !data.turns.is_empty() {
         body = body.child(chart(data, tab.metric, c, small, get));
     }
-    for (title, group) in [("Session", 0), ("Setup & rules", 1), ("Other", 2)] {
-        let rows: Vec<_> = data
-            .categories
-            .iter()
-            .filter(|cat| {
-                let section = match cat.label.as_str() {
-                    "Project context" | "System" | "Tool catalog" | "Skills" => 1,
-                    "Unattributed" => 2,
-                    _ => 0,
-                };
-                section == group
-            })
-            .collect();
+    if used == 0 {
+        return body;
+    }
+    let categories: Vec<_> = data.categories.iter()
+        .filter(|cat| cat.label != "Unattributed" && cat.tokens > 0)
+        .collect();
+    body = body.child(breakdown(tab, &categories, used, c, small, get));
+    for (title, setup) in [("Session", false), ("Setup & rules", true)] {
+        let rows: Vec<_> = categories.iter().copied().filter(|cat| {
+            matches!(cat.label.as_str(), "Project context" | "System" | "Tool catalog" | "Skills") == setup
+        }).collect();
         if rows.is_empty() {
             continue;
         }
-        let total = rows.iter().map(|cat| cat.tokens).sum();
+        let total = rows.iter().map(|cat| cat.tokens).fold(0, u64::saturating_add);
         let mut list = col()
             .w_full()
             .radius(8.)
@@ -559,7 +493,6 @@ pub(super) fn view<S: 'static>(
             .clip_rounded(8.);
         for cat in rows {
             let (glyph, tone) = style(&cat.label, c);
-            let pct = 100. * cat.tokens as f32 / used.max(1) as f32;
             let active = tab.selected.as_ref() == Some(&cat.label);
             let expanded = active && !tab.from_tile;
             let line = row()
@@ -593,8 +526,8 @@ pub(super) fn view<S: 'static>(
                     LABEL,
                     c.text,
                 )))
-                .child(row().w(38.).justify_end().child(txt(
-                    share_text(pct),
+                .child(row().w(48.).justify_end().child(txt(
+                    share_text(cat.tokens, used),
                     META,
                     c.secondary,
                 )))
@@ -617,10 +550,8 @@ pub(super) fn view<S: 'static>(
                 .child(list),
         );
     }
-    let note = if data.categories.iter().any(|cat| cat.label == "Unattributed") {
-        "Category sizes are estimates. Unattributed is the portion missing from available records."
-    } else {
-        "Category sizes are estimates based on available records."
-    };
-    body.child(txt(note, META, c.muted).wrap())
+    if categories.iter().any(|cat| cat.estimated) {
+        body = body.child(txt("Category sizes are estimates. Each share is based on all tokens used.", META, c.muted).wrap());
+    }
+    body
 }

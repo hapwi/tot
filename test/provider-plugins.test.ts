@@ -127,6 +127,29 @@ test("private native environment and custom launch settings never fall back to a
   assert.equal(f.calls.length, 0);
 });
 
+test("Context resolves the managed Codex rollout home without private environment values", async (t) => {
+  const f = await pluginFixture("codex");
+  t.after(f.cleanup);
+  const provider = f.config.providers[0]!;
+  const instance = f.config.settings!.providerInstances!.fixture!;
+  assert.equal(await f.manager.contextHome("fixture"), join(f.home, "profile"));
+  instance.config = { homePath: join(f.home, "profile"), launchArgs: "--custom" };
+  assert.equal(await f.manager.contextHome("fixture"), undefined);
+  instance.environment = [{ name: "FIXTURE_PRIVATE_VALUE", valueRedacted: true, sensitive: true }];
+  await assert.rejects(f.manager.contextHome("fixture"), /private environment/);
+  provider.runtimePaths = {
+    homePath: join(f.home, "shared"),
+    shadowHomePath: join(f.home, "shadow"),
+  };
+  assert.equal(await f.manager.contextHome("fixture"), provider.runtimePaths.homePath);
+  assert.equal(await f.manager.contextHome("another-profile"), undefined);
+  provider.runtimePaths = { ...provider.runtimePaths, homePath: "relative" };
+  assert.equal(await f.manager.contextHome("fixture"), undefined);
+  provider.driver = "claudeAgent";
+  assert.equal(await f.manager.contextHome("fixture"), undefined);
+  assert.equal(f.calls.length, 0);
+});
+
 test("OpenCode config queues packages, preserves unrelated settings and removes exact references", async (t) => {
   const f = await pluginFixture("opencode");
   t.after(f.cleanup);

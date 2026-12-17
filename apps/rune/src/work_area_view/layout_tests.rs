@@ -215,6 +215,68 @@ fn changelog_web_links_open_in_the_work_area_browser() {
     assert!(rt.state.wa.take_open_url().is_none(), "unsafe schemes stay inert");
 }
 
+fn capture_context(rt: &mut Runtime<Fixture>, name: &str, width: u32) {
+    if let Some(dir) = std::env::var_os("TOT_CONTEXT_CAPTURE") {
+        let gpu = rune::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, width, 820);
+        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+        rune::render::write_png(&std::path::Path::new(&dir).join(format!("{name}-{width}.png")),
+            width, 820, &target.read(&gpu.device)).unwrap();
+    }
+}
+
+fn press_context(rt: &mut Runtime<Fixture>, key: &str) {
+    let [x, y, w, h] = rect(&rt.elements(), key);
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    for _ in 0..15 { rt.frame(1. / 60.); }
+}
+
+#[test]
+fn context_tiny_rows_keep_the_provider_total_and_raw_data() {
+    use crate::work_area_context::{Category, Report};
+    for (width, narrow) in [(620, false), (340, true)] {
+        for remainder in [None, Some("Unattributed"), Some("System")] {
+            let mut wa = state(0);
+            wa.open_context();
+            let mut categories = vec![];
+            if let Some(label) = remainder {
+                categories.push(Category { label: label.into(), tokens: 23_597, estimated: true, details: vec![] });
+            }
+            categories.push(Category { label: "Messages".into(), tokens: 14, estimated: true, details: vec![] });
+            let report = Report { used: Some(23_611), limit: Some(1_048_576), input: None, cached: None, turns: vec![], categories };
+            let raw = serde_json::to_string_pretty(&report).unwrap();
+            wa.context_mut().unwrap().report = Some(report);
+            let mut rt = runtime(wa, narrow, (width as f32, 820.));
+            let els = rt.elements();
+            let text: Vec<_> = els.iter().filter(|e| !e.exiting).filter_map(|e| e.text.as_deref()).collect();
+            assert!(text.contains(&"2.3%") && text.contains(&"14") && text.contains(&"<0.1%"));
+            assert!(!text.iter().any(|s| s.contains("Unattributed") || s.contains("100%")));
+            let rows: Vec<_> = els.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("context-row-")).collect();
+            if remainder == Some("System") {
+                assert!(text.contains(&">99.9%"));
+                assert!(rows.contains(&"context-row-System") && rows.contains(&"context-row-Messages"));
+            } else {
+                assert!(text.iter().any(|s| s.contains("23,597")));
+                assert_eq!(rows, ["context-row-Messages"]);
+                assert!(!els.iter().any(|e| e.key.as_deref() == Some("context-tiles")));
+                let [x, _, w, _] = rect(&els, "context-coverage");
+                assert!(x >= 0. && x + w <= width as f32 + 0.5);
+            }
+            for key in ["context-row-Messages", "context-refresh"] {
+                let [x, _, w, _] = rect(&els, key);
+                assert!(x >= 0. && x + w <= width as f32 + 0.5, "{key} at {width}");
+            }
+            if remainder.is_none() { capture_context(&mut rt, "context-sparse", width); }
+            press_context(&mut rt, "context-raw");
+            assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(raw.as_str())));
+            press_context(&mut rt, "context-raw");
+            assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("context-row-Messages")));
+        }
+    }
+}
+
 #[test]
 fn context_report_fits_the_work_pane() {
     use crate::work_area_context::{Category, Report, Turn};
@@ -239,7 +301,9 @@ fn context_report_fits_the_work_pane() {
         let mut rt = runtime(wa, narrow, (width as f32, 820.));
         let els = rt.elements();
         let cards:Vec<_>=els.iter().filter(|e|e.key.as_deref().is_some_and(|k|k.starts_with("context-tile-")) && !e.exiting).collect();
-        assert_eq!(cards.len(), if narrow{4}else{7});
+        assert_eq!(cards.len(), 4);
+        assert!(els.iter().all(|e| e.key.as_deref() != Some("context-row-Unattributed")));
+        assert!(els.iter().any(|e| e.key.as_deref() == Some("context-row-System")));
         for (i,card) in cards.iter().enumerate(){
             assert!(cards[..i].iter().all(|other|!overlaps(card.target,other.target)));
             if narrow { assert!(card.target[2] > 140.); }
@@ -252,10 +316,7 @@ fn context_report_fits_the_work_pane() {
         assert!(shell[2] > 50. && shell[0] >= tiles[0] && shell[0]+shell[2] <= tiles[0]+tiles[2]);
         for (key, visible) in [("context-tile-Shell", true), ("context-tile-Shell", false),
                                 ("context-row-Shell", true)] {
-            let [x, y, w, h] = rect(&rt.elements(), key);
-            rt.pointer_down(x + w / 2., y + h / 2.);
-            rt.pointer_up(x + w / 2., y + h / 2.);
-            for _ in 0..15 { rt.frame(1. / 60.); }
+            press_context(&mut rt, key);
             let els = rt.elements();
             assert_eq!(els.iter().any(|e| !e.exiting && e.key.as_deref() == Some("context-details-Shell")), visible, "{key} {width}");
             if visible {
@@ -264,13 +325,6 @@ fn context_report_fits_the_work_pane() {
                 assert!(els.iter().any(|e| e.text.as_deref() == Some("×4")));
             }
         }
-        if let Some(dir) = std::env::var_os("TOT_CONTEXT_CAPTURE") {
-            let gpu = rune::Gpu::headless();
-            let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
-            let target = rune::render::Offscreen::new(&gpu.device, width, 820);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-            rune::render::write_png(&std::path::Path::new(&dir).join(format!("context-{width}.png")),
-                width, 820, &target.read(&gpu.device)).unwrap();
-        }
+        capture_context(&mut rt, "context", width);
     }
 }
