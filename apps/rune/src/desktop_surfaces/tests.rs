@@ -1153,15 +1153,22 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
     rt.frame(0.);
     click_key(&mut rt, "provider-configure-fixture");
     assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
-    rt.state.surfaces.provider_edit_name = TextEdit::new(&"x".repeat(81));
-    rt.invalidate();
-    rt.frame(1. / 60.);
+    let paste_name = |rt: &mut Runtime<HarnessState>, text: &str| {
+        rt.update(|_, tx| tx.select_all_text("provider-edit-name-fixture"));
+        rt.frame(1. / 60.);
+        rt.paste(text);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.surfaces.provider_edit_name.text, text);
+        assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
+    };
+    paste_name(&mut rt, &"x".repeat(81));
     assert!(rt.elements().iter().any(|el|
         el.key.as_deref() == Some("provider-edit-invalid-name-fixture") && !el.exiting
     ));
     press(&mut rt, rune::Key::Enter);
     assert!(!rt.state.surfaces.mutation.is_pending());
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
 
     press(&mut rt, rune::Key::Escape);
     assert!(rt.state.surfaces.provider_editing_id.is_none());
@@ -1170,9 +1177,7 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
     press(&mut rt, rune::Key::Enter);
     assert_eq!(rt.state.surfaces.provider_edit_name.text, "Local fixture");
     assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
-    rt.state.surfaces.provider_edit_name = TextEdit::new("My fixture");
-    rt.invalidate();
-    rt.frame(1. / 60.);
+    paste_name(&mut rt, "My fixture");
     press(&mut rt, rune::Key::Enter);
 
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -3329,16 +3334,14 @@ fn personal_dialog_memory_retries_a_rejected_edit_and_protects_forget() {
                 let body: Value = serde_json::from_str(body).unwrap();
                 assert_eq!(body["id"], "m1");
                 assert_eq!(body["action"], "edit", "cancel and Escape cannot submit permanent deletion");
-                assert_eq!(body["value"], "New line one.
-New line two.");
+                assert_eq!(body["value"], "New line one.\nNew line two.");
                 if writes.fetch_add(1, Ordering::SeqCst) == 0 {
                     (409, r#"{"error":"Fixture conflict. Retry the edit."}"#.into())
                 } else { (200, "{}".into()) }
             }
             ("GET", "/__shutdown") => (200, "{}".into()),
             ("GET", path) if path.starts_with("/api/memory/facts?") => (
-                200, r#"{"entries":[{"id":"m1","status":"active","value":"New line one.
-New line two."}],"total":1,"pageSize":20}"#.into(),
+                200, r#"{"entries":[{"id":"m1","status":"active","value":"New line one.\nNew line two."}],"total":1,"pageSize":20}"#.into(),
             ),
             _ => (503, "{}".into()),
         }
@@ -3354,21 +3357,19 @@ New line two."}],"total":1,"pageSize":20}"#.into(),
     assert_eq!(posts.load(Ordering::SeqCst), 0);
     personal_dialog_click(&mut rt, "memory-edit-m1");
     assert_eq!(rt.presented_focus_key(), Some("memory-edit-input-m1"));
-    rt.update(|s, _| s.surfaces.memory_edit_draft = TextEdit::new("New line one.
-New line two."));
+    rt.update(|s, _| s.surfaces.memory_edit_draft = TextEdit::new("New line one.\nNew line two."));
     rt.frame(1. / 60.);
     personal_dialog_click(&mut rt, "memory-edit-save-m1");
     assert_eq!(rt.state.surfaces.memory_editing_id.as_deref(), Some("m1"));
     personal_dialog_settle(&mut rt, |s| !s.mutation.is_pending() && s.settings_error.is_some());
     assert_eq!(rt.state.surfaces.memory_editing_id.as_deref(), Some("m1"));
-    assert_eq!(rt.state.surfaces.memory_edit_draft.text, "New line one.
-New line two.");
+    assert_eq!(rt.state.surfaces.memory_edit_draft.text, "New line one.\nNew line two.");
     personal_dialog_click(&mut rt, "memory-edit-save-m1");
-    personal_dialog_settle(&mut rt, |s| s.memory_editing_id.is_none() && !s.memory_load.is_pending());
+    personal_dialog_settle(&mut rt, |s| s.memory_editing_id.is_none()
+        && s.memory_data.as_ref().is_some_and(|data| data.entries[0].value == "New line one.\nNew line two."));
     assert_eq!(posts.load(Ordering::SeqCst), 2);
     assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Memory saved."));
-    assert_eq!(rt.state.surfaces.memory_data.as_ref().unwrap().entries[0].value, "New line one.
-New line two.");
+    assert_eq!(rt.state.surfaces.memory_data.as_ref().unwrap().entries[0].value, "New line one.\nNew line two.");
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
     server.join().unwrap();
 }

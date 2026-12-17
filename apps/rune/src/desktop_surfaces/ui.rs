@@ -701,11 +701,13 @@ mod tests {
         rt.frame(0.);
         assert_eq!(rt.presented_focus_key(), Some("fixture-cancel"));
         rt.key(enter());
+        rt.frame(0.);
         assert_eq!((rt.state.cancelled, rt.state.confirmed), (1, 0));
         let click = |rt: &mut rune::Runtime<Fixture>| {
             let [x, y, w, h] = rect(rt, "fixture-confirm");
             rt.pointer_down(x + w / 2., y + h / 2.);
             rt.pointer_up(x + w / 2., y + h / 2.);
+            rt.frame(0.);
         };
         click(&mut rt);
         assert_eq!((rt.state.cancelled, rt.state.confirmed), (1, 1));
@@ -715,6 +717,7 @@ mod tests {
         });
         rt.frame(0.);
         rt.key(enter());
+        rt.frame(0.);
         click(&mut rt);
         assert_eq!((rt.state.cancelled, rt.state.confirmed), (1, 1));
     }
