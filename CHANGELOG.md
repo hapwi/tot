@@ -9,6 +9,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Attachments on desktop replies appear after the reply text finishes revealing.
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.
 - Usage shows when a connected provider doesn’t report quota limits. A temporary Claude usage failure no longer blocks live readings.
 

@@ -18,7 +18,7 @@ iPhone remains on direct development builds with its own version and build seque
 
 Keep these sources consistent when preparing a candidate:
 
-- `package.json` and `desktop/package.json`. Bun lockfiles do not record the package version.
+- `package.json`. Bun lockfiles do not record the package version.
 - The upcoming `CHANGELOG.md` label and current candidate examples in the installation/runtime documentation and README.
 - Generated Tot Chat package/artifact metadata and MCP identities, which read the root package version.
 - Desktop manifests, archive/checksum names and development Actions artifact names, which derive from that same version.
