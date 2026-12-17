@@ -45,7 +45,8 @@ jobs:
   package:
     name: Build Latest snapshot (${{ matrix.target }})
     needs: plan
-    if: needs.plan.outputs.matrix != ''
+    if: github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && needs.plan.outputs.matrix != ''
+    environment: release-signing
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}

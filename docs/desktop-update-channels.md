@@ -159,8 +159,10 @@ available. Private Actions artifacts are retained for seven days.
 Set the `TOT_SNAPSHOT_BASE_URL` and `TOT_SNAPSHOT_PUBLIC_KEY` Actions variables
 after choosing the HTTPS distribution base and Ed25519 key. Without them, the
 workflow skips packaging. Configure the matching Ed25519 private PEM as the
-`TOT_SNAPSHOT_SIGNING_KEY` Actions secret. Mac also requires the [Developer ID
-and notarization secrets](local-releases.md) used by Stable. Each target must
+`TOT_SNAPSHOT_SIGNING_KEY` secret in the main-only `release-signing` Actions
+environment. Mac also requires the [Developer ID and notarization secrets](local-releases.md)
+used by Stable in that environment. The planning job reads the repository
+variables without access to signing secrets. Each target must
 pass package verification and isolated startup before the workflow signs its
 descriptor and uploads it with its payloads. A Mac build without a valid
 Developer ID signature and a stapled notarization ticket fails. Neither a

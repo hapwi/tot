@@ -24,7 +24,7 @@ jobs:
   prepare:
     outputs:
       release_id: ${{ steps.draft.outputs.release_id }}
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.releaseTag != '')
+    if: github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.releaseTag != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -65,6 +65,8 @@ jobs:
           - target: darwin-arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
+    # Unsigned validation does not receive official signing or publishing credentials.
+    environment: ${{ needs.prepare.result == 'success' && 'release-signing' || 'build-validation' }}
     # Mac releases wait for Apple's notarization, which can take several minutes.
     timeout-minutes: 60
     env:
@@ -236,6 +238,7 @@ jobs:
     needs: [prepare, package]
     if: needs.prepare.result == 'success'
     runs-on: ubuntu-24.04
+    environment: release-signing
     timeout-minutes: 35
     permissions:
       contents: write
