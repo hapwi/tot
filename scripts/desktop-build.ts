@@ -5,6 +5,7 @@ import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
 import { assertSnapshotConfig, mainSequence, snapshotIdentity } from "./snapshot-identity.ts";
 import { stageHostBundle } from "./host-bundle.ts";
+import { signMacHostBinaries } from "./mac-runtime-signing.ts";
 import {
   chmod,
   cp,
@@ -186,7 +187,7 @@ async function defaultSignMacBundle({
     return;
   }
   const nested = await collectNestedMachOFiles(hostDirectory);
-  for (const file of nested) {
+  await signMacHostBinaries(hostDirectory, nested, (file) => {
     execFileSync(
       "/usr/bin/codesign",
       [
@@ -202,7 +203,7 @@ async function defaultSignMacBundle({
       ],
       { stdio: "inherit" },
     );
-  }
+  });
   execFileSync(
     "/usr/bin/codesign",
     [
