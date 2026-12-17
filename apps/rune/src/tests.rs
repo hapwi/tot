@@ -1209,7 +1209,8 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     press(&mut rt, "settings");
     settle(&mut rt);
     let [x, y, w, h] = find(&rt, "settings-dialog").unwrap();
-    assert!(x > 0. && y > 0. && (x * 2. + w - 1180.).abs() < 1. && w == 1100. && h > 680. && h <= 728.);
+    let band = crate::workspace_view::desktop_titlebar().height();
+    assert!(x > 0. && y > band && (x * 2. + w - 1180.).abs() < 1. && w == 1100. && h == 760. - band - 32.);
     assert_eq!(find(&rt, "conversation-pane"), Some(pane));
     assert!(find(&rt, "rail-space").is_some());
     // Pressing outside dismisses without triggering the control underneath.
@@ -1228,6 +1229,38 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     settle(&mut rt);
     assert!(!rt.state.surfaces.is_open());
     assert_eq!(rt.state.editor.text, "Keep this draft");
+}
+
+#[test]
+fn mac_settings_dialog_and_scrim_stay_below_native_chrome() {
+    let band = crate::workspace_view::desktop_titlebar().height();
+    for (size, titlebar, revealed_top, expected_top) in [
+        ((1180., 760.), 76., 0., band),
+        ((495., 420.), 76., 0., band),
+        ((1180., 760.), 0., 72., 72.),
+        ((1180., 760.), 0., 0., 0.),
+    ] {
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_titlebar_inset(titlebar);
+        rt.set_full_screen_top_inset(revealed_top);
+        rt.state.surfaces.open(desktop_surfaces::DesktopSurface::Settings);
+        rt.invalidate();
+        for _ in 0..12 {
+            rt.frame(1. / 60.);
+            let scrim = find(&rt, "settings-overlay").unwrap();
+            let dialog = find(&rt, "settings-dialog").unwrap();
+            assert_eq!(scrim, [0., expected_top, size.0, size.1 - expected_top]);
+            assert!(dialog[1] > expected_top && dialog[1] + dialog[3] < size.1,
+                "{size:?}: dialog {dialog:?} must fit below chrome {expected_top}");
+        }
+
+        // Clicking the remaining backdrop still dismisses without pressing the workspace.
+        rt.pointer_down(2., size.1 - 2.);
+        rt.pointer_up(2., size.1 - 2.);
+        settle(&mut rt);
+        assert!(!rt.state.surfaces.is_open());
+    }
 }
 
 #[test]

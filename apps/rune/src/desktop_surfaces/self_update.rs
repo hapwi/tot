@@ -415,6 +415,18 @@ impl ClientUpdateEnvironment {
         self.installed_build_label_for(&snapshot_updates::installed_build())
     }
 
+    pub(super) fn installed_build_date_label(&self) -> Option<String> {
+        self.installed_build_date_label_for(&snapshot_updates::installed_build())
+    }
+
+    pub(super) fn installed_build_date_label_for(&self, build: &snapshot_updates::InstalledBuild) -> Option<String> {
+        if build.channel != "snapshot" || build.source_dirty {
+            return None;
+        }
+        snapshot_updates::load_issued_at(&self.channel_state_dir(), &build.source_commit)
+            .and_then(super::update_notes::build_date_label)
+    }
+
     pub(super) fn installed_build_label_for(&self, build: &snapshot_updates::InstalledBuild) -> String {
         let label = format!("v{}", self.app_version);
         if !snapshot_updates::is_commit(&build.source_commit) {
@@ -422,8 +434,9 @@ impl ClientUpdateEnvironment {
         }
         match build.channel.as_str() {
             "release" => format!("{label} · Stable"),
-            "snapshot" => snapshot_updates::load_label(&self.channel_state_dir(), &build.source_commit)
-                .unwrap_or_else(|| format!("{label} · Latest")),
+            "snapshot" => format!("v{}", super::update_notes::latest_label(
+                Some(&self.app_version), build.sequence, &build.source_commit,
+            )),
             _ if build.source_dirty => format!("{label} · Local changes"),
             _ => format!("{label} · Build"),
         }
@@ -981,7 +994,6 @@ pub struct ClientUpdateOffer {
     pub version: String,
     pub release_url: String,
     pub(super) history: super::update_notes::UpdateHistory,
-    pub(super) stable_label_version: Option<String>,
     pub(super) snapshot: Option<Snapshot>,
     pub(super) returning_to_stable: bool,
 }
@@ -989,10 +1001,16 @@ pub struct ClientUpdateOffer {
 impl ClientUpdateOffer {
     pub fn display_version(&self) -> String {
         match &self.snapshot {
-            Some(snapshot) => super::update_notes::latest_label(self.stable_label_version.as_deref(), snapshot.issued_at),
+            Some(snapshot) => super::update_notes::latest_label(
+                Some(&snapshot.version), Some(snapshot.sequence), &snapshot.source_commit,
+            ),
             None if self.returning_to_stable => format!("{} · Stable", self.version),
             None => self.version.clone(),
         }
+    }
+
+    pub(super) fn build_date_label(&self) -> Option<String> {
+        super::update_notes::build_date_label(self.snapshot.as_ref()?.issued_at)
     }
 
     pub(super) fn same_target(&self, other: &Self) -> bool {
@@ -2065,7 +2083,6 @@ pub(super) fn select_stable_offer(
         version,
         release_url: expected_url.to_owned(),
         history,
-        stable_label_version: None,
         snapshot: None,
         returning_to_stable,
     }))
@@ -2098,18 +2115,13 @@ pub(super) fn check_desktop_channel(
         env.platform, matches!(env.target, InstallTarget::LinuxAppImage { .. }),
         &env.channel_state_dir(), &env.app_version,
     )?;
-    let stable_label_version = snapshot.as_ref().and_then(|_| {
-        client.fetch_live_stable_label(&env.app_version, refresh)
-            .filter(|version| parse_stable_version(version).is_some())
-    });
     if let Some(snapshot) = &snapshot {
-        snapshot_updates::save_label(&env.channel_state_dir(), snapshot, stable_label_version.as_deref());
+        snapshot_updates::save_issued_at(&env.channel_state_dir(), snapshot);
     }
     Ok(snapshot.map(|snapshot| ClientUpdateOffer {
         version: snapshot.version.clone(),
         release_url: String::new(),
         history: Default::default(),
-        stable_label_version,
         snapshot: Some(snapshot),
         returning_to_stable: false,
     }))

@@ -12,9 +12,15 @@ snapshot is available, download it and confirm **Install & relaunch**.
 If this desktop also runs the Tot host, the controlling desktop updates the
 bundled host through its existing update boundary. Active work, instance and
 conversation checks still apply. A paired desktop updates itself only.
-Remote host and fleet commands remain versioned Stable operations and cannot
-select or activate a snapshot. A host tracking Latest rejects new remote Stable
-update requests until its controlling desktop switches back.
+**Update all** also checks linked desktop environments. Each uses its own
+selected channel and only offers updates it can install. A Latest host needs a
+compatible, running controlling desktop: it verifies the signed platform feed
+and installs that exact version, build sequence, and commit. Hosts without
+that capability can still use their normal Stable path; a Latest host never
+falls back to Stable just because its controller is unavailable. Review the
+affected environments before starting, since an update may restart them. A
+Latest desktop already on a build without remote-update support must first
+update locally. This does not install or update the iPhone app.
 
 ## Switching and recovery
 
@@ -26,8 +32,8 @@ Choose **Download Stable**, then confirm **Install & relaunch**. Tot displays th
 installed build separately. Selecting Stable does not mean the switch succeeded.
 
 On a paired desktop this replaces only the app on that computer. The connected
-host keeps its version, update channel, and databases. The desktop switch is not
-part of **Update all**. On the computer that hosts Tot, use the desktop that owns
+host keeps its version, update channel, and databases. **Update all** can update
+an eligible host on its existing channel; it does not switch anyone's channel. On the computer that hosts Tot, use the desktop that owns
 the host updater. It continues to report its installed Latest identity until a
 Stable app reopens. Remote controllers cannot use this path to downgrade a host.
 
@@ -242,18 +248,19 @@ offer. Returning to an equal or older Stable build shows that build's notes,
 not an invented history of what it replaces. If the host or release does not
 supply notes, the panel says so. Shortened Stable notes link to the full release.
 
-Latest labels use the current Stable version reported by the host and the
-snapshot's signed timestamp in UTC. If the host cannot supply the current Stable
-version, the label gives the verified date without guessing a version. The label
-does not select the package. The updater still identifies it by platform,
-first-parent sequence, the full source commit and the verified asset digests.
-Several builds can share a display time without sharing an install identity.
+Latest labels use the exact package version, first-parent sequence, and short
+source commit, for example `2.30.2-latest.2111.ea02cf4`. The signed feed's
+verification time is shown separately when available. Labels are for reading; installation still requires
+the full verified platform, sequence, commit, and asset digests.
 
-The current signed pointer does not contain earlier publication events. To
-supply history, retain the signed descriptors of consecutively promoted
-snapshots for the platform, including a baseline at or before the window you
-want to cover. With the catalog signing authority, stage the history in a private
-directory using the full checkout and the pinned public key:
+GitHub publishing includes signed history with new Latest releases when it can
+establish a verified prior snapshot. The notes come from the changelog between
+verified commits, not from commit titles or a guessed range. Older releases
+without that history can't retroactively gain it. For an external feed, retain
+the signed descriptors of consecutively promoted snapshots for the platform,
+including a baseline at or before the history window. With the catalog signing
+authority, stage history in a private directory using the full checkout and the
+pinned public key:
 
 ```sh
 node scripts/desktop-snapshot-history.ts linux-x64 /path/to/staging /path/to/promoted-a.json /path/to/promoted-b.json

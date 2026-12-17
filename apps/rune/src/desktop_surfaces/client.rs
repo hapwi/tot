@@ -1170,12 +1170,6 @@ impl DesktopClient {
         self.execute(self.desktop_update_request(current_version, false)?.timeout(Duration::from_secs(8)))
     }
 
-    pub(super) fn fetch_live_stable_label(&self, version: &str, refresh: bool) -> Option<String> {
-        self.execute::<DesktopReleaseCheck>(
-            self.desktop_update_request(version, refresh).ok()?.timeout(Duration::from_secs(5)),
-        ).ok()?.version
-    }
-
     fn desktop_update_request(&self, current_version: &str, refresh: bool) -> Result<RequestBuilder, String> {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());

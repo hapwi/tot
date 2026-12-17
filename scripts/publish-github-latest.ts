@@ -1,10 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { lstat, open, readdir } from "node:fs/promises";
+import { lstat, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { signSnapshot } from "./desktop-snapshot.ts";
-import { SNAPSHOT_REPOSITORY, snapshotIdentity } from "./snapshot-identity.ts";
+import {
+  changelogAdditions, encodeSnapshotHistory, MAX_SNAPSHOT_HISTORY_BYTES,
+  SNAPSHOT_HISTORY_ENTRIES_PER_PAGE, readSnapshotHistory, type SnapshotHistoryEntry,
+} from "./desktop-snapshot-history.ts";
+import { mainSequence, SNAPSHOT_REPOSITORY, snapshotIdentity } from "./snapshot-identity.ts";
 
 const repository = "hapwi/tot-releases";
 const destination = `repos/${repository}`;
@@ -252,26 +257,90 @@ function assertRelease(release: RecordValue, tag: string) {
   return release.id;
 }
 
-function missingAssets(github: GitHub, id: number, snapshot: Snapshot) {
-  const expected = new Map(filesOf(snapshot).map((file) => [file.name, file]));
+function listedAssets(github: GitHub, id: number, snapshot: Snapshot, history?: Asset[]) {
+  const expected = new Map([...filesOf(snapshot), ...(history ?? [])].map((file) => [file.name, file]));
+  const optionalHistory = new Map<string, Asset>();
+  const noteName = `history-${snapshot.target}-1.json`;
   for (const value of readPages(github, `${destination}/releases/${id}/assets`)) {
     const row = record(value);
-    const asset = typeof row.name === "string" ? expected.get(row.name) : undefined;
-    if (!asset || row.state !== "uploaded" || row.size !== asset.size ||
-        row.digest !== `sha256:${asset.sha256}`)
+    const name = typeof row.name === "string" ? row.name : "";
+    const file = expected.get(name);
+    if (!file && history === undefined && name === noteName && !optionalHistory.has(name) &&
+        row.state === "uploaded" && positive(row.size) && row.size <= MAX_SNAPSHOT_HISTORY_BYTES &&
+        typeof row.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(row.digest)) {
+      optionalHistory.set(name, { name, size: row.size, sha256: row.digest.slice(7) });
+      continue;
+    }
+    if (!file || row.state !== "uploaded" || row.size !== file.size ||
+        row.digest !== `sha256:${file.sha256}`)
       throw new Error("A GitHub snapshot asset is unexpected or does not match its signed digest. Nothing will be replaced.");
-    expected.delete(asset.name);
+    expected.delete(name);
   }
-  return [...expected.keys()];
+  return { missing: [...expected.keys()], history: optionalHistory };
 }
 
-function verifyPublished(github: GitHub, snapshot: Snapshot) {
+function verifyPublished(github: GitHub, snapshot: Snapshot, history?: Asset[]) {
   const tag = tagOf(snapshot);
   const release = findRelease(github, tag, false);
   if (!release) throw new Error("The Latest release is not visible at its official tag.");
   const id = assertRelease(release, tag);
-  if (release.draft || missingAssets(github, id, snapshot).length)
+  const found = listedAssets(github, id, snapshot, history);
+  if (release.draft || found.missing.length)
     throw new Error("The published Latest release does not have every exact asset.");
+  return { release, history: found.history };
+}
+
+const notesMarker = "<!-- TOT-SIGNED-SNAPSHOT-HISTORY\n";
+const notesEnd = "-->";
+
+function releaseBody(notes: string[], page: Buffer) {
+  const items = notes.map((note) => `- ${note
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll("@", "&#64;").replaceAll(/[\\`*_[\]]/g, "\\$&")}`);
+  return [
+    "## What changed",
+    items.length ? items.join("\n") : "No desktop change notes were recorded for this snapshot.",
+    notesMarker + page.toString("utf8") + notesEnd,
+  ].join("\n\n");
+}
+
+async function historyFromBody(p: Prepared, snapshot: Snapshot, body: unknown) {
+  if (typeof body !== "string" || Buffer.byteLength(body) > 2 * MAX_SNAPSHOT_HISTORY_BYTES) return;
+  const marker = body.indexOf(notesMarker);
+  if (marker < 0 || !body.endsWith(notesEnd)) return;
+  const bytes = Buffer.from(body.slice(marker + notesMarker.length, -notesEnd.length));
+  if (!bytes.length || bytes.length > MAX_SNAPSHOT_HISTORY_BYTES) return;
+  const name = `history-${p.target}-1.json`;
+  const entries = await readSnapshotHistory(snapshot, p.target, p.key, async (file) =>
+    file === name ? bytes : undefined);
+  if (entries.length) return {
+    bytes, entries, asset: { name, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") },
+  };
+}
+
+function snapshotEntry(snapshot: Snapshot, notes: Pick<SnapshotHistoryEntry, "notes" | "shortened">) {
+  const { sourceCommit, sequence, issuedAt } = snapshot;
+  return { sourceCommit, sequence, issuedAt, ...notes };
+}
+
+async function publicationHistory(p: Prepared, snapshot: Snapshot, previous?: Snapshot) {
+  if (!previous || mainSequence(previous.sourceCommit, p.git) !== previous.sequence) {
+    return [snapshotEntry(snapshot, { notes: [], shortened: false })];
+  }
+  let entries: SnapshotHistoryEntry[] | undefined;
+  try {
+    const { release, history } = verifyPublished(p.github, previous);
+    const before = await historyFromBody(p, previous, release.body);
+    if (before && before.asset.sha256 === history.get(before.asset.name)?.sha256) entries = before.entries;
+  } catch {
+    // The signed pointer still establishes the preceding identity; unavailable older notes are optional.
+  }
+  return [
+    snapshotEntry(snapshot, changelogAdditions(p.git("diff", "--no-ext-diff", "--no-color", "--unified=0",
+      previous.sourceCommit, snapshot.sourceCommit, "--", "CHANGELOG.md"))),
+    ...(entries ?? [snapshotEntry(previous, { notes: [], shortened: false })])
+      .filter((entry) => entry.issuedAt <= snapshot.issuedAt),
+  ];
 }
 
 function versionOlder(candidate: string, current: string) {
@@ -303,11 +372,11 @@ function writePointer(ctx: Prepared, envelope: Buffer, previous?: string) {
 function prepare(ctx: Context) {
   if (ctx.target !== "linux-x64" && ctx.target !== "darwin-arm64") throw new Error("Choose a supported Latest target.");
   const git = ctx.git ?? ((...args: string[]) =>
-    execFileSync("git", args, { cwd: ctx.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
+    execFileSync("git", args, { cwd: ctx.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 ** 2 }).trim());
   const identity = snapshotIdentity(ctx.root, git("rev-parse", "HEAD"), ctx.environment, git);
   const key = ctx.environment.TOT_SNAPSHOT_PUBLIC_KEY ?? "";
   if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error("Missing the pinned Latest public key.");
-  return { github: ctx.github, key, identity, target: ctx.target as Target,
+  return { github: ctx.github, git, key, identity, target: ctx.target as Target,
     clock: ctx.now ?? (() => Math.floor(Date.now() / 1000)),
     path: `${destination}/contents/latest-${ctx.target}.json` };
 }
@@ -341,22 +410,45 @@ export async function publishGithubLatest(ctx: Context, folder: string) {
     const status = p.github.api("GET", `${destination}/immutable-releases`);
     if (status.status !== 200 || record(status.value).enabled !== true)
       throw new Error("GitHub immutable releases must be enabled and verifiable before publishing.");
-    release ??= record(expect(p.github.api("POST", `${destination}/releases`, {
-      tag_name: tag, target_commitish: "main", name: tag, draft: true, prerelease: true, make_latest: "false",
-    }), 201));
-    const id = assertRelease(release, tag);
-    if (release.draft !== true) throw new Error("GitHub did not create a draft for the snapshot.");
-    const missing = missingAssets(p.github, id, snapshot);
-    if (missing.length) p.github.upload(tag, missing.map((file) => join(storage, file)));
-    if (missingAssets(p.github, id, snapshot).length)
-      throw new Error("Some exact GitHub snapshot assets have not finished uploading.");
-    if (snapshot.expiresAt <= p.clock()) throw new Error("The candidate expired during upload.");
-    expect(p.github.api("PATCH", `${destination}/releases/${id}`, {
-      draft: false, prerelease: true, make_latest: "false",
-    }), 200);
+    let notes = release && await historyFromBody(p, snapshot, release.body);
+    if (release && !notes && typeof release.body === "string" && release.body.includes(notesMarker))
+      throw new Error("The draft Latest notes could not be verified. Nothing will be replaced.");
+    const notesStaging = await mkdtemp(join(tmpdir(), "tot-latest-notes-"));
+    try {
+      if (!release) {
+        const entries = (await publicationHistory(p, snapshot, old?.snapshot))
+          .slice(0, SNAPSHOT_HISTORY_ENTRIES_PER_PAGE);
+        const name = `history-${p.target}-1.json`;
+        const bytes = encodeSnapshotHistory(entries, p.target, ctx.environment.TOT_SNAPSHOT_SIGNING_KEY ?? "", p.key).get(name);
+        if (!bytes) throw new Error("Missing signed Latest notes.");
+        const body = releaseBody(entries[0].notes, bytes);
+        release = record(expect(p.github.api("POST", `${destination}/releases`, {
+          tag_name: tag, target_commitish: "main", name: tag, draft: true, prerelease: true, make_latest: "false", body,
+        }), 201));
+        notes = await historyFromBody(p, snapshot, release.body);
+        if (!notes || !notes.bytes.equals(bytes)) throw new Error("The GitHub draft did not retain its signed Latest notes.");
+      }
+      const history = notes ? [notes.asset] : [];
+      if (notes) await writeFile(join(notesStaging, notes.asset.name), notes.bytes, { flag: "wx", mode: 0o600 });
+      const id = assertRelease(release, tag);
+      if (release.draft !== true) throw new Error("GitHub did not create a draft for the snapshot.");
+      const missing = listedAssets(p.github, id, snapshot, history).missing;
+      if (missing.length) p.github.upload(tag, missing.map((file) =>
+        join(file === notes?.asset.name ? notesStaging : storage, file)));
+      if (listedAssets(p.github, id, snapshot, history).missing.length)
+        throw new Error("Some exact GitHub snapshot assets have not finished uploading.");
+      if (snapshot.expiresAt <= p.clock()) throw new Error("The candidate expired during upload.");
+      expect(p.github.api("PATCH", `${destination}/releases/${id}`, {
+        draft: false, prerelease: true, make_latest: "false",
+      }), 200);
+      verifyPublished(p.github, snapshot, history);
+    } finally {
+      await rm(notesStaging, { recursive: true, force: true });
+    }
+  } else {
+    verifyPublished(p.github, snapshot);
   }
 
-  verifyPublished(p.github, snapshot);
   if (snapshot.expiresAt <= p.clock()) throw new Error("The candidate expired before promotion.");
   writePointer(p, descriptor, old?.sha);
   return "published";

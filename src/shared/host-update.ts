@@ -56,7 +56,7 @@ export function hostUpdateNotice(
     instanceId: string;
     backendVersion: string;
     appVersion: string | null;
-    request: { id: string; version: string; phase: string; detail?: string } | null;
+    request: { id: string; version: string; phase: string; detail?: string; sourceCommit?: string } | null;
   },
 ): HostUpdateNotice {
   const { instanceId, backendVersion, appVersion, request } = view;
@@ -67,6 +67,7 @@ export function hostUpdateNotice(
     (request.phase !== "completed" &&
       request.phase !== "error" &&
       request.phase !== "installing" &&
+      !request.sourceCommit &&
       backendVersion === request.version &&
       appVersion === request.version)
   )

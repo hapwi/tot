@@ -3757,7 +3757,7 @@ impl DesktopSurfacesState {
         self.client_update_phase = self_update::ClientUpdatePhase::Installing {
             version: offer.display_version(),
         };
-        if offer.snapshot.is_some() {
+        if let Some(sequence) = offer.snapshot.as_ref().map(|snapshot| snapshot.sequence) {
             let client = self.client.clone();
             let env = self.client_update_env.clone();
             let local = self.coordinates_local_host();
@@ -3783,7 +3783,7 @@ impl DesktopSurfacesState {
                     }));
                 }
                 (if local {
-                    hosting::install_local(staged.clone())
+                    hosting::install_local_snapshot(staged.clone(), sequence)
                 } else {
                     self_update::start_update_helper(&env, &staged, std::process::id())
                 }).map_err(fail)

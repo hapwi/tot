@@ -184,6 +184,36 @@ test("host updates verify the selected instance and require a control grant to i
   await assert.rejects(reader.hostUpdate(read.id, {instanceId: read.instanceId, version: "0.83.0"}), /permissions/);
 });
 
+test("linked Latest only reconnects to the exact requested snapshot", async (t) => {
+  const { links } = await peer(t);
+  const { id, instanceId } = links.view().hosts[0]!;
+  const snapshot = { version: "2.30.2", sourceCommit: "a".repeat(40), sequence: 2111 };
+  const another = { ...snapshot, sourceCommit: "b".repeat(40), sequence: 2112 };
+  let observed = another;
+  t.mock.method(links, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, endpoint + "/api/host-app-update");
+    if (init.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      assert.deepEqual(body.snapshot, snapshot);
+      assert.equal(body.instanceId, instanceId);
+      throw new TypeError("connection reset");
+    }
+    return Response.json({
+      instanceId, backendVersion: snapshot.version, request: {
+        version: observed.version, sourceCommit: observed.sourceCommit,
+        snapshotSequence: observed.sequence, phase: "installing",
+      },
+    }, { headers: { "x-tot-instance": instanceId } });
+  });
+  await assert.rejects(links.hostUpdate(id, { instanceId, version: snapshot.version, snapshot }), /connection reset/);
+  observed = snapshot;
+  const response = await links.hostUpdate(id, { instanceId, version: snapshot.version, snapshot });
+  assert.deepEqual(response.request, {
+    version: snapshot.version, sourceCommit: snapshot.sourceCommit,
+    snapshotSequence: snapshot.sequence, phase: "installing",
+  });
+});
+
 test("preparing a linked host never falls back to the legacy install route", async (t) => {
   const { links } = await peer(t);
   const { id, instanceId } = links.view().hosts[0]!;

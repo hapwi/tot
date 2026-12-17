@@ -261,7 +261,7 @@ export class TotHostLinks {
   /** Read or update only the selected peer's own hosting app, never its linked hosts. */
   async hostUpdate(id: string, install?: {
     instanceId: string; version: string;
-    action?: "prepare" | "commit" | "cancel"; requestId?: string;
+    action?: "prepare" | "commit" | "cancel"; requestId?: string; snapshot?: unknown;
   }): Promise<Record<string, unknown> & { backendVersion: string }> {
     const record = this.require(id);
     if (install && (!control(record) || install.instanceId !== record.instanceId))
@@ -296,7 +296,11 @@ export class TotHostLinks {
         }
         this.assertCurrent(record);
         const request = state.request;
-        if (isRecord(request) && request.version === install.version) return state;
+        if (isRecord(request) && request.version === install.version &&
+            (isRecord(install.snapshot)
+              ? request.sourceCommit === install.snapshot.sourceCommit && request.snapshotSequence === install.snapshot.sequence
+              : !request.sourceCommit && request.snapshotSequence === undefined))
+          return state;
         break;
       }
       throw error;

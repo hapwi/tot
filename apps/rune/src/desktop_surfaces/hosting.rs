@@ -1,5 +1,10 @@
 //! The selected local host's desktop executes version-specific update requests from its devices.
-use super::{DesktopClient, models::HostUpdateView, self_update::*, snapshot_updates::UpdateChannel};
+use super::{
+    DesktopClient,
+    models::{HostSnapshotTarget, HostUpdateView},
+    self_update::*,
+    snapshot_updates::{self, Snapshot, UpdateChannel},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -10,7 +15,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -59,6 +64,7 @@ pub(crate) fn quit_when_idle(check: impl FnOnce() -> Result<(), String>) -> Resu
 
 struct LocalInstall {
     staged: StagedUpdate,
+    snapshot_sequence: Option<u64>,
     reply: mpsc::Sender<Result<(), String>>,
 }
 static LOCAL_INSTALL: OnceLock<mpsc::Sender<LocalInstall>> = OnceLock::new();
@@ -79,12 +85,20 @@ pub(super) fn delegated_to_local_host_controller() -> bool {
 }
 
 pub(super) fn install_local(staged: StagedUpdate) -> Result<(), String> {
+    install_local_target(staged, None)
+}
+
+pub(super) fn install_local_snapshot(staged: StagedUpdate, sequence: u64) -> Result<(), String> {
+    install_local_target(staged, Some(sequence))
+}
+
+fn install_local_target(staged: StagedUpdate, snapshot_sequence: Option<u64>) -> Result<(), String> {
     let (reply, result) = mpsc::channel();
     let stopped = || "The hosting desktop updater stopped. Reopen Tot to retry.".to_owned();
     LOCAL_INSTALL
         .get()
         .ok_or_else(stopped)?
-        .send(LocalInstall { staged, reply })
+        .send(LocalInstall { staged, snapshot_sequence, reply })
         .map_err(|_| stopped())?;
     result.recv().map_err(|_| stopped())?
 }
@@ -100,23 +114,44 @@ struct Controller {
 struct PreparedHost {
     staged: StagedUpdate,
     bundle: PathBuf,
+    snapshot: Option<Snapshot>,
+}
+
+struct LatestCheck {
+    result: Result<Option<Snapshot>, String>,
+    expires_at: u64,
+}
+
+impl LatestCheck {
+    fn report(&self) -> Value {
+        match &self.result {
+            Ok(Some(snapshot)) => json!({
+                "offer": HostSnapshotTarget::from_snapshot(snapshot),
+                "expiresAt": self.expires_at.min(snapshot.expires_at.saturating_mul(1000)),
+            }),
+            Ok(None) => json!({"expiresAt": self.expires_at}),
+            Err(error) => json!({"error":error,"expiresAt":self.expires_at}),
+        }
+    }
 }
 
 impl Controller {
     fn report(&self, fields: Value) -> Result<HostUpdateView, String> {
         let path = "/api/host-app-update";
-        let mut body = json!({"action":"controller","instanceId":self.instance,"id":self.id,"version":self.env.app_version,"staging":true});
-        let build = super::snapshot_updates::installed_build();
+        let mut body = json!({
+            "action":"controller","instanceId":self.instance,"id":self.id,
+            "version":self.env.app_version,"staging":true,"latestStaging":self.latest_supported(),
+            "channel":if self.channel() == UpdateChannel::Latest { "latest" } else { "stable" },
+        });
+        let build = snapshot_updates::installed_build();
         match build.channel.as_str() {
             "snapshot" => body["installedChannel"] = json!("latest"),
             "release" => body["installedChannel"] = json!("stable"),
             _ => {}
         }
-        if build.channel == "snapshot" || UpdateChannel::load(&self.env.channel_state_dir()) == UpdateChannel::Latest {
-            body["channel"] = json!("latest");
-        }
-        if !build.source_dirty && super::snapshot_updates::is_commit(&build.source_commit) {
+        if !build.source_dirty && snapshot_updates::is_commit(&build.source_commit) {
             body["sourceCommit"] = json!(build.source_commit);
+            body["sequence"] = json!(build.sequence);
         }
         if let Some(fields) = fields.as_object() {
             for (key, value) in fields {
@@ -129,11 +164,54 @@ impl Controller {
         }
         Ok(view)
     }
+    fn channel(&self) -> UpdateChannel {
+        UpdateChannel::load(&self.env.channel_state_dir())
+    }
+
+    fn latest_supported(&self) -> bool {
+        snapshot_updates::configured() &&
+            self.env.manual_reason.is_none() &&
+            !matches!(self.env.target, InstallTarget::MacApp { developer_id_signed: false, .. })
+    }
+
+    fn check_latest(&self) -> LatestCheck {
+        let result = if self.channel() == UpdateChannel::Latest && self.latest_supported() {
+            snapshot_updates::check(
+                self.env.platform, matches!(self.env.target, InstallTarget::LinuxAppImage { .. }),
+                &self.env.channel_state_dir(), &self.env.app_version,
+            )
+        } else {
+            Err("This host no longer tracks verified Latest builds.".into())
+        };
+        if let Ok(Some(snapshot)) = &result {
+            snapshot_updates::save_issued_at(&self.env.channel_state_dir(), snapshot);
+        }
+        LatestCheck { result, expires_at: now_ms().saturating_add(90_000) }
+    }
+
+    fn checked_offer(&self, target: &HostSnapshotTarget, check: &LatestCheck) -> Result<Snapshot, String> {
+        let snapshot = check.result.clone()?.ok_or_else(|| "No newer verified Latest build is available.".to_owned())?;
+        if HostSnapshotTarget::from_snapshot(&snapshot) != *target || self.channel() != UpdateChannel::Latest {
+            return Err("The verified Latest offer changed. Check this computer again.".into());
+        }
+        Ok(snapshot)
+    }
+
     fn phase(&self, id: &str, version: &str, phase: &str) -> Result<(), String> {
-        let view = self.report(json!({"requestId":id,"phase":phase}))?;
+        self.report_phase(id, version, phase, None, None)
+    }
+
+    fn report_phase(&self, id: &str, version: &str, phase: &str,
+        snapshot: Option<&HostSnapshotTarget>, check: Option<&LatestCheck>) -> Result<(), String> {
+        let mut report = json!({"requestId":id,"phase":phase});
+        if let Some(check) = check {
+            report["latestCheck"] = check.report();
+        }
+        let view = self.report(report)?;
         if !view.request.is_some_and(|r| {
             r.id == id
                 && r.version == version
+                && r.snapshot().as_ref() == snapshot
                 && (r.phase == phase
                     || (r.phase == "completed"
                         && view.backend_version == version
@@ -169,6 +247,9 @@ impl Controller {
         install: &HostInstall<'_>,
     ) -> Result<(), String> {
         self.phase(id, version, "downloading")?;
+        if self.channel() != UpdateChannel::Stable || snapshot_updates::running_snapshot() {
+            return Err("This computer changed its update channel. Check it again.".into());
+        }
         if self.env.app_version == version {
             return self.activate_when_ready(progress, || {
                 self.phase(id, version, "installing")?;
@@ -180,7 +261,7 @@ impl Controller {
             return Err("The requested Tot release is no longer offered.".into());
         }
         let staged = stage_client_update(&self.client, &self.env, version, progress)?;
-        let result = self.activate(id, &staged, progress, install);
+        let result = self.activate(id, &staged, None, progress, install);
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&staged.stage_dir);
         }
@@ -190,21 +271,35 @@ impl Controller {
         &self,
         id: &str,
         staged: &StagedUpdate,
+        local_snapshot: Option<&HostSnapshotTarget>,
         progress: &DownloadProgressTracker,
         install: &HostInstall<'_>,
     ) -> Result<(), String> {
         let bundle = self.bundled_host(staged)?;
-        self.activate_when_ready(progress, || self.activate_bundle(id, staged, &bundle, install))
+        self.activate_when_ready(progress, || self.activate_bundle(id, staged, &bundle, None, local_snapshot, install))
     }
 
     fn prepare(
         &self,
         id: &str,
         version: &str,
+        snapshot_target: Option<&HostSnapshotTarget>,
+        phase: &str,
         progress: &DownloadProgressTracker,
     ) -> Result<PreparedHost, String> {
-        self.phase(id, version, "staging")?;
-        let staged = stage_client_update(&self.client, &self.env, version, progress)?;
+        let snapshot = if let Some(target) = snapshot_target {
+            let check = self.check_latest();
+            let snapshot = self.checked_offer(target, &check)?;
+            self.report_phase(id, version, phase, Some(target), Some(&check))?;
+            Some(snapshot)
+        } else {
+            if self.channel() != UpdateChannel::Stable || snapshot_updates::running_snapshot() {
+                return Err("This computer changed its update channel. Check it again.".into());
+            }
+            self.phase(id, version, phase)?;
+            None
+        };
+        let staged = stage_desktop_update(&self.client, &self.env, version, snapshot.as_ref(), None, true, progress)?;
         let result = self.bundled_host(&staged).and_then(|bundle| {
             progress.check_cancelled()?;
             let metadata: Value = serde_json::from_slice(&std::fs::read(bundle.join("tot-host-release.json"))
@@ -213,14 +308,15 @@ impl Controller {
             if metadata["product"] != "Tot" || metadata["version"] != version
                 || metadata["platform"].as_str() != self.env.platform.platform_str()
                 || metadata["arch"].as_str() != self.env.platform.arch_str()
-                || !metadata["sourceCommit"].as_str().is_some_and(super::snapshot_updates::is_commit)
+                || !metadata["sourceCommit"].as_str().is_some_and(snapshot_updates::is_commit)
+                || snapshot.as_ref().is_some_and(|snapshot| metadata["sourceCommit"] != snapshot.source_commit)
             {
                 return Err("The bundled host does not match the verified desktop release.".into());
             }
             Ok(bundle)
         });
         match result {
-            Ok(bundle) => Ok(PreparedHost { staged, bundle }),
+            Ok(bundle) => Ok(PreparedHost { staged, bundle, snapshot }),
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&staged.stage_dir);
                 Err(error)
@@ -273,8 +369,21 @@ impl Controller {
         id: &str,
         staged: &StagedUpdate,
         new_bundle: &Path,
+        snapshot: Option<&Snapshot>,
+        local_snapshot: Option<&HostSnapshotTarget>,
         install: &HostInstall<'_>,
     ) -> Result<(), HostUpdateInstallError> {
+        let exact = snapshot.map(HostSnapshotTarget::from_snapshot);
+        let check = if let (Some(snapshot), Some(target)) = (snapshot, &exact) {
+            let check = self.check_latest();
+            let current = self.checked_offer(target, &check)?;
+            if current.assets != snapshot.assets {
+                return Err("The verified Latest files changed. Prepare this computer again.".into());
+            }
+            Some(check)
+        } else {
+            None
+        };
         let _handoff = APP_HANDOFF.try_lock().map_err(|_| "Tot is already updating or checking whether it can quit.")?;
         let version = &staged.version;
         if !staged.staged_payload.exists() || !new_bundle.is_dir() {
@@ -288,7 +397,10 @@ impl Controller {
                 return Err("The bundled Stable host does not match the verified desktop release.".into());
             }
         }
-        self.phase(id, version, "installing")?;
+        if local_snapshot.is_some() && self.channel() != UpdateChannel::Latest {
+            return Err("This computer changed its update channel. Check it again.".into());
+        }
+        self.report_phase(id, version, "installing", exact.as_ref().or(local_snapshot), check.as_ref())?;
         install(new_bundle, version, staged.stable_return.is_some(), Some(&|| {
             start_update_helper(&self.env, staged, std::process::id())
         }))?;
@@ -345,7 +457,27 @@ pub fn start_host_update_controller(
         let mut active: Option<(String, DownloadProgressTracker)> = None;
         let mut prepared: Option<(String, PreparedHost)> = None;
         let mut last_error: Option<(String, String)> = None;
+        let (latest_done, latest_rx) = mpsc::channel();
+        let mut latest: Option<LatestCheck> = None;
+        let mut latest_pending = false;
+        let mut next_latest = Instant::now();
+        let mut owns_updater = false;
         loop {
+            if let Ok(check) = latest_rx.try_recv() {
+                latest = Some(check);
+                latest_pending = false;
+            }
+            if controller.channel() == UpdateChannel::Latest && controller.latest_supported() {
+                if owns_updater && !latest_pending && Instant::now() >= next_latest {
+                    let (owner, tx) = (controller.clone(), latest_done.clone());
+                    latest_pending = true;
+                    next_latest = Instant::now() + Duration::from_secs(45);
+                    thread::spawn(move || { let _ = tx.send(owner.check_latest()); });
+                }
+            } else {
+                latest = None;
+                next_latest = Instant::now();
+            }
             if let Ok(result) = rx.try_recv()
                 && let Some((id, _)) = active.take() {
                     match result {
@@ -354,7 +486,7 @@ pub fn start_host_update_controller(
                         Err(error) => last_error = Some((id, error)),
                     }
                 }
-            let report = if let Some((id, error)) = &last_error {
+            let mut report = if let Some((id, error)) = &last_error {
                 json!({"requestId":id,"phase":"error","error":error})
             } else if let Some((id, _)) = &prepared {
                 json!({"requestId":id,"phase":"prepared"})
@@ -368,8 +500,14 @@ pub fn start_host_update_controller(
             } else {
                 json!({})
             };
+            if let Some(check) = &latest {
+                if check.expires_at > now_ms() {
+                    report["latestCheck"] = check.report();
+                }
+            }
             match controller.report(report) {
                 Ok(view) => {
+                    owns_updater = true;
                     DELEGATED_TO_LOCAL_CONTROLLER.store(false, Ordering::Release);
                     last_error = None;
                     if let Some((id, progress)) = &active
@@ -378,8 +516,10 @@ pub fn start_host_update_controller(
                         progress.cancel();
                     }
                     if let Some((id, stage)) = prepared.take() {
-                        match view.request.as_ref().filter(|r| r.id == id && r.version == stage.staged.version)
-                            .map(|r| r.phase.as_str())
+                        match view.request.as_ref().filter(|r| {
+                            r.id == id && r.version == stage.staged.version &&
+                                r.snapshot() == stage.snapshot.as_ref().map(HostSnapshotTarget::from_snapshot)
+                        }).map(|r| r.phase.as_str())
                         {
                             Some("prepared") => prepared = Some((id, stage)),
                             Some("committing") => {
@@ -388,7 +528,7 @@ pub fn start_host_update_controller(
                                 let (owner, install, done) = (controller.clone(), install.clone(), done.clone());
                                 thread::spawn(move || {
                                     let result = owner.activate_when_ready(&progress, ||
-                                        owner.activate_bundle(&id, &stage.staged, &stage.bundle, &*install));
+                                        owner.activate_bundle(&id, &stage.staged, &stage.bundle, stage.snapshot.as_ref(), None, &*install));
                                     if result.is_err() {
                                         let _ = std::fs::remove_dir_all(&stage.staged.stage_dir);
                                     }
@@ -402,10 +542,11 @@ pub fn start_host_update_controller(
                         && prepared.is_none()
                         && !relaunch_requested()
                         && let Some(request) = view.request.filter(|r| {
-                            r.source_commit.is_none() && (r.phase == "queued" || r.phase == "preparing" || r.phase == "committing"
-                                || (r.phase == "installing"
+                            matches!(r.phase.as_str(), "queued" | "preparing" | "committing") &&
+                                (r.source_commit.is_none() || r.snapshot().is_some())
+                                || (r.phase == "installing" && r.source_commit.is_none()
                                     && r.version == controller.env.app_version
-                                    && view.backend_version != r.version))
+                                    && view.backend_version != r.version)
                         })
                     {
                         let progress = DownloadProgressTracker::default();
@@ -417,8 +558,9 @@ pub fn start_host_update_controller(
                             done.clone(),
                         );
                         thread::spawn(move || {
+                            let snapshot = request.snapshot();
                             let result = if request.phase == "preparing" {
-                                owner.prepare(&request.id, &request.version, &progress).map(Some)
+                                owner.prepare(&request.id, &request.version, snapshot.as_ref(), "staging", &progress).map(Some)
                             } else if request.phase == "committing" {
                                 Err("The prepared files are no longer available. Prepare the update again.".into())
                             } else if request.phase == "installing" {
@@ -427,6 +569,16 @@ pub fn start_host_update_controller(
                                     owner.phase(&request.id, &request.version, "installing")?;
                                     install(&bundle, &request.version, false, None)
                                 }).map(|()| None)
+                            } else if let Some(snapshot) = &snapshot {
+                                owner.prepare(&request.id, &request.version, Some(snapshot), "downloading", &progress)
+                                    .and_then(|stage| {
+                                        let result = owner.activate_when_ready(&progress, ||
+                                            owner.activate_bundle(&request.id, &stage.staged, &stage.bundle, stage.snapshot.as_ref(), None, &*install));
+                                        if result.is_err() {
+                                            let _ = std::fs::remove_dir_all(&stage.staged.stage_dir);
+                                        }
+                                        result.map(|()| None)
+                                    })
                             } else {
                                 owner.apply(
                                     &request.id,
@@ -440,7 +592,14 @@ pub fn start_host_update_controller(
                         });
                     }
                 }
+                Err(err) if prepared.is_some() && err.contains("The verified Latest offer") => {
+                    if let Some((id, stage)) = prepared.take() {
+                        let _ = std::fs::remove_dir_all(&stage.staged.stage_dir);
+                        last_error = Some((id, err));
+                    }
+                }
                 Err(err) if err.contains("Another hosting desktop owns the updater") => {
+                    owns_updater = false;
                     DELEGATED_TO_LOCAL_CONTROLLER.store(true, Ordering::Release);
                 }
                 Err(_) => {}
@@ -459,6 +618,13 @@ pub fn start_host_update_controller(
                 if let Some(commit) = local.staged.snapshot_commit.as_ref().or_else(|| stable.map(|target| &target.source_commit)) {
                     target["localTargetCommit"] = json!(commit);
                 }
+                let snapshot = local.snapshot_sequence.zip(local.staged.snapshot_commit.as_ref())
+                    .map(|(sequence, source_commit)| HostSnapshotTarget {
+                        version: version.clone(), source_commit: source_commit.clone(), sequence,
+                    });
+                if let Some(snapshot) = &snapshot {
+                    target["localTargetSequence"] = json!(snapshot.sequence);
+                }
                 if stable.is_some() {
                     if UpdateChannel::load(&controller.env.channel_state_dir()) != UpdateChannel::Stable {
                         let _ = local.reply.send(Err("Choose Stable and check for updates again.".into()));
@@ -472,7 +638,8 @@ pub fn start_host_update_controller(
                         view.request
                             .filter(|r| r.version == *version && r.phase == "installing"
                                 && r.source_commit.as_ref() == local.staged.snapshot_commit.as_ref().or_else(|| stable.map(|target| &target.source_commit))
-                                && r.return_to_stable == stable.is_some())
+                                && r.return_to_stable == stable.is_some()
+                                && r.snapshot() == snapshot)
                             .ok_or_else(|| {
                                 "The host did not accept this desktop update.".to_owned()
                             })
@@ -484,7 +651,7 @@ pub fn start_host_update_controller(
                         let (owner, install, done) =
                             (controller.clone(), install.clone(), done.clone());
                         thread::spawn(move || {
-                            let result = owner.activate(&request.id, &local.staged, &progress, &*install);
+                            let result = owner.activate(&request.id, &local.staged, snapshot.as_ref(), &progress, &*install);
                             let _ = done.send(result.clone().map(|()| None));
                             let _ = local.reply.send(result);
                         });

@@ -1781,8 +1781,11 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
-fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool) -> El {
+fn settings_dialog(
+    s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], chrome_clearance: f32, reduced_motion: bool,
+) -> El {
     let [top, right, bottom, left] = safe;
+    let top = top.max(chrome_clearance);
     let margin = if size.0 < 700. { 8. } else { 16. };
     let w = (size.0 - left - right - 2. * margin).clamp(0., 1100.);
     let h = (size.1 - top - bottom - 2. * margin).clamp(0., 820.);
@@ -1803,11 +1806,12 @@ fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], redu
         })
         .child(floating_surface(settings, c, 16.))
         .children(composer_model::overlays(s, c, (w, h)));
-    let contents = el().pin(Some(left), Some(top), Some(right), Some(bottom))
+    let contents = el().pin(Some(left), Some(top - chrome_clearance), Some(right), Some(bottom))
         .center().instant_entrances().child(dialog);
-    let overlay = el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+    let overlay = el().key("settings-overlay").pin(Some(0.), Some(chrome_clearance), Some(0.), Some(0.))
         .fill(Color::BLACK.alpha(if c.dark { 0.50 } else { 0.25 }))
         .child(contents);
+    let overlay = if chrome_clearance > 0. { overlay.clip_rounded(0.) } else { overlay };
     if reduced_motion {
         overlay.transition(rune::Transition::none())
     } else {
@@ -2482,8 +2486,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             ));
         }
         if settings_open {
-            let safe = [top + chrome_top, right, bottom.max(keyboard), left];
-            window = window.child(settings_dialog(s, &c, window_size, safe, reduced_motion))
+            let safe = [chrome_y, right, bottom.max(keyboard), left];
+            let chrome_clearance = if window_band && cx.titlebar_inset() > 0. { content_y }
+                else if chrome_top > 0. { chrome_y } else { 0. };
+            window = window.child(settings_dialog(s, &c, window_size, safe, chrome_clearance, reduced_motion))
                 .children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))

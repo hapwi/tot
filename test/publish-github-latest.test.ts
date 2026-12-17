@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
+import { encodeSnapshotHistory, readSnapshotHistory } from "../scripts/desktop-snapshot-history.ts";
 import { signSnapshot } from "../scripts/desktop-snapshot.ts";
 import {
   githubClient, publishGithubLatest, renewGithubLatest, verifyLatestPointer,
@@ -14,10 +16,16 @@ const key = publicKey.export({ format: "jwk" }).x!;
 const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 const sha = "b".repeat(40);
 const former = "a".repeat(40);
+const prior = "c".repeat(40);
 const time = 2_000_000_000;
 const feed = "repos/hapwi/tot-releases";
 const updateSha = "d".repeat(40);
 const tag = `snapshot-30-${sha}-linux-x64`;
+const formerTag = `snapshot-29-${former}-linux-x64`;
+const historyName = "history-linux-x64-1.json";
+const bodyWithHistory = (bytes: Buffer) => `## What changed\n\n<!-- TOT-SIGNED-SNAPSHOT-HISTORY\n${bytes.toString()}-->`;
+const decodeHistory = (bytes: Buffer) =>
+  JSON.parse(Buffer.from(JSON.parse(bytes.toString()).payload, "base64").toString());
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const signed = (value: unknown) => Buffer.from(JSON.stringify(signSnapshot(value, pem, key)) + "\n");
 const env = {
@@ -37,8 +45,10 @@ const git = (...args: string[]) =>
     "rev-parse HEAD": sha,
     "status --porcelain --untracked-files=normal": "",
     "rev-parse --is-shallow-repository": "false",
-    "rev-list --first-parent origin/main": `${sha}\n${former}`,
+    "rev-list --first-parent origin/main": `${sha}\n${former}\n${prior}`,
     [`rev-list --first-parent --count ${sha}`]: "30",
+    [`rev-list --first-parent --count ${former}`]: "29",
+    [`diff --no-ext-diff --no-color --unified=0 ${former} ${sha} -- CHANGELOG.md`]: "+- Latest improvement",
   })[args.join(" ")] ?? assert.fail(args.join(" "));
 
 function snapshot(target: "linux-x64" | "darwin-arm64" = "linux-x64") {
@@ -80,23 +90,28 @@ async function stage(t: { after: (callback: () => Promise<void>) => void }, targ
   return { ...example, folder, pointer, storage };
 }
 
-type Release = { id: number; tag_name: string; prerelease: boolean; draft: boolean; immutable: boolean; target_commitish: string };
+type Release = { id: number; tag_name: string; prerelease: boolean; draft: boolean; immutable: boolean; target_commitish: string; body?: string };
 type Row = { name: string; state: string; size: number; digest: string };
 function demo() {
   const { files } = snapshot();
   const log: string[] = [];
   const assets: Row[] = [];
+  const uploaded = new Map<string, Buffer>();
+  const previousHistory = new Map<string, Buffer>();
   const state = {
     repository: "hapwi/tot-releases", protected: true, immutable: true, pointer: undefined as Buffer | undefined,
-    release: undefined as Release | undefined, collision: false,
+    release: undefined as Release | undefined, collision: false, patchFailure: false, priorUnavailable: false,
   };
   const exact = (file: string) => {
-    const content = files.get(file)!;
+    const content = files.get(file) ?? uploaded.get(file)!;
     assert.ok(content);
-    return { name: file, state: "uploaded", size: content.length, digest: `sha256:${hash(content)}` };
+    return row(file, content);
   };
-  const setRelease = (draft: boolean) => state.release = {
-    id: 2, tag_name: tag, prerelease: true, draft, immutable: !draft, target_commitish: "main",
+  const row = (name: string, content: Buffer) => ({
+    name, state: "uploaded", size: content.length, digest: `sha256:${hash(content)}`,
+  });
+  const setRelease = (draft: boolean, body = state.release?.body) => state.release = {
+    id: 2, tag_name: tag, prerelease: true, draft, immutable: !draft, target_commitish: "main", body,
   };
   const ok = (value: unknown, status = 200) => ({ status, value });
   const github = {
@@ -109,19 +124,33 @@ function demo() {
         if (path === `${feed}/contents/latest-linux-x64.json?ref=latest-feed`)
           return state.pointer ? ok({ type: "file", path: "latest-linux-x64.json", encoding: "base64",
             content: state.pointer.toString("base64").replace(/.{40}/g, "$&\n"), sha: updateSha }) : ok(null, 404);
+        if (path === `${feed}/releases/tags/${formerTag}`) {
+          if (state.priorUnavailable) return ok(null, 503);
+          const notes = previousHistory.get(historyName);
+          return ok({ id: 1, tag_name: formerTag, prerelease: true, draft: false, immutable: true,
+            target_commitish: "main", body: notes ? bodyWithHistory(notes) : undefined });
+        }
+        if (path === `${feed}/releases/1/assets?per_page=100&page=1`)
+          return ok([...Array.from(files, ([name, bytes]) => row(name, bytes)),
+            ...Array.from(previousHistory, ([name, bytes]) => row(name, bytes))]);
         if (path === `${feed}/releases/tags/${tag}`)
           return state.release && !state.release.draft ? ok(state.release) : ok(null, 404);
         if (path === `${feed}/releases?per_page=100&page=1`) return ok(state.release ? [state.release] : []);
         if (path === `${feed}/releases/2/assets?per_page=100&page=1`) return ok(assets);
       }
       if (method === "POST" && path === `${feed}/releases`) {
-        assert.deepEqual(body, { tag_name: tag, target_commitish: "main", name: tag,
+        const { body: description, ...fields } = body!;
+        assert.deepEqual(fields, { tag_name: tag, target_commitish: "main", name: tag,
           draft: true, prerelease: true, make_latest: "false" });
-        return ok(setRelease(true), 201);
+        assert.equal(typeof description, "string");
+        return ok(setRelease(true, description as string), 201);
       }
       if (method === "PATCH" && path === `${feed}/releases/2`) {
         assert.deepEqual(body, { draft: false, prerelease: true, make_latest: "false" });
-        assert.equal(assets.length, files.size);
+        const hasNotes = Boolean(state.release?.body);
+        assert.equal(assets.length, files.size + Number(hasNotes));
+        assert.equal(assets.some((asset) => asset.name === historyName), hasNotes);
+        if (state.patchFailure) return ok(null, 503);
         return ok(setRelease(false));
       }
       if (method === "PUT" && path === `${feed}/contents/latest-linux-x64.json`) {
@@ -138,15 +167,17 @@ function demo() {
       assert.equal(tagName, tag);
       assert.ok(state.release?.draft);
       log.push(`UPLOAD ${uploads.map((file) => basename(file)).join(" ")}`);
-      for (const file of uploads.map((path) => basename(path))) {
+      for (const path of uploads) {
+        const file = basename(path);
         assert.ok(!assets.some((a) => a.name === file));
+        uploaded.set(file, readFileSync(path));
         assets.push(exact(file));
       }
     },
   };
   const context = { root: ".", target: "linux-x64", environment: env, git, now: () => time, github };
   const writes = () => log.filter((event) => !event.startsWith("GET "));
-  return { state, assets, files, exact, setRelease, context, log, writes };
+  return { state, assets, files, exact, setRelease, context, log, writes, uploaded, previousHistory };
 }
 
 test("publishes exact assets from a draft and moving the pointer always comes last", async (t) => {
@@ -154,6 +185,9 @@ test("publishes exact assets from a draft and moving the pointer always comes la
   const d = demo();
   assert.equal(await publishGithubLatest(d.context, f.folder), "published");
   assert.deepEqual(d.state.pointer, signed(f.payload));
+  const notes = await readSnapshotHistory(f.payload, f.payload.target, key, async (name) => d.uploaded.get(name));
+  assert.deepEqual(notes.map(({ sequence, notes }) => [sequence, notes]), [[30, []]]);
+  assert.match(d.state.release?.body ?? "", /No desktop change notes were recorded/);
   assert.deepEqual(d.writes().map((event) => event.split(" ")[0]), ["POST", "UPLOAD", "PATCH", "PUT"]);
   d.log.length = 0;
   assert.equal(await publishGithubLatest(d.context, f.folder), "already-current");
@@ -187,6 +221,60 @@ test("a concurrent pointer move is not overwritten and a rerun reuses the releas
   d.state.collision = false;
   assert.equal(await publishGithubLatest(d.context, f.folder), "published");
   assert.deepEqual(d.writes(), [`PUT ${feed}/contents/latest-linux-x64.json`]);
+});
+
+test("publishes exact candidate notes and carries only verified earlier history", async (t) => {
+  const f = await stage(t);
+  const d = demo();
+  const previous = { ...f.payload, sequence: 29, sourceCommit: former, issuedAt: time - 40 };
+  d.state.pointer = signed(previous);
+  const entries = [
+    { sequence: 29, sourceCommit: former, issuedAt: time - 60, notes: ["Earlier notes"], shortened: false },
+    { sequence: 28, sourceCommit: prior, issuedAt: time - 90, notes: ["Older notes"], shortened: false },
+  ];
+  for (const [name, bytes] of encodeSnapshotHistory(entries, f.payload.target, pem, key)) {
+    d.previousHistory.set(name, bytes);
+  }
+  assert.equal(await publishGithubLatest(d.context, f.folder), "published");
+  assert.deepEqual(decodeHistory(d.uploaded.get(historyName)!).entries.map((entry: { notes: string[] }) => entry.notes),
+    [["Latest improvement"], ["Earlier notes"], ["Older notes"]]);
+  assert.match(d.state.release?.body ?? "", /- Latest improvement/);
+  assert.deepEqual(d.state.pointer, signed(f.payload));
+
+  const bad = demo();
+  bad.state.pointer = signed(previous);
+  bad.previousHistory.set(historyName,
+    encodeSnapshotHistory(entries, "darwin-arm64", pem, key).get("history-darwin-arm64-1.json")!);
+  assert.equal(await publishGithubLatest(bad.context, f.folder), "published");
+  assert.deepEqual(decodeHistory(bad.uploaded.get(historyName)!).entries.map((entry: { notes: string[] }) => entry.notes),
+    [["Latest improvement"], []]);
+});
+
+test("draft retry uses exact signed notes even when older history disappears", async (t) => {
+  const f = await stage(t);
+  const d = demo();
+  d.state.pointer = signed({ ...f.payload, sequence: 29, sourceCommit: former });
+  d.state.patchFailure = true;
+  await assert.rejects(publishGithubLatest(d.context, f.folder), /HTTP 503/);
+  const exact = d.uploaded.get(historyName);
+  assert.ok(exact);
+  d.state.patchFailure = false;
+  d.state.priorUnavailable = true;
+  d.log.length = 0;
+  assert.equal(await publishGithubLatest(d.context, f.folder), "published");
+  assert.deepEqual(d.uploaded.get(historyName), exact);
+  assert.deepEqual(d.writes().map((event) => event.split(" ")[0]), ["PATCH", "PUT"]);
+  assert.ok(!d.log.some((event) => event.includes(formerTag)));
+});
+
+test("can promote an immutable pre-notes snapshot without modifying its release", async (t) => {
+  const f = await stage(t);
+  const d = demo();
+  d.setRelease(false);
+  d.assets.push(...[...d.files.keys()].map(d.exact));
+  assert.equal(await publishGithubLatest(d.context, f.folder), "published");
+  assert.deepEqual(d.writes(), [`PUT ${feed}/contents/latest-linux-x64.json`]);
+  assert.equal(d.uploaded.size, 0);
 });
 
 test("older, conflicting and forged pointers never mutate a release or pointer", async (t) => {

@@ -2638,6 +2638,7 @@ fn settings_visual_fixture() {
             history: super::update_notes::UpdateHistory {
                 sections: vec![super::update_notes::NoteSection {
                     title: "v1.12.0".into(),
+                    date_label: None,
                     notes: Some(self_update::SanitizedNotes {
                         items: vec!["Settings keep their place during desktop updates.".into()],
                         more: 0, shortened: false,
@@ -2648,7 +2649,6 @@ fn settings_visual_fixture() {
                 notice: None,
                 continuation: None,
             },
-            stable_label_version: None,
         };
         let staged = StagedUpdate {
             snapshot_commit: None,
@@ -2754,7 +2754,7 @@ fn settings_visual_fixture() {
                 s.surfaces.updates_data = None;
             });
             inspect(&mut rt, "latest-available");
-            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("Latest · Jan 1"))));
+            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("1.11.0-latest.1.0123456"))));
 
             let mut sidebar = Runtime::new(
                 rt.state,
@@ -2767,8 +2767,9 @@ fn settings_visual_fixture() {
             );
             sidebar.frame(0.);
             assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-open-settings")));
-            assert!(!sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")),
-                "same-version Latest offers must not enter a versioned fleet action");
+            assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")),
+                "an exact same-version Latest build can join a fleet update");
+            assert!(sidebar.elements().iter().any(|el| el.text.as_deref() == Some("1.11.0-latest.1.0123456")));
             sidebar.update(|s, tx| {
                 tx.instant();
                 s.surfaces.client_update_phase = ClientUpdatePhase::Downloading {
@@ -3096,7 +3097,7 @@ fn stable_return_settings_shows_confirmation_and_recovery_at_desktop_and_narrow_
         surfaces.client_update_env.app_version = "1.11.5".into();
         let offer = ClientUpdateOffer {
             version: "1.11.4".into(), release_url: "https://example.test/release".into(),
-            history: Default::default(), stable_label_version: None,
+            history: Default::default(),
             snapshot: None, returning_to_stable: true,
         };
         let staged = StagedUpdate {
@@ -3175,7 +3176,7 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
         let mut offer = ClientUpdateOffer {
             version: "1.11.4".into(), release_url: "https://example.test/release".into(),
             history: update_notes::stable_history(&check, "1.11.1", false),
-            stable_label_version: None, snapshot: None, returning_to_stable: false,
+            snapshot: None, returning_to_stable: false,
         };
         surfaces.client_update_phase = ClientUpdatePhase::Available { offer: offer.clone(), checked_at_ms: 0 };
         let mut rt = Runtime::new(
@@ -3204,11 +3205,11 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
                         "archive":{"name":"fixture","size":1,"sha256":"b".repeat(64)}
                     }
                 })).unwrap();
+                offer.version = "1.12.0".into();
                 offer.snapshot = Some(snapshot);
-                offer.stable_label_version = Some("1.11.4".into());
                 let mut history = offer.history.clone();
                 for (index, section) in history.sections.iter_mut().enumerate() {
-                    section.title = update_notes::latest_label(None, 1796409000 - index as u64 * 21600);
+                    section.title = update_notes::latest_label(Some("1.12.0"), Some(72 - index as u64), &"c".repeat(40));
                 }
                 history.notice = Some("Some earlier Latest notes could not be verified. The history shown is incomplete.".into());
                 rt.update(|s, _| {
@@ -3233,7 +3234,7 @@ fn update_notes_settings_scrolls_both_channels_with_headings_and_bullets() {
             assert!(!elements.iter().any(|el| el.role == "button" && el.label.as_deref() == Some("What’s new")
                 && el.key.as_deref() == Some("client-updates-notes")));
             assert!(elements.iter().any(|el| el.role == "listitem" && el.label.as_deref().is_some_and(|label| label.starts_with("Worker messages"))));
-            let latest_heading = update_notes::latest_label(None, 1796387400);
+            let latest_heading = update_notes::latest_label(Some("1.12.0"), Some(71), &"c".repeat(40));
             let heading = if channel == "stable" { "v1.11.3" } else { &latest_heading };
             let find_top = |rt: &Runtime<HarnessState>| {
                 let elements = rt.elements();
@@ -3271,7 +3272,7 @@ fn a_background_check_downloads_a_regular_release_but_leaves_a_return_to_stable_
         let mut offer = ClientUpdateOffer {
             version: "1.12.0".into(), snapshot: None, returning_to_stable: false,
             release_url: "https://example.test/release".into(),
-            history: Default::default(), stable_label_version: None,
+            history: Default::default(),
         };
         offer.returning_to_stable = returning;
         offer
@@ -3309,7 +3310,7 @@ fn a_device_that_fell_behind_replaces_its_stale_offer_with_the_newest_release() 
     let offer = |version: &str| ClientUpdateOffer {
         version: version.into(), snapshot: None, returning_to_stable: false,
         release_url: "https://example.test/release".into(),
-        history: Default::default(), stable_label_version: None,
+        history: Default::default(),
     };
     let mut surfaces = populated_settings();
     surfaces.fleet.coordinates_local_host_override = Some(false);

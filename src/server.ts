@@ -1513,6 +1513,10 @@ const server = createServer(async (req, res) => {
         if (!host.available) return { ...row, error: "Pair this computer again to check for updates." };
         try {
           const status = await hostLinks.hostUpdate(host.id);
+          if (status.channel === "latest" || status.installedChannel === "latest") {
+            const offer = status.latestOffer as { version?: unknown } | undefined;
+            return { ...row, status, version: typeof offer?.version === "string" ? offer.version : null };
+          }
           const appVersion = typeof status.appVersion === "string" ? status.appVersion : null;
           const current = appVersion && newerVersion(status.backendVersion, appVersion)
             ? appVersion : status.backendVersion;
@@ -2212,7 +2216,7 @@ const server = createServer(async (req, res) => {
       }
       if (url.pathname === "/api/linked-host-update-stage" || url.pathname === "/api/host-app-update-stage") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });
-        const { id, action, instanceId, version, requestId } = input;
+        const { id, action, instanceId, version, requestId, snapshot } = input;
         if (typeof instanceId !== "string" || typeof version !== "string" ||
           (action !== "prepare" && action !== "commit" && action !== "cancel") ||
           (action !== "prepare" && (typeof requestId !== "string" || !requestId)))
@@ -2223,11 +2227,12 @@ const server = createServer(async (req, res) => {
           return json(res, 200, await hostLinks.hostUpdate(id, {
             instanceId, version, action,
             ...(typeof requestId === "string" ? { requestId } : {}),
+            ...(snapshot !== undefined ? { snapshot } : {}),
           }));
         }
         if (instanceId !== pairing.instanceId)
           return json(res, 409, { error: "The selected Tot host changed. Check the computer again." });
-        return json(res, 200, publishHostUpdate(await hostAppUpdates.stage(action, version, requestId)));
+        return json(res, 200, publishHostUpdate(await hostAppUpdates.stage(action, version, requestId, snapshot)));
       }
       if (url.pathname === "/api/linked-host-updates") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });
@@ -2235,6 +2240,7 @@ const server = createServer(async (req, res) => {
           return json(res, 400, { error: "Choose a linked computer and an exact version." });
         return json(res, 200, await hostLinks.hostUpdate(input.id, {
           instanceId: input.instanceId, version: input.version,
+          ...(input.snapshot !== undefined ? { snapshot: input.snapshot } : {}),
         }));
       }
       if (url.pathname === "/api/host-app-update") {
@@ -2252,7 +2258,7 @@ const server = createServer(async (req, res) => {
         return json(
           res,
           200,
-          publishHostUpdate(await hostAppUpdates.request(input.version, input.latest === true)),
+          publishHostUpdate(await hostAppUpdates.request(input.version, input.latest === true, input.snapshot)),
         );
       }
       if (url.pathname === "/api/host-app-update-policy") {
