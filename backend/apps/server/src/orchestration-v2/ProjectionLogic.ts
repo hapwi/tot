@@ -1955,4 +1955,3 @@ export function shellFromState(input: {
     deletedAt: input.state.thread.deletedAt,
   };
 }
-

@@ -9,13 +9,18 @@ Candidate: 2.30.2
 
 ### Fixed
 
-- Retrying an accepted project-worker recovery returns the original result instead of reporting that it was rejected.
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.
 - Usage shows when a connected provider doesn’t report quota limits. A temporary Claude usage failure no longer blocks live readings.
+- Retrying an accepted project-worker recovery returns the original result instead of reporting that it was rejected.
+- Desktop recording availability follows the recipient of an addressed message or reply.
+- Worker cards refresh their provider and model when a route is accepted or provider discovery updates.
 
 ### Improved
 
+- Conversation search does less work when many long messages match.
 - The desktop browser does less repeated work while keeping multiple tabs open.
+- The desktop chat does less background work while reading and streaming replies.
+- Connected views reuse the same prepared stream events rather than repeating the same work.
 
 ## Unreleased iPhone
 
