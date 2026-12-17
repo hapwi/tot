@@ -168,10 +168,18 @@ fn open_page(s: &mut DesktopSurfacesState, tab: SettingsTab, narrow: bool, tx: &
     s.select_settings_tab(tab);
     if let Some(target) = target {
         tx.scroll_center_in_instant("settings-scroll", target.key);
-        tx.focus_when_shown(target.key, true);
-        return;
+        if target.key != "settings-owner-name" {
+            tx.focus_when_shown(target.key, true);
+            return;
+        }
+        if s.scopes().can_write_settings && !s.owner_save.is_pending() {
+            s.owner_name_edit.focused = true;
+            tx.focus_when_shown(target.key, true);
+            return;
+        }
+    } else {
+        tx.scroll_to_instant("settings-scroll", 0., 0.);
     }
-    tx.scroll_to_instant("settings-scroll", 0., 0.);
     if narrow {
         tx.focus_when_shown("settings-directory-toggle", tx.by_keys());
     } else {
@@ -586,6 +594,38 @@ mod tests {
             key(&mut rt, Key::Enter);
             assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::Updates);
             assert!(find(&rt, "settings-page").is_some());
+        }
+    }
+
+    #[test]
+    fn settings_search_your_name_moves_to_the_editable_owner_field() {
+        for width in [1360., 375.] {
+            for select_result in [false, true] {
+                let mut rt: Runtime<State> = Runtime::new(
+                    state("http://127.0.0.1:1", false), workspace_view::view, (width, 660.), Env::new(true, 1.),
+                );
+                rt.on_key = Some(on_key);
+                settle(&mut rt);
+                let key = |rt: &mut Runtime<State>, key: Key| {
+                    let mods = Mods { cmd: matches!(key, Key::Command(_)), ..Mods::default() };
+                    rt.key(KeyEvent { key, mods });
+                    settle(rt);
+                };
+                key(&mut rt, Key::Command(','));
+                assert!(rt.state.surfaces.scopes().can_write_settings);
+                key(&mut rt, Key::Command('f'));
+                key(&mut rt, Key::Text("your name".into()));
+                if select_result {
+                    key(&mut rt, Key::Down);
+                    assert_eq!(rt.presented_focus_key(), Some("settings-tab-general"));
+                }
+                key(&mut rt, Key::Enter);
+                assert_eq!(rt.presented_focus_key(), Some("settings-owner-name"), "{width}px; result focused = {select_result}");
+                key(&mut rt, Key::Text("Avery".into()));
+                assert_eq!(rt.state.surfaces.owner_name_edit.text, "Avery");
+                assert!(rt.state.surfaces.settings_search.text.is_empty());
+                assert!(!rt.state.surfaces.owner_save.is_pending());
+            }
         }
     }
 
