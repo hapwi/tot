@@ -1154,7 +1154,10 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
     click_key(&mut rt, "provider-configure-fixture");
     assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
     let paste_name = |rt: &mut Runtime<HarnessState>, text: &str| {
-        rt.update(|_, tx| tx.select_all_text("provider-edit-name-fixture"));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Command('a'),
+            mods: rune::Mods { cmd: true, ..Default::default() },
+        });
         rt.frame(1. / 60.);
         rt.paste(text);
         rt.frame(1. / 60.);
