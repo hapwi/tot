@@ -456,7 +456,11 @@ export class StateProjector {
       ...this.message(row, store),
       position: position as number | null,
     }));
-    if (!before) {
+    // Native replies do not use these legacy previews. Probe the settings index
+    // before reading work rows, but still honor previews left by older hosts.
+    if (!before && this.store.statement(
+      "SELECT 1 FROM settings WHERE key GLOB 'live-response:*' LIMIT 1",
+    ).get()) {
       const answered = new Set(
         messages
           .filter((row: { role: string }) => row.role === "assistant")
@@ -487,8 +491,9 @@ export class StateProjector {
             position: null,
           });
       }
-      messages.sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
     }
+    if (!before)
+      messages.sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
     return { messages, hasOlder, cursor };
   }
   work(row: WorkRow, store = reader(this.store), full = false) {

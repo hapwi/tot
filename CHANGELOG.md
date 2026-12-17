@@ -35,6 +35,7 @@ Candidate: 2.30.2
 - The desktop chat does less background work while reading and streaming replies.
 - Connected views reuse the same prepared stream events rather than repeating the same work.
 - Large work lists load shared details in one read instead of repeatedly looking up the same settings.
+- Opening the latest conversation avoids scanning unrelated work when there is no live preview.
 
 ## Unreleased iPhone
 

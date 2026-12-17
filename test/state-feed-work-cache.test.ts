@@ -267,3 +267,62 @@ test("worker provider details publish when only route acceptance and discovery c
   feed.flush();
   assert.deepEqual(frames, [["work"], ["work"]]);
 });
+
+test("legacy live previews are ordered and filtered only on the latest message page", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-page-live-preview-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const projector = new StateProjector({ store } as never);
+  const at = (n: number) => `2026-12-16T12:00:0${n}.000Z`;
+  const saveMessage = (id: string, created_at: string, work_id?: string) =>
+    store.put("messages", {
+      id, work_id, role: "assistant", text: id, project_id: "__workspace__", created_at,
+    });
+  saveMessage("old", at(0));
+  saveMessage("canonical", at(1), "answered");
+  saveMessage("duplicate:result", at(2));
+  saveMessage("latest", at(2));
+  for (const [id, status] of [
+    ["preview", "running"],
+    ["answered", "running"],
+    ["duplicate", "running"],
+    ["terminal", "completed"],
+  ]) {
+    store.put("work", {
+      id, status, project_id: "__workspace__", request: id, prompt: "",
+      coordinator_id: "coordinator", created_at: at(0), updated_at: at(0),
+    });
+  }
+  const read = () => {
+    const revisions = [store.readRevision, store.taskReadRevision];
+    const page = projector.messages(3);
+    assert.deepEqual([store.readRevision, store.taskReadRevision], revisions);
+    assert.equal(page.hasOlder, true);
+    assert.deepEqual(projector.messages(3, page.cursor).messages.map(row => row.id), ["old"]);
+    return page;
+  };
+  const reads = t.mock.method(store, "all");
+  const workScans = () => reads.mock.calls.filter(call => call.arguments[0] === "work").length;
+  const initial = read();
+  assert.equal(workScans(), 0, "skip reading work rows when the preview index has no match");
+  assert.deepEqual(initial.messages.map(row => row.id), ["canonical", "duplicate:result", "latest"]);
+
+  assert.throws(() => store.transaction(() => {
+    for (const id of ["preview", "answered", "duplicate", "terminal", "orphan"])
+      store.set(`live-response:${id}`, { text: id, createdAt: at(1) });
+    const page = read();
+    assert.equal(page.cursor, initial.cursor);
+    assert.deepEqual(page.messages.map(row => row.id), [
+      "canonical", "preview:result", "duplicate:result", "latest",
+    ]);
+    assert.equal(page.messages[1]?.position, null);
+    assert.equal(page.messages[1]?.streaming, true);
+    throw new Error("roll back previews");
+  }), /roll back previews/);
+  assert.equal(workScans(), 1, "the saved preview still uses the original work filtering");
+  assert.deepEqual(read(), initial);
+  assert.equal(workScans(), 1, "rollback removed the last preview");
+});
