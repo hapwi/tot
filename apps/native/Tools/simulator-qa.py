@@ -170,7 +170,7 @@ def test(args, cache, device):
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         env = dict(os.environ, TMPDIR=str(scratch) + "/", TOT_RUNE_TARGET_DIR=str(cache / "Rust"))
         command = [
-            "xcodebuild", "-project", "Tot.xcodeproj", "-scheme", "Tot iOS",
+            str(PROJECT / "Tools/xcodebuild.sh"), "-project", "Tot.xcodeproj", "-scheme", "Tot iOS",
             "-configuration", args.configuration, "-destination", "platform=iOS Simulator,id=" + udid,
             "-derivedDataPath", str(cache / "DerivedData"),
             "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never",

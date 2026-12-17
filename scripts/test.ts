@@ -49,7 +49,7 @@ if (!unitOnly) {
   if (process.platform === "darwin") {
     check(
       "Swift",
-      "xcodebuild",
+      "apps/native/Tools/xcodebuild.sh",
       "-project",
       "apps/native/Tot.xcodeproj",
       "-scheme",
