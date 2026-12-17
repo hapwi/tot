@@ -209,21 +209,21 @@ impl StreamReveal {
             self.arriving.clear();
             self.scope = scope.map(str::to_owned);
             // Everything on screen when a conversation opens, or with motion off, is shown.
-            for part in parts { self.mark_seen(part.key.to_owned()); }
+            for part in parts { self.mark_seen(part.key); }
             return (changed, None);
         }
         let mut changed = false;
         let mut live = HashMap::new();
         for part in parts {
-            live.insert(part.key, part.live);
             if let Some(reveal) = self.reveals.get_mut(part.key) {
+                live.insert(part.key, part.live);
                 changed |= reveal.step(part.text, part.live, now);
                 continue;
             }
             if part.text.trim().is_empty() { continue; }
             let whole = self.arriving.remove(part.key);
             if !part.live && !whole {
-                self.mark_seen(part.key.to_owned());
+                self.mark_seen(part.key);
                 continue;
             }
             // A reply already on screen keeps what it shows and paces only what comes next.
@@ -234,6 +234,7 @@ impl StreamReveal {
             }
             reveal.step(part.text, part.live, now);
             changed = true;
+            live.insert(part.key, part.live);
             self.reveals.insert(part.key.to_owned(), reveal);
         }
         let finished: Vec<String> = self.reveals.iter()
@@ -255,8 +256,10 @@ impl StreamReveal {
         if !self.seen.contains(key) && !self.reveals.contains_key(key) { self.arriving.insert(key.to_owned()); }
     }
 
-    fn mark_seen(&mut self, key: String) {
-        if !self.seen.insert(key.clone()) { return; }
+    fn mark_seen(&mut self, key: impl AsRef<str> + Into<String>) {
+        if self.seen.contains(key.as_ref()) { return; }
+        let key = key.into();
+        self.seen.insert(key.clone());
         self.seen_order.push_back(key);
         if self.seen_order.len() > SEEN_CAP && let Some(oldest) = self.seen_order.pop_front() {
             self.seen.remove(&oldest);
