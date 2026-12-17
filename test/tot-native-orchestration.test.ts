@@ -37,7 +37,7 @@ import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { ProjectWorkFeed } from "../src/chat/project-work-feed.ts";
-import { StateProjector } from "../src/state-feed.ts";
+import { StateProjector, changeTopics } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { PersonaTotMessages, type PersonaTotMessage } from "../src/chat/persona-tot-messages.ts";
 import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
@@ -8666,7 +8666,15 @@ test("a server handoff can finish its own restart once without reauthorizing or 
   assert.equal(sends.length, 0);
   const result = await follow();
   assert.ok(!result.isError, JSON.stringify(result));
-  await follow({ clientRequestId: "another-retry" });
+  worker.runs.push(nativeRun("continued", "child", "running", { ordinal: 3 }));
+  assert.equal((await follow({ mode: "restart" })).isError, true);
+  assert.equal((await follow({ modelSelection: { model: "other" } })).isError, true);
+  f.store.set("stopped-run:before", true);
+  assert.equal((await follow()).isError, true);
+  f.store.delete("stopped-run:before");
+  const retry = await follow({ clientRequestId: "another-retry" });
+  assert.ok(!retry.isError, JSON.stringify(retry));
+  assert.deepEqual(retry.structuredContent, result.structuredContent);
   assert.equal(sends.length, 1);
   assert.match(String(sends[0]!.text), /remaining authorized work/);
   assert.doesNotMatch(String(sends[0]!.text), /Change the scope/);
@@ -8783,4 +8791,42 @@ test("execution review keeps just the latest safe diff and check and accepts the
   assert.ok(data.length < 1800);
   assert.equal(check({ action: "accept", runId: "current", findings: ["Mixed input returned 13.5"],
     evidenceIds: ["edit29", "test28"] })?.runId, "current");
+});
+
+test("generated Main attachment waits for its exact run without changing recorded photos", (t) => {
+  const f = fixture(t);
+  const projector = new StateProjector({ store: f.store } as never);
+  const run = { id: "run", userMessageId: "input", status: "running" };
+  f.store.set("chat-run:session:run", run);
+  const media = {
+    type: "image" as const, id: "generated", name: "Generated.png",
+    mimeType: "image/png" as const, sizeBytes: 8,
+  };
+  const generated = nativeMessage("generated:public-images", {
+    threadId: "thread", runId: "run", role: "assistant", text: "", streaming: false, attachments: [media],
+  });
+  f.chat.receiveMessage(generated);
+  const read = () => projector.messages().messages.find(({ id }) => id === "tot-chat-message:native:generated:public-images")!;
+  assert.equal(read().attachmentRunPending, true);
+  assert.equal(read().streaming, false);
+  assert.equal(read().sourceThreadId, "thread");
+  const photos = read().photos;
+  assert.equal(photos[0]?.id, media.id);
+
+  f.store.set("chat-run:another-session:run", { ...run, status: "completed" });
+  f.store.set("chat-run:session:other-run", { ...run, id: "other-run", status: "queued" });
+  assert.equal(read().attachmentRunPending, true, "neither another session nor another run can release this row");
+
+  const statusTopics: string[][] = [];
+  const stop = f.store.subscribe((table, key) => statusTopics.push(changeTopics(table, key)));
+  try {
+    f.store.set("chat-run:session:run", { ...run, status: "completed" });
+    assert.ok(statusTopics.some((topics) => topics.includes("messages")), "a run-only transition wakes Main history");
+    assert.equal(read().attachmentRunPending, undefined);
+    assert.deepEqual(read().photos, photos, "terminal status releases the unchanged attachment-only message");
+    f.store.set("chat-run:session:run", { ...run, status: "interrupted" });
+    assert.equal(read().attachmentRunPending, undefined, "an interrupted run is no longer revealing");
+  } finally {
+    stop();
+  }
 });

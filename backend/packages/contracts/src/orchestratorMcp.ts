@@ -452,6 +452,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   runId: Schema.NullOr(RunId),
   messageId: Schema.NullOr(MessageId),
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
+  attachmentRunPending: Schema.optional(Schema.Literal(true)),
   createdBy: Schema.NullOr(OrchestrationV2Actor),
   creationSource: Schema.NullOr(OrchestrationV2CreationSource),
   senderThreadId: Schema.optional(ThreadId),

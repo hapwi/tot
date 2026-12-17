@@ -47,6 +47,7 @@ import {
   ProjectionStoreReadError,
   ProjectionStoreThreadNotFoundError,
   activeRunStatuses,
+  attachmentCandidateRunIds,
   applyToProjectionReplayState,
   buildVisibleTurnItems,
   isActivityRunForShell,
@@ -861,10 +862,14 @@ return (service
                 (workerMessages ? isWorkerConversation(row) && isWorkerProgressItem(row) :
                   options.view !== "worker-progress" || isWorkerProgressItem(row)),
           );
+          const items = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
+          const attachments = new Set(attachmentCandidateRunIds(threadId, items));
+          const pending = projection.runs.filter((run) => attachments.has(run.id) && activeRunStatuses.has(run.status));
           return Effect.succeed({
-            items: options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit),
+            items,
             totalItems: candidates.length,
             hasMore: matching.length > options.limit,
+            ...(pending.length ? { attachmentRunIdsPending: new Set(pending.map((run) => run.id)) } : {}),
           });
         }),
       ),

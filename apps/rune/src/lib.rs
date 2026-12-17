@@ -1674,7 +1674,7 @@ impl State {
     fn deliver(&mut self, mut text: String) -> bool {
         if !self.can_chat { return false; }
         #[cfg(not(target_os = "ios"))]
-        if workspace_view::composer_dictation::recording_error(self).is_some() { return false; }
+        if workspace_view::composer_dictation::recording_error(self, Some(&text)).is_some() { return false; }
         let with_files = self.accepts_attachments() && !self.attachments.entries(&self.page).is_empty();
         // A file still uploading or failed holds the whole message, so nothing goes without it.
         if with_files && !self.attachments.all_ready(&self.page) {
@@ -1687,17 +1687,8 @@ impl State {
         }
         let target = match &self.page {
             Page::Main => {
-                let to = if let Some((to, body)) = workspace_view::composer_commands::leading_address(&text, &self.catalog) {
-                    text = body;
-                    Some(to)
-                } else {
-                    self.composer_commands.selected.clone().or_else(|| {
-                        let id = self.reply_drafts.get(&self.page)?.recipient.as_deref()?;
-                        Some(workspace_view::composer_commands::Recipient::lookup(&self.catalog, id).unwrap_or_else(|| workspace_view::composer_commands::Recipient {
-                            id: id.to_owned(), name: id.to_owned(), project: id.starts_with("project-bot-"),
-                        }))
-                    })
-                };
+                let (to, body) = workspace_view::composer_commands::delivery_address(self, &text);
+                if let Some(body) = body { text = body; }
                 if text.is_empty() && !with_files { return false; }
                 to.map_or(outbox::DeliveryTarget::Main, outbox::DeliveryTarget::Addressed)
             }

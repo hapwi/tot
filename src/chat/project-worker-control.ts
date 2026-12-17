@@ -19,6 +19,10 @@ import { recordedEffort } from "../shared/reasoning-effort.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
 import { projectDecisionRunId } from "./project-reset-authority.ts";
 
+function workerFollowupKey(environmentId: string, threadId: string, runId: string, requestIdentity: unknown) {
+  return createHash("sha256").update(JSON.stringify([environmentId, threadId, runId, requestIdentity])).digest("hex");
+}
+
 /** A new targeted cleanup may dispose of the exact previously paused owner. */
 export function pausedForDiscard(
   stop: unknown,
@@ -360,17 +364,36 @@ export async function controlProjectWorker(
       : "This worker is settled and cannot be changed here.");
   let { message: requestedMessage, clientRequestId } = input;
   if (authorizeChange && !settled) {
+    const recoveryRequestId = `restart-recovery:${runId}`;
+    const recoveryKey = workerFollowupKey(environmentId, threadId, runId, recoveryRequestId);
+    const recoveryReceipt = action === "follow-up" && input.modelSelection === undefined &&
+      (input.mode === undefined || input.mode === "auto")
+      ? store.get(`worker-follow-up:${recoveryKey}`)
+      : null;
+    const verifiedReplay = recoveryReceipt?.input === JSON.stringify([resumeWorkerAssignment, undefined, "auto"]) &&
+      recoveryReceipt.accepted.threadId === threadId &&
+      recoveryReceipt.accepted.messageId === `tot-worker-follow-up:${recoveryKey}`;
+    // A historical run can return its exact recovery receipt, never start a new turn.
+    const recoveryRun = run.id === runId ? run : verifiedReplay ? runs.find((item) => item.id === runId) : undefined;
+    const recoveryAllowed = () => {
+      if (!recoveryRun?.restartContinuationOfRunId ||
+          store.get(`stopped-run:${recoveryRun.restartContinuationOfRunId}`)) return false;
+      if (recoveryRun.id === run.id) return true;
+      const previousOwner = workerOwner(chat, environmentId, thread, recoveryRun.id, botThreadId, false, runs);
+      return !!previousOwner && !previousOwner.stopped && previousOwner.originId === owner.originId &&
+        !store.get(`stopped-run:${recoveryRun.id}`) && !continuationGate(store, previousOwner.originId) &&
+        !(previousOwner.taskId && continuationGate(store, previousOwner.taskId));
+    };
     const authorization = await authorizeChange(
       run.id === runId && (paused || run.status === "completed" || active),
       run.id === runId && run.status === "failed" ? thread.modelSelection : undefined,
-      run.id === runId && run.status === "completed" && run.restartContinuationOfRunId &&
-        !hasGate && !queue.length && !store.get(`stopped-run:${run.restartContinuationOfRunId}`)
-        ? run.delegatedTaskId ?? undefined : undefined,
+      recoveryRun?.status === "completed" && !hasGate && !queue.length && recoveryAllowed()
+        ? recoveryRun.delegatedTaskId ?? undefined : undefined,
     );
     pauseOriginId = authorization.pauseOriginId;
     if (authorization.resumeAssignment) {
       requestedMessage = resumeWorkerAssignment;
-      clientRequestId = `restart-recovery:${run.id}`;
+      clientRequestId = recoveryRequestId;
     }
     current();
     const currentOwner = workerOwner(chat, environmentId, thread, run.id, botThreadId, false, runs);
@@ -378,6 +401,12 @@ export async function controlProjectWorker(
         currentOwner.originId !== owner.originId ||
         JSON.stringify(store.get(`stopped-run:${run.id}`)) !== JSON.stringify(stop))
       throw new Error("The worker's stop or ownership changed. Read its current state.");
+    if (authorization.resumeAssignment && verifiedReplay) {
+      if (!recoveryAllowed() || continuationGate(store, currentOwner.originId) ||
+          (currentOwner.taskId && continuationGate(store, currentOwner.taskId)))
+        throw new Error("The worker's stop or ownership changed. Read its current state.");
+      return recoveryReceipt.accepted;
+    }
   }
 
   if (action === "settle") {
@@ -520,12 +549,10 @@ export async function controlProjectWorker(
     return { ...view, status: "waiting-for-reset" as const, usageLimit: { resetAt, autoResume: true } };
   }
 
-  const commandKey = createHash("sha256")
-    .update(JSON.stringify([
-      environmentId, threadId, runId,
-      clientRequestId ?? (action === "set-model" ? input.modelSelection : null),
-    ]))
-    .digest("hex");
+  const commandKey = workerFollowupKey(
+    environmentId, threadId, runId,
+    clientRequestId ?? (action === "set-model" ? input.modelSelection : null),
+  );
   const followupKey = `worker-follow-up:${commandKey}` as const;
   const deliveryMode = input.mode ?? "auto";
   if (

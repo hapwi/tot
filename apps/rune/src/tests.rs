@@ -1231,6 +1231,54 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
 }
 
 #[test]
+fn settings_dialog_and_backdrop_share_one_fade_and_restore_focus() {
+    for reduced in [false, true] {
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_system_reduced_motion(reduced);
+        settle(&mut rt);
+        let alpha = |rt: &Runtime<State>, key| {
+            rt.elements().iter().find(|node| node.key.as_deref() == Some(key))
+                .map(|node| node.opacity * node.layer_opacity)
+        };
+        let same_alpha = |rt: &Runtime<State>| {
+            let shade = alpha(rt, "settings-overlay").expect("settings backdrop");
+            let dialog = alpha(rt, "settings-dialog").expect("settings dialog");
+            assert!((shade - dialog).abs() < 0.02, "backdrop {shade}, dialog {dialog}");
+            dialog
+        };
+
+        press(&mut rt, "settings");
+        rt.frame(0.05);
+        let opening = same_alpha(&rt);
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        if reduced {
+            assert_eq!(opening, 1.);
+        } else {
+            assert!((0.01..0.99).contains(&opening), "opening alpha {opening}");
+        }
+
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.presented_focus_key(), Some("settings"));
+        if reduced {
+            assert!(alpha(&rt, "settings-overlay").is_none());
+        }
+        // Reopen before the normal-motion fade-out could settle.
+        press(&mut rt, "settings");
+        rt.frame(0.05);
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        assert_eq!(rt.elements().iter().filter(|node| {
+            !node.exiting && node.key.as_deref() == Some("settings-dialog")
+        }).count(), 1);
+        let reopening = same_alpha(&rt);
+        assert!(reopening > 0.);
+        settle(&mut rt);
+        assert_eq!(same_alpha(&rt), 1.);
+    }
+}
+
+#[test]
 fn persona_sidebar_dock_matches_tot_chat_without_moving_the_centered_header() {
     for size in [(1440., 884.), (1180., 760.), (980., 620.)] {
         let mut tot = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
@@ -2270,6 +2318,9 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
     }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
+    if let Some([mic_x, _, mic_w, _]) = find(&rt, "dictation-button") {
+        assert!(mic_x + mic_w <= send.rect[0] + 0.5, "pending mic {mic_x} overlaps {:?}", send.rect);
+    }
     assert_eq!(send.label.as_deref(), Some(if persona_thread.is_none() {
         "Sending message"
     } else {
@@ -2414,6 +2465,21 @@ fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
             elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected))
         };
         assert!(shown, "{expected} is not shown");
+    }
+}
+
+#[test]
+fn long_activity_steps_leave_the_worker_control_in_place() {
+    let mut rt = Runtime::new(main_activity_fixture(), view, (390., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let control = find(&rt, "composer-activity").unwrap();
+    for step in ["Daydreaming productively…", "Thinking about a particularly long project update", "Ready"] {
+        rt.update(|s, _| s.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+            state: "running".into(), executing: Some(true), step: Some(step.into()), ..Default::default()
+        })));
+        settle(&mut rt);
+        assert!(find(&rt, "working-indicator").is_some());
+        assert_eq!(find(&rt, "composer-activity").unwrap(), control);
     }
 }
 
@@ -4521,6 +4587,17 @@ fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
             let [x, y, w, h] = find(&rt, "composer").unwrap();
             let within = |rt: &Runtime<State>| {
                 if let Some([left, top, width, height]) = find(rt, "composer-send-face") {
+                    if let Some([mx, my, mw, mh]) = find(rt, "dictation-face") {
+                        let hit = rt.element_at_with(mx + mw / 2., my + mh / 2., rune::Pick::new().interactive(true));
+                        assert_eq!(hit.as_ref().and_then(|p| p.key()), Some("dictation-button"), "Send intercepted visible mic");
+                    }
+                    if let Some([mic_x, _, mic_w, _]) = find(rt, "dictation-face")
+                        && let Some(send) = rt.elements().iter().find(|e| e.key.as_deref() == Some("send-button"))
+                        && send.opacity > 0.03
+                    {
+                        assert!(mic_x + mic_w <= left + 0.5,
+                            "{size:?} {reduced}: mic edge {} overlaps Send at {left}, opacity {}", mic_x + mic_w, send.opacity);
+                    }
                     assert!(left >= x && left + width <= x + w + 0.5
                         && top >= y && top + height <= y + h + 0.5, "{size:?} {reduced}: {left} {top}");
                 }
@@ -4543,6 +4620,15 @@ fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
                 within(&rt);
                 assert!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("send-button")).all(|e| e.exiting && e.inert));
                 rt.frame(1. / 60.);
+            }
+            assert!(find(&rt, "send-button").is_none());
+            for frames in [4, 3, 9, 2, 15, 18] {
+                let key = if rt.state.editor.text.is_empty() { Key::Text("a".into()) } else { Key::Backspace };
+                rt.key(KeyEvent { key, mods: Default::default() });
+                for _ in 0..frames {
+                    rt.frame(1. / 60.);
+                    within(&rt);
+                }
             }
             assert!(find(&rt, "send-button").is_none());
             assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
@@ -7295,4 +7381,64 @@ fn a_worker_result_reads_as_a_compact_card_with_its_report_behind_a_toggle() {
     press(&mut rt, &format!("{key}/worker-result-toggle"));
     settle(&mut rt);
     assert!(visible(&rt, "The worktree was kept."), "Show report opens the full report");
+}
+
+#[test]
+fn generated_attachment_waits_for_its_exact_run_and_the_sibling_text() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.window_actions.visible = true;
+    s.history_loaded = true;
+    let finished = "Release plan keeps all of the validation and rollback steps together. The final plan includes a receipt before notifying the team.";
+    let rows = |pending, streaming, text: &str| {
+        let file = |thread: &str, run: &str, name: &str, pending: bool| json!({
+            "role": "assistant", "id": name, "text": "", "sourceThreadId": thread, "run_id": run,
+            "attachmentRunPending": pending,
+            "photos": [{"id": name, "name": name, "type": "file", "mimeType": "image/png", "sizeBytes": 123}],
+        });
+        let mut data = vec![
+            file("thread", "older", "Previous-run.png", false),
+            file("another-thread", "exact", "Other-thread.png", false),
+            file("thread", "exact", "Generated.png", pending),
+        ];
+        if !text.is_empty() {
+            data.push(json!({"role":"assistant","id":"same-run-text","text":text,
+                "sourceThreadId":"thread","run_id":"exact","streaming":streaming}));
+        }
+        data.into_iter().map(|row| serde_json::from_value(row).unwrap()).collect()
+    };
+    s.messages = rows(true, false, "");
+    let mut rt = Runtime::new(s, view, (1100., 740.), Env::new(true, 1.));
+    let file = |rt: &Runtime<State>, name: &str| {
+        rt.elements().iter().any(|node| node.text.as_deref() == Some(name))
+    };
+    let frame = |rt: &mut Runtime<State>, now| {
+        super::poll_stream_reveal(&mut rt.state, now);
+        rt.invalidate();
+        rt.frame(1. / 60.);
+    };
+    frame(&mut rt, 0.);
+    assert!(!file(&rt, "Generated.png"), "host marks the early sibling before any prose arrives");
+    assert!(file(&rt, "Previous-run.png"));
+    assert!(file(&rt, "Other-thread.png"));
+    rt.state.messages = rows(true, true, finished);
+    frame(&mut rt, 0.1);
+    assert!(!file(&rt, "Generated.png"));
+    rt.state.messages = rows(false, false, finished);
+    frame(&mut rt, 0.15);
+    assert!(rt.state.stream_reveal.shown("same-run-text").is_some());
+    assert!(!file(&rt, "Generated.png"), "terminal status alone must not bypass the visual drain");
+    for step in 10..80 {
+        frame(&mut rt, f64::from(step) / 60.);
+    }
+    assert!(file(&rt, "Generated.png"));
+    rt.state.messages = rows(false, false, "");
+    frame(&mut rt, 1.4);
+    assert!(file(&rt, "Generated.png"), "a final attachment-only run does not need a text reply");
+
+    let page = crate::host::HistoryPage::from_thread_event(r#"{"items":[{
+        "type":"assistant_message","itemId":"generated","text":"","runId":"run","sourceThreadId":"worker",
+        "attachmentRunPending":true,"photos":[{"id":"image","name":"Generated.png","type":"image"}]
+    }]}"#, false).unwrap();
+    assert!(page.messages[0].attachment_run_pending);
+    assert_eq!(page.messages[0].thread_run(), Some(("worker", "run")));
 }

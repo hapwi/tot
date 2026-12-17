@@ -1769,7 +1769,7 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
-fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4]) -> El {
+fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool) -> El {
     let [top, right, bottom, left] = safe;
     let margin = if size.0 < 700. { 8. } else { 16. };
     let w = (size.0 - left - right - 2. * margin).clamp(0., 1100.);
@@ -1782,19 +1782,29 @@ fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4]) -> E
         .modal_tx(true, |s: &mut State, tx| {
             if s.surfaces.composer_model_open {
                 s.surfaces.close_composer_model_picker();
+                tx.instant();
             } else if s.surfaces.project_inspection.is_some() {
                 s.surfaces.cancel_project_delete();
+                tx.instant();
             } else {
                 s.surfaces.dismiss_settings();
             }
-            tx.instant();
         })
         .child(floating_surface(settings, c, 16.))
         .children(composer_model::overlays(s, c, (w, h)));
-    el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .transition(rune::Transition::none())
+    let contents = el().pin(Some(left), Some(top), Some(right), Some(bottom))
+        .center().instant_entrances().child(dialog);
+    let overlay = el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .fill(Color::BLACK.alpha(if c.dark { 0.50 } else { 0.25 }))
-        .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
+        .child(contents);
+    if reduced_motion {
+        overlay.transition(rune::Transition::none())
+    } else {
+        overlay.transition(rune::Transition::opacity()).transition_motion(
+            rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.10, rune::Easing::EASE_IN),
+        )
+    }
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -2317,10 +2327,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bench_split = s.work_area && bench.split();
     let bench_width = bench.shown_width(bench_row);
     let pane_width = if bench.split() { bench_width } else { content_width };
+    let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
+    let work_lingering = !reduced_motion && s.work_area_state.reveal.lingering();
     let mini_eligible = s.work_area && !narrow && bench.overlay();
     // The conversation stays put under the panel while it slides, then moves into the mini chat.
     let mini = mini_eligible && s.work_area_state.mini_chat.open && conversation_shown_under_work_area(s)
-        && !s.work_area_state.reveal.lingering();
+        && !work_lingering;
     if !mini {
         s.browser.occlude(None);
     }
@@ -2330,11 +2342,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let window_band = !s.embedded;
     let show_work_tabs = window_band && s.work_area && !nav_only;
     let window_size = cx.window_size();
-    let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
     // The Work area slides in from the right edge on the sidebar's spring while the
     // conversation resizes beside it (or stays under an overlay until the slide ends).
     let work_tabs_in_band = window_band;
-    let work_lingering = s.work_area_state.reveal.lingering();
     let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
     // Move whole surfaces on the same clock. The parked origin is the far edge
     // of the window, so the chat, resize grip, tabs and page travel equal distances.
@@ -2462,7 +2472,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if settings_open {
             let safe = [top + chrome_top, right, bottom.max(keyboard), left];
-            window = window.child(settings_dialog(s, &c, window_size, safe))
+            window = window.child(settings_dialog(s, &c, window_size, safe, reduced_motion))
                 .children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
@@ -3060,6 +3070,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let worker_view = in_worker && !opening;
     let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
         .chain(worker_rows).enumerate().peekable();
+    let revealing_runs = entries.clone().filter_map(|(_, message)| {
+        (message.role == "assistant" && !message.text.trim().is_empty()
+            && (message.streaming || message.id.as_deref().is_some_and(|id| s.stream_reveal.shown(id).is_some())))
+            .then(|| message.thread_run()).flatten()
+    }).collect::<std::collections::HashSet<_>>();
     let outgoing = s.outbox.entries(&s.page);
     let outgoing_slots = if outgoing.is_empty() { Vec::new() } else {
         let rows: std::collections::HashMap<_, _> = s.older_messages.iter().chain(&s.messages).enumerate()
@@ -3126,6 +3141,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant, project) else {
             continue;
         };
+        let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
+        let streaming = message.streaming || paced.is_some();
+        let attachment_only = message.role == "assistant" && message.text.trim().is_empty();
+        let waiting_for_reply = attachment_only && (message.attachment_run_pending
+            || message.thread_run().is_some_and(|run| revealing_runs.contains(&run)));
+        let show_files = !message.photos.is_empty()
+            && (message.role != "assistant" || !(streaming || waiting_for_reply));
+        if attachment_only && !message.photos.is_empty() && !show_files { continue; }
         if unread_before.is_some_and(|id| message.matches_reply(id)) {
             transcript = transcript.child(unread_divider(&c).w(column));
             unread_before = None;
@@ -3134,11 +3157,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             merge_run = None;
         }
         latest_has_live_work = message.streaming;
-        let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
-        let streaming = message.streaming || paced.is_some();
         let paced_body = paced_slice(&message.text, body, paced);
-        let show_files = !message.photos.is_empty()
-            && (message.role != "assistant" || !streaming);
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
         let trailing = mine || in_worker && handoff;
@@ -3537,7 +3556,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if ready {
                 send_face = send_face.gradient(c.action_top, c.action);
             }
-            let send_motion = !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
+            use rune::AnimExt;
+            let send_motion = !sending && !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
             let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                 Some(stop) => Some(stop),
                 None if ready || has_draft_files || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
@@ -3558,8 +3578,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         rune::Transition::none()
                     })
                     .transition_motion(
-                        if send_motion { rune::Curve::tween(0.18, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
-                        if send_motion { rune::Curve::tween(0.14, rune::Easing::EASE_IN).into() } else { rune::Anim::INSTANT },
+                        if send_motion { rune::Curve::tween(0.11, rune::Easing::EASE_OUT).delay(0.11) } else { rune::Anim::INSTANT },
+                        if send_motion { rune::Curve::tween(0.07, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
                     )
                     .child(send_face.child(send_icon))
                     .on_press_tx(|s: &mut State, tx| {
@@ -3570,6 +3590,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     })),
                 None => None,
             };
+            let action = action.map(|button| if sending {
+                el().key("composer-pending-action").size(44., 44.).instant_entrances()
+                    .transition(rune::Transition::none()).child(button)
+            } else { button });
             let actions = row()
                 .key("composer-actions")
                 .items_center()
@@ -3581,9 +3605,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     { None::<El> }
                 })
                 .children(action.as_ref().map(|_| el().size(44., 44.).a11y_hidden()));
+            let actions = if sending { actions.frame_motion(rune::Anim::INSTANT) } else { actions };
             let suggestion = composer_suggestion::current(s);
             let input_row = row()
                 .key("composer-input-row")
+                .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
                 .w_full()
                 .items_center()
                 .gap(8.)
@@ -3957,7 +3983,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let line = line.children(bot).child(el().grow(1.));
     let Some(workers) = worker_label else { return Some(line); };
     let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
-        .radius(7.).continuous_corners().shrink().min_w(0.);
+        .radius(7.).continuous_corners().max_w(column * 0.6).min_w(0.);
     card = card.child(if activity.has_workers() {
         el().size(6., 6.).radius(3.).fill(c.working).a11y_hidden()
     } else {

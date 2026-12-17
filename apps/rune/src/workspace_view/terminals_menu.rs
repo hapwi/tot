@@ -399,12 +399,14 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
         c,
         11.,
     );
-    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+    el().key("terminals-menu-layer").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::opacity())
+        .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(
             el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                 .on_background_press(|s: &mut State| s.terminals_menu.open = false),
         )
-        .child(card)
+        .child(card.instant_entrances())
 }
 
 fn output(id: &TerminalId, output: Option<&Result<TerminalOutput, String>>, c: &Colors) -> El {

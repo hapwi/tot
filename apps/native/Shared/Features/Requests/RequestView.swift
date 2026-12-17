@@ -20,20 +20,37 @@ struct RequestDock: View {
     @State private var errors: [String: String] = [:]
     /// Collapsing keeps the expanded card's height until it has closed, so it closes in place.
     @State private var height: CGFloat = 0
-    @State private var collapseFloor: CGFloat = 0
+    @State private var collapsing: Collapse?
+    private struct Collapse {
+        let id = UUID()
+        let requestID: String
+        let height: CGFloat
+    }
     @FocusState private var answerFocus: String?
 
     private var current: DockedRequest? { requests.first { $0.id == selectedID } ?? requests.first }
     private var motion: Animation? { reduceMotion ? nil : .smooth(duration: 0.22) }
 
     var body: some View {
+        let collapseID = collapsing?.id
         ZStack(alignment: .bottom) {
             if let current {
                 if collapsed.contains(current.id) { bar(current) } else { card(current) }
             }
         }
         .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-        .frame(minHeight: collapseFloor, alignment: .bottom)
+        .frame(minHeight: reduceMotion ? 0 : collapsing?.height ?? 0, alignment: .bottom)
+        .task(id: collapseID) {
+            guard let collapseID else { return }
+            do { try await Task.sleep(for: .seconds(DockContraction.duration)) }
+            catch { return }
+            guard !Task.isCancelled, collapsing?.id == collapseID else { return }
+            withAnimation(motion) { collapsing = nil }
+        }
+        .onChange(of: reduceMotion) { _, enabled in if enabled { collapsing = nil } }
+        .onChange(of: current?.id) { _, id in
+            if collapsing?.requestID != id { collapsing = nil }
+        }
         .onChange(of: focus, initial: true) { _, _ in reveal() }
         .onChange(of: requests.map(\.id)) { _, _ in reveal() }
     }
@@ -41,6 +58,7 @@ struct RequestDock: View {
     private func reveal() {
         guard let key = focus, let match = requests.first(where: { $0.request.key == key }) else { return }
         selectedID = match.id
+        collapsing = nil
         collapsed.remove(match.id)
         focus = nil
     }
@@ -48,13 +66,8 @@ struct RequestDock: View {
     private func setCollapsed(_ docked: DockedRequest, _ value: Bool) {
         if value { answerFocus = nil }
         withAnimation(motion) {
-            if value, motion != nil { collapseFloor = height }
+            collapsing = value && !reduceMotion ? Collapse(requestID: docked.id, height: height) : nil
             if value { collapsed.insert(docked.id) } else { collapsed.remove(docked.id) }
-        }
-        guard value, motion != nil else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(DockContraction.duration))
-            withAnimation(motion) { collapseFloor = 0 }
         }
     }
 
@@ -62,7 +75,11 @@ struct RequestDock: View {
         guard let current, let index = requests.firstIndex(where: { $0.id == current.id }) else { return }
         let next = requests[(index + step + requests.count) % requests.count]
         answerFocus = nil
-        withAnimation(motion) { selectedID = next.id; collapsed.remove(next.id) }
+        withAnimation(motion) {
+            selectedID = next.id
+            collapsing = nil
+            collapsed.remove(next.id)
+        }
     }
 
     private func title(_ request: PendingRequest) -> String {

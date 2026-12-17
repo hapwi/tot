@@ -5,6 +5,7 @@ Candidate: 2.30.2
 
 ### Changed
 
+- The dictation waveform shows recording without a separate red status dot. Finish and Cancel stay in place.
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
 
 ### Fixed
@@ -12,12 +13,31 @@ Candidate: 2.30.2
 - Attachments on desktop replies appear after the reply text finishes revealing.
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.
 - Usage shows when a connected provider doesn’t report quota limits. A temporary Claude usage failure no longer blocks live readings.
+- Retrying an accepted project-worker recovery returns the original result instead of reporting that it was rejected.
+- Desktop recording availability follows the recipient of an addressed message or reply.
+- Worker cards refresh their provider and model when a route is accepted or provider discovery updates.
 
 ### Improved
 
+- The composer no longer shows a previous dictation state over recording, transcription or the draft.
+- The microphone and Send controls no longer cross over while typing or clearing a draft.
+- Worker status stays aligned as its label changes.
+- Settings and its backdrop fade together, and switching Work menus no longer leaves the previous menu on-screen. With Reduce Motion, full-width Work swaps immediately.
+- The companion orb stops requesting animation frames on screens where it isn’t shown.
+- Switching conversations promptly closes the previous live connection, even on slow links.
+- The host loads live-voice code only when a call starts.
+- Conversation search does less work when many long messages match.
 - The desktop browser does less repeated work while keeping multiple tabs open.
+- The desktop chat does less background work while reading and streaming replies.
+- Connected views reuse the same prepared stream events rather than repeating the same work.
+- Large work lists load shared details in one read instead of repeatedly looking up the same settings.
 
 ## Unreleased iPhone
+
+### Fixed
+
+- Published attachments wait for their own reply to finish appearing.
+- The question card keeps its exit animation when rapidly reopened or replaced.
 
 ### Added
 

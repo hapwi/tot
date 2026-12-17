@@ -154,10 +154,12 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
         .absolute(left, top)
         .w(card_w).max_h((height - top - 8.).max(1.))
         .padding(6.).gap(4.).child(header).child(list), c, 11.);
-    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+    el().key("changes-menu-layer").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::opacity())
+        .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .on_background_press(|s: &mut State| s.changes_menu.open = false))
-        .child(card)
+        .child(card.instant_entrances())
 }
 
 #[cfg(test)]

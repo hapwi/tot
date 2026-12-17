@@ -1333,6 +1333,48 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("empty assistant rows share the exact run status of their timeline page", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("generated-attachment");
+      const template = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const now = DateTime.makeUnsafe("2026-12-05T03:00:00Z");
+      const ids = ["generated-older", "generated-live", "generated-other"].map((id) => RunId.make(id));
+      const older = { ...template, id: ids[0]!, ordinal: 2, status: "completed" as const, completedAt: now };
+      const live = { ...template, id: ids[1]!, ordinal: 3, status: "running" as const, completedAt: null };
+      const other = { ...template, id: ids[2]!, ordinal: 4, status: "queued" as const, completedAt: null };
+      for (const run of [older, live, other]) {
+        yield* store.apply({
+          id: EventId.make(`${run.id}:run`), type: "run.created", threadId, runId: run.id,
+          occurredAt: now, payload: run,
+        });
+      }
+      for (const run of [older, live]) {
+        yield* store.apply({
+          id: EventId.make(`${run.id}:row`), type: "turn-item.updated", threadId, runId: run.id,
+          occurredAt: now, payload: {
+            id: TurnItemId.make(`${run.id}:public-images`), threadId, runId: run.id,
+            nodeId: run.rootNodeId, ordinal: run.ordinal, messageId: MessageId.make(`${run.id}:message`),
+            nativeItemRef: null, providerThreadId: null, providerTurnId: null, parentItemId: null,
+            type: "assistant_message", text: "", streaming: false, status: "completed", title: null,
+            startedAt: now, completedAt: now, updatedAt: now,
+          },
+        });
+      }
+      const read = () => store.getTimelinePage(threadId, { view: "worker-messages", recent: true, limit: 8 });
+      const early = yield* read();
+      assert.deepEqual([...(early.attachmentRunIdsPending ?? [])], [live.id]);
+      assert.isTrue(early.items.some(({ item }) => item.runId === older.id));
+      yield* store.apply({
+        id: EventId.make("generated-terminal"), type: "run.updated", threadId, runId: live.id,
+        occurredAt: now, payload: { ...live, status: "completed", completedAt: now },
+      });
+      const final = yield* read();
+      assert.equal(final.attachmentRunIdsPending, undefined);
+      assert.deepEqual(final.items, early.items, "the unchanged attachment row just gets terminal metadata");
+    }),
+  );
+
   it.effect("worker progress skips private and coordination rows before paging and replaces live items", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
