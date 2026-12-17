@@ -836,7 +836,15 @@ function viewerBuildFiles(): ReadonlySet<string> | undefined {
 let agentsCache: Awaited<ReturnType<typeof allAgents>> | null = null;
 let agentsRequest: ReturnType<typeof allAgents> | null = null;
 
-for (const work of store.all("work"))
+// Restore old visual rows in work insertion order so shared legacy item IDs keep their owner.
+for (const work of store.all(
+  "work",
+  `rowid IN (
+    SELECT work.rowid FROM settings
+    CROSS JOIN work ON work.id = substr(settings.key, length('artifacts:') + 1)
+    WHERE settings.key >= 'artifacts:' AND settings.key < 'artifacts;'
+  ) ORDER BY rowid`,
+))
   persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`) ?? undefined);
 const projector = new StateProjector({
   store,
