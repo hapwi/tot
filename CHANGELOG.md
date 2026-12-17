@@ -19,6 +19,8 @@ Candidate: 2.30.2
 
 ### Improved
 
+- Tot loads the Cursor SDK only when a Cursor operation needs it.
+
 - The composer no longer shows a previous dictation state over recording, transcription or the draft.
 - The microphone and Send controls no longer cross over while typing or clearing a draft.
 - Worker status stays aligned as its label changes.

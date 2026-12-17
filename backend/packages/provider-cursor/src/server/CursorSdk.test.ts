@@ -24,26 +24,40 @@ writeFileSync(
   stub,
   "module.exports = { Agent: {}, AuthenticationError: class {}, createAgentPlatform: () => ({}), Cursor: {}, CursorSdkError: class {}, InMemoryCredentialStore: class {} };",
 );
+let rootLoads = 0, sqliteLoads = 0;
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "@cursor/sdk" || specifier === "@cursor/sdk/sqlite") {
+      if (specifier === "@cursor/sdk") rootLoads++;
+      else sqliteLoads++;
       return { url: pathToFileURL(stub).href, shortCircuit: true };
     }
     return next(specifier, context);
   },
 });
 
-const { layer } = await import(${JSON.stringify(cursorSdkUrl)});
+const { CursorSdk, layer } = await import(${JSON.stringify(cursorSdkUrl)});
 const Effect = await import("effect/Effect");
 const Layer = await import("effect/Layer");
 const Exit = await import("effect/Exit");
 const Scope = await import("effect/Scope");
 const scope = Scope.makeUnsafe();
-await Effect.runPromise(Layer.buildWithScope(layer, scope));
+const context = await Effect.runPromise(Layer.buildWithScope(layer, scope));
 const mode = process.argv[1];
 const missingCwd = join(tmpdir(), "t3-missing-cwd-" + process.pid);
 
-if (mode === "cursor-shell") {
+if (mode === "lazy-loads") {
+  const Context = await import("effect/Context");
+  const sdk = Context.get(context, CursorSdk);
+  const steps = [[rootLoads, sqliteLoads]];
+  void sdk.Agent;
+  void sdk.createAgentPlatform;
+  steps.push([rootLoads, sqliteLoads]);
+  void sdk.SqliteLocalAgentStore;
+  void sdk.SqliteLocalAgentStore;
+  steps.push([rootLoads, sqliteLoads]);
+  console.log(JSON.stringify(steps));
+} else if (mode === "cursor-shell") {
   const child = spawn("/bin/zsh", ["-c", "dump_zsh_state >&4", "--", "true"], {
     cwd: missingCwd,
   });
@@ -146,6 +160,16 @@ describe("isCursorShellSpawnFailure", () => {
     expect(isCursorShellSpawnFailure(new Error("boom"))).toBe(false);
     expect(isCursorShellSpawnFailure("spawn ENOENT")).toBe(false);
   });
+});
+
+it("loads neither SDK module until its first actual use", async () => {
+  const result = await runProbe("lazy-loads");
+  expect(result.code, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual([
+    [0, 0],
+    [1, 0],
+    [1, 1],
+  ]);
 });
 
 describe("Cursor shell spawn guard", () => {
