@@ -920,8 +920,13 @@ pub fn settings_routines_body<S: 'static>(
             .child(secondary_button(
                 format!("routine-edit-{}", routine.id),
                 "Edit", is_editing, !can_edit || busy || is_editing, c,
-                move |root: &mut S| write(root).begin_routine_edit(r_edit.clone()),
-            ))
+                |_: &mut S| {},
+            ).press_on_return().on_press_tx(move |root: &mut S, tx| {
+                write(root).begin_routine_edit(r_edit.clone());
+                let field = format!("routine-edit-title-{}", r_edit.id);
+                tx.scroll_into_view_in("settings-scroll", &field);
+                tx.focus_when_shown(field, true);
+            }))
             .child(icon_button(
                 format!("routine-delete-{}", routine.id),
                 &crate::hugeicons::DELETE, &format!("Delete {}", routine.title),
@@ -943,6 +948,7 @@ pub fn settings_routines_body<S: 'static>(
 
         if is_editing {
             let rid_save = routine.id.clone();
+            let edit_button = format!("routine-edit-{}", routine.id);
             let blocked = !can_edit || busy;
             let saving = busy && s.settings_notice.as_deref() == Some("Updating routine…");
             let complete = !s.routine_edit_title.text.trim().is_empty() && !s.routine_edit_prompt.text.trim().is_empty();
@@ -964,10 +970,14 @@ pub fn settings_routines_body<S: 'static>(
                         else if changed { "Unsaved changes" } else { "No unsaved changes" },
                         editor_actions()
                             .child(secondary_button(format!("routine-edit-cancel-{}", routine.id), "Cancel", false, busy, c,
-                                move |root: &mut S| write(root).routine_editing_id = None))
+                                |_: &mut S| {}).press_on_return().on_press_tx(move |root: &mut S, tx| {
+                                write(root).routine_editing_id = None;
+                                tx.scroll_into_view_in("settings-scroll", &edit_button);
+                                tx.focus_when_shown(edit_button.clone(), true);
+                            }))
                             .child(primary_button(format!("routine-edit-save-{}", routine.id), if saving { "Saving…" } else { "Save changes" },
                                 blocked || !complete || !changed, c,
-                                move |root: &mut S| write(root).save_routine_edit(rid_save.clone()))), c)),
+                                move |root: &mut S| write(root).save_routine_edit(rid_save.clone())).press_on_return()), c)),
                 c, 9.,
             ));
         }

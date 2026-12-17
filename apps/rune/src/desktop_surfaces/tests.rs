@@ -2402,7 +2402,11 @@ fn routine_settings_actions_fit_and_keep_local_flows() {
         click(&mut rt, "routine-edit-r1");
         if !read_only {
             assert_eq!(rt.state.surfaces.routine_edit_title.text, "Daily project brief");
+            assert_eq!(rt.presented_focus_key(), Some("routine-edit-title-r1"));
+            rt.update(|_, tx| tx.scroll_into_view_in("settings-scroll", "routine-edit-cancel-r1"));
+            for _ in 0..30 { rt.frame(1. / 60.); }
             click(&mut rt, "routine-edit-cancel-r1");
+            assert_eq!(rt.presented_focus_key(), Some("routine-edit-r1"));
         }
         assert!(rt.state.surfaces.routine_editing_id.is_none(), "{width}px could not exit Edit");
         click(&mut rt, "routine-delete-r1");
