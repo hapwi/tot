@@ -39,6 +39,22 @@ enum StreamPacerChecks {
         check(fresh.opacity(at: fresh.shown - 1, now: 0.1) < 1, "a new word starts faded")
         check(fresh.opacity(at: fresh.shown - 1, now: 0.5) == 1, "and settles")
 
+        // The final wire batch is not visually settled, even after the last character is scheduled.
+        let output = StreamPacer(text: "I prepared", now: 0)
+        output.step("I prepared", live: true, now: StreamPacer.frame)
+        let final = "I prepared the new attachment. It is ready to download."
+        let finishedAt = 2 * StreamPacer.frame
+        output.step(final, live: false, now: finishedAt)
+        check(output.revealPending(final, now: finishedAt), "wire completion does not release attachments")
+        let visibleAt = finishedAt + 0.1
+        output.step(final, live: false, now: visibleAt)
+        check(output.done(live: false), "the final text has landed")
+        check(output.revealPending(final, now: visibleAt), "the last stretch is still fading")
+        check(!output.revealPending(final, now: visibleAt + StreamPacer.fade + 0.01),
+              "attachments can appear once the final text is readable")
+        check(!StreamPacer(text: "", now: 0).revealPending("", now: 0),
+              "a finalized attachment-only reply has no text to wait for")
+
         // Stops hold back bare markers and open table rows, and land on word ends.
         check(StreamPacer.snap("Intro\n- item", 8) == 5)
         check(StreamPacer.snap("Intro\n| a | b |\n", 12) == 5)

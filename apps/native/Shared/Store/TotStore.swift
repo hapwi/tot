@@ -926,6 +926,15 @@ final class TotStore {
         if let work = work(workId) { return LiveThread.terminal.contains(work.status) }
         return !live.runs.contains { $0.workId == workId }
     }
+    /// Hold a reply's published outputs only while its exact run is still live in this conversation.
+    func replyRunWorking(_ id: String?) -> Bool {
+        guard let id else { return false }
+        if let threadWindow {
+            return threadCurrent && threadWindow.runs.contains { $0.id == id && $0.isWorking }
+        }
+        return live.runs.contains { $0.id == id && !LiveThread.terminal.contains($0.status) }
+    }
+
     func work(_ id: String?) -> BackendState.Work? {
         guard let id else { return nil }
         return workByID[id]
