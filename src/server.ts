@@ -4223,7 +4223,7 @@ const server = createServer(async (req, res) => {
         "cache-control": "no-store",
       });
       res.end(
-        `<!doctype html><title>Tot project import</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}a{color:inherit}h1{line-height:1.2}</style><h1>Project import finished</h1><p>${result.imported.length} imported; ${result.unavailable.length} unavailable. Review folder details in Tot. Your existing T3 Code threads stay in place.</p><a href="/">Return to Tot</a>`,
+        `<!doctype html><title>Tot project import</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}h1{line-height:1.2}</style><h1>Project import finished</h1><p>${result.imported.length} imported; ${result.unavailable.length} unavailable. Switch back to the Tot app and choose Refresh projects in Settings → Projects. Your existing T3 Code threads stay in place.</p>`,
       );
       return;
     }

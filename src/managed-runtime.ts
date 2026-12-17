@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { createServer } from "node:net";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { ReadableStream } from "node:stream/web";
 
 const run = promisify(execFile);
 const pin: {
@@ -56,7 +57,11 @@ const childEnvironment = () =>
 
 async function download(url: string | URL | Request, destination: PathLike, limit: number) {
   const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(180000) });
-  if (!response.ok || !response.body || new URL(response.url).protocol !== "https:")
+  if (
+    !response.ok ||
+    !(response.body instanceof ReadableStream) ||
+    new URL(response.url).protocol !== "https:"
+  )
     throw new Error(`The pinned T3 download failed (${response.status}).`);
   let size = 0;
   const digest = createHash("sha256");
