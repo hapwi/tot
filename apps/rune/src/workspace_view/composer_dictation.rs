@@ -162,6 +162,7 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
         Phase::Transcribing => ("Transcribing…", "Transcribing dictation"),
     };
     let discarding = phase == Phase::Transcribing;
+    let show_status_dot = !status.is_empty() && (!discarding || raw);
     let can_finish = matches!(phase, Phase::Recording | Phase::Recorded);
     let voice_action = |key, accessible, primary| {
         let face = el().size(31., 31.).center().radius(15.5);
@@ -184,8 +185,8 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     Some(row().key("composer-voice-row").w_full().h(44.).pl(16.).pr(4.).items_center()
         .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description).instant_changes()
-            .children((!status.is_empty()).then(|| el().size(7., 7.).radius(3.5).fill(c.secondary).a11y_hidden()))
-            .children((!status.is_empty()).then(|| label(status, META, c.text).min_w(0.).shrink().truncate().a11y_hidden()))
+            .children(show_status_dot.then(|| el().size(7., 7.).radius(3.5).fill(c.secondary).a11y_hidden()))
+            .children((!status.is_empty()).then(|| label(status, META, c.text).key("dictation-phase-label").min_w(0.).shrink().truncate().a11y_hidden()))
             .children(matches!(phase, Phase::Recording | Phase::Recorded).then(|| waveform(s, c))))
         .child(voice_action("dictation-cancel", if raw { "Discard recording" } else if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
             .on_press_tx(cancel))
@@ -491,6 +492,9 @@ mod tests {
             assert_eq!(rt.state.editor.text, "Original draft.");
             assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
             assert!(find(&rt, "dictation-waveform").is_none());
+            let transcribing = find(&rt, "dictation-phase-label").unwrap();
+            assert!((transcribing[0] - voice_row[0] - 16.).abs() <= 0.5,
+                "the transcribing label starts at the row padding, without a status dot");
             assert_eq!(find(&rt, "composer-voice-row").unwrap(), voice_row);
             assert_eq!(find(&rt, "attachment-strip").unwrap(), attachments);
             assert!(
