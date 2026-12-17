@@ -14,6 +14,7 @@ test("installed hosts start their verified bundled engine without another depend
   const store = new Store(directory);
   const unit = join(root, "supervisor/tot-chat.service");
   let starts = 0;
+  let stops = 0;
   Reflect.set(globalThis, "__totBundledEngine", {
     serviceFile: () => unit,
     supervisorDirectory: () => join(root, "supervisor"),
@@ -21,7 +22,9 @@ test("installed hosts start their verified bundled engine without another depend
     serviceStart: async () => {
       starts++;
     },
-    serviceStop: async () => {},
+    serviceStop: async () => {
+      stops++;
+    },
     serviceReload: async () => {},
     serviceStatus: async () => "inactive",
     serviceStoppedAfterInterrupt: async () => true,
@@ -112,7 +115,19 @@ test("installed hosts start their verified bundled engine without another depend
   await assert.rejects(access(join(directory, "chat/runtimes")), { code: "ENOENT" });
   await runtime.start();
   assert.equal(starts, 2);
+
+  // /api/chat/setup follows the packaged installer and must keep its exact running engine.
+  const setup = await runtime.install();
+  assert.equal(setup.environmentId, installed.environmentId);
+  assert.equal(stops, 0, "setup must not replace a freshly installed bundled service");
+  assert.equal(starts, 3, "setup still ensures the verified engine has started");
+  assert.equal(store.get("chat-t3-runtime")?.distribution, distribution);
+  assert.equal(store.get("chat-t3-runtime")?.manifestPath, installed.manifestPath);
+  assert.deepEqual(JSON.parse(await readFile(unit, "utf8")), service);
+  await assert.rejects(access(join(directory, "chat/runtimes")), { code: "ENOENT" });
+
   await writeFile(join(distribution, "dependency.mjs"), "tampered dependency");
+  await assert.rejects(runtime.install(), /pinned Tot Chat runtime file changed/);
   await assert.rejects(runtime.start(), /pinned Tot Chat runtime file changed/);
-  assert.equal(starts, 2, "verification still precedes every start");
+  assert.equal(starts, 3, "verification still precedes every start");
 });
