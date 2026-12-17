@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -57,7 +57,30 @@ test("pre-sign tampering, unexpected binaries and the runtime entry are refused"
   const sign = () => assert.fail("invalid runtime must be rejected before any signing");
   await assert.rejects(signMacHostBinaries(f.host, [f.outside, f.native], sign), /unexpected.*helper.node/);
   await assert.rejects(signMacHostBinaries(f.host, [f.entry], sign), /unexpected.*entry.mjs/);
-  await assert.rejects(signMacHostBinaries(f.host, [join(f.host, "runtime/tot-chat/unknown.node")], sign), /unexpected.*unknown.node/);
+  const unknown = join(f.host, "runtime/tot-chat/unknown.node");
+  await writeFile(unknown, "unknown");
+  await assert.rejects(signMacHostBinaries(f.host, [unknown], sign), /unexpected.*unknown.node/);
   const m = chatRuntimeArtifact(await readFile(f.manifest, "utf8"));
   assert.deepEqual(m.files, f.files);
+});
+
+test("every pinned path through a directory symlink gets the same final hash", async (t) => {
+  const f = await fixture(t);
+  const distribution = join(f.host, "runtime/tot-chat");
+  await mkdir(join(distribution, "actual"));
+  await writeFile(join(distribution, "actual/addon.node"), "original");
+  await symlink("actual", join(distribution, "alias"), "dir");
+  const original = chatRuntimeArtifact(await readFile(f.manifest, "utf8"));
+  original.files["actual/addon.node"] = hash("original");
+  original.files["alias/addon.node"] = hash("original");
+  original.links.alias = "actual";
+  original.distributionSha256 = hash(JSON.stringify(runtimeManifest(original)));
+  await writeFile(f.manifest, JSON.stringify(original));
+  await signMacHostBinaries(f.host, [join(distribution, "actual/addon.node")], (file) =>
+    writeFileSync(file, "signed"));
+  const updated = chatRuntimeArtifact(await readFile(f.manifest, "utf8"));
+  assert.equal(updated.files["actual/addon.node"], hash("signed"));
+  assert.equal(updated.files["alias/addon.node"], hash("signed"));
+  assert.equal(updated.files["helper.node"], hash("original"));
+  assert.equal(updated.distributionSha256, hash(JSON.stringify(runtimeManifest(updated))));
 });
