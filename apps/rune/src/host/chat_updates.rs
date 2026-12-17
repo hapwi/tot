@@ -107,6 +107,61 @@ impl ScopedHistory {
     }
 }
 
+const SSE_LINE_LIMIT: usize = 132_000;
+
+fn next_event_line<'a>(buffer: &'a [u8], consumed: &mut usize) -> Result<Option<&'a str>, ()> {
+    let rest = &buffer[*consumed..];
+    let Some(newline) = rest.iter().position(|&byte| byte == b'\n') else {
+        return if rest.len() > SSE_LINE_LIMIT { Err(()) } else { Ok(None) };
+    };
+    if newline >= SSE_LINE_LIMIT {
+        return Err(());
+    }
+    let line = std::str::from_utf8(&rest[..newline]).map_err(|_| ())?;
+    *consumed += newline + 1;
+    Ok(Some(line.trim_end_matches('\r')))
+}
+
+#[test]
+fn event_lines_consume_complete_lines_and_keep_the_split_tail() {
+    let mut buffer = b"id: 1\r\nevent: thread-history-v1\r\ndata: caf\xc3".to_vec();
+    let mut consumed = 0;
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("id: 1")));
+    assert_eq!(
+        next_event_line(&buffer, &mut consumed),
+        Ok(Some("event: thread-history-v1"))
+    );
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    buffer.drain(..consumed);
+    assert_eq!(buffer, b"data: caf\xc3");
+    buffer.extend_from_slice(b"\xa9\r\n\r\n");
+    consumed = 0;
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("data: café")));
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("")));
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    assert_eq!(consumed, buffer.len());
+}
+
+#[test]
+fn event_line_limit_applies_after_previous_lines_in_the_same_chunk() {
+    let mut buffer = b"id: 1\n".to_vec();
+    buffer.resize(buffer.len() + SSE_LINE_LIMIT - 1, b'x');
+    let mut consumed = 0;
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("id: 1")));
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    buffer.push(b'\n');
+    assert_eq!(
+        next_event_line(&buffer, &mut consumed).unwrap().unwrap().len(),
+        SSE_LINE_LIMIT - 1
+    );
+
+    let mut consumed = 0;
+    let mut at_limit = vec![b'x'; SSE_LINE_LIMIT];
+    assert_eq!(next_event_line(&at_limit, &mut consumed), Ok(None));
+    at_limit.push(b'\n');
+    assert_eq!(next_event_line(&at_limit, &mut consumed), Err(()));
+}
+
 fn replaces_history(previous: &[(u64, String)], current: &[(u64, String)]) -> bool {
     let Some((end, _)) = previous.last() else { return false };
     let Some((first, _)) = current.first() else { return true };
@@ -181,13 +236,14 @@ impl ChatUpdates {
                             _ => break,
                         };
                         buf.extend_from_slice(&chunk);
-                        if buf.len() > 132_000 && !buf.contains(&b'\n') { break; }
-                        while let Some(newline) = buf.iter().position(|&b| b == b'\n') {
-                            if newline >= 132_000 { break 'stream; }
-                            let raw_line: Vec<u8> = buf.drain(..=newline).collect();
-                            let Ok(line) = std::str::from_utf8(&raw_line) else { break 'stream; };
+                        let mut consumed = 0;
+                        loop {
+                            let line = match next_event_line(&buf, &mut consumed) {
+                                Ok(Some(line)) => line,
+                                Ok(None) => break,
+                                Err(()) => break 'stream,
+                            };
                             let Some(pending) = owner.upgrade() else { return };
-                            let line = line.trim_end_matches(['\n', '\r']);
                             if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
                                 history_data = Some(data.to_owned());
                                 continue;
@@ -271,6 +327,9 @@ impl ChatUpdates {
                             }
                             retry = 0;
                             if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
+                        }
+                        if consumed != 0 {
+                            buf.drain(..consumed);
                         }
                     }
                 }
