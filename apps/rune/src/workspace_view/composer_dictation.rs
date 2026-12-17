@@ -2,12 +2,12 @@ use super::{Colors, META, composer_commands, glyph, label};
 use crate::{State, dictation::Phase, icons};
 use rune::{Cursor, El, el, row};
 
-fn supports_audio(s: &State) -> bool {
+fn supports_audio(s: &State, text: Option<&str>) -> bool {
     let Some(catalog) = s.surfaces.lead_model_data.as_ref() else { return false };
-    let recipient = composer_commands::recipient(s);
-    let addressed = (s.page == crate::Page::Main)
-        .then(|| composer_commands::leading_address(&s.editor.text, &s.catalog)).flatten();
-    let recipient = addressed.as_ref().map(|(to, _)| to).or(recipient);
+    let recipient = (s.page == crate::Page::Main).then(|| match text {
+        Some(text) => composer_commands::delivery_address(s, text).0,
+        None => composer_commands::delivery_address(s, &s.composed_text()).0,
+    }).flatten();
     if s.page == crate::Page::Main && recipient.is_none()
         && catalog.coordinator_backend.as_deref() == Some("tot-provider") {
         return catalog.direct_audio;
@@ -28,14 +28,14 @@ fn supports_audio(s: &State) -> bool {
         && p.models.iter().any(|m| m.id == *model && m.supports_audio_input))
 }
 
-pub(crate) fn recording_error(s: &State) -> Option<&'static str> {
+pub(crate) fn recording_error(s: &State, text: Option<&str>) -> Option<&'static str> {
     let bytes: u64 = s.attachments.entries(&s.page).iter().filter_map(|draft| {
         if let crate::attachments::DraftStatus::Ready(a) = &draft.status
             && a.mime_type == "audio/wav" { Some(a.size_bytes) } else { None }
     }).sum();
     if bytes > 50 * 1024 * 1024 {
         Some("Send up to 50 MiB of recordings at a time.")
-    } else if bytes > 0 && !supports_audio(s) {
+    } else if bytes > 0 && !supports_audio(s, text) {
         Some("Choose a model that accepts audio or remove the recording.")
     } else { None }
 }
@@ -79,7 +79,7 @@ pub(super) fn focus_key(s: &State) -> &'static str {
 pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
     if s.embedded || s.dictation.phase().is_some() { return None; }
     let enabled = s.voice.is_none();
-    let raw = s.surfaces.record_audio && s.accepts_attachments() && supports_audio(s);
+    let raw = s.surfaces.record_audio && s.accepts_attachments() && supports_audio(s, None);
     let help = if raw && enabled {
         "Record audio. Finish to attach a WAV to this draft on your Tot host."
     } else if enabled {
@@ -384,7 +384,7 @@ mod tests {
                 "models":[{"id":"audio","supportsAudioInput":true},{"id":"text"}]}]}}
         });
         s.surfaces.lead_model_data = Some(crate::desktop_surfaces::LeadModelSnapshot::from_state_json(&data));
-        assert!(supports_audio(&s));
+        assert!(supports_audio(&s, None));
         let wav = crate::dictation::local::wav(&[123; 16000]);
         assert_eq!(&wav[..4], b"RIFF");
         assert_eq!(wav.len(), 32044);
@@ -392,12 +392,30 @@ mod tests {
             "id":"voice", "name":"Voice 1.wav", "mimeType":"audio/wav", "sizeBytes":wav.len(), "type":"file"
         })).unwrap();
         s.attachments.restore(Page::Main, vec![attachment]);
-        assert!(recording_error(&s).is_none());
+        assert!(recording_error(&s, None).is_none());
         s.surfaces.lead_model_data.as_mut().unwrap().selection.as_mut().unwrap().model_id = "text".into();
-        assert!(recording_error(&s).is_some());
+        assert!(recording_error(&s, None).is_some());
         assert!(!s.deliver("Caption".into()));
         assert_eq!(s.attachments.entries(&Page::Main).len(), 1);
         assert_eq!(s.editor.text, "Caption");
+
+        let project = &mut s.catalog.project_bots[0];
+        project.model = Some(crate::host::ProjectModel {
+            provider_id: "codex".into(), model_id: "audio".into(), options: Default::default(),
+        });
+        let recipient = project.id.clone();
+        s.editor.replace_text("  /field-notes Caption");
+        assert!(super::super::composer_files::send_ready(&s));
+        assert!(recording_error(&s, None).is_none());
+        assert!(!s.deliver("Caption".into()));
+        assert_eq!(s.attachments.entries(&Page::Main).len(), 1);
+
+        s.editor.replace_text("Caption");
+        s.reply_drafts.insert(Page::Main, crate::workspace_view::message_actions::Reply {
+            id: "previous-message".into(), excerpt: "Project reply".into(), recipient: Some(recipient),
+        });
+        assert!(recording_error(&s, None).is_none());
+        assert!(super::super::composer_files::send_ready(&s));
     }
 
     #[test]

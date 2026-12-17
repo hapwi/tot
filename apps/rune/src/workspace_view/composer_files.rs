@@ -24,9 +24,9 @@ const PASTED_TEXT_ATTACHMENT_BYTES: usize = 32 * 1024;
 /// Whether Send may go: words or files, every file uploaded, and within the length limit.
 pub(crate) fn send_ready(s: &State) -> bool {
     if s.page == crate::Page::Main && s.surfaces.composer_model_switching { return false; }
-    #[cfg(not(target_os = "ios"))]
-    if super::composer_dictation::recording_error(s).is_some() { return false; }
     let text = s.composed_text();
+    #[cfg(not(target_os = "ios"))]
+    if super::composer_dictation::recording_error(s, Some(&text)).is_some() { return false; }
     let files = s.accepts_attachments() && !s.attachments.entries(&s.page).is_empty();
     if files && !s.attachments.all_ready(&s.page) {
         return false;
@@ -138,7 +138,7 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         .filter(|(page, _)| *page == s.page)
         .map(|(_, note)| note.as_str());
     #[cfg(not(target_os = "ios"))]
-    let note = super::composer_dictation::recording_error(s).or(note);
+    let note = super::composer_dictation::recording_error(s, None).or(note);
     if !s.accepts_attachments() && note.is_none() { return composer; }
     let mut stack = col()
         .key("composer-files")

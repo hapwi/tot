@@ -220,6 +220,22 @@ pub(crate) fn leading_address(text: &str, catalog: &Catalog) -> Option<(Recipien
     matched.next().is_none().then(|| (to, body.trim().to_owned()))
 }
 
+pub(crate) fn delivery_address(s: &State, text: &str) -> (Option<Recipient>, Option<String>) {
+    if s.page != Page::Main {
+        return (None, None);
+    }
+    if let Some((to, body)) = leading_address(text, &s.catalog) {
+        return (Some(to), Some(body));
+    }
+    let to = s.composer_commands.selected.clone().or_else(|| {
+        let id = s.reply_drafts.get(&s.page)?.recipient.as_deref()?;
+        Some(Recipient::lookup(&s.catalog, id).unwrap_or_else(|| Recipient {
+            id: id.to_owned(), name: id.to_owned(), project: id.starts_with("project-bot-"),
+        }))
+    });
+    (to, None)
+}
+
 pub(crate) fn recipient(s: &State) -> Option<&Recipient> {
     (s.page == Page::Main).then_some(s.composer_commands.selected.as_ref()).flatten()
 }
