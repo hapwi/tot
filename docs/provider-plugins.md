@@ -69,7 +69,7 @@ Only MCP tools are bridged. Resources, prompts, app UI, arbitrary stdio services
 
 ## Use the manager
 
-1. Open **Settings → Apps & connections**, or use the shortcut on a provider row.
+1. Open **Settings → Tools → Extensions** on desktop or **Apps & connections** on iPhone, or use the shortcut on a provider row.
 2. Choose the intended provider. Tot automatically loads its supported native catalog, with search and separate **Installed** and **Browse** tabs. Discovery can contact that provider’s configured marketplaces; Tot does not add marketplace sources automatically.
 3. Choose **Add** on an available package, or use an installed item’s menu for the actions its adapter supports. Providers without searchable catalogs show only their native installed/configured entries and their provider guide. There is no separate Tot-curated available-app catalog or arbitrary package/endpoint entry in this screen.
 4. **Add**, **Remove**, **Enable**, **Disable** and **Update** run directly, with progress on the selected app and a result from the provider. There is no extra Tot review form or checkbox. Changes apply to the selected provider’s user profile on the Tot host. Remote paired clients remain view-only. Existing shared connection records and grants are preserved separately; this change does not delete or migrate them.
@@ -131,7 +131,7 @@ The Model the Domain principle shaped the separate plugin/MCP/skill and installa
 
 ## Browse and installed presentation
 
-Apps & connections opens the selected provider’s Browse catalog, grouped by category, with Installed as a separate view and observed count. Installed state and discovery load independently, and known installed apps remain available while the catalog loads or when discovery fails. Supported providers remain selectable; native limitations stay visible rather than fabricating app support. Opaque package identifiers are kept for exact actions but shown as “Unnamed app” when no readable metadata was supplied; unnamed discovery entries are omitted with a count. Native names, descriptions and artwork remain authoritative.
+The Extensions page opens the selected provider’s Browse catalog, grouped by category, with Installed as a separate view and observed count. Installed state and discovery load independently, and known installed apps remain available while the catalog loads or when discovery fails. Supported providers remain selectable; native limitations stay visible rather than fabricating app support. Opaque package identifiers are kept for exact actions but shown as “Unnamed app” when no readable metadata was supplied; unnamed discovery entries are omitted with a count. Native names, descriptions and artwork remain authoritative.
 
 Direct connections are services attached to Tot itself, separate from provider apps. The custom endpoint form is disclosed on demand. Existing explicit conversation grants, reconnect behavior and provider action approvals remain intact. Browsing or installing does not verify account access.
 

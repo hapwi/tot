@@ -1,8 +1,8 @@
-# Apps & connections
+# Extensions and connected tools
 
 Unreleased source feature. It requires matching Tot host and bundled backend source. No running installation is changed by this implementation.
 
-Settings → Apps & connections separates shared Connections from Provider plugins. The latter retains the existing native discovery, exact-change review and install controls. Native registration alone never becomes a connected shared service.
+On desktop, **Settings → Tools → Extensions** separates shared connections from provider plugins. On iPhone, open **Apps & connections**. The latter retains the existing native discovery, exact-change review and install controls. Native registration alone never becomes a connected shared service.
 
 Direct connections lists the services you have saved. Connect validates MCP initialization and the tool catalog. A 401 uses the pinned MCP SDK's OAuth discovery, registration, PKCE, issuer checks and token exchange. An OAuth app can be supplied when a vendor requires a registered client.
 

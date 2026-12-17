@@ -906,16 +906,6 @@ impl DesktopSurfacesState {
         if let Some(result) = self.providers_load.take() {
             match result {
                 Ok(data) => {
-                    if self.apps_provider_id.is_none()
-                        && let Some(first) = data.providers.first()
-                    {
-                        self.apps_provider_id = Some(first.instance_id.clone());
-                        if self.settings_tab == SettingsTab::Apps
-                            && self.apps_subtab == AppsSubTab::ProviderApps
-                        {
-                            self.request_plugins_load();
-                        }
-                    }
                     if (self.provider_add_driver.is_empty()
                         || !data.drivers.iter().any(|d| d == &self.provider_add_driver))
                         && let Some(first_driver) = data.drivers.first()
@@ -923,6 +913,12 @@ impl DesktopSurfacesState {
                         self.provider_add_driver = first_driver.clone();
                     }
                     self.providers_data = Some(data);
+                    if self.reconcile_apps_provider()
+                        && self.settings_tab == SettingsTab::Apps
+                        && self.apps_subtab == AppsSubTab::ProviderApps
+                    {
+                        self.request_plugins_load();
+                    }
                     self.set_settings_read_error(SettingsTab::Providers, None);
                 }
                 Err(error) => self.set_settings_read_error(SettingsTab::Providers, Some(error)),
@@ -973,7 +969,11 @@ impl DesktopSurfacesState {
 
         if let Some(result) = self.plugins_load.take() {
             let error = match result {
-                Ok(data) => { self.plugins_data = Some(data); None }
+                Ok(data) if Some(data.instance_id.as_str()) == self.apps_provider_id.as_deref() => {
+                    self.plugins_data = Some(data);
+                    None
+                }
+                Ok(_) => Some("The host returned extensions for a different provider profile. Try Refresh.".into()),
                 Err(error) => Some(error),
             };
             if self.apps_subtab == AppsSubTab::ProviderApps {
@@ -1529,12 +1529,35 @@ impl DesktopSurfacesState {
             .request((), move |_| client.fetch_provider_plugins(&instance_id));
     }
 
-    pub(crate) fn request_apps_load(&mut self) {
-        if self.providers_data.is_none() {
-            self.request_providers_load();
+    fn reconcile_apps_provider(&mut self) -> bool {
+        let Some(data) = &self.providers_data else { return false; };
+        let selected = self.apps_provider_id.as_deref();
+        if data.providers.iter().any(|row| Some(row.instance_id.as_str()) == selected) {
+            return false;
         }
+        let next = data.providers.iter().find(|row| row.enabled)
+            .or_else(|| data.providers.first()).map(|row| row.instance_id.clone());
+        if next == self.apps_provider_id {
+            return false;
+        }
+        self.apps_provider_id = next;
+        self.plugins_load.cancel();
+        self.plugins_data = None;
+        if self.apps_subtab == AppsSubTab::ProviderApps {
+            self.set_settings_read_error(SettingsTab::Apps, None);
+        }
+        true
+    }
+
+    pub(crate) fn request_apps_load(&mut self) {
         match self.apps_subtab {
-            AppsSubTab::ProviderApps => self.request_plugins_load(),
+            AppsSubTab::ProviderApps => {
+                if self.providers_data.is_none() && !self.providers_load.is_pending() {
+                    self.request_providers_load();
+                }
+                self.reconcile_apps_provider();
+                self.request_plugins_load();
+            }
             AppsSubTab::DirectConnections => {
                 let client = self.client.clone();
                 self.apps_load
@@ -2438,6 +2461,7 @@ impl DesktopSurfacesState {
             self.provider_add_driver = view.drivers.first().cloned().unwrap_or_default();
         }
         self.providers_data = Some(view);
+        self.reconcile_apps_provider();
         self.provider_editing_id = None;
         self.settings_notice = Some(message);
         self.settings_error = None;
@@ -2828,9 +2852,8 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn open_apps_for_provider(&mut self, instance_id: String) {
-        self.apps_provider_id = Some(instance_id);
+        self.set_apps_provider(instance_id);
         self.apps_subtab = AppsSubTab::ProviderApps;
-        self.set_settings_read_error(SettingsTab::Apps, None);
         self.select_settings_tab(SettingsTab::Apps);
     }
 
@@ -2841,9 +2864,20 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn select_apps_provider(&mut self, instance_id: String) {
+        if self.mutation.is_pending() {
+            return;
+        }
+        self.set_apps_provider(instance_id);
+        self.request_plugins_load();
+    }
+
+    fn set_apps_provider(&mut self, instance_id: String) {
+        if self.apps_provider_id.as_deref() != Some(instance_id.as_str()) {
+            self.plugins_load.cancel();
+            self.plugins_data = None;
+        }
         self.apps_provider_id = Some(instance_id);
         self.set_settings_read_error(SettingsTab::Apps, None);
-        self.request_plugins_load();
     }
 
     pub(crate) fn run_plugin_action(

@@ -16,6 +16,16 @@ use std::time::Duration;
 // Host & devices
 // ---------------------------------------------------------------------------
 
+fn section_copy(title: &str, description: &str, c: &ThemeColors) -> El {
+    col().grow(1.).min_w(0.).gap(3.)
+        .child(txt(title, SETTINGS_HEADING, c.text).w_full().wrap().role("heading").level(2))
+        .child(txt(description, META, c.secondary).w_full().wrap())
+}
+
+fn system_status(label: &str, bg: rune::Color, fg: rune::Color) -> El {
+    badge_pill(label, bg, fg).role("status").label(label)
+}
+
 fn worker_badge(enabled: bool, connected: bool, entry: Option<&EnvironmentEntry>, c: &ThemeColors) -> El {
     let (label, bg, fg) = if !enabled {
         ("Off", c.pill, c.muted)
@@ -28,7 +38,7 @@ fn worker_badge(enabled: bool, connected: bool, entry: Option<&EnvironmentEntry>
     } else {
         ("Connected", c.working_bg, c.working)
     };
-    badge_pill(label, bg, fg).role("status").label(label)
+    system_status(label, bg, fg)
 }
 
 pub fn settings_host_devices_body<S: 'static>(
@@ -52,8 +62,12 @@ pub fn settings_host_devices_body<S: 'static>(
         row()
             .w_full()
             .items_center()
-            .child(txt("Connected host", SETTINGS_HEADING, c.text).role("heading").level(2))
-            .child(el().grow(1.))
+            .gap(12.)
+            .child(section_copy(
+                "Connected host",
+                "The computer serving your Tot workspace. Use its private connection to pair other devices.",
+                c,
+            ))
             .child(super::ui::refresh_button(
                 "host-devices-refresh", "Refresh host and devices", loading || busy, c,
                 move |root: &mut S| write(root).request_host_devices_load(),
@@ -98,8 +112,10 @@ pub fn settings_host_devices_body<S: 'static>(
                     write,
                     c,
                     host,
-                    NetworkStatus { can_manage_host, remote_ready, host_label, busy },
+                    NetworkStatus { can_manage_host, remote_ready, host_label, busy: busy || loading },
                 ));
+            } else {
+                body = body.child(super::ui::permission_note("This host didn’t report its connection details.", c));
             }
 
             // 1b. Own-device pairing & paired devices card (single-user, no human invitations)
@@ -107,8 +123,11 @@ pub fn settings_host_devices_body<S: 'static>(
                 .w_full()
                 .gap(8.)
                 .items_center()
-                .child(txt("Paired devices", SETTINGS_HEADING, c.text))
-                .child(el().grow(1.));
+                .child(section_copy(
+                    "Paired devices",
+                    "Choose which of your devices can connect to this host and what they can do.",
+                    c,
+                ));
             if can_manage_devices {
                 devices_header = devices_header.child(secondary_button(
                     "pair-device-toggle".into(),
@@ -118,7 +137,7 @@ pub fn settings_host_devices_body<S: 'static>(
                         "Pair device"
                     },
                     s.pairing_panel_open,
-                    busy,
+                    busy || loading,
                     c,
                     move |root: &mut S| write(root).toggle_pairing_panel(),
                 ));
@@ -153,15 +172,15 @@ pub fn settings_host_devices_body<S: 'static>(
             active_devices.sort_by_key(|d| std::cmp::Reverse(d.created_at.unwrap_or(0)));
             let mut seen_names = std::collections::HashSet::new();
 
-            if active_devices.is_empty() {
+            if active_devices.is_empty() && !s.pairing_panel_open {
                 card = card.child(
-                    txt(
-                        "No paired devices.",
-                        META,
-                        c.secondary,
-                    )
-                    .w_full()
-                    .wrap(),
+                    col().w_full().gap(3.)
+                        .child(txt("No paired devices", LABEL, c.text))
+                        .child(txt(
+                            if can_manage_devices { "Use Pair device to connect another Mac, Linux computer, or iPhone." }
+                            else { "Devices with access to this host will appear here." },
+                            META, c.secondary,
+                        ).w_full().wrap()),
                 );
             } else {
                 for (idx, device) in active_devices.iter().enumerate() {
@@ -215,7 +234,8 @@ pub fn settings_host_devices_body<S: 'static>(
                                     .min_w(0.)
                                     .gap(2.)
                                     .child(name_row)
-                                    .child(txt(&detail, META, if expired_device { c.waiting } else { c.muted })),
+                                    .child(txt(&detail, META, if expired_device { c.waiting } else { c.secondary })
+                                        .w_full().wrap()),
                             )
                             .child(secondary_button(
                                 format!("device-revoke-{}", device.device_id),
@@ -226,7 +246,7 @@ pub fn settings_host_devices_body<S: 'static>(
                                 move |root: &mut S| {
                                     write(root).device_confirm_revoke_id = Some(did_btn.clone());
                                 },
-                            )),
+                            ).label(if is_mine { "Unpair this device".to_owned() } else { format!("Revoke access for {display_name}") })),
                     );
                     if confirming {
                         let did_go = device.device_id.clone();
@@ -304,10 +324,13 @@ pub fn settings_host_devices_body<S: 'static>(
                     && (env.key == "primary" || envs.project_execution.as_deref() != Some("tot"))
             };
             let mut workers = envs.environments.iter().filter(visible).peekable();
-            let mut heading = row().w_full().items_center()
-                .child(txt("Worker environments", SETTINGS_HEADING, c.text).role("heading").level(2));
+            let mut heading = row().w_full().gap(10.).items_center().child(section_copy(
+                "Worker environments",
+                "Choose where new project work can run. Turning off a worker keeps its existing work.",
+                c,
+            ));
             if workers.clone().any(|e| e.key != "primary" && e.connected) {
-                heading = heading.child(el().grow(1.)).child(secondary_button(
+                heading = heading.child(secondary_button(
                     "envs-discover".into(),
                     "Refresh projects",
                     false,
@@ -318,7 +341,13 @@ pub fn settings_host_devices_body<S: 'static>(
             }
             let mut env_section = col().w_full().gap(8.).child(heading);
             if envs.local.is_none() && workers.peek().is_none() {
-                env_section = env_section.child(txt("No workers connected.", META, c.secondary));
+                env_section = env_section.child(settings_group(
+                    col().w_full().padding(12.).gap(3.)
+                        .child(txt("No workers connected", LABEL, c.text))
+                        .child(txt("Available workers will appear here when this host connects to them.", META, c.secondary)
+                            .w_full().wrap()),
+                    c, 10.,
+                ));
             }
             if let Some(local) = &envs.local {
                 let enabled = local.enabled;
@@ -330,16 +359,18 @@ pub fn settings_host_devices_body<S: 'static>(
                         .padding(12.)
                         .gap(10.)
                         .items_center()
+                        .child(update_glyph(&crate::hugeicons::LAPTOP, c))
                         .child(
                             col()
                                 .grow(1.)
                                 .shrink()
                                 .min_w(0.)
-                                .gap(2.)
+                                .gap(3.)
                                 .child(
                                     row()
                                         .gap(6.)
                                         .items_center()
+                                        .flex_wrap()
                                         .child(txt(host_name, LABEL, c.text).shrink().min_w(0.).truncate())
                                         .child(worker_badge(enabled, local.connected, entry, c)),
                                 )
@@ -385,18 +416,20 @@ pub fn settings_host_devices_body<S: 'static>(
                     .child(
                         row()
                             .w_full()
-                            .gap(8.)
+                            .gap(10.)
                             .items_center()
+                            .child(device_glyph(&env.label, c))
                             .child(
                                 col()
                                     .grow(1.)
                                     .shrink()
                                     .min_w(0.)
-                                    .gap(2.)
+                                    .gap(3.)
                                     .child(
                                         row()
                                             .gap(6.)
                                             .items_center()
+                                            .flex_wrap()
                                             .child(txt(&env.label, LABEL, c.text).min_w(0.).shrink().truncate().help(&env.label))
                                             .child(worker_badge(enabled, env.connected, Some(env), c)),
                                     )
@@ -466,19 +499,20 @@ pub fn settings_host_devices_body<S: 'static>(
                     let hid = host.id.clone();
                     let confirming = s.host_link_confirm_remove_id.as_deref() == Some(hid.as_str());
                     let hid_btn = hid.clone();
-                    let status_text = if !host.available {
-                        "Pair again"
+                    let status = if !host.available {
+                        system_status("Pair again", c.waiting_bg, c.waiting)
                     } else if host.control {
-                        "Control"
+                        system_status("Control", c.pill, c.secondary)
                     } else {
-                        "Read only"
+                        system_status("Read only", c.pill, c.secondary)
                     };
                     links_card = links_card.child(
                         row()
                             .key(format!("host-link-row-{}", host.id))
                             .w_full()
-                            .gap(8.)
+                            .gap(10.)
                             .items_center()
+                            .child(device_glyph(&host.label, c))
                             .child(
                                 col()
                                     .grow(1.)
@@ -489,10 +523,12 @@ pub fn settings_host_devices_body<S: 'static>(
                                         row()
                                             .gap(6.)
                                             .items_center()
-                                            .child(txt(&host.label, LABEL, c.text))
-                                            .child(badge_pill(status_text, c.pill, c.secondary)),
+                                            .flex_wrap()
+                                            .child(txt(&host.label, LABEL, c.text).min_w(0.).shrink().truncate().help(&host.label))
+                                            .child(status),
                                     )
-                                    .child(txt(&host.endpoint, META, c.muted)),
+                                    .child(txt(&host.endpoint, META, c.secondary)
+                                        .w_full().truncate().help(&host.endpoint)),
                             )
                             .child(secondary_button(
                                 format!("host-link-remove-{}", host.id),
@@ -503,7 +539,7 @@ pub fn settings_host_devices_body<S: 'static>(
                                 move |root: &mut S| {
                                     write(root).host_link_confirm_remove_id = Some(hid_btn.clone());
                                 },
-                            )),
+                            ).label(format!("Remove {}", host.label))),
                     );
                     if confirming {
                         let hid_go = host.id.clone();
@@ -524,8 +560,11 @@ pub fn settings_host_devices_body<S: 'static>(
                 }
             }
 
-            links_card = links_card.child(el().w_full().h(1.).fill(c.edge_soft)).child(
-                row()
+            if can_manage {
+                links_card = links_card.child(el().w_full().h(1.).fill(c.edge_soft))
+                    .child(txt("Add a Tot host", LABEL, c.text).role("heading").level(3))
+                    .child(
+                    row()
                     .w_full()
                     .gap(8.)
                     .items_center()
@@ -533,29 +572,34 @@ pub fn settings_host_devices_body<S: 'static>(
                         "host-link-input",
                         &s.host_link_input,
                         "Tot pairing link",
-                        "Paste pairing link from another Tot host…",
+                        "Paste a pairing link",
                         c,
                         move |root: &mut S| &mut write(root).host_link_input,
                     ))
                     .child(primary_button(
                         "host-link-connect",
                         "Link host",
-                        !can_manage || busy || s.host_link_input.text.trim().is_empty(),
+                        busy || loading || s.host_link_input.text.trim().is_empty(),
                         c,
                         move |root: &mut S| write(root).submit_connect_host_link(),
                     )),
-            );
+                );
+            }
 
             body = body.child(
                 col()
                     .w_full()
                     .gap(8.)
-                    .child(txt("Linked Tot hosts", SETTINGS_HEADING, c.text))
+                    .child(section_copy(
+                        "Linked Tot hosts",
+                        "Connect another Tot host to see it here and manage its updates if it grants control.",
+                        c,
+                    ))
                     .child(settings_group(links_card, c, 10.)),
             );
         }
     } else if loading || busy {
-        body = body.child(txt("Loading host and device status…", BODY, c.secondary));
+        body = body.child(super::ui::permission_note("Reading the host, paired devices, and linked computers…", c));
     }
 
     body
@@ -635,11 +679,17 @@ fn host_network_card<S: 'static>(
                             row()
                                 .gap(6.)
                                 .items_center()
-                                .child(txt(&host.name, LABEL, c.text))
-                                .child(badge_pill(&host.platform, c.pill, c.secondary)),
+                                .child(txt(&host.name, super::ui::LABEL_STRONG, c.text).min_w(0.).shrink().truncate().help(&host.name))
+                                .children((!host.platform.is_empty()).then(|| badge_pill(&host.platform, c.pill, c.secondary))),
                         )
-                        .child(txt(&host.endpoint, META, c.muted)),
-                ),
+                        .child(txt(&host.endpoint, META, c.secondary)
+                            .w_full().truncate().help(&host.endpoint)),
+                )
+                .child(if remote_ready {
+                    system_status("Private HTTPS", c.working_bg, c.working)
+                } else {
+                    system_status("Private HTTPS off", c.pill, c.secondary)
+                }),
         )
         .child(el().w_full().h(1.).fill(c.edge_soft));
 
@@ -734,7 +784,8 @@ fn host_network_card<S: 'static>(
                     .shrink()
                     .min_w(0.)
                     .gap(2.)
-                    .child(txt("Private connection", LABEL, c.text))
+                    .child(txt("Private connection", LABEL, c.text)
+                        .help("Reach this Tot host from other devices on your Tailscale network."))
                     .child(txt(&description, META, c.secondary).w_full().wrap()),
             )
             .child(if host.network_managed {
@@ -785,6 +836,7 @@ fn host_network_card<S: 'static>(
                 .child(
                     row()
                         .w_full()
+                        .flex_wrap()
                         .gap(6.)
                         .items_center()
                         .child(secondary_button(
@@ -839,11 +891,10 @@ fn host_network_card<S: 'static>(
                 NetworkMode::System => {
                     if net_available && !net_enabled {
                         opts = opts.child(
-                            row()
+                            col()
                                 .w_full()
-                                .gap(8.)
-                                .items_center()
-                                .child(txt("HTTPS port", META, c.secondary))
+                                .gap(5.)
+                                .child(txt("HTTPS port", LABEL, c.text))
                                 .child(input_field(
                                     "network-port-input",
                                     &s.network_port_edit,
@@ -859,8 +910,8 @@ fn host_network_card<S: 'static>(
                                 .child(txt(
                                     "Use an available HTTPS port for this Tot host.",
                                     META,
-                                    c.muted,
-                                )),
+                                    c.secondary,
+                                ).w_full().wrap()),
                         );
                     }
                 }
@@ -941,13 +992,14 @@ fn own_device_pairing_panel<S: 'static>(
         .child(
             row()
                 .w_full()
+                .flex_wrap()
                 .gap(10.)
                 .items_center()
                 .child(
                     col()
                         .grow(1.)
                         .shrink()
-                        .min_w(0.)
+                        .min_w(148.)
                         .gap(4.)
                         .child(txt("Device name", META, c.secondary))
                         .child(input_field(
@@ -965,6 +1017,7 @@ fn own_device_pairing_panel<S: 'static>(
                         .child(txt("Access", META, c.secondary))
                         .child(
                             row()
+                                .flex_wrap()
                                 .gap(6.)
                                 .items_center()
                                 .child(secondary_button(
@@ -1040,7 +1093,7 @@ fn own_device_pairing_panel<S: 'static>(
 
     if let Some(active) = &s.active_pairing {
         let expired = active.is_expired(now_ms);
-        let mut details = col().grow(1.).shrink().min_w(0.).gap(8.).child(txt(
+        let mut details = col().grow(1.).shrink().min_w(168.).gap(8.).child(txt(
             if expired {
                 "This pairing code expired"
             } else {
@@ -1048,7 +1101,7 @@ fn own_device_pairing_panel<S: 'static>(
             },
             LABEL,
             c.text,
-        ));
+        ).w_full().wrap());
 
         if !expired {
             let link_to_copy = active.link.clone();
@@ -1095,6 +1148,7 @@ fn own_device_pairing_panel<S: 'static>(
                 row()
                     .key("pairing-link-row")
                     .w_full()
+                    .flex_wrap()
                     .gap(8.)
                     .items_center()
                     .child(
@@ -1146,7 +1200,7 @@ fn own_device_pairing_panel<S: 'static>(
                     )),
             );
 
-        let mut body_row = row().key("pairing-active-display").w_full().gap(12.);
+        let mut body_row = row().key("pairing-active-display").w_full().gap(12.).flex_wrap();
         if !expired
             && let Some(pixels) = &active.qr_pixels
         {
@@ -1360,9 +1414,9 @@ fn client_self_update_section<S: 'static>(
         installed.push_str(&format!(" → v{}", offer.display_version()));
     }
     let heading = if s.coordinates_local_host() {
-        format!("{} · {installed}", s.host_display_name())
+        s.host_display_name()
     } else {
-        format!("This desktop · {installed}")
+        "This desktop".into()
     };
     let action = match phase {
         ClientUpdatePhase::Available { offer, .. } if !s.fleet_busy() && s.fleet.confirm.is_none() => {
@@ -1428,7 +1482,8 @@ fn client_self_update_section<S: 'static>(
         .child(row().w_full().flex_wrap().gap(12.).items_start().instant_changes()
             .child(update_glyph(&crate::hugeicons::LAPTOP, c))
             .child(col().grow(1.).min_w(160.).gap(6.)
-                .child(txt(&heading, LABEL, c.secondary).w_full().wrap().help(env.verification_summary.clone()))
+                .child(txt(&heading, super::ui::LABEL_STRONG, c.text).w_full().wrap().role("heading").level(3))
+                .child(txt(&installed, META, c.secondary).w_full().wrap().help(env.verification_summary.clone()))
                 .child(desktop_update_status(s, c).w_full()))
             .children(action.map(|action| action.self_center())));
 
@@ -1770,7 +1825,7 @@ pub fn settings_updates_body<S: 'static>(
         } else {
             "Fleet update"
         };
-        run_box = run_box.child(txt(heading, PAGE_TITLE, c.text));
+        run_box = run_box.child(txt(heading, PAGE_TITLE, c.text).w_full().wrap().role("heading").level(2));
         let mut steps = col().w_full().padding(10.).gap(12.);
         let combined = run.desktop.as_ref().filter(|desktop| desktop.coordinates_local_host);
         if let Some(desktop) = combined {
@@ -1819,9 +1874,13 @@ pub fn settings_updates_body<S: 'static>(
     body = body.children(host_update_decision(s, write, c).map(|decision| settings_group(decision.padding(14.), c, 10.)));
     let release_check = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref());
     let next = release_check.and_then(|r| r.as_ref().ok()).filter(|r| r.available).and_then(|r| r.version.as_deref());
+    body = body.child(section_copy(
+        "Software status",
+        "See which versions are installed on this computer and its connected hosts.",
+        c,
+    ));
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
-        let heading = status.map_or_else(|| name.to_owned(), |v| format!("{name} · v{}", v.backend_version));
-        let heading = heading.as_str();
+        let installed = status.map(|v| v.backend_version.as_str()).filter(|v| !v.is_empty());
         let app_ver = s.client_update_env.app_version.as_str();
         let preparation = status.and_then(|view| view.preparation());
         let message = if let Some(err) = error {
@@ -1883,22 +1942,35 @@ pub fn settings_updates_body<S: 'static>(
                     None => "No host release result yet.".into(),
                 }
             } else { "Up to date".into() }
-        } else { "Checking…".into() };
-        let needs_update = target.is_some() || preparation.is_some()
-            || status.is_some_and(|view| view.updating() || next.is_some_and(|v| v != view.backend_version));
+        } else if checking { "Reading the installed version…".into() }
+        else { "No version reported. Check for updates to try again.".into() };
+        let connected_host = key == "updates-start-host";
         let failed = error.is_some() || status.and_then(|view| view.request.as_ref()).is_some_and(|r| r.phase == "error");
+        let release_failed = connected_host && release_check.is_some_and(Result::is_err);
+        let running_latest = connected_host && local_hosted
+            && s.desktop_update_channel == super::snapshot_updates::UpdateChannel::Stable
+            && super::snapshot_updates::running_snapshot();
+        let updating = status.is_some_and(|view| view.updating());
+        let needs_update = target.is_some() || status.is_some_and(|view| next.is_some_and(|v| v != view.backend_version));
         let (state, tone) = if failed { ("Needs attention", c.error) }
-            else if status.is_none() { ("Checking", c.muted) }
+            else if preparation.is_some_and(|r| r.phase == "prepared") { ("Ready to install", c.working) }
+            else if preparation.is_some() { ("Preparing update", c.action) }
+            else if updating { ("Update in progress", c.action) }
             else if needs_update { ("Update available", c.action) }
+            else if checking { ("Checking", c.muted) }
+            else if release_failed { ("Couldn’t check", c.error) }
+            else if running_latest { ("Running Latest", c.secondary) }
+            else if installed.is_none() || (connected_host && release_check.is_none()) { ("Not checked", c.secondary) }
             else { ("Up to date", c.working) };
-        let info = col().grow(1.).min_w(160.).gap(6.)
-            .child(txt(heading, LABEL, c.secondary).w_full().wrap())
+        let info = col().grow(1.).min_w(146.).gap(5.)
+            .child(txt(name, super::ui::LABEL_STRONG, c.text).w_full().wrap_anywhere().role("heading").level(3))
+            .children(installed.map(|version| txt(&format!("Installed v{version}"), META, c.secondary).w_full().wrap()))
             .child(col().w_full().gap(2.)
                 .child(row().w_full().gap(7.).items_center()
                     .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
-                    .child(txt(state, super::ui::LABEL_STRONG, if failed { c.error } else { c.text })))
-                .children((message != state && !(needs_update && message.starts_with("Version ") && message.ends_with(" is available.")))
-                    .then(|| txt(&message, META, c.secondary).w_full().wrap().role("status"))));
+                    .child(txt(state, super::ui::LABEL_STRONG, if tone == c.error { c.error } else { c.text })
+                        .min_w(0.).shrink().wrap().role(if tone == c.error { "alert" } else { "status" }).label(state)))
+                .children((message != state).then(|| txt(&message, META, c.secondary).w_full().wrap_anywhere())));
         let mut actions = row().flex_wrap().gap(6.).items_center().self_center();
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
@@ -1967,7 +2039,7 @@ pub fn settings_updates_body<S: 'static>(
     if delegated_local || !local_hosted || host_news {
         body = body.child(render_host(&host_name, "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), host_target, !can_manage).key("updates-host-card"));
     }
-    if let Some(err) = &s.fleet.peers_error { body = body.child(txt(err, META, c.secondary)); }
+    if let Some(err) = &s.fleet.peers_error { body = body.child(banner(err, true, c)); }
     for peer in &s.fleet.peers {
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));
         body = body.child(render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(), peer.version.as_deref(), peer.error.as_deref(), target, !peer.control));
@@ -2019,7 +2091,7 @@ pub fn settings_updates_body<S: 'static>(
     }
     if !delegated_local || s.update_policy.is_some() {
         body = body.child(col().w_full().gap(8.)
-            .child(txt("Preferences", SETTINGS_HEADING, c.text).role("heading").level(2))
+            .child(section_copy("Update preferences", "Choose what Tot checks for and what happens after a restart.", c))
             .child(settings_group(prefs, c, 10.)));
     }
     if s.updates_data.is_none() && busy {
@@ -2027,4 +2099,68 @@ pub fn settings_updates_body<S: 'static>(
     }
 
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::AppearanceStore;
+    use crate::desktop_surfaces::{
+        DesktopClient, DesktopSurface,
+        models::{HostUpdateRequestState, HostUpdateView, UpdatesSnapshot},
+    };
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn local_desktop_and_host_keep_independent_release_status_at_compact_width() {
+        use crate::desktop_surfaces::self_update::ClientUpdatePhase;
+
+        let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
+        let mut state = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+        state.active = Some(DesktopSurface::Settings);
+        state.settings_tab = SettingsTab::Updates;
+        state.fleet.coordinates_local_host_override = Some(false);
+        state.client_update_phase = ClientUpdatePhase::Current { checked_at_ms: 0 };
+        state.updates_data = Some(UpdatesSnapshot {
+            host_update: Some(HostUpdateView {
+                host_name: Some("Fixture host".into()),
+                backend_version: "1.12.0".into(),
+                ..Default::default()
+            }),
+            release_check: None,
+        });
+        let mut rt = Runtime::new(
+            state,
+            |s: &DesktopSurfacesState, cx| {
+                let c = s.colors(cx.system_dark());
+                settings_updates_body(s, |s| s, &c, col().w_full().gap(10.))
+            },
+            (319., 740.),
+            Env::new(false, 1.),
+        );
+        rt.frame(0.);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|el| el.label.as_deref() == Some("Not checked")));
+        assert_eq!(elements.iter().filter(|el| el.label.as_deref() == Some("Up to date")).count(), 1);
+
+        rt.update(|s, _| {
+            let data = s.updates_data.as_mut().unwrap();
+            data.release_check = Some(Err("Could not fetch the release".into()));
+        });
+        rt.frame(1. / 60.);
+        assert!(rt.elements().iter().any(|el| el.role == "alert" && el.label.as_deref() == Some("Couldn’t check")));
+
+        rt.update(|s, _| {
+            s.updates_data.as_mut().unwrap().host_update.as_mut().unwrap().request = Some(HostUpdateRequestState {
+                phase: "installing".into(),
+                version: "1.13.0".into(),
+                ..Default::default()
+            });
+        });
+        rt.frame(1. / 60.);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|el| el.label.as_deref() == Some("Update in progress")));
+        assert!(elements.iter().all(|el| el.label.as_deref() != Some("Update available")));
+        assert!(elements.iter().filter(|el| el.role == "button").all(|el| el.rect[0] >= -1. && el.rect[0] + el.rect[2] <= 320.));
+    }
 }

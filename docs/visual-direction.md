@@ -10,7 +10,7 @@ Tot / head developer                                    project  settings
                           message composer
 ```
 
-Settings are an accessible modal with grouped navigation (Tot, Work, System). Every page has a titled header with a one-line description, then titled sections of rows on a shared card (`web/src/components/settings-layout.tsx`); pages never draw their own headings or card styles. Reduced motion is respected.
+Desktop Settings is a native Rune dialog. Personal, Workspace, Tools and System group the navigation; search includes old labels and common task terms. Each page leads with its purpose, then uses sections of related controls, short hints, and status next to the item it describes. Compact layouts stack controls without changing what the user can do. Reduced motion is respected.
 
 ## Activity marble
 

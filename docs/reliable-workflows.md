@@ -20,6 +20,6 @@ Connection settings show the last synchronization and explain recognizable netwo
 
 ## Everyday workflows
 
-On desktop, open Settings → Apps & connections → Everyday workflows. Save an editable planning, meeting, inbox, document or research prompt, then open Saved prompts in the composer to review and send it.
+On desktop, open Settings → Tools → Extensions → Everyday workflows. Save an editable planning, meeting, inbox, document or research prompt, then open Saved prompts in the composer to review and send it.
 
 On iPhone, open Settings → Workflows & connections. Prepare a request in the normal composer or use a shared saved prompt. An existing draft is preserved when adding a request. The installed-app list comes from the host’s selected provider. Installation does not prove sign-in; Tot checks access when you send the request. Missing access remains explicit. These workflows do not send email, edit calendars, purchase, share documents or bypass approvals.

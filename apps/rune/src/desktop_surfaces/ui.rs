@@ -68,10 +68,18 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
 pub fn settings_group(node: El, c: &ThemeColors, radius: f32) -> El {
     node.fill(c.settings_group_fill())
         .radius(radius).continuous_corners()
-        .border_gradient(1., c.edge_soft, c.edge)
+        .border(1., hairline(c))
 }
 
-pub const SETTINGS_HEADING: TextStyle = LABEL_STRONG;
+pub const SETTINGS_HEADING: TextStyle = TextStyle::new(15., 600.).lh(21.);
+
+pub fn settings_section(title: &str, description: Option<&str>, body: El, c: &ThemeColors) -> El {
+    col().w_full().gap(10.)
+        .child(col().w_full().gap(3.)
+            .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2).wrap())
+            .children(description.map(|copy| txt(copy, META, c.secondary).w_full().wrap())))
+        .child(body)
+}
 
 pub(super) fn refresh_button<S: 'static>(
     key: &str, name: &str, busy: bool, c: &ThemeColors, refresh: impl Fn(&mut S) + 'static,
@@ -87,7 +95,7 @@ pub(super) fn refresh_button<S: 'static>(
 /// A settings row keeps actions at the trailing edge. Text fields move under their labels
 /// when the available column is too narrow to read both at once.
 pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &ThemeColors) -> El {
-    let copy = col().gap(2.)
+    let copy = col().gap(3.)
         .child(txt(title, LABEL, c.text).wrap())
         .children((!note.trim().is_empty()).then(|| txt(note, META, c.secondary).w_full().wrap()));
     if stacked {

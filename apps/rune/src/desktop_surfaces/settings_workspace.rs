@@ -10,6 +10,26 @@ use super::ui::{
 use crate::appearance::ThemeColors;
 use rune::{El, col, el, row, text_input};
 
+fn collection_heading(title: &str, note: &str, count: Option<usize>, c: &ThemeColors) -> El {
+    col().grow(1.).min_w(0.).gap(3.)
+        .child(row().gap(8.).items_center().flex_wrap()
+            .child(txt(title, SETTINGS_HEADING, c.text).role("heading").level(2))
+            .children(count.map(|n| badge_pill(&n.to_string(), c.pill, c.secondary))))
+        .child(txt(note, META, c.secondary).w_full().wrap())
+}
+
+fn empty_collection(icon: &'static rune::Icon, title: &str, note: &str, c: &ThemeColors) -> El {
+    settings_group(
+        row().w_full().padding(14.).gap(12.).items_center()
+            .child(el().size(32., 32.).shrink().radius(8.).continuous_corners().fill(c.pill).center()
+                .child(crate::icons::steady(icon, 16., c.secondary).a11y_hidden()))
+            .child(col().grow(1.).min_w(0.).gap(3.)
+                .child(txt(title, LABEL, c.text).wrap())
+                .child(txt(note, META, c.secondary).w_full().wrap())),
+        c, 10.,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Projects
 // ---------------------------------------------------------------------------
@@ -26,21 +46,24 @@ pub fn settings_projects_body<S: 'static>(
 
     if !can_manage {
         body = body.child(super::ui::permission_note(
-            "Adding, importing, cleaning, or deleting projects requires full control on this host.",
+            "This connection can view projects. To make changes, connect with full control of this host.",
             c,
         ));
     }
 
-    body = body.child(row().w_full().flex_wrap().gap(8.).items_center()
-        .child(primary_button("projects-browse", "Add project…", !can_manage || busy, c,
-            move |root: &mut S| write(root).browse_project_folder(String::new())))
-        .child(secondary_button("projects-group".into(), "Group repositories…", s.group_members.is_some(), !can_manage || busy, c,
-            move |root: &mut S| {
-                let state = write(root);
-                state.group_members = state.group_members.is_none().then(Default::default);
-            }))
-        .child(super::ui::refresh_button("projects-refresh", "Refresh projects", busy, c,
-            move |root: &mut S| write(root).request_projects_load())));
+    let projects = s.projects_data.as_ref().map(|snapshot| snapshot.projects.as_slice());
+    let can_group = projects.is_some_and(|entries| entries.iter().filter(|p| !p.id.starts_with("tot-group:")).take(2).count() == 2);
+    body = body.child(row().w_full().flex_wrap().gap(12.).items_center()
+        .child(collection_heading(
+            "Registered projects", "Folders on this host that Tot can work in.",
+            projects.map(|entries| entries.len()), c,
+        ).min_w(190.))
+        .child(row().items_center().gap(6.)
+            .child(super::ui::refresh_button("projects-refresh", "Refresh projects", busy, c,
+                move |root: &mut S| write(root).request_projects_load()))
+            .child(primary_button("projects-browse", "Add project…", !can_manage || busy, c,
+                move |root: &mut S| write(root).browse_project_folder(String::new())))));
+
     if let Some(dir) = &s.project_folders {
         let mut picker = col().w_full().padding(12.).gap(8.)
             .child(txt(&format!("Choose a folder on {}", dir.machine), LABEL, c.text))
@@ -84,9 +107,10 @@ pub fn settings_projects_body<S: 'static>(
 
         if let Some(selected) = &s.group_members {
             let mut picker = col().w_full().padding(12.).gap(8.)
+                .child(txt("Group repositories", LABEL, c.text).role("heading").level(3))
+                .child(txt("Select at least two repositories so one worker can make coordinated changes.", META, c.secondary).w_full().wrap())
                 .child(input_field("group-name", &s.group_name, "Group name", "e.g. Storefront and API", c,
-                    move |root: &mut S| &mut write(root).group_name))
-                .child(txt("Repositories for one worker.", META, c.secondary));
+                    move |root: &mut S| &mut write(root).group_name));
             let mut choices = col().w_full().max_h(220.).scroll(rune::ScrollSpec { stick_bottom: false });
             for project in snapshot.projects.iter().filter(|p| !p.id.starts_with("tot-group:")) {
                 let id = project.id.clone();
@@ -98,22 +122,21 @@ pub fn settings_projects_body<S: 'static>(
                         move |root: &mut S| if let Some(set) = &mut write(root).group_members
                             && !set.remove(&id) { set.insert(id.clone()); })));
             }
-            picker = picker.child(well_box(choices, c, 8.)).child(primary_button("create-group", "Create group",
-                !can_manage || busy || s.group_name.text.trim().is_empty() || !(2..=32).contains(&selected.len()), c,
-                move |root: &mut S| write(root).submit_group()));
+            picker = picker.child(well_box(choices, c, 8.)).child(row().w_full().gap(8.).flex_wrap().justify_end()
+                .child(secondary_button("group-cancel".into(), "Cancel", false, busy, c,
+                    move |root: &mut S| write(root).group_members = None))
+                .child(primary_button("create-group", "Create group",
+                    !can_manage || busy || s.group_name.text.trim().is_empty() || !(2..=32).contains(&selected.len()), c,
+                    move |root: &mut S| write(root).submit_group())));
             body = body.child(settings_group(picker, c, 10.));
         }
         // Project list
-        let mut list = col().w_full().gap(8.);
+        let mut list = col().key("settings-projects-list").w_full().gap(2.);
         if snapshot.projects.is_empty() {
-            list = list.child(settings_group(
-                col()
-                    .w_full()
-                    .padding(14.)
-                    .child(txt("No projects registered on this host yet.", META, c.secondary)),
-                c,
-                10.,
-            ));
+            list = empty_collection(
+                &crate::hugeicons::FOLDER, "No projects yet",
+                "Add an existing repository folder. Tot will keep your source files where they are.", c,
+            );
         } else {
             for project in &snapshot.projects {
                 let id = project.id.clone();
@@ -126,7 +149,11 @@ pub fn settings_projects_body<S: 'static>(
                         .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 24., c))
                         .child(col().grow(1.).min_w(0.).gap(2.)
                             .child(txt(&project.title, LABEL, c.text).truncate())
-                            .child(txt(&project.workspace_root, META, c.muted).truncate()))
+                            .child(if project.id.starts_with("tot-group:") {
+                                txt("Repository group", META, c.secondary)
+                            } else {
+                                txt(&project.workspace_root, META, c.secondary).truncate().help(&project.workspace_root)
+                            }))
                         .child(rune::icon(if open { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT }, 12.).color(c.muted))
                         .on_press(move |root: &mut S| {
                             let s = write(root);
@@ -139,6 +166,8 @@ pub fn settings_projects_body<S: 'static>(
                 if open {
                     if let Some(p) = s.project_profile.as_ref().filter(|p| p.project_id == project.id) {
                         item = item.child(profile_editor(s, p, write, c, busy || !can_manage));
+                    } else if s.mutation.is_pending() {
+                        item = item.child(txt("Loading project preferences…", META, c.secondary).px(12.).py(8.).role("status"));
                     }
                     let storage = project.id.clone();
                     let remove = project.id.clone();
@@ -188,9 +217,19 @@ pub fn settings_projects_body<S: 'static>(
             list = settings_group(list.gap(2.).padding(4.), c, 12.);
         }
 
-        body = body.child(col().w_full().gap(8.)
-            .child(txt("Registered projects", SETTINGS_HEADING, c.text).role("heading").level(2))
-            .child(list));
+        body = body.child(list);
+        if !snapshot.projects.is_empty() && s.group_members.is_none() {
+            body = body.child(settings_group(
+                row().w_full().padding(12.).gap(10.).items_center().flex_wrap()
+                    .child(col().grow(1.).min_w(162.).gap(3.)
+                        .child(txt("Repository groups", LABEL, c.text))
+                        .child(txt("Give one worker access to related repositories.", META, c.secondary).w_full().wrap()))
+                    .child(secondary_button("projects-group".into(), "Group repositories…", false, !can_manage || busy || !can_group, c,
+                        move |root: &mut S| write(root).group_members = Some(Default::default()))
+                        .help(if can_group { "Choose the repositories to group." } else { "Register at least two repositories first." })),
+                c, 10.,
+            ));
+        }
 
         // T3 Code import source section
         let import_state = snapshot
@@ -221,7 +260,7 @@ pub fn settings_projects_body<S: 'static>(
                     .w_full()
                     .gap(8.)
                     .items_center()
-                    .child(txt("Repository source", LABEL, c.text).grow(1.).min_w(0.).wrap())
+                    .child(txt("T3 Code connection", LABEL, c.text).grow(1.).min_w(0.).wrap())
                     .child(badge_pill(import_label, bg, fg)),
             )
             .child(
@@ -290,11 +329,14 @@ pub fn settings_projects_body<S: 'static>(
             col()
                 .w_full()
                 .gap(8.)
-                .child(txt("Import from T3 Code", SETTINGS_HEADING, c.text))
+                .child(collection_heading("Import from T3 Code", "Register repository folders from T3 Code. Existing threads stay in T3 Code.", None, c))
                 .child(settings_group(import_card, c, 10.)),
         );
     } else if busy {
-        body = body.child(txt("Loading projects…", BODY, c.secondary));
+        body = body.child(txt("Loading projects…", BODY, c.secondary).role("status"));
+    } else {
+        body = body.child(empty_collection(&crate::hugeicons::FOLDER, "Projects aren’t available",
+            "Refresh to try loading repository folders from this host again.", c));
     }
 
     body
@@ -346,8 +388,9 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
             .child(secondary_button("project-actions-inherit".into(),"Use host actions",false,busy,c,move |root| write(root).project_preferences(inherit.clone(),Some(serde_json::json!({"kind":"inheritActions"}))))));
     let section = |title: &str, control: El| col().w_full().gap(6.).items_start().child(txt(title, LABEL, c.text)).child(control);
     col().w_full().px(12.).pt(4.).pb(12.).gap(16.).child(identity)
-        .child(section("Default checkout", checkout))
-        .child(section("Automatically pull the default branch", pull))
+        .child(row().w_full().flex_wrap().items_start().gap(16.)
+            .child(section("Default checkout", checkout).w(188.).min_w(188.).grow(1.))
+            .child(section("Auto-pull default branch", pull).w(188.).min_w(188.).grow(1.)))
         .child(section("Project actions", actions))
 }
 
@@ -402,8 +445,8 @@ pub fn settings_personas_body<S: 'static>(
         .flat_map(|snapshot| snapshot.personas.iter())
         .filter(|p| !p.project_bot.unwrap_or(false))
         .collect();
-    // The form shows on request, while editing, or when there is nothing to list yet.
-    let form_open = s.persona_form_open || editing.is_some() || custom.is_empty();
+    let form_open = s.persona_form_open || editing.is_some();
+    let count = custom.len();
 
     let mut actions = row().gap(8.).items_center().child(super::ui::refresh_button(
             "personas-refresh", "Refresh personas", busy, c,
@@ -417,8 +460,9 @@ pub fn settings_personas_body<S: 'static>(
                 state.persona_form_open = true;
             }));
     }
-    body = body.child(row().w_full().flex_wrap().gap(8.).items_center().justify_between()
-        .child(txt("Saved personas", SETTINGS_HEADING, c.text).role("heading").level(2))
+    body = body.child(row().w_full().flex_wrap().gap(12.).items_center()
+        .child(collection_heading("Saved personas", "Specialized agents you can call by name in chat.",
+            s.personas_data.as_ref().map(|_| count), c).min_w(178.))
         .child(actions));
 
     let form = form_open.then(|| persona_form(s, write, c, narrow, busy, can_write));
@@ -439,9 +483,15 @@ pub fn settings_personas_body<S: 'static>(
                 list = list.child(if index > 0 { item.border_sides([1., 0., 0., 0.], c.edge_soft) } else { item });
             }
             body = body.child(settings_group(list, c, 12.));
+        } else if !form_open {
+            body = body.child(empty_collection(&crate::icons::PERSONAS, "No personas yet",
+                "Create a persona for repeat work like inbox triage or preparing a project brief.", c));
         }
     } else if busy {
-        body = body.child(txt("Loading personas…", BODY, c.secondary));
+        body = body.child(txt("Loading personas…", BODY, c.secondary).role("status"));
+    } else if !form_open {
+        body = body.child(empty_collection(&crate::icons::PERSONAS, "Personas aren’t available",
+            "Refresh to check for personas on this host.", c));
     }
 
     body
@@ -538,7 +588,7 @@ fn persona_card<S: 'static>(
         .child(txt(&initial, LABEL, c.secondary));
     let title = row().gap(8.).items_center().min_w(0.)
         .child(txt(&persona.name, LABEL, c.text).max_lines(1).shrink().min_w(0.))
-        .child(txt(&format!("/{}", persona.id), META, c.muted).max_lines(1));
+        .child(txt(&format!("/{}", persona.id), META.mono(), c.secondary).max_lines(1));
     let mut details = col().grow(1.).shrink().min_w(0.).gap(3.).child(title);
     if !persona.description.trim().is_empty() {
         details = details.child(txt(&persona.description, META, c.secondary).w_full().wrap().max_lines(2));
@@ -694,21 +744,20 @@ pub fn settings_routines_body<S: 'static>(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
 
-    body = body.child(
-        row()
-            .w_full()
-            .items_center()
-            .child(txt("Scheduled routines", SETTINGS_HEADING, c.text))
-            .child(el().grow(1.))
-            .child(super::ui::refresh_button(
-                "routines-refresh", "Refresh routines", busy, c,
-                move |root: &mut S| write(root).request_routines_load(true),
-            )),
-    );
+    body = body.child(row().w_full().flex_wrap().gap(12.).items_center()
+        .child(collection_heading("Scheduled routines", "Manage prompts Tot runs for you. To set up a new routine, ask Tot in chat.",
+            s.routines_data.as_ref().map(|data| data.routines.len()), c).min_w(172.))
+        .child(super::ui::refresh_button(
+            "routines-refresh", "Refresh routines", busy, c,
+            move |root: &mut S| write(root).request_routines_load(true),
+        )));
 
     let Some(snapshot) = &s.routines_data else {
         if busy {
-            body = body.child(txt("Loading routines…", BODY, c.secondary));
+            body = body.child(txt("Loading routines…", BODY, c.secondary).role("status"));
+        } else {
+            body = body.child(empty_collection(&crate::hugeicons::CALENDAR_CLOCK, "Routines aren’t available",
+                "Refresh to try loading scheduled prompts from this host again.", c));
         }
         return body;
     };
@@ -720,14 +769,8 @@ pub fn settings_routines_body<S: 'static>(
         ));
     }
     if snapshot.routines.is_empty() {
-        return body.child(settings_group(
-            col()
-                .w_full()
-                .padding(16.)
-                .child(txt("No routines yet", LABEL, c.secondary)),
-            c,
-            12.,
-        ));
+        return body.child(empty_collection(&crate::hugeicons::CALENDAR_CLOCK, "No routines yet",
+            "Try asking Tot: “Give me a project brief every Monday morning.”", c));
     }
 
     let mut list = col().key("routines-list").w_full();
@@ -741,7 +784,12 @@ pub fn settings_routines_body<S: 'static>(
             .act_as
             .as_deref()
             .map(|a| format!("/{a}"))
-            .or_else(|| routine.project_id.clone())
+            .or_else(|| routine.project_id.as_deref().map(|id| {
+                s.projects_data.as_ref()
+                    .and_then(|data| data.projects.iter().find(|project| project.id == id))
+                    .map(|project| project.title.as_str()).filter(|title| !title.is_empty())
+                    .unwrap_or(id).to_owned()
+            }))
             .unwrap_or_else(|| "Tot".into());
 
         let rid_toggle = rid.clone();
@@ -757,16 +805,15 @@ pub fn settings_routines_body<S: 'static>(
             .child(txt(&routine.title, LABEL, c.text).max_lines(1).shrink().min_w(0.))
             .child(row().child(status));
 
-        // One quiet line of facts: schedule, owner, next run, last outcome.
-        let mut facts = row().w_full().flex_wrap().gap(6.).items_center();
+        let mut facts = row().w_full().flex_wrap().gap(8.).items_center();
         let mut parts: Vec<(String, Option<String>, bool)> = Vec::new();
         if let Some(when) = schedule_summary(routine.schedule.as_ref()) {
             parts.push((when, routine.time_zone.clone(), false));
         }
-        parts.push((owner, None, false));
+        parts.push((format!("Runs as {owner}"), None, false));
         if !is_paused && let Some(next) = routine.next_run_at.as_deref() {
             if let Some(when) = relative(next, now) {
-                parts.push((format!("Next {when}"), Some(next.to_owned()), false));
+                parts.push((format!("Next: {when}"), Some(next.to_owned()), false));
             }
         } else if !is_paused && routine.next_run_at.is_none() {
             parts.push(("Next run pending".into(), None, false));
@@ -776,18 +823,15 @@ pub fn settings_routines_body<S: 'static>(
             let text = ago.map_or_else(|| outcome.to_owned(), |ago| format!("{outcome} {ago}"));
             parts.push((text, routine.last_run_at.clone(), warn));
         }
-        for (i, (part, help, warn)) in parts.into_iter().enumerate() {
-            if i > 0 {
-                facts = facts.child(txt("·", META, c.muted));
-            }
-            let mut node = txt(&part, META, if warn { c.waiting } else { c.muted }).max_lines(1);
+        for (part, help, warn) in parts {
+            let mut node = txt(&part, META, if warn { c.waiting } else { c.secondary }).max_lines(1).min_w(0.);
             if let Some(help) = help {
                 node = node.help(help);
             }
             facts = facts.child(node);
         }
 
-        let mut details = col().grow(1.).shrink().min_w(0.).gap(4.).child(title).child(facts);
+        let mut details = col().grow(1.).shrink().min_w(0.).gap(6.).child(title).child(facts);
         if !is_editing && !routine.prompt.trim().is_empty() {
             details = details.child(
                 txt(&routine.prompt, META, c.secondary).w_full().wrap().max_lines(2).mt(2.).help(routine.prompt.clone()),
@@ -928,7 +972,8 @@ pub fn settings_hapstack_body<S: 'static>(
                         row()
                             .gap(6.)
                             .items_center()
-                            .child(txt("Engineering workflow", LABEL, c.text))
+                            .flex_wrap()
+                            .child(txt("Worker guidance", LABEL, c.text))
                             .child(badge_pill(
                                 s.hapstack
                                     .as_ref()
@@ -941,7 +986,7 @@ pub fn settings_hapstack_body<S: 'static>(
                             )),
                     )
                     .child(txt(
-                        "Engineering workflows for project workers.",
+                        "Give project workers a shared set of skills, playbooks, and engineering principles.",
                         META,
                         c.secondary,
                     ).w_full().wrap()),
@@ -950,7 +995,7 @@ pub fn settings_hapstack_body<S: 'static>(
                 "settings-hapstack-toggle",
                 "Enable Hapstack",
                 s.host_prefs.hapstack,
-                !can_write,
+                !can_write || busy,
                 c,
                 move |root: &mut S| write(root).toggle_hapstack(),
             )),
@@ -995,11 +1040,13 @@ pub fn settings_hapstack_body<S: 'static>(
             } else {
                 "No project worker has received Hapstack guidance yet.".into()
             };
-            header_card = header_card.child(txt(&line, META, c.muted));
+            header_card = header_card.child(txt(&line, META, c.secondary).w_full().wrap());
         }
     }
 
-    body = body.child(settings_group(header_card, c, 10.));
+    body = body.child(col().w_full().gap(8.)
+        .child(collection_heading("Hapstack on this host", "Control what guidance Tot supplies to project workers.", None, c))
+        .child(settings_group(header_card, c, 10.)));
 
     if let Some(contents) = s.hapstack.as_ref().and_then(|h| h.contents.as_ref()) {
         let mut kind_row = segment_track("hapstack-kind", c).label("In this bundle");
@@ -1024,21 +1071,19 @@ pub fn settings_hapstack_body<S: 'static>(
             HapstackKind::Principles => &contents.principles,
         };
         let q = s.hapstack_search.text.trim().to_ascii_lowercase();
-        let filtered: Vec<_> = items
-            .iter()
-            .filter(|item| {
-                q.is_empty()
-                    || format!("{} {} {}", item.title, item.name, item.description)
-                        .to_ascii_lowercase()
-                        .contains(&q)
-            })
-            .collect();
+        let matches = |item: &&super::models::HapstackItem| q.is_empty()
+            || [&item.title, &item.name, &item.description].into_iter().any(|field| field.to_ascii_lowercase().contains(&q));
+        let filtered = items.iter().filter(matches);
 
+        let matched = filtered.clone().count();
         let mut list = col().key("hapstack-list").w_full();
-        if filtered.is_empty() {
-            list = list.child(txt("No matching items in this bundle.", META, c.muted).px(16.).py(12.));
+        if matched == 0 {
+            list = list.child(col().w_full().gap(3.).px(14.).py(12.)
+                .child(txt(if q.is_empty() { "Nothing in this category" } else { "No matches" }, LABEL, c.text))
+                .child(txt(if q.is_empty() { "Select another category to browse the bundle." }
+                    else { "Try a different term or clear the filter." }, META, c.secondary).wrap()));
         } else {
-            for (index, item) in filtered.iter().take(40).enumerate() {
+            for (index, item) in filtered.take(40).enumerate() {
                 let heading = if item.title.is_empty() {
                     &item.name
                 } else {
@@ -1049,8 +1094,9 @@ pub fn settings_hapstack_body<S: 'static>(
                     .px(16.)
                     .py(10.)
                     .gap(2.)
-                    .child(txt(heading, LABEL, c.text))
-                    .child(txt(&item.description, META, c.secondary).w_full().wrap());
+                    .child(txt(heading, LABEL, c.text).w_full().wrap())
+                    .children((!item.description.is_empty()).then(||
+                        txt(&item.description, META, c.secondary).w_full().wrap()));
                 list = list.child(if index > 0 { entry.border_sides([1., 0., 0., 0.], c.edge_soft) } else { entry });
             }
         }
@@ -1060,7 +1106,7 @@ pub fn settings_hapstack_body<S: 'static>(
             col()
                 .w_full()
                 .gap(8.)
-                .child(txt("Bundle contents", SETTINGS_HEADING, c.text))
+                .child(collection_heading("Bundle contents", "See the guidance available to workers, even when Hapstack is off.", None, c))
                 .child(kind_row)
                 .child(input_field(
                     "hapstack-search",
@@ -1070,6 +1116,12 @@ pub fn settings_hapstack_body<S: 'static>(
                     c,
                     move |root: &mut S| &mut write(root).hapstack_search,
                 ))
+                .children((!q.is_empty() || matched > 40).then(|| {
+                    let summary = if matched > 40 { format!("Showing 40 of {matched}. Narrow the filter to see a specific item.") }
+                        else if matched == 1 { "1 match".to_owned() }
+                        else { format!("{matched} matches") };
+                    txt(&summary, META, c.secondary).w_full().wrap().role("status")
+                }))
                 .child(list),
         );
     }

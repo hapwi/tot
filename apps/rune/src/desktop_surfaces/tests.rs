@@ -1184,6 +1184,61 @@ fn provider_add_checks_ids_and_preserves_the_draft_until_host_accepts() {
 }
 
 #[test]
+fn provider_extensions_never_offer_actions_for_a_previous_profile() {
+    let (origin, handle) = spawn_disposable_http(|method, path, _| {
+        if method == "GET" && path == "/api/provider-plugins?instanceId=second" {
+            return (200, r#"{"instanceId":"second","profileKey":"second-profile","entries":[{"id":"second-extension","kind":"plugin","state":"available","actions":["Add"]}]}"#.into());
+        }
+        (200, "{}".into())
+    });
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.settings_tab = SettingsTab::Apps;
+    s.apps_provider_id = Some("first".into());
+    s.providers_data = Some(serde_json::from_str(
+        r#"{"available":true,"providers":[{"instanceId":"first","enabled":true},{"instanceId":"second","enabled":true}]}"#,
+    ).unwrap());
+    s.plugins_data = Some(serde_json::from_str(
+        r#"{"instanceId":"first","profileKey":"first-profile","entries":[{"id":"first-extension","kind":"plugin","state":"available","actions":["Add"]}]}"#,
+    ).unwrap());
+    let mut rt = Runtime::new(
+        HarnessState { surfaces: s },
+        |st: &HarnessState, cx| {
+            let c = st.surfaces.colors(cx.system_dark());
+            settings_integrations::settings_apps_body(
+                &st.surfaces, |st: &mut HarnessState| &mut st.surfaces, &c, rune::col().gap(12.),
+            )
+        },
+        (375., 720.),
+        Env::new(false, 1.),
+    );
+    let has = |rt: &Runtime<HarnessState>, key: &str| {
+        rt.elements().iter().any(|el| !el.exiting && el.key.as_deref() == Some(key))
+    };
+
+    rt.frame(0.);
+    assert!(has(&rt, "plugin-first-extension-Add"));
+    click_key(&mut rt, "apps-provider-second");
+    assert_eq!(rt.state.surfaces.apps_provider_id.as_deref(), Some("second"));
+    assert!(rt.state.surfaces.plugins_data.is_none());
+    assert!(!has(&rt, "plugin-first-extension-Add"));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while rt.state.surfaces.plugins_load.is_pending() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    rt.state.surfaces.poll(-1.);
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(has(&rt, "plugin-second-extension-Add"));
+    assert!(!has(&rt, "plugin-first-extension-Add"));
+
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    handle.join().unwrap();
+}
+
+#[test]
 fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker() {
     let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
     let mut surfaces =
