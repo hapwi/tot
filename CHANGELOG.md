@@ -19,6 +19,8 @@ Candidate: 2.30.2
 
 ### Improved
 
+- The microphone and Send controls no longer cross over while typing or clearing a draft.
+- Worker status stays aligned as its label changes.
 - Settings and its backdrop fade together, and switching Work menus no longer leaves the previous menu on-screen. With Reduce Motion, full-width Work swaps immediately.
 - The companion orb stops requesting animation frames on screens where it isn’t shown.
 - Switching conversations promptly closes the previous live connection, even on slow links.

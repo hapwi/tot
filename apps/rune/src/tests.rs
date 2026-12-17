@@ -2318,6 +2318,9 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
     }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
+    if let Some([mic_x, _, mic_w, _]) = find(&rt, "dictation-button") {
+        assert!(mic_x + mic_w <= send.rect[0] + 0.5, "pending mic {mic_x} overlaps {:?}", send.rect);
+    }
     assert_eq!(send.label.as_deref(), Some(if persona_thread.is_none() {
         "Sending message"
     } else {
@@ -2462,6 +2465,21 @@ fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
             elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected))
         };
         assert!(shown, "{expected} is not shown");
+    }
+}
+
+#[test]
+fn long_activity_steps_leave_the_worker_control_in_place() {
+    let mut rt = Runtime::new(main_activity_fixture(), view, (390., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let control = find(&rt, "composer-activity").unwrap();
+    for step in ["Daydreaming productively…", "Thinking about a particularly long project update", "Ready"] {
+        rt.update(|s, _| s.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+            state: "running".into(), executing: Some(true), step: Some(step.into()), ..Default::default()
+        })));
+        settle(&mut rt);
+        assert!(find(&rt, "working-indicator").is_some());
+        assert_eq!(find(&rt, "composer-activity").unwrap(), control);
     }
 }
 
@@ -4569,6 +4587,17 @@ fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
             let [x, y, w, h] = find(&rt, "composer").unwrap();
             let within = |rt: &Runtime<State>| {
                 if let Some([left, top, width, height]) = find(rt, "composer-send-face") {
+                    if let Some([mx, my, mw, mh]) = find(rt, "dictation-face") {
+                        let hit = rt.element_at_with(mx + mw / 2., my + mh / 2., rune::Pick::new().interactive(true));
+                        assert_eq!(hit.as_ref().and_then(|p| p.key()), Some("dictation-button"), "Send intercepted visible mic");
+                    }
+                    if let Some([mic_x, _, mic_w, _]) = find(rt, "dictation-face")
+                        && let Some(send) = rt.elements().iter().find(|e| e.key.as_deref() == Some("send-button"))
+                        && send.opacity > 0.03
+                    {
+                        assert!(mic_x + mic_w <= left + 0.5,
+                            "{size:?} {reduced}: mic edge {} overlaps Send at {left}, opacity {}", mic_x + mic_w, send.opacity);
+                    }
                     assert!(left >= x && left + width <= x + w + 0.5
                         && top >= y && top + height <= y + h + 0.5, "{size:?} {reduced}: {left} {top}");
                 }
@@ -4591,6 +4620,15 @@ fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
                 within(&rt);
                 assert!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("send-button")).all(|e| e.exiting && e.inert));
                 rt.frame(1. / 60.);
+            }
+            assert!(find(&rt, "send-button").is_none());
+            for frames in [4, 3, 9, 2, 15, 18] {
+                let key = if rt.state.editor.text.is_empty() { Key::Text("a".into()) } else { Key::Backspace };
+                rt.key(KeyEvent { key, mods: Default::default() });
+                for _ in 0..frames {
+                    rt.frame(1. / 60.);
+                    within(&rt);
+                }
             }
             assert!(find(&rt, "send-button").is_none());
             assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));

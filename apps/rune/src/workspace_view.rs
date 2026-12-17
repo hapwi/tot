@@ -3556,7 +3556,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if ready {
                 send_face = send_face.gradient(c.action_top, c.action);
             }
-            let send_motion = !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
+            use rune::AnimExt;
+            let send_motion = !sending && !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
             let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                 Some(stop) => Some(stop),
                 None if ready || has_draft_files || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
@@ -3577,8 +3578,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         rune::Transition::none()
                     })
                     .transition_motion(
-                        if send_motion { rune::Curve::tween(0.18, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
-                        if send_motion { rune::Curve::tween(0.14, rune::Easing::EASE_IN).into() } else { rune::Anim::INSTANT },
+                        if send_motion { rune::Curve::tween(0.11, rune::Easing::EASE_OUT).delay(0.11) } else { rune::Anim::INSTANT },
+                        if send_motion { rune::Curve::tween(0.07, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
                     )
                     .child(send_face.child(send_icon))
                     .on_press_tx(|s: &mut State, tx| {
@@ -3589,6 +3590,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     })),
                 None => None,
             };
+            let action = action.map(|button| if sending {
+                el().key("composer-pending-action").size(44., 44.).instant_entrances()
+                    .transition(rune::Transition::none()).child(button)
+            } else { button });
             let actions = row()
                 .key("composer-actions")
                 .items_center()
@@ -3600,6 +3605,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     { None::<El> }
                 })
                 .children(action.as_ref().map(|_| el().size(44., 44.).a11y_hidden()));
+            let actions = if sending { actions.frame_motion(rune::Anim::INSTANT) } else { actions };
             let suggestion = composer_suggestion::current(s);
             let input_row = row()
                 .key("composer-input-row")
@@ -3976,7 +3982,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let line = line.children(bot).child(el().grow(1.));
     let Some(workers) = worker_label else { return Some(line); };
     let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
-        .radius(7.).continuous_corners().shrink().min_w(0.);
+        .radius(7.).continuous_corners().max_w(column * 0.6).min_w(0.);
     card = card.child(if activity.has_workers() {
         el().size(6., 6.).radius(3.).fill(c.working).a11y_hidden()
     } else {
