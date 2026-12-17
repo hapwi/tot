@@ -32,7 +32,8 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
     } else { Vec::new() };
     let versions: Vec<_> = images.iter().map(|(src, image)| (src.as_str(), image.id())).collect();
     // A loaded or replaced image invalidates this reply, not every animation frame.
-    rune::memo::memo(&scope, (body, c.dark, palette, &expanded, &versions, streaming), || {
+    let family = super::thread_font(state, super::BODY).family;
+    rune::memo::memo(&scope, (body, c.dark, palette, &expanded, &versions, streaming, family), || {
         let mut markdown = decorated(body, *c, scope.clone(), expanded.iter()
             .map(|id| (*id).to_owned()).collect());
         // While text arrives, an open emphasis or code span draws styled without its markers,

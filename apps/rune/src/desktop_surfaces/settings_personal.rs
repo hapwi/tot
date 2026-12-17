@@ -25,19 +25,65 @@ pub fn settings_appearance_body<S: 'static>(
 
     #[cfg(not(target_os = "ios"))]
     {
-        let mut fonts = segment_track("appearance-font", c).w_full();
-        for (inter, name) in [(false, "OpenMono"), (true, "Inter")] {
-            fonts = fonts.child(segment(
-                format!("appearance-font-{name}"), name, s.appearance.uses_inter() == inter,
-                false, c, move |root: &mut S| {
-                    let state = write(root);
-                    state.settings_error = state.appearance.set_inter(inter).err();
-                },
-            ).grow(1.).h(32.));
+        let interface = s.appearance.uses_inter();
+        let thread = s.appearance.thread_uses_inter();
+        let mut rows = col().w_full();
+        for (key, title, preview, inter, is_thread) in [
+            ("appearance-font", "Interface font", "Menus, buttons and labels", interface, false),
+            ("appearance-thread-font", "Thread font", "Messages and composer", thread, true),
+        ] {
+            let mut choices = segment_track(key, c).label(title);
+            for (use_inter, name) in [(false, "OpenMono"), (true, "Inter")] {
+                choices = choices.child(
+                    segment(
+                        format!("{key}-{name}"), name, inter == use_inter, false, c,
+                        move |root: &mut S| {
+                            let state = write(root);
+                            state.settings_error = if is_thread {
+                                state.appearance.set_thread_inter(use_inter)
+                            } else {
+                                state.appearance.set_inter(use_inter)
+                            }.err();
+                        },
+                    )
+                    .label(format!("{title}: {name}"))
+                    .press_on_return()
+                    .w(88.),
+                );
+            }
+            let family = rune::Family::Named(if inter { "Inter" } else { "OpenMono, Inter" });
+            if is_thread {
+                rows = rows.child(el().w_full().h(1.).fill(c.edge_soft));
+            }
+            rows = rows.child(
+                row().key(format!("{key}-row")).w_full().flex_wrap()
+                    .px(12.).py(10.).gap(10.).items_center()
+                    .child(
+                        col().grow(1.).min_w(168.).gap(3.)
+                            .child(txt(title, LABEL, c.text))
+                            .child(txt(preview, BODY.family(family), c.secondary)
+                                .key(format!("{key}-preview")).w_full().wrap()),
+                    )
+                    .child(choices),
+            );
         }
-        body = body.child(col().w_full().gap(8.)
-            .child(txt("Interface font · This computer", SETTINGS_HEADING, c.text))
-            .child(fonts));
+        body = body.child(
+            col().w_full().gap(8.)
+                .child(
+                    row().w_full().flex_wrap().items_center().gap(8.)
+                        .child(txt("Typography", SETTINGS_HEADING, c.text).grow(1.))
+                        .child(secondary_button(
+                            "appearance-font-reset".into(), "Reset fonts", false, interface && !thread, c,
+                            move |root: &mut S| {
+                                let state = write(root);
+                                state.settings_error = state.appearance.reset_fonts().err();
+                            },
+                        ).help("Restore Inter for the interface and OpenMono for threads.")),
+                )
+                .child(settings_group(rows, c, 10.))
+                .child(txt("Saved on this computer. Code always uses OpenMono.", META, c.secondary)
+                    .w_full().wrap()),
+        );
     }
 
     let device = s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override();
@@ -45,7 +91,7 @@ pub fn settings_appearance_body<S: 'static>(
         segment_track("appearance-target", c)
             .child(segment(
                 "appearance-target-host".into(),
-                "Host & synced",
+                "Sync with host",
                 !device,
                 !can_write_host,
                 c,
@@ -72,7 +118,7 @@ pub fn settings_appearance_body<S: 'static>(
     }
 
     body = body.child(col().w_full().gap(8.)
-        .child(txt("Apply to", SETTINGS_HEADING, c.text))
+        .child(txt("Theme location", SETTINGS_HEADING, c.text))
         .child(target_row));
 
     let mut modes = segment_track("appearance-mode", c).w_full();

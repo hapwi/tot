@@ -5,11 +5,13 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Desktop Settings makes pages easier to find and lets you choose separate, device-local fonts for the interface and conversation text. OpenMono stays available for both, and code keeps its monospace face.
 - The dictation waveform shows recording without a separate red status dot. Finish and Cancel stay in place.
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
 
 ### Fixed
 
+- Adding a desktop provider preserves the form if the host rejects the save, so you can correct it and retry. Host & devices distinguishes disabled or unavailable workers from connected ones.
 - Attachments on desktop replies appear after the reply text finishes revealing.
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.
 - Usage shows when a connected provider doesn’t report quota limits. A temporary Claude usage failure no longer blocks live readings.

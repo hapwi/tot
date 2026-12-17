@@ -750,6 +750,84 @@ fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
 }
 
 #[test]
+fn worker_settings_reconcile_host_status_and_actions_after_refresh() {
+    let saved = Arc::new(AtomicUsize::new(0));
+    let writes = saved.clone();
+    let (origin, server) = spawn_disposable_http(move |method, path, body| {
+        match (method, path) {
+            ("GET", "/api/environments") => {
+                let enabled = saved.load(Ordering::SeqCst) == 0;
+                (200, serde_json::json!({
+                    "environments": [
+                        {"key":"primary", "kind":"remote", "label":"Primary", "connected":true,
+                         "enabled":true, "authorized":false},
+                        {"key":"env-1234567890", "kind":"remote", "label":"Studio", "connected":true,
+                         "enabled":enabled, "authorized":true},
+                        {"key":"env-0987654321", "kind":"remote", "label":"Laptop", "workCount":1,
+                         "enabled":true, "connected":false, "authorized":false}
+                    ]
+                }).to_string())
+            }
+            ("POST", "/api/environments/enable") => {
+                assert_eq!(serde_json::from_str::<Value>(body).unwrap(),
+                    serde_json::json!({"slot":"env-1234567890", "enabled":false}));
+                saved.fetch_add(1, Ordering::SeqCst);
+                (200, "{}".into())
+            }
+            ("POST", "/api/environments/discover") => (200, r#"{"failures":[{"slot":"env-1234567890"}]}"#.into()),
+            ("GET", "/api/host-links" | "/__shutdown") => (200, "{}".into()),
+            _ => (503, "{}".into()),
+        }
+    });
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let mut surfaces = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::Browser;
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
+        },
+        (1120., 1100.),
+        Env::new(false, 1.),
+    );
+    let settle = |rt: &mut Runtime<HarnessState>| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while rt.state.surfaces.mutation.is_pending() || rt.state.surfaces.host_devices_load.is_pending() {
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+            rt.update(|s, _| { s.surfaces.poll(-1.); });
+            rt.frame(1. / 60.);
+        }
+    };
+    rt.frame(0.);
+    click_key(&mut rt, "settings-tab-host-devices");
+    settle(&mut rt);
+    let elements = rt.elements();
+    for label in ["Approval expired", "Not connected", "Connected", "Couldn’t load paired devices. Refresh to retry."] {
+        assert!(elements.iter().any(|el| el.text.as_deref() == Some(label)), "missing {label}");
+    }
+    for key in ["env-enable-primary", "env-remove-primary", "env-remove-env-0987654321"] {
+        assert!(!elements.iter().any(|el| el.key.as_deref() == Some(key)));
+    }
+    click_key(&mut rt, "env-remove-env-1234567890");
+    assert!(rt.state.surfaces.env_confirm_remove_key.is_some());
+    click_key(&mut rt, "host-devices-refresh");
+    assert!(rt.state.surfaces.env_confirm_remove_key.is_none());
+    settle(&mut rt);
+    click_key(&mut rt, "env-enable-env-1234567890");
+    settle(&mut rt);
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Off")));
+    click_key(&mut rt, "envs-discover");
+    settle(&mut rt);
+    assert_eq!(rt.state.surfaces.settings_error.as_deref(), Some("One worker couldn’t refresh its project list."));
+    reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn destructive_settings_actions_require_confirmation_before_mutating() {
     let client = DesktopClient::new("http://127.0.0.1:4100", "", "", None, None).unwrap();
     let mut surfaces =
@@ -1037,6 +1115,70 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
 
     let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
     let _ = handle.join();
+}
+
+#[test]
+fn provider_add_checks_ids_and_preserves_the_draft_until_host_accepts() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let (origin, handle) = spawn_disposable_http(move |method, path, body| {
+        if method == "POST" && path == "/api/providers/create" {
+            let data: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(data["driver"], "codex");
+            assert_eq!(data["instanceId"], "codex_work_2");
+            assert_eq!(data["displayName"], "Work");
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                return (503, r#"{"error":"Try again."}"#.into());
+            }
+            return (200, r#"{"available":true,"drivers":["codex"],"providers":[{"instanceId":"codex_work_2","enabled":true}]}"#.into());
+        }
+        (200, "{}".into())
+    });
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.providers_data = Some(serde_json::from_str(
+        r#"{"available":true,"drivers":["codex"],"providers":[{"instanceId":"codex_work","enabled":false}]}"#,
+    ).unwrap());
+    s.toggle_provider_add();
+    for bad in ["codex_work", "9starts_with_digit", "invalid id", &"x".repeat(65)] {
+        s.provider_add_instance_id = TextEdit::new(bad);
+        s.submit_create_provider();
+        assert!(s.settings_error.is_some());
+        assert!(!s.mutation.is_pending());
+    }
+    s.provider_add_instance_id = TextEdit::new("");
+    s.provider_add_display_name = TextEdit::new(&"🌵".repeat(41));
+    assert!(s.provider_add_id().is_err());
+    s.provider_add_display_name = TextEdit::new(&"a".repeat(80));
+    assert_eq!(s.provider_add_id().unwrap().len(), 64);
+    s.provider_add_display_name = TextEdit::new("Work");
+    assert_eq!(s.provider_add_id().unwrap(), "codex_work_2");
+    s.provider_add_instance_id = TextEdit::new("codex_work_2");
+    let wait = |state: &mut DesktopSurfacesState| {
+        let start = std::time::Instant::now();
+        while state.mutation.is_pending() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        state.poll(-1.);
+    };
+    s.submit_create_provider();
+    s.submit_create_provider();
+    assert!(s.provider_add_open);
+    wait(&mut s);
+    assert!(s.settings_error.is_some());
+    assert!(s.provider_add_open);
+    assert_eq!(s.provider_add_display_name.text, "Work");
+    assert_eq!(s.provider_add_instance_id.text, "codex_work_2");
+    s.provider_add_instance_id = TextEdit::new("");
+    s.submit_create_provider();
+    wait(&mut s);
+    assert!(!s.provider_add_open);
+    assert!(s.provider_add_display_name.text.is_empty());
+    assert_eq!(s.providers_data.unwrap().providers[0].instance_id, "codex_work_2");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    handle.join().unwrap();
 }
 
 #[test]
@@ -2564,4 +2706,35 @@ fn a_device_that_fell_behind_replaces_its_stale_offer_with_the_newest_release() 
     surfaces.apply_background_desktop_check(Ok(Some(offer("1.13.0"))));
     assert!(matches!(&surfaces.client_update_phase, ClientUpdatePhase::Downloading { offer, .. } if offer.version == "1.13.0"),
         "the newest release replaces the stale offer");
+}
+
+#[test]
+fn desktop_font_controls_apply_and_reset_without_host_write_access() {
+    for narrow in [false, true] {
+        let mut surfaces = populated_settings();
+        surfaces.settings_tab = SettingsTab::Appearance;
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 700., &Default::default(), 0.)
+            },
+            (if narrow { 375. } else { 1100. }, 820.),
+            Env::new(false, 1.),
+        );
+        rt.frame(0.);
+        let fonts = |rt: &Runtime<HarnessState>| {
+            let appearance = rt.state.surfaces.appearance();
+            (appearance.uses_inter(), appearance.thread_uses_inter())
+        };
+        assert_eq!(fonts(&rt), (true, false));
+        click_key(&mut rt, "appearance-font-OpenMono");
+        assert_eq!(fonts(&rt), (false, false));
+        click_key(&mut rt, "appearance-thread-font-Inter");
+        assert_eq!(fonts(&rt), (false, true));
+        click_key(&mut rt, "appearance-font-reset");
+        assert_eq!(fonts(&rt), (true, false));
+        assert!(!rt.state.surfaces.appearance().has_device_override());
+        assert!(rt.state.surfaces.settings_error.is_none());
+    }
 }

@@ -1,7 +1,7 @@
 //! Actions belong to a stable host message, including when history is paged or refreshed.
 use super::{Colors, META, label};
 use crate::State;
-use rune::{Cursor, El, row, text, TextStyle};
+use rune::{Cursor, El, row};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reply {
@@ -43,9 +43,10 @@ pub(super) fn attach(item: El, s: &State, key: &str, id: Option<&str>, body: &st
     item
 }
 
-pub(super) fn quote(reply: &Reply, c: &Colors) -> El {
+pub(super) fn quote(s: &State, reply: &Reply, c: &Colors) -> El {
+    let excerpt = if reply.excerpt.is_empty() { "Attachment" } else { &reply.excerpt };
     row().w_full().min_h(28.).px(8.).gap(8.).items_center().border_sides([0.,0.,0.,2.],c.accent)
-        .child(text(if reply.excerpt.is_empty() { "Attachment" } else { &reply.excerpt }).font(TextStyle::new(12.,400.)).color(c.secondary).max_lines(1).shrink().min_w(0.).grow(1.))
+        .child(label(excerpt, super::thread_font(s, META), c.secondary).max_lines(1).shrink().min_w(0.).grow(1.))
 }
 
 pub(super) fn preview(s: &State, c: &Colors) -> Option<El> {
@@ -54,7 +55,7 @@ pub(super) fn preview(s: &State, c: &Colors) -> Option<El> {
         let name = super::composer_commands::Recipient::lookup(&s.catalog, id).map_or_else(|| id.to_owned(), |to| to.name);
         format!("Reply to {name}")
     });
-    let card = quote(reply,c).key("composer-reply").child(action("cancel-reply","Cancel reply",c)
+    let card = quote(s, reply, c).key("composer-reply").child(action("cancel-reply","Cancel reply",c)
         .on_press(|s: &mut State| { s.reply_drafts.remove(&s.page); }));
     Some(if let Some(target) = target {
         rune::col().w_full().gap(3.).child(label(&target, META, c.secondary)).child(card)

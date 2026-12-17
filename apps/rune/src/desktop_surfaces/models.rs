@@ -84,18 +84,18 @@ impl SettingsTab {
 
     pub fn keywords(self) -> &'static str {
         match self {
-            Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom dictation record microphone audio models",
+            Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom dictation record microphone mic audio transcription models",
             Self::Memory => "memory learn learned remember preferences decisions facts forget direction",
-            Self::Appearance => "motion animation theme themes dark light system mode palette colors colours",
+            Self::Appearance => "motion animation theme themes dark light system mode palette colors colours typography fonts interface thread text openmono open mono inter orb sync device",
             Self::Projects => "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
             Self::Personas => "new create personas profiles bots slash commands act as",
             Self::Routines => "schedule scheduled scheduler automations recurring reminders repeat once one time",
             Self::Hapstack => "workflows engineering bundle skills playbooks principles",
-            Self::Providers => "models lead model codex claude gemini update sign in",
-            Self::Apps => "plugins tools skills mcp integrations connections",
-            Self::Browser => "sign-ins sign in cookies sessions webkit",
-            Self::HostDevices => "devices pairing pair tailscale host phone worker computers environments local remote linked tot hosts",
-            Self::Updates => "version release install upgrade recovery",
+            Self::Providers => "models lead main conversation worker reasoning codex claude gemini update sign in live voice openai api key",
+            Self::Apps => "plugins tools skills mcp servers integrations connections oauth",
+            Self::Browser => "sign-ins sign in cookies sessions webkit chromium engine tab privacy passkeys passwords security keys",
+            Self::HostDevices => "devices pairing pair qr codes tailscale https private connection host phone worker computers environments local remote linked tot hosts",
+            Self::Updates => "version release install upgrade recovery release notes stable channel",
         }
     }
 
@@ -1532,6 +1532,8 @@ pub struct PairingInvitationEntry {
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentsSnapshot {
     #[serde(default)]
+    pub project_execution: Option<String>,
+    #[serde(default)]
     pub local: Option<LocalEnvironmentInfo>,
     #[serde(default)]
     pub environments: Vec<EnvironmentEntry>,
@@ -1550,6 +1552,10 @@ pub struct LocalEnvironmentInfo {
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentEntry {
     pub key: String,
+    #[serde(default)]
+    pub authorized: Option<bool>,
+    #[serde(default)]
+    pub unavailable: Option<String>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]

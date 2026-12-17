@@ -737,7 +737,7 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
     let Author::Bot { id, name } = &message.author else {
         let chips = mention_ranges(&message.text, &room_names(s, room)).into_iter()
             .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>();
-        let content = label(&message.text, BUBBLE_BODY, c.prose).spans(chips)
+        let content = label(&message.text, thread_font(s, BUBBLE_BODY), c.prose).spans(chips)
             .wrap_anywhere().selectable(true).max_w(544.);
         let bubble = message_bubble(col(), false, c).key(format!("group-bubble/{}", message.id))
             .max_w(572.).shrink().items_start().gap(6.)
@@ -768,7 +768,8 @@ fn message_body(s: &State, message: &Message, c: &Colors) -> El {
     let paced = s.stream_reveal.shown(&message.id);
     let text = paced_slice(&message.text, &message.text, paced);
     let accent = c.accent;
-    rune::memo::memo(format!("group-body/{}", message.id), (text, c.dark, paced.is_some(), names.len()), || {
+    let body = thread_font(s, BUBBLE_BODY);
+    rune::memo::memo(format!("group-body/{}", message.id), (text, c.dark, paced.is_some(), names.len(), body.family), || {
         let linked = link_mentions(text, &names);
         let markdown = rune_kit::Markdown::new(linked).wrap_anywhere(true).autolink(true).selectable(true)
             .link_style(move |href| href.starts_with("tot-mention:").then(|| (
@@ -780,7 +781,7 @@ fn message_body(s: &State, message: &Message, c: &Colors) -> El {
                 if let crate::ChatLink::System(url) = s.route_chat_link(target) { let _ = tx.open_url(&url); }
             });
         let markdown = if paced.is_some() { markdown.streaming(true).reveal(WORD_FADE) } else { markdown };
-        markdown.render(&prose_style(c, BUBBLE_BODY)).w_full()
+        markdown.render(&prose_style(c, body)).w_full()
     })
 }
 
@@ -855,7 +856,7 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
         .radius(16.).continuous_corners().fill(c.composer).border_gradient(1., c.edge_top, c.edge)
         .shadow(4., 16., c.shadow)
         .on_background_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("group-input", false))
-        .child(rune::auto_grow(text_input(&panel.draft, BODY).w_full().wrap_anywhere()
+        .child(rune::auto_grow(text_input(&panel.draft, thread_font(s, BODY)).w_full().wrap_anywhere()
             .key("group-input").label(format!("Message {}", room.name)).color(c.text)
             .placeholder(format!("Message {}", room.name), c.muted).max_len(20_000)
             .spans(mention_ranges(&panel.draft.text, &room_names(s, room)).into_iter()

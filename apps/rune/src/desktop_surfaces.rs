@@ -65,6 +65,7 @@ pub(crate) enum MutationOutcome {
         id: String,
         url: Option<String>,
     },
+    ProviderCreated(ProvidersSnapshot),
     Providers(ProvidersSnapshot, String),
     VoiceKey(VoiceKeyStatus, String),
     VoiceSettings(VoiceSettings),
@@ -75,6 +76,7 @@ pub(crate) enum MutationOutcome {
     PairingCancelled,
     NetworkConfigured(String),
     HostLinks(HostLinksSnapshot, String),
+    EnvironmentDiscovery(usize),
     HostUpdatePolicy(HostUpdatePolicy, String),
 }
 
@@ -1284,19 +1286,11 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                     self.request_apps_load();
                 }
-                Ok(MutationOutcome::Providers(view, msg)) => {
-                    if (self.provider_add_driver.is_empty()
-                        || !view.drivers.iter().any(|d| d == &self.provider_add_driver))
-                        && let Some(first_driver) = view.drivers.first()
-                    {
-                        self.provider_add_driver = first_driver.clone();
-                    }
-                    self.providers_data = Some(view);
-                    self.provider_editing_id = None;
-                    self.settings_notice = Some(msg);
-                    self.settings_error = None;
-                    self.request_lead_model_load();
+                Ok(MutationOutcome::ProviderCreated(view)) => {
+                    self.clear_provider_add();
+                    self.apply_provider_change(view, "Provider added.".into());
                 }
+                Ok(MutationOutcome::Providers(view, msg)) => self.apply_provider_change(view, msg),
                 Ok(MutationOutcome::VoiceKey(status, msg)) => {
                     self.voice_key = Some(status);
                     self.settings_notice = Some(msg);
@@ -1366,7 +1360,19 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                     self.request_host_devices_load();
                 }
+                Ok(MutationOutcome::EnvironmentDiscovery(failed)) => {
+                    self.settings_notice = (failed == 0).then(|| "Project lists refreshed.".into());
+                    self.settings_error = match failed {
+                        0 => None,
+                        1 => Some("One worker couldn’t refresh its project list.".into()),
+                        n => Some(format!("{n} workers couldn’t refresh their project lists.")),
+                    };
+                    self.request_host_devices_load();
+                }
                 Ok(MutationOutcome::HostLinks(links, msg)) => {
+                    if self.host_devices_load.is_pending() {
+                        self.request_host_devices_load();
+                    }
                     if let Some(data) = &mut self.host_devices_data {
                         data.host_links = Some(links);
                     }
@@ -1538,6 +1544,9 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn request_host_devices_load(&mut self) {
+        self.device_confirm_revoke_id = None;
+        self.host_link_confirm_remove_id = None;
+        self.env_confirm_remove_key = None;
         let client = self.client.clone();
         self.host_devices_load
             .request((), move |_| client.fetch_host_devices());
@@ -2423,17 +2432,76 @@ impl DesktopSurfacesState {
         });
     }
 
-    pub(crate) fn toggle_provider_add(&mut self) {
-        self.provider_add_open = !self.provider_add_open;
-        if self.provider_add_open
-            && self.provider_add_driver.is_empty()
-            && let Some(first) = self
-                .providers_data
-                .as_ref()
-                .and_then(|p| p.drivers.first())
-        {
-            self.provider_add_driver = first.clone();
+    fn apply_provider_change(&mut self, view: ProvidersSnapshot, message: String) {
+        self.providers_load.cancel();
+        if !view.drivers.contains(&self.provider_add_driver) {
+            self.provider_add_driver = view.drivers.first().cloned().unwrap_or_default();
         }
+        self.providers_data = Some(view);
+        self.provider_editing_id = None;
+        self.settings_notice = Some(message);
+        self.settings_error = None;
+        self.request_lead_model_load();
+    }
+
+    fn clear_provider_add(&mut self) {
+        self.provider_add_instance_id = TextEdit::new("");
+        self.provider_add_display_name = TextEdit::new("");
+        self.provider_add_open = false;
+    }
+
+    pub(crate) fn toggle_provider_add(&mut self) {
+        if self.mutation.is_pending() {
+            return;
+        }
+        if self.provider_add_open {
+            self.clear_provider_add();
+            return;
+        }
+        self.provider_add_open = true;
+        if let Some(data) = &self.providers_data
+            && !data.drivers.contains(&self.provider_add_driver)
+        {
+            self.provider_add_driver = data.drivers.first().cloned().unwrap_or_default();
+        }
+    }
+
+    fn provider_add_id(&self) -> Result<String, &'static str> {
+        let data = self.providers_data.as_ref().filter(|p| p.available)
+            .ok_or("Refresh providers to see available types.")?;
+        let driver = &self.provider_add_driver;
+        if !data.drivers.contains(driver) {
+            return Err("Choose an available provider type.");
+        }
+        let name = self.provider_add_display_name.text.trim();
+        if name.contains(['\0', '\r', '\n']) || name.encode_utf16().count() > 80 {
+            return Err("Use a single line of up to 80 characters for the name.");
+        }
+        let taken = |id: &str| data.providers.iter().any(|row| row.instance_id == id);
+        let mut id = self.provider_add_instance_id.text.trim().to_owned();
+        if id.is_empty() {
+            let slug = name.split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|part| !part.is_empty()).collect::<Vec<_>>().join("_").to_ascii_lowercase();
+            let base = format!("{driver}_{}", if slug.is_empty() { "work" } else { &slug });
+            if !base.is_ascii() {
+                return Err("Enter an instance ID using English letters, numbers, - or _.");
+            }
+            id = base[..base.len().min(64)].to_owned();
+            let mut n = 2;
+            while taken(&id) {
+                let suffix = format!("_{n}");
+                id = format!("{}{suffix}", &base[..base.len().min(64 - suffix.len())]);
+                n += 1;
+            }
+        } else if taken(&id) {
+            return Err("This ID is already in use. Choose another or leave it blank.");
+        }
+        if id.len() > 64 || !id.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("Start the ID with a letter. Use up to 64 letters, numbers, - or _.");
+        }
+        Ok(id)
     }
 
     pub(crate) fn select_provider_add_driver(&mut self, driver: String) {
@@ -2441,28 +2509,30 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn submit_create_provider(&mut self) {
+        if !self.provider_add_open || self.mutation.is_pending() {
+            return;
+        }
         let scopes = self.client.scopes();
         if !scopes.can_host_control || !scopes.can_write_settings {
             self.settings_error = Some("Adding providers requires direct host control.".into());
             return;
         }
-        let driver = self.provider_add_driver.trim().to_owned();
-        let instance_id = self.provider_add_instance_id.text.trim().to_owned();
+        let instance_id = match self.provider_add_id() {
+            Ok(id) => id,
+            Err(message) => {
+                self.settings_error = Some(message.into());
+                return;
+            }
+        };
+        let driver = self.provider_add_driver.clone();
         let display_name = self.provider_add_display_name.text.trim().to_owned();
-        if driver.is_empty() || instance_id.is_empty() {
-            self.settings_error = Some("Choose a provider type and enter an instance ID.".into());
-            return;
-        }
         let display_opt = (!display_name.is_empty()).then_some(display_name);
-        self.provider_add_instance_id = TextEdit::new("");
-        self.provider_add_display_name = TextEdit::new("");
-        self.provider_add_open = false;
         self.settings_error = None;
         self.settings_notice = Some("Adding provider…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             let view = client.create_provider(&driver, &instance_id, display_opt.as_deref())?;
-            Ok(MutationOutcome::Providers(view, "Provider added.".into()))
+            Ok(MutationOutcome::ProviderCreated(view))
         });
     }
 
@@ -3185,14 +3255,10 @@ impl DesktopSurfacesState {
 
     pub(crate) fn trigger_discover_environments(&mut self) {
         self.settings_error = None;
-        self.settings_notice = Some("Discovering environments…".into());
+        self.settings_notice = Some("Refreshing project lists…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            client.discover_environments()?;
-            Ok(MutationOutcome::Notice {
-                message: "Environment discovery finished.".into(),
-                reload: ReloadTarget::HostDevices,
-            })
+            client.discover_environments().map(MutationOutcome::EnvironmentDiscovery)
         });
     }
 
