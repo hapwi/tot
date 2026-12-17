@@ -161,6 +161,52 @@ test("rows carry the exact instance, versions and kept settings", async () => {
   assert.equal(view.host.name, "linux-host");
 });
 
+test("provider auth method and verified labels stay scoped to the reporting instance", async () => {
+  const { maintenance, calls } = fixture([
+    native("codex_work", {
+      auth: { status: "authenticated", type: "chatgpt", label: "Work account" },
+    }),
+    native("codex_personal", {
+      auth: {
+        status: "unknown",
+        type: "chatgpt",
+        label: "Stale label",
+        email: "fixture@example.invalid",
+      },
+    }),
+    native("claudeAgent", { auth: { status: "unauthenticated", type: "oauth" } }),
+    native("antigravity_oauth", {
+      status: "warning",
+      auth: { status: "unknown", type: "oauth-personal" },
+    }),
+    native("antigravity_api", {
+      status: "warning",
+      auth: { status: "unknown", type: "api-key" },
+    }),
+    native("opencode", { auth: { status: "unknown" } }),
+  ]);
+  const view = ready(await maintenance.view());
+  assert.deepEqual(
+    view.providers.map(({ instanceId, auth, authType, authLabel }) => [
+      instanceId,
+      auth,
+      authType,
+      authLabel,
+    ]),
+    [
+      ["codex_work", "authenticated", "chatgpt", "Work account"],
+      ["codex_personal", "unknown", "chatgpt", null],
+      ["claudeAgent", "unauthenticated", "oauth", null],
+      ["antigravity_oauth", "unknown", "oauth-personal", null],
+      ["antigravity_api", "unknown", "api-key", null],
+      ["opencode", "unknown", null, null],
+    ],
+  );
+  assert.deepEqual(calls, [
+    { tag: "server.refreshProviders", payload: { fresh: false }, options: undefined },
+  ]);
+});
+
 test("a check never installs and honors the host's own spacing and toggle", async () => {
   const first = fixture();
   await first.maintenance.check(true);

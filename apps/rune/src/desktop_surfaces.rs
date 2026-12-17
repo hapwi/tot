@@ -43,6 +43,11 @@ use crate::worker_history::ForegroundRead;
 use models::*;
 use rune::{El, Latest, TextEdit, el};
 
+pub(crate) struct ProviderUpdateReview {
+    pub(crate) instance_id: String,
+    pub(crate) version: String,
+}
+
 struct DesktopCheck {
     channel: snapshot_updates::UpdateChannel,
     refresh: bool,
@@ -68,7 +73,7 @@ pub(crate) enum MutationOutcome {
         id: String,
         url: Option<String>,
     },
-    ProviderCreated(ProvidersSnapshot),
+    ProviderCreated(ProvidersSnapshot, String),
     Providers(ProvidersSnapshot, String),
     VoiceKey(VoiceKeyStatus, String),
     VoiceSettings(VoiceSettings),
@@ -217,7 +222,7 @@ pub struct DesktopSurfacesState {
     pub(crate) provider_add_driver: String,
     pub(crate) provider_add_instance_id: TextEdit,
     pub(crate) provider_add_display_name: TextEdit,
-    pub(crate) provider_confirm_update_id: Option<String>,
+    pub(crate) provider_update_review: Option<ProviderUpdateReview>,
     pub(crate) provider_confirm_remove_id: Option<String>,
 
     // Apps & connections
@@ -462,7 +467,7 @@ impl DesktopSurfacesState {
             provider_add_driver: String::new(),
             provider_add_instance_id: TextEdit::new(""),
             provider_add_display_name: TextEdit::new(""),
-            provider_confirm_update_id: None,
+            provider_update_review: None,
             provider_confirm_remove_id: None,
             apps_subtab: AppsSubTab::ProviderApps,
             apps_provider_id: None,
@@ -687,7 +692,7 @@ impl DesktopSurfacesState {
             SettingsTab::Personas => self.persona_confirm_delete_id.take().is_some(),
             SettingsTab::Routines => self.routine_confirm_delete_id.take().is_some(),
             SettingsTab::Providers => {
-                self.provider_confirm_update_id.take().is_some()
+                self.provider_update_review.take().is_some()
                     | self.provider_confirm_remove_id.take().is_some()
             }
             SettingsTab::Apps => self.app_conn_confirm_remove_id.take().is_some(),
@@ -949,6 +954,13 @@ impl DesktopSurfacesState {
                         && let Some(first_driver) = data.drivers.first()
                     {
                         self.provider_add_driver = first_driver.clone();
+                    }
+                    if self.provider_update_review.as_ref().is_some_and(|review| {
+                        !data.available || !data.providers.iter().any(|provider| {
+                            provider.enabled && provider.instance_id == review.instance_id
+                        })
+                    }) {
+                        self.provider_update_review = None;
                     }
                     self.providers_data = Some(data);
                     if self.reconcile_apps_provider()
@@ -1348,9 +1360,14 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                     self.request_apps_load();
                 }
-                Ok(MutationOutcome::ProviderCreated(view)) => {
+                Ok(MutationOutcome::ProviderCreated(view, instance_id)) => {
                     self.clear_provider_add();
-                    self.apply_provider_change(view, "Provider added.".into());
+                    let message = match view.providers.iter().find(|row| row.instance_id == instance_id) {
+                        Some(row) if !row.installed => "Provider added. Install its CLI on the host, then refresh Providers.",
+                        Some(row) if row.auth == "unauthenticated" => "Provider added. Open Configure for sign-in help.",
+                        _ => "Provider added.",
+                    };
+                    self.apply_provider_change(view, message.into());
                 }
                 Ok(MutationOutcome::Providers(view, msg)) => self.apply_provider_change(view, msg),
                 Ok(MutationOutcome::VoiceKey(status, msg)) => {
@@ -2414,8 +2431,44 @@ impl DesktopSurfacesState {
         });
     }
 
+    fn provider_update_offer_matches(&self, instance_id: &str, version: &str) -> bool {
+        !self.providers_load.is_pending()
+            && !self.settings_read_errors.contains_key(&SettingsTab::Providers)
+            && self.providers_data.as_ref().is_some_and(|view| {
+                view.available && view.providers.iter().any(|provider| {
+                    provider.instance_id == instance_id
+                        && provider.can_trigger_update()
+                        && provider.update_target_version() == Some(version)
+                })
+            })
+    }
+
+    pub(crate) fn review_provider_update(&mut self, instance_id: String, version: String) {
+        if !self.scopes().can_t3_connect || self.mutation.is_pending() {
+            return;
+        }
+        if !self.provider_update_offer_matches(&instance_id, &version) {
+            self.settings_error = Some("The provider update offer changed. Refresh and review it again.".into());
+            self.settings_notice = None;
+            return;
+        }
+        self.provider_update_review = Some(ProviderUpdateReview { instance_id, version });
+    }
+
     pub(crate) fn confirm_update_provider(&mut self, instance_id: String, version: String) {
-        self.provider_confirm_update_id = None;
+        if !self.scopes().can_t3_connect || self.mutation.is_pending()
+            || self.provider_update_review.as_ref().is_none_or(|review| {
+                review.instance_id != instance_id || review.version != version
+            })
+        {
+            return;
+        }
+        self.provider_update_review = None;
+        if !self.provider_update_offer_matches(&instance_id, &version) {
+            self.settings_error = Some("The provider update offer changed. Refresh and review it again.".into());
+            self.settings_notice = None;
+            return;
+        }
         self.settings_error = None;
         self.settings_notice = Some(format!("Starting update to {version}…"));
         let client = self.client.clone();
@@ -2522,6 +2575,7 @@ impl DesktopSurfacesState {
             self.provider_add_driver = view.drivers.first().cloned().unwrap_or_default();
         }
         self.providers_data = Some(view);
+        self.provider_update_review = None;
         self.reconcile_apps_provider();
         self.provider_editing_id = None;
         self.settings_notice = Some(message);
@@ -2617,7 +2671,7 @@ impl DesktopSurfacesState {
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             let view = client.create_provider(&driver, &instance_id, display_opt.as_deref())?;
-            Ok(MutationOutcome::ProviderCreated(view))
+            Ok(MutationOutcome::ProviderCreated(view, instance_id))
         });
     }
 
@@ -2707,7 +2761,7 @@ impl DesktopSurfacesState {
         self.choose_lead_model(provider_id, model_id, label);
         if let Some(error) = &self.settings_error {
             self.composer_model_error = Some(error.clone());
-        } else {
+        } else if !self.lead_model_picker_open {
             self.composer_model_open = false;
         }
     }
@@ -2903,7 +2957,6 @@ impl DesktopSurfacesState {
         self.settings_error = None;
         self.pending_model = Some((provider_id.clone(), label.clone()));
         self.composer_model_switching = true;
-        self.lead_model_picker_open = false;
         self.settings_notice = Some(format!("Switching lead model to {label}…"));
         let client = self.client.clone();
         self.mutation.request((), move |_| {

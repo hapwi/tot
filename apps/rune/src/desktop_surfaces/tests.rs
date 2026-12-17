@@ -1198,6 +1198,92 @@ fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
 }
 
 #[test]
+fn lead_settings_picker_preserves_query_and_current_selection_until_success() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let (origin, handle) = spawn_disposable_http(move |method, path, body| {
+        if method == "POST" && path == "/api/chat/selection" {
+            let data: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(data["providerId"], "codex");
+            assert_eq!(data["modelId"], "fixture-next");
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                return (409, r#"{"error":"Host refused the switch."}"#.into());
+            }
+            return (200, r#"{"providerId":"codex","modelId":"fixture-next","modelTitle":"Next fixture","providerTitle":"Codex"}"#.into());
+        }
+        (200, "{}".into())
+    });
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.settings_tab = SettingsTab::Providers;
+    s.lead_model_data = Some(LeadModelSnapshot {
+        coordinator_backend: Some("tot-t3".into()),
+        selection: Some(LeadModelSelection {
+            provider_id: "codex".into(), model_id: "fixture-current".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    s.lead_model_picker_open = true;
+    s.composer_model_open = true;
+    s.composer_model_search = TextEdit::new("fixture");
+    let attempt = |s: &mut DesktopSurfacesState| {
+        s.choose_composer_model("codex".into(), "fixture-next".into(), "Next fixture".into());
+        assert!(s.lead_model_picker_open && s.composer_model_open);
+        assert!(s.composer_model_switching);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while s.mutation.is_pending() {
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        s.poll(-1.);
+    };
+    attempt(&mut s);
+    assert!(s.lead_model_picker_open && s.composer_model_open);
+    assert_eq!(s.composer_model_search.text, "fixture");
+    assert!(s.composer_model_error.as_deref().unwrap().contains("Host refused"));
+    assert_eq!(s.lead_model_data.as_ref().unwrap().selection.as_ref().unwrap().model_id, "fixture-current");
+    attempt(&mut s);
+    assert!(!s.lead_model_picker_open && !s.composer_model_open);
+    assert!(s.composer_model_error.is_none());
+    assert_eq!(s.lead_model_data.as_ref().unwrap().selection.as_ref().unwrap().model_id, "fixture-next");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    handle.join().unwrap();
+}
+
+#[test]
+fn provider_editor_links_to_instructions_only_when_sign_in_is_needed() {
+    let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
+    let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.providers_data = Some(serde_json::from_str(
+        r#"{"available":true,"drivers":["codex"],"providers":[{"instanceId":"fixture","driver":"codex","name":"Example profile","enabled":true,"installed":true,"auth":"unauthenticated"}]}"#,
+    ).unwrap());
+    let mut rt = Runtime::new(
+        HarnessState { surfaces: s },
+        |st: &HarnessState, cx| settings_integrations::settings_providers_body(
+            &st.surfaces, |st: &mut HarnessState| &mut st.surfaces,
+            &st.surfaces.colors(cx.system_dark()), rune::col().gap(12.),
+        ),
+        (480., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+    click_key(&mut rt, "provider-configure-fixture");
+    let has_help = |rt: &Runtime<HarnessState>| rt.elements().iter().any(|el|
+        !el.exiting && el.key.as_deref() == Some("provider-sign-in-help-fixture"));
+    assert!(has_help(&rt));
+    click_key(&mut rt, "provider-sign-in-docs-fixture");
+    assert_eq!(rt.take_url_requests(), ["https://learn.chatgpt.com/docs/auth"]);
+    assert!(!rt.state.surfaces.mutation.is_pending());
+
+    rt.state.surfaces.providers_data.as_mut().unwrap().providers[0].auth = "authenticated".into();
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(!has_help(&rt));
+}
+
+#[test]
 fn provider_add_checks_ids_and_preserves_the_draft_until_host_accepts() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let count = attempts.clone();
@@ -1524,10 +1610,30 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
 
     // Update still requires two-step confirmation before mutating.
     click_key(&mut rt, "provider-update-codex");
-    assert_eq!(rt.state.surfaces.provider_confirm_update_id.as_deref(), Some("codex"));
+    let review = rt.state.surfaces.provider_update_review.as_ref().unwrap();
+    assert_eq!((review.instance_id.as_str(), review.version.as_str()), ("codex", "0.5.0"));
     assert!(!rt.state.surfaces.mutation.is_pending());
     click_key(&mut rt, "provider-update-confirm-codex-cancel");
-    assert!(rt.state.surfaces.provider_confirm_update_id.is_none());
+    assert!(rt.state.surfaces.provider_update_review.is_none());
+
+    // A catalog refresh must not turn the reviewed version into a different update.
+    click_key(&mut rt, "provider-update-codex");
+    rt.update(|st, _| {
+        let codex = st.surfaces.providers_data.as_mut().unwrap().providers.iter_mut()
+            .find(|provider| provider.instance_id == "codex").unwrap();
+        codex.latest_version = Some("0.6.0".into());
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.surfaces.provider_update_review.as_ref().unwrap().version, "0.5.0");
+    let elements = rt.elements();
+    assert!(!elements.iter().any(|el| !el.exiting && el.key.as_deref() == Some("provider-update-confirm-codex-confirm")));
+    assert!(elements.iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("v0.5.0 is no longer offered"))));
+    rt.state.surfaces.confirm_update_provider("codex".into(), "0.6.0".into());
+    assert!(!rt.state.surfaces.mutation.is_pending(), "an unreviewed version must not start");
+    rt.state.surfaces.confirm_update_provider("codex".into(), "0.5.0".into());
+    assert!(!rt.state.surfaces.mutation.is_pending(), "the removed offer must not start");
+    assert!(rt.state.surfaces.provider_update_review.is_none());
+    assert!(rt.state.surfaces.settings_error.as_deref().is_some_and(|error| error.contains("offer changed")));
 
     // Apps action works on enabled installed provider.
     assert!(

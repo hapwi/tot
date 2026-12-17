@@ -24,6 +24,7 @@ export type ProviderRow = {
   version: string | null;
   status: "ready" | "warning" | "error" | "disabled";
   auth: "authenticated" | "unauthenticated" | "unknown";
+  authType?: string | null;
   authLabel: string | null;
   message: string | null;
   /** Newest published provider version, independent of compatibility repair recommendations. */

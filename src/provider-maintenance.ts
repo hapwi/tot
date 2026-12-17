@@ -224,7 +224,11 @@ export class ProviderMaintenance {
       version: provider.version,
       status: provider.status,
       auth: provider.auth.status,
-      authLabel: provider.auth.label ?? provider.auth.email ?? null,
+      authType: provider.auth.type ?? null,
+      authLabel:
+        provider.auth.status === "authenticated"
+          ? (provider.auth.label ?? provider.auth.email ?? null)
+          : null,
       message: provider.message ?? null,
       latestVersion: advisory?.latestVersion ?? null,
       targetVersion: recommended ?? null,

@@ -777,6 +777,8 @@ pub struct ProviderRow {
     #[serde(default)]
     pub auth: String,
     #[serde(default)]
+    pub auth_type: Option<String>,
+    #[serde(default)]
     pub auth_label: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
