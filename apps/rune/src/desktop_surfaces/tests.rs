@@ -1920,6 +1920,91 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
 }
 
 #[test]
+fn workspace_settings_collection_shows_actions_and_explains_empty_states() {
+    let captures = std::env::var_os("TOT_WORKSPACE_SETTINGS_CAPTURES").map(std::path::PathBuf::from);
+    for (width, height, dark) in [(1130, 855, true), (375, 820, false)] {
+        for (tab, key, empty_label) in [
+            (SettingsTab::Projects, "projects-browse", "No projects yet"),
+            (SettingsTab::Personas, "persona-new", "No personas yet"),
+            (SettingsTab::Routines, "routines-refresh", "No routines yet"),
+            (SettingsTab::Hapstack, "settings-hapstack-toggle", "No matches"),
+        ] {
+            let mut surfaces = populated_settings();
+            surfaces.client = DesktopClient::new(
+                "https://127.0.0.1:1", "inst-1", "fixture-token", None,
+                Some(&scopes_vec(FULL_CONTROL_SCOPES)),
+            ).unwrap();
+            surfaces.settings_tab = tab;
+            let projects = surfaces.projects_data.as_mut().unwrap();
+            projects.projects.extend([
+                ProjectEntry { id: "p2".into(), title: "Field Notes".into(), workspace_root: "/home/fixture/projects/field-notes".into() },
+                ProjectEntry { id: "tot-group:fixture".into(), title: "Storefront and API".into(), workspace_root: String::new() },
+            ]);
+            surfaces.routines_data.as_mut().unwrap().routines[0].schedule = Some(serde_json::json!({
+                "type": "fixed_time", "timeOfDay": "08:30", "weekdays": [1, 2, 3, 4, 5]
+            }));
+            surfaces.hapstack = Some(serde_json::from_value(serde_json::json!({
+                "version":"1.2.0", "source":"bundled", "update":{"status":"up_to_date"}, "usage":{"workerCount":4},
+                "contents":{"skills":[
+                    {"name":"control","title":"Control QA","description":"Test native interface changes with a small, repeatable check."},
+                    {"name":"patcher","title":"Patch review","description":"Keep changes focused and check the resulting diff."}
+                ],"playbooks":[{"name":"ship","title":"Ship an approved release","description":"Verify exactly what is being shipped and record evidence."}]}
+            })).unwrap());
+
+            let mut rt = Runtime::new(
+                HarnessState { surfaces },
+                |s: &HarnessState, cx| {
+                    let c = s.surfaces.colors(cx.system_dark());
+                    rune::col().w_full().h_full().fill(c.panel)
+                        .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 680., &Default::default(), 0.))
+                },
+                (width as f32, height as f32), Env::new(dark, 1.),
+            );
+            for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
+            rt.set_font_families("Inter", "OpenMono");
+            for _ in 0..24 { rt.frame(1. / 60.); }
+            let find = |rt: &Runtime<HarnessState>, key: &str| rt.elements().into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{width} {tab:?} missing {key}"));
+            let action = find(&rt, key);
+            assert!(action.focusable && action.rect == action.visible, "{width} {tab:?} clipped or disabled: {:?}", action.rect);
+
+            if let Some(dir) = &captures {
+                let gpu = rune::Gpu::headless();
+                let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+                let target = rune::render::Offscreen::new(&gpu.device, width, height);
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+                rune::render::write_png(&dir.join(format!("{width}-{tab:?}.png")), width, height, &target.read(&gpu.device)).unwrap();
+            }
+            if tab == SettingsTab::Projects {
+                click_key(&mut rt, "projects-group");
+                for _ in 0..24 { rt.frame(1. / 60.); }
+                assert!(find(&rt, "group-cancel").focusable);
+                assert!(!find(&rt, "create-group").focusable);
+                click_key(&mut rt, "group-cancel");
+            } else if tab == SettingsTab::Personas {
+                click_key(&mut rt, "persona-new");
+                for _ in 0..24 { rt.frame(1. / 60.); }
+                assert!(find(&rt, "persona-name-input").focusable);
+                click_key(&mut rt, "persona-form-reset");
+            }
+
+            rt.update(|s, _| {
+                match tab {
+                    SettingsTab::Projects => s.surfaces.projects_data.as_mut().unwrap().projects.clear(),
+                    SettingsTab::Personas => s.surfaces.personas_data.as_mut().unwrap().personas.clear(),
+                    SettingsTab::Routines => s.surfaces.routines_data.as_mut().unwrap().routines.clear(),
+                    SettingsTab::Hapstack => s.surfaces.hapstack_search.text = "unmatched".into(),
+                    _ => unreachable!(),
+                }
+            });
+            for _ in 0..24 { rt.frame(1. / 60.); }
+            assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(empty_label)),
+                "{width}px {tab:?}: missing empty state");
+        }
+    }
+}
+
+#[test]
 fn routine_settings_actions_fit_and_keep_local_flows() {
     let output = std::env::var_os("TOT_ROUTINE_CAPTURES").map(std::path::PathBuf::from);
     let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
