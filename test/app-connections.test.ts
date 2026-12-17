@@ -511,14 +511,18 @@ test("local MCP connects only from the host, discovers and calls a tool only for
   assert.deepEqual(apps.tools(identity), []);
   await apps.grant(record.id, identity, true);
   const name = apps.tools(identity)[0]!.name;
-  const result = await apps.call(identity, name, { message: "hello" }, () => {});
-  assert.deepEqual(result.content, [{ type: "text", text: "hello1" }]);
+  const first = await Promise.all([
+    apps.call(identity, name, { message: "hello" }, () => {}),
+    apps.call(identity, name, { message: "hello" }, () => {}),
+  ]);
+  assert.deepEqual(first.map((result) => result.content[0]).map((item) => item.type === "text" ? item.text : null).sort(),
+    ["hello1", "hello2"], "concurrent first calls share the same local process");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const repeat = await apps.call(identity, name, { message: "hello" }, () => {});
-  assert.deepEqual(repeat.content, [{ type: "text", text: "hello2" }]);
+  assert.deepEqual(repeat.content, [{ type: "text", text: "hello3" }]);
   t.mock.timers.tick(119_000);
   const warm = await apps.call(identity, name, { message: "hello" }, () => {});
-  assert.deepEqual(warm.content, [{ type: "text", text: "hello3" }]);
+  assert.deepEqual(warm.content, [{ type: "text", text: "hello4" }]);
   t.mock.timers.tick(120_000);
   t.mock.timers.reset();
   const resumed = await apps.call(identity, name, { message: "hello" }, () => {});

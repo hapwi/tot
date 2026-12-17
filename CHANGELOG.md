@@ -19,6 +19,8 @@ Candidate: 2.30.2
 
 ### Improved
 
+- Tot loads its app connection and Office tool clients on first use rather than at host startup.
+
 - Tot loads the Cursor SDK only when a Cursor operation needs it.
 
 - The composer no longer shows a previous dictation state over recording, transcription or the draft.
