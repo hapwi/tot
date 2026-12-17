@@ -1566,13 +1566,15 @@ export const makeProjectionStoreSql: Effect.Effect<
       // Reuse the decoded items for cohort IDs and the resulting projection.
       // Parsing these rows separately duplicates every retained tool output.
       const turnItems = yield* decodeRows(decodeTurnItemPayload, threadId)(boundedTurnItemRows);
-      const cohortJson = (field: string) =>
-        JSON.stringify(
-          turnItems.flatMap((payload) => {
-            const value = nullableStringField(payload, field);
-            return value === null ? [] : [value];
-          }),
-        );
+      const cohortJson = (field: string) => {
+        if (window === undefined || turnItems.length === 0) return "[]";
+        const ids = new Set<string>();
+        for (const item of turnItems) {
+          const id = nullableStringField(item, field);
+          if (id !== null) ids.add(id);
+        }
+        return JSON.stringify([...ids]);
+      };
       const cohortRunIds = cohortJson("runId");
       const cohortNodeIds =
         window === undefined ||
