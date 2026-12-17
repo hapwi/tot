@@ -7296,3 +7296,63 @@ fn a_worker_result_reads_as_a_compact_card_with_its_report_behind_a_toggle() {
     settle(&mut rt);
     assert!(visible(&rt, "The worktree was kept."), "Show report opens the full report");
 }
+
+#[test]
+fn generated_attachment_waits_for_its_exact_run_and_the_sibling_text() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.window_actions.visible = true;
+    s.history_loaded = true;
+    let finished = "Release plan keeps all of the validation and rollback steps together. The final plan includes a receipt before notifying the team.";
+    let rows = |pending, streaming, text: &str| {
+        let file = |thread: &str, run: &str, name: &str, pending: bool| json!({
+            "role": "assistant", "id": name, "text": "", "sourceThreadId": thread, "run_id": run,
+            "attachmentRunPending": pending,
+            "photos": [{"id": name, "name": name, "type": "file", "mimeType": "image/png", "sizeBytes": 123}],
+        });
+        let mut data = vec![
+            file("thread", "older", "Previous-run.png", false),
+            file("another-thread", "exact", "Other-thread.png", false),
+            file("thread", "exact", "Generated.png", pending),
+        ];
+        if !text.is_empty() {
+            data.push(json!({"role":"assistant","id":"same-run-text","text":text,
+                "sourceThreadId":"thread","run_id":"exact","streaming":streaming}));
+        }
+        data.into_iter().map(|row| serde_json::from_value(row).unwrap()).collect()
+    };
+    s.messages = rows(true, false, "");
+    let mut rt = Runtime::new(s, view, (1100., 740.), Env::new(true, 1.));
+    let file = |rt: &Runtime<State>, name: &str| {
+        rt.elements().iter().any(|node| node.text.as_deref() == Some(name))
+    };
+    let frame = |rt: &mut Runtime<State>, now| {
+        super::poll_stream_reveal(&mut rt.state, now);
+        rt.invalidate();
+        rt.frame(1. / 60.);
+    };
+    frame(&mut rt, 0.);
+    assert!(!file(&rt, "Generated.png"), "host marks the early sibling before any prose arrives");
+    assert!(file(&rt, "Previous-run.png"));
+    assert!(file(&rt, "Other-thread.png"));
+    rt.state.messages = rows(true, true, finished);
+    frame(&mut rt, 0.1);
+    assert!(!file(&rt, "Generated.png"));
+    rt.state.messages = rows(false, false, finished);
+    frame(&mut rt, 0.15);
+    assert!(rt.state.stream_reveal.shown("same-run-text").is_some());
+    assert!(!file(&rt, "Generated.png"), "terminal status alone must not bypass the visual drain");
+    for step in 10..80 {
+        frame(&mut rt, f64::from(step) / 60.);
+    }
+    assert!(file(&rt, "Generated.png"));
+    rt.state.messages = rows(false, false, "");
+    frame(&mut rt, 1.4);
+    assert!(file(&rt, "Generated.png"), "a final attachment-only run does not need a text reply");
+
+    let page = crate::host::HistoryPage::from_thread_event(r#"{"items":[{
+        "type":"assistant_message","itemId":"generated","text":"","runId":"run","sourceThreadId":"worker",
+        "attachmentRunPending":true,"photos":[{"id":"image","name":"Generated.png","type":"image"}]
+    }]}"#, false).unwrap();
+    assert!(page.messages[0].attachment_run_pending);
+    assert_eq!(page.messages[0].thread_run(), Some(("worker", "run")));
+}

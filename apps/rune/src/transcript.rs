@@ -38,6 +38,8 @@ pub struct Message {
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
+    #[serde(default)]
+    pub(crate) attachment_run_pending: bool,
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -289,6 +291,8 @@ pub struct ThreadItem {
     client_request_id: Option<String>,
     #[serde(default)]
     photos: Vec<Attachment>,
+    #[serde(default)]
+    attachment_run_pending: bool,
     text: Option<String>,
     question_answers: Option<Vec<QuestionAnswer>>,
     created_by: Option<String>,
@@ -368,6 +372,7 @@ impl ThreadItem {
             sender_label,
             sender_identity: self.sender_identity,
             photos: self.photos,
+            attachment_run_pending: self.attachment_run_pending,
             delivery_id: self.client_request_id.or(self.message_id),
             run_id: self.run_id,
             created_at: None,

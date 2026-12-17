@@ -370,8 +370,15 @@ export interface ProjectionTimelinePageOptions {
 export interface ProjectionTimelinePage {
   readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly earlierConversation?: OrchestrationV2ProjectedTurnItem;
+  readonly attachmentRunIdsPending?: ReadonlySet<RunId>;
   readonly totalItems: number;
   readonly hasMore: boolean;
+}
+
+export function attachmentCandidateRunIds(threadId: ThreadId, items: ProjectionTimelinePage["items"]) {
+  return [...new Set(items.flatMap(({ sourceThreadId, visibility, item }) =>
+    sourceThreadId === threadId && visibility === "local" &&
+    item.type === "assistant_message" && !item.text.trim() && item.runId !== null ? [item.runId] : []))];
 }
 
 export interface ShellSnapshotOptions {

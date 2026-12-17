@@ -14,6 +14,7 @@ import { updateSendUnconfirmed } from "./chat/update-pause.ts";
 import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";
 import { workerEnvironmentIds } from "./shipment-closeout.ts";
 import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
+import { terminalRunStatuses } from "./shared/live-thread.ts";
 
 type ProjectionRead = ReadStore & {
   selections: ReturnType<typeof acceptedSelections> | null;
@@ -368,8 +369,14 @@ export class StateProjector {
       : row.role === "user" && row.work_id ? store.get(`send-intent:${row.work_id}`) : null;
     const published = row.role === "assistant" ? store.get(`message-thread-images:${row.id}`) : null;
     const threadAttachments = published?.attachments ?? published?.images.map((image) => ({ ...image, type: "image" as const })) ?? [];
+    const attachmentRun = !row.text.trim() && threadAttachments.length && source?.sessionId &&
+      source.runId && source.threadId === published?.threadId && source.environmentId === published?.environmentId
+      ? store.get(`chat-run:${source.sessionId}:${source.runId}`) : null;
     return {
       ...row,
+      ...(source?.runId && source.threadId ? { sourceThreadId: source.threadId } : {}),
+      ...(attachmentRun && attachmentRun.id === source?.runId && !terminalRunStatuses.has(attachmentRun.status)
+        ? { attachmentRunPending: true as const } : {}),
       ...(row.role === "assistant" && row.id.includes(":act-as-reply:") && {
         workerDetails: store.get(`message-worker-details:${row.id}`) ?? undefined,
       }),
@@ -749,9 +756,10 @@ export function changeTopics(table: string, key = "") {
   if (table === "messages") return ["messages"];
   if (table === "work") return ["work", "messages", "routines"];
   if (table === "knowledge" || /^memory[-:]|^profile/.test(key)) return ["knowledge"];
+  if (key.startsWith("chat-run:")) return ["messages"];
   // Stream bookkeeping no view reads: rebuilding state for it would run on every backend event.
   if (
-    /^(chat-(cursor|run|message-work|message-input|intake|native-child|upload):|worker-stream-cursor:)/.test(
+    /^(chat-(cursor|message-work|message-input|intake|native-child|upload):|worker-stream-cursor:)/.test(
       key,
     )
   )

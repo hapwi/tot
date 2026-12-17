@@ -87,6 +87,7 @@ import {
   TURN_START_RECENT_RUNS,
   activeProviderGoalForShell,
   activeRunStatuses,
+  attachmentCandidateRunIds,
   booleanInt,
   buildVisibleTurnItems,
   decodeCheckpointContext,
@@ -4845,9 +4846,22 @@ export const makeProjectionStoreSql: Effect.Effect<
       };
     });
 
+  // The run state and visible rows must come from the same transaction. A separately
+  // fetched status could confirm completion against a page that predates the final text.
+  const readAttachmentRunStates = (threadId: ThreadId, page: ProjectionTimelinePage) =>
+    Effect.gen(function* () {
+      const ids = attachmentCandidateRunIds(threadId, page.items);
+      if (!ids.length) return page;
+      const pending = yield* sql<{ readonly run_id: RunId }>`
+        SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} AND run_id IN ${sql.in(ids)}
+          AND status IN ${sql.in([...activeRunStatuses])}`;
+      return pending.length ? { ...page, attachmentRunIdsPending: new Set(pending.map((row) => row.run_id)) } : page;
+    });
+
   const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
     (options.view === "project-conversation"
-      ? sql.withTransaction(readProjectConversation(threadId, options)).pipe(Effect.map((page): ProjectionTimelinePage => page))
+      ? sql.withTransaction(readProjectConversation(threadId, options).pipe(Effect.flatMap((page) => readAttachmentRunStates(threadId, page))))
       : sql.withTransaction(
         Effect.gen(function* () {
           if (options.itemId === undefined) {
@@ -4906,7 +4920,7 @@ export const makeProjectionStoreSql: Effect.Effect<
             totalItems: candidates.length,
             hasMore: matching.length > page.length,
           };
-        }),
+        }).pipe(Effect.flatMap((page) => readAttachmentRunStates(threadId, page))),
       )
     ).pipe(
       NodeSqliteClient.readOnly,

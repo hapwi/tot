@@ -830,6 +830,7 @@ function timelineItem(input: {
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly projectCoordination?: { readonly firstUserAt: number };
+  readonly attachmentRunPending?: boolean;
   readonly merge?: Pick<OrchestratorMcpThreadTimelineItem, "mergedPullRequests" | "mergeStartsRun"> | undefined;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
   readonly senders: ReadonlyMap<ThreadId, { readonly senderThreadId: ThreadId; readonly senderThreadTitle?: string }>;
@@ -876,7 +877,11 @@ function timelineItem(input: {
     messageId,
     ...input.merge,
     ...(projectActivityOnly ? { projectActivityOnly: true } : {}),
-    ...(message?.attachments.length ? { attachments: message.attachments } : {}),
+    ...(message?.attachments.length ? {
+      attachments: message.attachments,
+      ...(input.attachmentRunPending && item.type === "assistant_message" && !item.text.trim()
+        ? { attachmentRunPending: true as const } : {}),
+    } : {}),
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
     ...(senderId === undefined ? {} : input.senders.get(senderId)),
@@ -2957,6 +2962,8 @@ const make = Effect.gen(function* () {
             return timelineItem({
               row,
               workerProgress: workerView,
+              ...(row.sourceThreadId === target.thread.id && row.visibility === "local" && row.item.runId !== null &&
+                timeline.attachmentRunIdsPending?.has(row.item.runId) ? { attachmentRunPending: true } : {}),
               ...(input.workerDetail ? { workerDetail: true } : {}),
               ...(route ? { projectCoordination: route } : {}),
               maxChars,

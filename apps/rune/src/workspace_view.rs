@@ -3060,6 +3060,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let worker_view = in_worker && !opening;
     let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
         .chain(worker_rows).enumerate().peekable();
+    let revealing_runs = entries.clone().filter_map(|(_, message)| {
+        (message.role == "assistant" && !message.text.trim().is_empty()
+            && (message.streaming || message.id.as_deref().is_some_and(|id| s.stream_reveal.shown(id).is_some())))
+            .then(|| message.thread_run()).flatten()
+    }).collect::<std::collections::HashSet<_>>();
     let outgoing = s.outbox.entries(&s.page);
     let outgoing_slots = if outgoing.is_empty() { Vec::new() } else {
         let rows: std::collections::HashMap<_, _> = s.older_messages.iter().chain(&s.messages).enumerate()
@@ -3126,6 +3131,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant, project) else {
             continue;
         };
+        let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
+        let streaming = message.streaming || paced.is_some();
+        let attachment_only = message.role == "assistant" && message.text.trim().is_empty();
+        let waiting_for_reply = attachment_only && (message.attachment_run_pending
+            || message.thread_run().is_some_and(|run| revealing_runs.contains(&run)));
+        let show_files = !message.photos.is_empty()
+            && (message.role != "assistant" || !(streaming || waiting_for_reply));
+        if attachment_only && !message.photos.is_empty() && !show_files { continue; }
         if unread_before.is_some_and(|id| message.matches_reply(id)) {
             transcript = transcript.child(unread_divider(&c).w(column));
             unread_before = None;
@@ -3134,11 +3147,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             merge_run = None;
         }
         latest_has_live_work = message.streaming;
-        let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
-        let streaming = message.streaming || paced.is_some();
         let paced_body = paced_slice(&message.text, body, paced);
-        let show_files = !message.photos.is_empty()
-            && (message.role != "assistant" || !streaming);
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
         let trailing = mine || in_worker && handoff;
