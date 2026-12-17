@@ -2221,6 +2221,48 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("builds unique dependency cohorts only for bounded thread reads", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("projection-cohort");
+      const now = yield* DateTime.now;
+      const records = yield* store.getThreadRecords(threadId, ["runs", "turnItems"]);
+      const run = records.runs[0]!;
+      const original = records.turnItems[0]!;
+      yield* store.apply({
+        id: EventId.make("event:projection-cohort:resume"),
+        type: "run.updated", threadId, runId: run.id, occurredAt: now,
+        payload: { ...run, status: "running", completedAt: null },
+      });
+      for (let ordinal = 2; ordinal <= 50; ordinal++) {
+        yield* store.apply({
+          id: EventId.make(`event:projection-cohort:item:${ordinal}`),
+          type: "turn-item.updated", threadId, runId: run.id, occurredAt: now,
+          payload: { ...original, id: TurnItemId.make(`item:projection-cohort:${ordinal}`), ordinal },
+        });
+      }
+      const result = yield* Effect.acquireUseRelease(
+        Effect.sync(() => vi.spyOn(JSON, "stringify")),
+        (stringify) => Effect.gen(function* () {
+          const lengths = () => stringify.mock.calls.flatMap(([list]) =>
+            Array.isArray(list) && list.includes(run.id) ? [list.length] : [],
+          );
+          const bounded = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 60 });
+          const boundedLengths = lengths();
+          stringify.mockClear();
+          const full = yield* store.getThreadProjection(threadId);
+          return { bounded, full, boundedLengths, fullLengths: lengths() };
+        }),
+        (stringify) => Effect.sync(() => stringify.mockRestore()),
+      );
+      assert.deepEqual(result.bounded.projection.turnItems, result.full.turnItems);
+      assert.deepEqual(result.bounded.projection.runs, result.full.runs);
+      assert.lengthOf(result.full.turnItems, 50);
+      assert.deepEqual(result.boundedLengths, [1]);
+      assert.deepEqual(result.fullLengths, []);
+    }),
+  );
+
   it.effect("pages complete user turns through SQL regardless of tool count or payload size", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
