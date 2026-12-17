@@ -262,4 +262,8 @@ test("worker provider details publish when only route acceptance and discovery c
   assert.deepEqual(frames, [["work"], ["work"]]);
   assert.equal(afterDiscovery?.upsert[0]?.workers[0]?.providerName, "Provider one");
   assert.equal(afterDiscovery?.upsert[0]?.workers[0]?.model, "Model one");
+
+  store.set(routeKey, { ...store.get<Record<string, unknown>>(routeKey), observedAt: "later" });
+  feed.flush();
+  assert.deepEqual(frames, [["work"], ["work"]]);
 });

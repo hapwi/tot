@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { timelineTurns, turnWork, turnWorkSummary } = await import("../web/src/lib/chat/turns.ts");
+const { timelineTurns, indexTurnWork, turnWorkSummary } = await import("../web/src/lib/chat/turns.ts");
 
 const user = (id: string) =>
   ({ key: `user:${id}`, kind: "message", row: { item: { type: "user_message", id, messageId: id, text: "hi" } } }) as never;
@@ -63,11 +63,29 @@ test("turn work adds each run's own time and counts only visible work", () => {
     item("file_change", { fileName: "a.ts", changes: [{}, {}] }),
     item("dynamic_tool", { toolName: "t3_tot_remember" }),
   ];
-  const work = turnWork(new Set(["r1", "r2"]), items as never, runs as never)!;
+  const work = indexTurnWork(items as never, runs as never)(new Set(["r1", "r2"]))!;
   assert.equal(work.elapsedMs, 60_000);
   assert.equal(work.running, false);
   assert.equal(work.failedRuns, 0);
   assert.equal(turnWorkSummary(work), "ran 2 commands, changed 2 files");
+});
+
+test("one work index summarizes separate and overlapping turns without leaking activity", () => {
+  const at = "2026-11-16T10:00:00Z";
+  const runs = [run("r1", at, at), run("r2", at, null, "running")];
+  const items = [
+    { item: { type: "command_execution", runId: "r1" } },
+    { item: { type: "file_change", runId: "r2", changes: [{}, {}] } },
+    { item: { type: "web_search", runId: "partial" } },
+  ];
+  const workFor = indexTurnWork(items as never, runs as never);
+
+  assert.equal(turnWorkSummary(workFor(new Set(["r1"]))!), "ran 1 command");
+  assert.equal(turnWorkSummary(workFor(new Set(["r2"]))!), "changed 2 files");
+  assert.equal(workFor(new Set(["r2"]))?.running, true);
+  const combined = workFor(new Set(["r1", "r2", "partial"]))!;
+  assert.equal(turnWorkSummary(combined), "searched once, ran 1 command, changed 2 files");
+  assert.equal(workFor(new Set(["partial"])), null);
 });
 
 test("a successful routine retry clears the headline while an independent failed run stays visible", () => {
@@ -76,14 +94,14 @@ test("a successful routine retry clears the headline while an independent failed
     item: { type: "dynamic_tool", runId: "routine", toolName: "tot_routine", status },
   }));
   const routines = [run("routine", ended, ended)];
-  assert.equal(turnWork(new Set(["routine"]), attempts as never, routines as never)?.failedRuns, 0);
+  assert.equal(indexTurnWork(attempts as never, routines as never)(new Set(["routine"]))?.failedRuns, 0);
   const runs = [
     ...routines,
     run("other", ended, ended, "failed"),
     run("original", ended, ended, "failed"),
     { ...run("restart", ended, ended), restartContinuationOfRunId: "original" },
   ];
-  assert.equal(turnWork(new Set(runs.map((r) => r.id)), [], runs as never)?.failedRuns, 1);
+  assert.equal(indexTurnWork([], runs as never)(new Set(runs.map((r) => r.id)))?.failedRuns, 1);
 });
 
 test("finished turns exclude inherited work time and time queued before execution", () => {
@@ -94,7 +112,7 @@ test("finished turns exclude inherited work time and time queued before executio
     { ...run("wake", requested, completed), startedAt: "2026-11-18T01:00:07Z", workStartedAt: inherited },
     { ...run("cancelled", inherited, completed, "cancelled"), startedAt: null },
   ];
-  const work = turnWork(new Set(["wake", "cancelled"]), [], runs as never)!;
+  const work = indexTurnWork([], runs as never)(new Set(["wake", "cancelled"]))!;
   assert.equal(work.elapsedMs, 25_000);
 });
 

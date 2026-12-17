@@ -136,30 +136,43 @@ const leadText = (text: string) => {
   );
 };
 
-/** Summarizes the visible work of a turn's runs. Internal bookkeeping never counts as work. */
-export function turnWork(
-  runIds: ReadonlySet<string>,
-  items: Projection["visibleTurnItems"],
-  runs: Projection["runs"],
-): TurnWork | null {
-  const own = runs.filter((run) => runIds.has(String(run.id)));
-  if (!own.length) return null;
-  const work = items
-    .map(({ item }) => item)
-    .filter(
-      (item) =>
-        item.runId &&
-        runIds.has(String(item.runId)) &&
-        isActivityItem(item) &&
-        !internalBackgroundItem(item),
-    );
-  const counts = { commands: 0, files: 0, searches: 0, tools: 0 };
-  for (const item of work) {
+type WorkCounts = TurnWork["counts"];
+const emptyCounts = (): WorkCounts => ({ commands: 0, files: 0, searches: 0, tools: 0 });
+
+export function indexTurnWork(items: Projection["visibleTurnItems"], runs: Projection["runs"]) {
+  const runsById = new Map(runs.map((run) => [String(run.id), run]));
+  const countsByRun = new Map<string, WorkCounts>();
+  for (const { item } of items) {
+    if (!item.runId || !isActivityItem(item) || internalBackgroundItem(item)) continue;
+    const id = String(item.runId);
+    let counts = countsByRun.get(id);
+    if (!counts) {
+      counts = emptyCounts();
+      countsByRun.set(id, counts);
+    }
     if (item.type === "command_execution") counts.commands++;
     else if (item.type === "file_change") counts.files += Math.max(item.changes?.length ?? 0, 1);
     else if (item.type === "file_search" || item.type === "web_search") counts.searches++;
     else if (item.type === "dynamic_tool") counts.tools++;
   }
+  return (runIds: ReadonlySet<string>): TurnWork | null => {
+    const own: Projection["runs"][number][] = [];
+    const counts = emptyCounts();
+    for (const id of runIds) {
+      const run = runsById.get(id);
+      if (run) own.push(run);
+      const activity = countsByRun.get(id);
+      if (!activity) continue;
+      counts.commands += activity.commands;
+      counts.files += activity.files;
+      counts.searches += activity.searches;
+      counts.tools += activity.tools;
+    }
+    return own.length ? summarizeTurnWork(own, counts) : null;
+  };
+}
+
+function summarizeTurnWork(own: Projection["runs"], counts: WorkCounts): TurnWork {
   const running = own.some((run) => UNFINISHED.has(String(run.status)));
   const ownById = new Map(own.map((run) => [run.id, run]));
   const recovered = new Set<string>();

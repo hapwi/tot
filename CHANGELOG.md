@@ -8,7 +8,7 @@ Candidate: 2.30.2
 - Faster app and backend startup by lazy-loading optional voice, Office, provider SDK, and database migration modules and enabling bytecode compile caching.
 - Faster host connections and reconnects over local networks and Tailscale with pre-encoded state snapshots, Brotli compression, conditional ETag validation, and tuned HTTP keep-alive and gzip decoding in the desktop client.
 - Faster thread opening, scrolling, sidebar hydration, and event replay through fast projection payload decoding, pipelined SQLite reads, incremental replay updates, and indexed message paging.
-- Faster streaming and lower UI overhead by narrowing web store and chat subscriptions, preserving historical timeline row identity during token streaming, and avoiding unnecessary background-poll re-renders.
+- Faster streaming and lower UI overhead by narrowing web store and chat subscriptions, preserving historical timeline row identity during token streaming, avoiding unnecessary background-poll re-renders, and indexing work summaries once per timeline update.
 
 ### Fixed
 

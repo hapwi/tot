@@ -19,7 +19,7 @@ type ProjectionRead = ReadStore & {
   selections: ReturnType<typeof acceptedSelections> | null;
   queueByWorkId: Map<string, unknown> | null;
   preloadMessages: (page: MessageRow[]) => void;
-  preloadWork: (rows: WorkRow[]) => void;
+  preloadWork: (rows: WorkRow[], needsProjection: (id: string) => boolean) => void;
 };
 type ProjectorOptions = {
   store: Store;
@@ -192,11 +192,12 @@ function reader(store: Store): ProjectionRead {
       CROSS JOIN settings s ON s.key = k.value`).all(JSON.stringify(keys));
     for (const row of rows) settings.set(String(row.key), JSON.parse(String(row.value)));
   };
-  const preloadWork = (workRows: WorkRow[]) => {
+  const preloadWork = (workRows: WorkRow[], needsProjection: (id: string) => boolean) => {
     if (!workRows.length) return;
     const keys = new Set<string>(["discovery", "queue", "connection"]);
     for (const row of workRows) {
       keys.add(`work-kind:${row.id}`);
+      if (!needsProjection(row.id)) continue;
       keys.add(`workers:${row.id}`);
       keys.add(`work-source:${row.id}`);
       keys.add(`work-environment:${row.id}`);
@@ -583,7 +584,7 @@ export class StateProjector {
         const workRows = this.store
           .statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`)
           .all() as unknown as WorkRow[];
-        store.preloadWork(workRows);
+        store.preloadWork(workRows, (id) => !this.workCache.has(id));
         result.work = workRows
           .filter((row) => store.get(`work-kind:${row.id}`) !== "provider-control")
           .map((row) => this.cachedWork(row, store));

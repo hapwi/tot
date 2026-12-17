@@ -68,7 +68,7 @@ import {
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
 import { PersonaSpeaker, TotTurn } from "./turn";
-import { timelineTurns, turnWork, type TurnMark, type TurnWork } from "@/lib/chat/turns";
+import { timelineTurns, indexTurnWork, type TurnMark, type TurnWork } from "@/lib/chat/turns";
 import { ImageGeneration } from "./image-generation";
 import { RoutineRunCard } from "./routine-run-card";
 import { WorktreeCleanupCards } from "./worktree-cleanup-card";
@@ -684,9 +684,10 @@ export function DirectTimeline({
   );
   const works = useMemo(() => {
     const map = new Map<string, TurnWork | null>();
-    if (turns)
-      for (const [turn, runIds] of turns.runs)
-        map.set(turn, turnWork(runIds, items, projectionRuns ?? []));
+    if (turns) {
+      const workFor = indexTurnWork(items, projectionRuns ?? []);
+      for (const [turn, runIds] of turns.runs) map.set(turn, workFor(runIds));
+    }
     return map;
   }, [turns, items, projectionRuns]);
   const liveRunId =
