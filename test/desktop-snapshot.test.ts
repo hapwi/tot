@@ -173,6 +173,52 @@ test("public Latest skips current targets, renews near expiry, and never rolls a
   assert.throws(() => plan({ ...published(), signature: "invalid" }), /Invalid Latest signature/);
 });
 
+test("automatic Latest waits six hours since publication, not pointer renewal", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pub = publicKey.export({ format: "jwk" }).x!;
+  const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+  const sha = "a".repeat(40);
+  const prior = "b".repeat(40);
+  const now = 2_000_000;
+  const cutoff = now - 6 * 3600;
+  let linuxPublished = cutoff - 100;
+  let macPublished = cutoff + 1;
+  let invalid = false;
+  let historyReads = 0;
+  const pointers = (target: string, current = false) => signSnapshot({
+    schemaVersion: 1, channel: "snapshot", sourceRepository: "hapwi/tot", sourceBranch: "main",
+    sourceCommit: current ? sha : prior, sequence: current ? 20 : 19, target,
+    issuedAt: now - 50, expiresAt: now + 3 * 86400,
+  }, pem, pub);
+  const read = (path: string) => {
+    if (path.includes("/releases/tags/")) {
+      assert.match(path, new RegExp(`^repos/hapwi/tot-releases/releases/tags/snapshot-19-${prior}-(linux-x64|darwin-arm64)$`));
+      const publishedAt = path.endsWith("linux-x64") ? linuxPublished : macPublished;
+      return { tag_name: path.split("/").at(-1), immutable: !invalid, draft: false,
+        prerelease: true, published_at: new Date(publishedAt * 1000).toISOString() };
+    }
+    assert.match(path, /check-runs/);
+    historyReads++;
+    return [{ check_runs: [] }];
+  };
+  const plan = (scheduled: boolean, current?: string) => planPublicLatest(
+    sha, 20, pub, read, (target) => pointers(target, target === current || current === "both"), now, scheduled,
+  );
+
+  assert.deepEqual(plan(true), { include: [], promote: [], retryAfter: now + 1 });
+  assert.equal(historyReads, 0);
+  assert.equal(plan(false).include.length, 2);
+  assert.deepEqual(plan(true, "linux-x64").promote, [{ target: "darwin-arm64", mode: "build" }]);
+  assert.deepEqual(plan(true, "both"), { include: [], promote: [] });
+
+  macPublished = cutoff;
+  assert.equal(plan(true).include.length, 2);
+  linuxPublished = cutoff + 30;
+  assert.equal(plan(true).retryAfter, now + 30);
+  invalid = true;
+  assert.throws(() => plan(true), /Could not verify the Latest release time/);
+});
+
 test("public Latest retries publication using the exact retained package rather than rebuilding it", () => {
   const { publicKey } = generateKeyPairSync("ed25519");
   const pub = publicKey.export({ format: "jwk" }).x!;

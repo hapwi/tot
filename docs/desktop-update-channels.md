@@ -148,11 +148,16 @@ not have this configuration stays on Stable.
 ### Building Latest snapshots
 
 **Tot Latest snapshots** checks the exact `main` commit selected by GitHub
-Actions at 00:17, 06:17, 12:17 and 18:17 UTC. GitHub can delay or drop scheduled
-runs. A later tick checks the current tip without replaying the missed commits.
+Actions at :17 and :47 every hour. GitHub can delay or drop scheduled runs. A later tick checks the current tip without replaying the missed commits.
 A queued run whose commit is no longer the tip skips packaging. Runs serialize
 with each other, not with Stable. Use **Run workflow** on `main` only when
 authorized to check sooner. Do not build Latest locally.
+
+On the public feed, automatic builds for a new commit wait at least six hours
+after the newest publication backing either platform's signed pointer. This uses
+the immutable prerelease publication time, not the pointer signing time. A
+manual run can check sooner; repairing an incomplete platform or renewing a
+pointer for an already-published commit does not start a new six-hour wait.
 
 Scheduled and ordinary manual runs skip both platforms when both published Stable
 manifests verify against GitHub metadata, agree on the released source, and that

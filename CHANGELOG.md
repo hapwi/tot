@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Latest checks for new builds twice an hour, so a missed check can recover sooner without publishing on every merge.
+
 - Latest updates show the actual build version first, with the feed date separately. New Latest releases include verified changelog notes when available.
 - Update all can include linked desktop hosts on Stable or Latest without changing their selected channels.
 
