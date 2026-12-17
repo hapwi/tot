@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Desktop Settings groups related controls with clearer summaries and responsive layouts. Search can take you straight to common controls. Apps & connections is now Extensions under Tools; connected accounts and MCP tools are unchanged.
+- Desktop Settings edit forms make Save and Cancel clearer, keep drafts when a save fails, and let Escape dismiss an open confirmation without closing Settings.
 - Desktop Settings makes pages easier to find and lets you choose separate, device-local fonts for the interface and conversation text. OpenMono stays available for both, and code keeps its monospace face.
 - The dictation waveform shows recording without a separate red status dot. Finish and Cancel stay in place.
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.

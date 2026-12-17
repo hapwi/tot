@@ -51,6 +51,9 @@ struct DesktopCheck {
 /// Outcome of a generic settings mutation so `poll()` can refresh the right tab cleanly.
 pub(crate) enum MutationOutcome {
     ProjectGroupCreated,
+    MemoryEdited(String),
+    PersonaSaved { id: String, previous_id: Option<String> },
+    RoutineSaved(String),
     Notice {
         message: String,
         reload: ReloadTarget,
@@ -672,8 +675,40 @@ impl DesktopSurfacesState {
         }
     }
 
+    /// Cancel a visible confirmation before dismissing the Settings surface.
+    /// This only clears UI intent; it never submits or rolls back a host operation.
+    pub(crate) fn cancel_settings_confirmation(&mut self) -> bool {
+        match self.settings_tab {
+            SettingsTab::Memory => self.memory_confirm_forget_id.take().is_some(),
+            SettingsTab::Projects if self.project_inspection.is_some() => {
+                self.cancel_project_delete();
+                true
+            }
+            SettingsTab::Personas => self.persona_confirm_delete_id.take().is_some(),
+            SettingsTab::Routines => self.routine_confirm_delete_id.take().is_some(),
+            SettingsTab::Providers => {
+                self.provider_confirm_update_id.take().is_some()
+                    | self.provider_confirm_remove_id.take().is_some()
+            }
+            SettingsTab::Apps => self.app_conn_confirm_remove_id.take().is_some(),
+            SettingsTab::HostDevices => {
+                self.device_confirm_revoke_id.take().is_some()
+                    | self.env_confirm_remove_key.take().is_some()
+                    | self.host_link_confirm_remove_id.take().is_some()
+            }
+            SettingsTab::Updates => {
+                self.fleet.confirm.take().is_some()
+                    | std::mem::take(&mut self.client_update_confirm_install)
+            }
+            _ => false,
+        }
+    }
+
     pub fn close(&mut self) -> bool {
         self.settings_over_usage = false;
+        if self.active == Some(DesktopSurface::Settings) {
+            self.cancel_settings_confirmation();
+        }
         self.close_composer_model_picker();
         self.pending_credit_redeem = None;
         self.active_pairing = None;
@@ -687,6 +722,9 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab) {
+        if tab != self.settings_tab {
+            self.cancel_settings_confirmation();
+        }
         self.close_composer_model_picker();
         self.fleet.confirm = None;
         self.client_update_confirm_install = false;
@@ -906,16 +944,6 @@ impl DesktopSurfacesState {
         if let Some(result) = self.providers_load.take() {
             match result {
                 Ok(data) => {
-                    if self.apps_provider_id.is_none()
-                        && let Some(first) = data.providers.first()
-                    {
-                        self.apps_provider_id = Some(first.instance_id.clone());
-                        if self.settings_tab == SettingsTab::Apps
-                            && self.apps_subtab == AppsSubTab::ProviderApps
-                        {
-                            self.request_plugins_load();
-                        }
-                    }
                     if (self.provider_add_driver.is_empty()
                         || !data.drivers.iter().any(|d| d == &self.provider_add_driver))
                         && let Some(first_driver) = data.drivers.first()
@@ -923,6 +951,12 @@ impl DesktopSurfacesState {
                         self.provider_add_driver = first_driver.clone();
                     }
                     self.providers_data = Some(data);
+                    if self.reconcile_apps_provider()
+                        && self.settings_tab == SettingsTab::Apps
+                        && self.apps_subtab == AppsSubTab::ProviderApps
+                    {
+                        self.request_plugins_load();
+                    }
                     self.set_settings_read_error(SettingsTab::Providers, None);
                 }
                 Err(error) => self.set_settings_read_error(SettingsTab::Providers, Some(error)),
@@ -973,7 +1007,11 @@ impl DesktopSurfacesState {
 
         if let Some(result) = self.plugins_load.take() {
             let error = match result {
-                Ok(data) => { self.plugins_data = Some(data); None }
+                Ok(data) if Some(data.instance_id.as_str()) == self.apps_provider_id.as_deref() => {
+                    self.plugins_data = Some(data);
+                    None
+                }
+                Ok(_) => Some("The host returned extensions for a different provider profile. Try Refresh.".into()),
                 Err(error) => Some(error),
             };
             if self.apps_subtab == AppsSubTab::ProviderApps {
@@ -1229,6 +1267,30 @@ impl DesktopSurfacesState {
                         ReloadTarget::Apps => self.request_apps_load(),
                         ReloadTarget::HostDevices => self.request_host_devices_load(),
                     }
+                }
+                Ok(MutationOutcome::PersonaSaved { id, previous_id }) => {
+                    if self.persona_id.text.trim() == id && self.persona_edit_previous_id == previous_id {
+                        self.reset_persona_form();
+                    }
+                    self.settings_notice = Some("Persona saved.".into());
+                    self.settings_error = None;
+                    self.request_personas_load();
+                }
+                Ok(MutationOutcome::RoutineSaved(id)) => {
+                    if self.routine_editing_id.as_deref() == Some(id.as_str()) {
+                        self.routine_editing_id = None;
+                    }
+                    self.settings_notice = Some("Routine updated.".into());
+                    self.settings_error = None;
+                    self.request_routines_load(true);
+                }
+                Ok(MutationOutcome::MemoryEdited(id)) => {
+                    if self.memory_editing_id.as_deref() == Some(id.as_str()) {
+                        self.memory_editing_id = None;
+                    }
+                    self.settings_error = None;
+                    self.settings_notice = Some("Memory saved.".into());
+                    self.request_memory_load();
                 }
                 Ok(MutationOutcome::ProjectGroupCreated) => {
                     self.group_members = None;
@@ -1529,12 +1591,35 @@ impl DesktopSurfacesState {
             .request((), move |_| client.fetch_provider_plugins(&instance_id));
     }
 
-    pub(crate) fn request_apps_load(&mut self) {
-        if self.providers_data.is_none() {
-            self.request_providers_load();
+    fn reconcile_apps_provider(&mut self) -> bool {
+        let Some(data) = &self.providers_data else { return false; };
+        let selected = self.apps_provider_id.as_deref();
+        if data.providers.iter().any(|row| Some(row.instance_id.as_str()) == selected) {
+            return false;
         }
+        let next = data.providers.iter().find(|row| row.enabled)
+            .or_else(|| data.providers.first()).map(|row| row.instance_id.clone());
+        if next == self.apps_provider_id {
+            return false;
+        }
+        self.apps_provider_id = next;
+        self.plugins_load.cancel();
+        self.plugins_data = None;
+        if self.apps_subtab == AppsSubTab::ProviderApps {
+            self.set_settings_read_error(SettingsTab::Apps, None);
+        }
+        true
+    }
+
+    pub(crate) fn request_apps_load(&mut self) {
         match self.apps_subtab {
-            AppsSubTab::ProviderApps => self.request_plugins_load(),
+            AppsSubTab::ProviderApps => {
+                if self.providers_data.is_none() && !self.providers_load.is_pending() {
+                    self.request_providers_load();
+                }
+                self.reconcile_apps_provider();
+                self.request_plugins_load();
+            }
             AppsSubTab::DirectConnections => {
                 let client = self.client.clone();
                 self.apps_load
@@ -1981,12 +2066,16 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn save_memory_edit(&mut self, entry: MemoryEntry) {
-        let next_val = self.memory_edit_draft.text.trim().to_owned();
-        if next_val.is_empty() {
+        if self.mutation.is_pending()
+            || entry.status == "note"
+            || self.memory_editing_id.as_deref() != Some(entry.stable_id().as_str())
+        {
             return;
         }
-        self.memory_editing_id = None;
-        self.run_memory_mutation(entry, "edit", Some(next_val));
+        let next_val = self.memory_edit_draft.text.trim().to_owned();
+        if !next_val.is_empty() && next_val != entry.value.trim() {
+            self.run_memory_mutation(entry, "edit", Some(next_val));
+        }
     }
 
     pub(crate) fn run_memory_mutation(
@@ -2001,10 +2090,13 @@ impl DesktopSurfacesState {
         }
         self.memory_confirm_forget_id = None;
         self.settings_error = None;
-        self.settings_notice = Some("Updating memory…".into());
+        self.settings_notice = Some(if action == "edit" { "Saving memory…" } else { "Updating memory…" }.into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             client.mutate_memory(&entry, action, value.as_deref())?;
+            if action == "edit" {
+                return Ok(MutationOutcome::MemoryEdited(entry.stable_id()));
+            }
             Ok(MutationOutcome::Notice {
                 message: "Memory updated.".into(),
                 reload: ReloadTarget::Memory,
@@ -2188,16 +2280,12 @@ impl DesktopSurfacesState {
         let name = self.persona_name.text.trim().to_owned();
         let desc = self.persona_description.text.trim().to_owned();
         let instr = self.persona_instructions.text.clone();
-        self.reset_persona_form();
         self.settings_error = None;
         self.settings_notice = Some("Saving persona…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             client.save_persona(prev.as_deref(), &id, &name, &desc, &instr)?;
-            Ok(MutationOutcome::Notice {
-                message: "Persona saved.".into(),
-                reload: ReloadTarget::Personas,
-            })
+            Ok(MutationOutcome::PersonaSaved { id: id.clone(), previous_id: prev.clone() })
         });
     }
 
@@ -2228,16 +2316,12 @@ impl DesktopSurfacesState {
     pub(crate) fn save_routine_edit(&mut self, id: String) {
         let title = self.routine_edit_title.text.trim().to_owned();
         let prompt = self.routine_edit_prompt.text.trim().to_owned();
-        self.routine_editing_id = None;
         self.settings_error = None;
         self.settings_notice = Some("Updating routine…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             client.update_routine(&id, &title, &prompt)?;
-            Ok(MutationOutcome::Notice {
-                message: "Routine updated.".into(),
-                reload: ReloadTarget::Routines,
-            })
+            Ok(MutationOutcome::RoutineSaved(id.clone()))
         });
     }
 
@@ -2438,6 +2522,7 @@ impl DesktopSurfacesState {
             self.provider_add_driver = view.drivers.first().cloned().unwrap_or_default();
         }
         self.providers_data = Some(view);
+        self.reconcile_apps_provider();
         self.provider_editing_id = None;
         self.settings_notice = Some(message);
         self.settings_error = None;
@@ -2828,9 +2913,8 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn open_apps_for_provider(&mut self, instance_id: String) {
-        self.apps_provider_id = Some(instance_id);
+        self.set_apps_provider(instance_id);
         self.apps_subtab = AppsSubTab::ProviderApps;
-        self.set_settings_read_error(SettingsTab::Apps, None);
         self.select_settings_tab(SettingsTab::Apps);
     }
 
@@ -2841,9 +2925,20 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn select_apps_provider(&mut self, instance_id: String) {
+        if self.mutation.is_pending() {
+            return;
+        }
+        self.set_apps_provider(instance_id);
+        self.request_plugins_load();
+    }
+
+    fn set_apps_provider(&mut self, instance_id: String) {
+        if self.apps_provider_id.as_deref() != Some(instance_id.as_str()) {
+            self.plugins_load.cancel();
+            self.plugins_data = None;
+        }
         self.apps_provider_id = Some(instance_id);
         self.set_settings_read_error(SettingsTab::Apps, None);
-        self.request_plugins_load();
     }
 
     pub(crate) fn run_plugin_action(
