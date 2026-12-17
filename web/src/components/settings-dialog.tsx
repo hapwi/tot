@@ -36,26 +36,22 @@ import {
 } from "@/hooks/use-update-everything";
 import { hostedHere, savePlan } from "@/lib/update-everything";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { useHasActiveWork, useMeta, useDiscoveryProjects } from "@/state/selectors";
+import {
+  useHasActiveWork,
+  useMeta,
+  useStoreSelector,
+  useDiscoveryProjects,
+} from "@/state/selectors";
 import { Routines } from "@/components/routines";
 import { ActAsSettings } from "@/components/act-as";
 import { mobileWorkbenchQuery } from "@/lib/workbench";
 import type { Meta } from "@/state/tot-store";
-import { HapstackSettings } from "@/components/hapstack-settings";
 import { HostConnections } from "@/components/host-connections";
 import { ProjectSettings } from "@/components/project-settings";
-import { WorkerEnvironments } from "@/components/worker-environments";
-import { TotHostLinksSettings } from "@/components/tot-host-links";
-import { HostUpdateSettings } from "@/components/host-update-settings";
 import { ModelPicker } from "@/components/model-picker";
-import { CustomStyleSettings } from "@/components/custom-style-settings";
-import { ThemeLibrary, ThemeModePicker } from "@/components/theme-picker";
 import { usePreferences } from "@/components/preferences";
-import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
 import { PushSettings } from "@/components/push-settings";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
-import { MemorySettings } from "@/components/memory-settings";
-import { TotChatSettings } from "@/components/tot-chat-settings";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -75,6 +71,56 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
+const HapstackSettings = lazy(() =>
+  import("@/components/hapstack-settings").then((module) => ({ default: module.HapstackSettings })),
+);
+
+const MemorySettings = lazy(() =>
+  import("@/components/memory-settings").then((module) => ({ default: module.MemorySettings })),
+);
+
+const HostUpdateSettings = lazy(() =>
+  import("@/components/host-update-settings").then((module) => ({
+    default: module.HostUpdateSettings,
+  })),
+);
+
+const WorkerEnvironments = lazy(() =>
+  import("@/components/worker-environments").then((module) => ({
+    default: module.WorkerEnvironments,
+  })),
+);
+
+const TotHostLinksSettings = lazy(() =>
+  import("@/components/tot-host-links").then((module) => ({
+    default: module.TotHostLinksSettings,
+  })),
+);
+
+const ProviderCoordinatorSettings = lazy(() =>
+  import("@/components/provider-coordinator-settings").then((module) => ({
+    default: module.ProviderCoordinatorSettings,
+  })),
+);
+
+const TotChatSettings = lazy(() =>
+  import("@/components/tot-chat-settings").then((module) => ({ default: module.TotChatSettings })),
+);
+
+const ThemeLibrary = lazy(() =>
+  import("@/components/theme-picker").then((module) => ({ default: module.ThemeLibrary })),
+);
+
+const ThemeModePicker = lazy(() =>
+  import("@/components/theme-picker").then((module) => ({ default: module.ThemeModePicker })),
+);
+
+const CustomStyleSettings = lazy(() =>
+  import("@/components/custom-style-settings").then((module) => ({
+    default: module.CustomStyleSettings,
+  })),
+);
 
 const ProviderSettings = lazy(() =>
   import("@/components/provider-settings").then((module) => ({ default: module.ProviderSettings })),
@@ -290,29 +336,25 @@ function SettingsPageBody({ active, children }: { active: boolean; children: Rea
   return active || visited ? <PanelLoadBoundary>{children}</PanelLoadBoundary> : null;
 }
 
-export function SettingsDialog({
+function SettingsPages({
   open,
-  onOpenChange,
-  embedded = false,
-  initialAppsProvider,
-  onOpenProviderApps,
-  tab: requestedTab,
+  embedded,
+  wide,
+  tab,
   onTabChange,
   onError,
   refresh,
-}: SettingsDialogProps) {
-  const state = useMeta();
-  const projects = useDiscoveryProjects();
-  const mobile = useMediaQuery(mobileWorkbenchQuery);
-  const tab = deriveSettingsDialogTab(mobile, requestedTab);
-  const client = useClientVersion();
-  const wide = useMediaQuery("(min-width: 640px)");
-  const save = usePreferenceSaver(onError, refresh);
-  const [appsProvider, setAppsProvider] = useState<string | null>(initialAppsProvider ?? null);
-  const [query, setQuery] = useState("");
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const visiblePages = deriveSettingsDialogVisiblePages(mobile, terms);
-  const visiblePageSet = new Set(visiblePages);
+  save,
+  appsProvider,
+  setAppsProvider,
+  onOpenProviderApps,
+}: Omit<SettingsDialogProps, "onOpenChange" | "initialAppsProvider"> & {
+  wide: boolean;
+  save: SavePreferences;
+  appsProvider: string | null;
+  setAppsProvider: (id: string | null) => void;
+}) {
+  const hapstack = useStoreSelector((state) => state.meta!.hapstack);
   const page = (value: SettingsTab, children: ReactNode) => {
     if (embedded) return value === tab ? <PanelLoadBoundary>{children}</PanelLoadBoundary> : null;
     const info = settingsPages.find((entry) => entry.tab === value)!;
@@ -359,7 +401,7 @@ export function SettingsDialog({
       </TabsContent>
     );
   };
-  const pages = (
+  return (
     <>
       {page("instructions", <GeneralPage open={open} save={save} />)}
       {page("memory", <MemorySettings active={open && tab === "memory"} />)}
@@ -367,7 +409,6 @@ export function SettingsDialog({
       {page(
         "providers",
         <ProvidersPage
-          state={state}
           save={save}
           onError={onError}
           refresh={refresh}
@@ -391,16 +432,13 @@ export function SettingsDialog({
       {page(
         "routines",
         open && tab === "routines" ? (
-          <Routines embedded projects={projects} onClose={() => onTabChange("instructions")} />
+          <RoutineSettings onClose={() => onTabChange("instructions")} />
         ) : null,
       )}
       {page("actas", open && tab === "actas" ? <ActAsSettings /> : null)}
       {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
       {page("workers", <ProjectSettings compact={embedded} onError={onError} />)}
-      {page(
-        "hapstack",
-        <HapstackSettings hapstack={state.hapstack} save={save} onError={onError} />,
-      )}
+      {page("hapstack", <HapstackSettings hapstack={hapstack} save={save} onError={onError} />)}
       {page(
         "updates",
         <UpdatesPage
@@ -410,6 +448,48 @@ export function SettingsDialog({
         />,
       )}
     </>
+  );
+}
+
+function RoutineSettings({ onClose }: { onClose: () => void }) {
+  const projects = useDiscoveryProjects();
+  return <Routines embedded projects={projects} onClose={onClose} />;
+}
+
+export function SettingsDialog({
+  open,
+  onOpenChange,
+  embedded = false,
+  initialAppsProvider,
+  onOpenProviderApps,
+  tab: requestedTab,
+  onTabChange,
+  onError,
+  refresh,
+}: SettingsDialogProps) {
+  const mobile = useMediaQuery(mobileWorkbenchQuery);
+  const tab = deriveSettingsDialogTab(mobile, requestedTab);
+  const wide = useMediaQuery("(min-width: 640px)");
+  const save = usePreferenceSaver(onError, refresh);
+  const [appsProvider, setAppsProvider] = useState<string | null>(initialAppsProvider ?? null);
+  const [query, setQuery] = useState("");
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const visiblePages = deriveSettingsDialogVisiblePages(mobile, terms);
+  const visiblePageSet = new Set(visiblePages);
+  const pages = (
+    <SettingsPages
+      open={open}
+      embedded={embedded}
+      wide={wide}
+      tab={tab}
+      onTabChange={onTabChange}
+      onError={onError}
+      refresh={refresh}
+      save={save}
+      appsProvider={appsProvider}
+      setAppsProvider={setAppsProvider}
+      onOpenProviderApps={onOpenProviderApps}
+    />
   );
   if (embedded) return pages;
   return (
@@ -525,11 +605,7 @@ export function SettingsDialog({
               </div>
             )}
             <div className="hidden px-3 pt-2 pb-3.5 sm:block">
-              <VersionLine
-                app={client.version}
-                appLabel={client.label}
-                host={state.service?.version ?? null}
-              />
+              <VersionLine />
             </div>
           </nav>
           {pages}
@@ -556,15 +632,9 @@ function HostDevicesPage({ onError }: { onError: (message: string) => void }) {
  * One quiet, centered "vX.Y.Z". When this app and its host differ, the line names both in its
  * tooltip and accessible label; the Updates page shows each version in full.
  */
-function VersionLine({
-  app,
-  appLabel,
-  host,
-}: {
-  app: string | null;
-  appLabel: string;
-  host: string | null;
-}) {
+function VersionLine() {
+  const { version: app, label: appLabel } = useClientVersion();
+  const host = useStoreSelector((state) => state.meta?.service?.version ?? null);
   const shown = app ?? host;
   const mismatch = Boolean(app && host && app !== host);
   const detail = mismatch ? `${appLabel} v${app} · Host v${host}` : undefined;
@@ -1083,18 +1153,17 @@ function AppearancePage({
 }
 
 function ProvidersPage({
-  state,
   save,
   onError,
   refresh,
   onOpenApps,
 }: {
-  state: Meta;
   save: SavePreferences;
   onError: (message: string) => void;
   refresh: () => Promise<void>;
   onOpenApps: (instanceId: string) => void;
 }) {
+  const state = useMeta();
   const activeWork = useHasActiveWork();
   return (
     <>
