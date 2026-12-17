@@ -103,6 +103,8 @@ import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases, newerVersion, latestGitHubProjectRelease } from "./desktop-releases.ts";
 import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { brotliCompress, constants as zlib } from "node:zlib";
+import { promisify } from "node:util";
 import { readFileSync, existsSync, createReadStream, statSync } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
 import { homedir, hostname } from "node:os";
@@ -938,6 +940,45 @@ function json(
   value: unknown,
 ) {
   return sendResponse(res.req, res, status, JSON.stringify(value), "application/json");
+}
+const compressStateBrotli = promisify(brotliCompress);
+const stateBrotliOptions = {
+  params: { [zlib.BROTLI_PARAM_QUALITY]: 6, [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT },
+};
+
+function prefersStateBrotli(header: string | undefined) {
+  const quality = new Map<string, number>();
+  for (const entry of (header ?? "").toLowerCase().split(",")) {
+    const coding = /^\s*(br|gzip|identity|\*)\s*(?:;\s*q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?\s*$/.exec(entry);
+    if (coding) quality.set(coding[1], Number(coding[2] ?? 1));
+  }
+  const br = quality.get("br") ?? 0;
+  return br > 0 && br >= Math.max(quality.get("gzip") ?? quality.get("*") ?? 0, quality.get("identity") ?? 0);
+}
+
+async function sendRemoteState(
+  req: IncomingMessage,
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+  value: unknown,
+) {
+  const body = Buffer.from(JSON.stringify(value));
+  if (body.length >= 4096 && body.length <= 1024 * 1024 &&
+      prefersStateBrotli(req.headers["accept-encoding"])) {
+    const bytes = await compressStateBrotli(body, stateBrotliOptions).catch(() => null);
+    if (res.destroyed) return;
+    if (bytes && bytes.length < body.length) {
+      const vary = res.getHeader("vary");
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": bytes.length,
+        "content-encoding": "br",
+        vary: vary ? `${vary}, Accept-Encoding` : "Accept-Encoding",
+      });
+      res.end(req.method === "HEAD" ? undefined : bytes);
+      return;
+    }
+  }
+  return sendResponse(req, res, 200, body, "application/json");
 }
 function cacheClientAsset(
   res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
@@ -3450,7 +3491,9 @@ const server = createServer(async (req, res) => {
       if (nativeView) void chatProvider.syncPublicFacts().catch(() => {});
       else await chatProvider.syncPublicFacts();
       const snapshot = state(pageLimit(url.searchParams.get("messages")));
-      return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot);
+      const value = nativeView ? nativeStateView(snapshot) : snapshot;
+      if (access.device && pairing.remoteRequest(req)) return await sendRemoteState(req, res, value);
+      return json(res, 200, value);
     }
     if (url.pathname === "/api/state/delta") {
       const delta = stateFeed.delta(
