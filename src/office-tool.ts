@@ -3,8 +3,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import {
   officeBytes,
   officePath,
@@ -60,6 +58,10 @@ async function start(target: string, revision?: string) {
   if (revision && revision !== file.revision)
     throw new Error("Selection is stale. Reopen without revision and locate the passage again.");
   await checkOffice(target, file.bytes);
+  const [{ Client }, { StdioClientTransport }] = await Promise.all([
+    import("@modelcontextprotocol/client"),
+    import("@modelcontextprotocol/client/stdio"),
+  ]);
   const ext = extname(target).toLowerCase();
   const root = await mkdtemp(join(tmpdir(), "tot-office-"));
   const client = new Client({ name: "tot", version: "1" });

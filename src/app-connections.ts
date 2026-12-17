@@ -1,16 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import {
-  auth,
+import type {
   Client,
-  StreamableHTTPClientTransport,
-  UnauthorizedError,
-  type OAuthClientProvider,
-  type OAuthDiscoveryState,
-  type StoredOAuthClientInformation,
-  type StoredOAuthTokens,
-  type Tool,
+  OAuthClientProvider,
+  OAuthDiscoveryState,
+  StoredOAuthClientInformation,
+  StoredOAuthTokens,
+  Tool,
 } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { appConnectionFetch, appHttpsUrl } from "./app-connection-network.ts";
 import {
   sessionKey,
@@ -20,6 +16,16 @@ import {
 } from "./shared/app-connections.ts";
 import { discoverMcp, publicMcp, type HostMcp } from "./mcp-discovery.ts";
 import type { Store } from "./store.ts";
+
+type McpClientModule = typeof import("@modelcontextprotocol/client");
+let mcpClient: Promise<McpClientModule> | undefined;
+let unauthorizedError: McpClientModule["UnauthorizedError"] | undefined;
+function loadMcpClient() {
+  return (mcpClient ??= import("@modelcontextprotocol/client").then((sdk) => {
+    unauthorizedError = sdk.UnauthorizedError;
+    return sdk;
+  }));
+}
 
 type Attempt = {
   state: string;
@@ -71,6 +77,7 @@ type LocalSession = {
 };
 export class AppConnections {
   private local = new Map<string, LocalSession>();
+  private localEpoch = 0;
   private async stopLocal(id?: string, session?: string) {
     const closing: Promise<void>[] = [];
     for (const [key, entry] of this.local) {
@@ -82,6 +89,7 @@ export class AppConnections {
     await Promise.all(closing);
   }
   close() {
+    this.localEpoch++;
     for (const controller of this.active.values()) controller.abort();
     return this.stopLocal();
   }
@@ -92,6 +100,7 @@ export class AppConnections {
     return found;
   }
   private async localTransport(record: SavedConnection) {
+    const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio");
     if (record.sourceId) {
       const { stdio, inherit } = await this.definition(record.sourceId);
       this.assertCurrent(record);
@@ -112,6 +121,12 @@ export class AppConnections {
     session: string,
     operation: (client: Client) => Promise<T>,
   ) {
+    const epoch = this.localEpoch;
+    const { Client } = await loadMcpClient();
+    this.assertCurrent(record);
+    if (epoch !== this.localEpoch || !this.require(record.id).grants.includes(session))
+      throw new Error("Access revoked.");
+    // Read and register the slot without awaiting between the two operations.
     const key = JSON.stringify([record.id, session]);
     let entry = this.local.get(key);
     if (!entry) {
@@ -477,8 +492,13 @@ export class AppConnections {
           ...(init?.signal ? [init.signal] : []),
         ]),
       });
-    const client = new Client({ name: "tot-connections", version: "1.0.0" }, { capabilities: {} });
+    let client: Client | undefined;
     try {
+      const { Client, StreamableHTTPClientTransport, auth } = await loadMcpClient();
+      controller.signal.throwIfAborted();
+      this.assertCurrent(record);
+      const connected = new Client({ name: "tot-connections", version: "1.0.0" }, { capabilities: {} });
+      client = connected;
       const transport = record.local
         ? await this.localTransport(record)
         : new StreamableHTTPClientTransport(new URL(record.url), {
@@ -493,22 +513,23 @@ export class AppConnections {
         )
           throw new SignInRequired();
       }
-      controller.signal.addEventListener("abort", () => void client.close().catch(() => {}), {
+      controller.signal.throwIfAborted();
+      controller.signal.addEventListener("abort", () => void connected.close().catch(() => {}), {
         once: true,
       });
-      await client.connect(transport, { timeout: 15000, signal: controller.signal });
-      const result = await operation(client);
+      await connected.connect(transport, { timeout: 15000, signal: controller.signal });
+      const result = await operation(connected);
       this.assertCurrent(record);
       return result;
     } finally {
-      await client.close().catch(() => {});
+      await client?.close().catch(() => {});
       if (this.active.get(record.id) === controller) this.active.delete(record.id);
     }
   }
   private failed(record: SavedConnection, error: unknown) {
     this.assertCurrent(record);
     const signIn =
-      error instanceof UnauthorizedError ||
+      (unauthorizedError !== undefined && error instanceof unauthorizedError) ||
       error instanceof SignInRequired ||
       Boolean(record.attempt?.authorizationUrl);
     record.status = signIn ? "needs-sign-in" : "unavailable";
@@ -669,6 +690,9 @@ export class AppConnections {
           throw new Error("Sign-in was cancelled.");
         return response;
       };
+      const { auth } = await loadMcpClient();
+      controller.signal.throwIfAborted();
+      this.assertCurrent(record);
       if (
         (await auth(provider, {
           serverUrl: record.url,
