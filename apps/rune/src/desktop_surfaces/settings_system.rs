@@ -1,7 +1,9 @@
 //! System settings pages: Host & devices and Updates.
 
 use super::DesktopSurfacesState;
-use super::models::{HostMachineInfo, NetworkMode, PairingAccessLevel, PrivateNetworkStatus};
+use super::models::{
+    EnvironmentEntry, HostMachineInfo, NetworkMode, PairingAccessLevel, PrivateNetworkStatus, SettingsTab,
+};
 use super::ui::{
     BODY, LABEL, META, PAGE_TITLE, SETTINGS_HEADING, badge_pill, banner, settings_group, confirm_bar,
     external_url_button, input_field, primary_button, secondary_button, toggle_pill, txt, well_box,
@@ -13,6 +15,21 @@ use std::time::Duration;
 // ---------------------------------------------------------------------------
 // Host & devices
 // ---------------------------------------------------------------------------
+
+fn worker_badge(enabled: bool, connected: bool, entry: Option<&EnvironmentEntry>, c: &ThemeColors) -> El {
+    let (label, bg, fg) = if !enabled {
+        ("Off", c.pill, c.muted)
+    } else if !connected {
+        ("Not connected", c.pill, c.muted)
+    } else if entry.is_some_and(|e| e.authorized == Some(false)) {
+        ("Approval expired", c.waiting_bg, c.waiting)
+    } else if entry.is_some_and(|e| e.unavailable.is_some()) {
+        ("Not ready", c.waiting_bg, c.waiting)
+    } else {
+        ("Connected", c.working_bg, c.working)
+    };
+    badge_pill(label, bg, fg).role("status").label(label)
+}
 
 pub fn settings_host_devices_body<S: 'static>(
     s: &DesktopSurfacesState,
@@ -43,7 +60,22 @@ pub fn settings_host_devices_body<S: 'static>(
             )),
     );
 
+    if s.settings_read_errors.contains_key(&SettingsTab::HostDevices) {
+        return body;
+    }
     if let Some(data) = &s.host_devices_data {
+        if !loading {
+            let missing = [
+                (data.machines.is_none(), "paired devices"),
+                (data.environments.is_none(), "worker environments"),
+                (data.host_links.is_none(), "linked hosts"),
+            ].into_iter().filter_map(|(missing, name)| missing.then_some(name)).collect::<Vec<_>>();
+            if !missing.is_empty() {
+                body = body.child(banner(
+                    &format!("Couldn’t load {}. Refresh to retry.", missing.join(" and ")), true, c,
+                ));
+            }
+        }
         // 1. This host (Tailscale / private connection) & paired devices (single-user own Mac/iPhone)
         if let Some(machines) = &data.machines {
             let host_opt = machines.host.as_ref();
@@ -266,24 +298,32 @@ pub fn settings_host_devices_body<S: 'static>(
 
         // 2. Worker environments
         if let Some(envs) = &data.environments {
-            let mut env_section = col().w_full().gap(8.).child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .child(txt("Worker environments", SETTINGS_HEADING, c.text))
-                    .child(el().grow(1.))
-                    .child(secondary_button(
-                        "envs-discover".into(),
-                        "Rediscover",
-                        false,
-                        !can_manage || busy,
-                        c,
-                        move |root: &mut S| write(root).trigger_discover_environments(),
-                    )),
-            );
-
+            let locked = !can_manage || busy || loading;
+            let visible = |env: &&EnvironmentEntry| {
+                env.kind != "local" && !env.historical && env.label != "Previous T3 work"
+                    && (env.key == "primary" || envs.project_execution.as_deref() != Some("tot"))
+            };
+            let mut workers = envs.environments.iter().filter(visible).peekable();
+            let mut heading = row().w_full().items_center()
+                .child(txt("Worker environments", SETTINGS_HEADING, c.text).role("heading").level(2));
+            if workers.clone().any(|e| e.key != "primary" && e.connected) {
+                heading = heading.child(el().grow(1.)).child(secondary_button(
+                    "envs-discover".into(),
+                    "Refresh projects",
+                    false,
+                    locked,
+                    c,
+                    move |root: &mut S| write(root).trigger_discover_environments(),
+                ));
+            }
+            let mut env_section = col().w_full().gap(8.).child(heading);
+            if envs.local.is_none() && workers.peek().is_none() {
+                env_section = env_section.child(txt("No workers connected.", META, c.secondary));
+            }
             if let Some(local) = &envs.local {
                 let enabled = local.enabled;
+                let entry = envs.environments.iter().find(|e| e.kind == "local");
+                let host_name = if s.client.is_loopback() { "This computer" } else { "Host computer" };
                 env_section = env_section.child(settings_group(
                     row()
                         .w_full()
@@ -300,36 +340,21 @@ pub fn settings_host_devices_body<S: 'static>(
                                     row()
                                         .gap(6.)
                                         .items_center()
-                                        .child(txt("This computer (local worker)", LABEL, c.text))
-                                        .child(badge_pill(
-                                            if local.connected {
-                                                "Connected"
-                                            } else {
-                                                "Offline"
-                                            },
-                                            if local.connected {
-                                                c.working_bg
-                                            } else {
-                                                c.pill
-                                            },
-                                            if local.connected {
-                                                c.working
-                                            } else {
-                                                c.muted
-                                            },
-                                        )),
+                                        .child(txt(host_name, LABEL, c.text).shrink().min_w(0.).truncate())
+                                        .child(worker_badge(enabled, local.connected, entry, c)),
                                 )
                                 .child(txt(
-                                    "Allow new project work to run on this host.",
+                                    entry.filter(|_| enabled).and_then(|e| e.unavailable.as_deref())
+                                        .unwrap_or("Allow new project work to run on this host."),
                                     META,
                                     c.secondary,
-                                )),
+                                ).w_full().wrap()),
                         )
                         .child(toggle_pill(
                             "env-local-toggle",
-                            "Local worker",
+                            "Allow new work on this host",
                             enabled,
-                            !can_manage || busy,
+                            locked,
                             c,
                             move |root: &mut S| write(root).toggle_local_environment(!enabled),
                         )),
@@ -338,15 +363,20 @@ pub fn settings_host_devices_body<S: 'static>(
                 ));
             }
 
-            for env in &envs.environments {
-                if env.kind == "local" || env.historical || env.label == "Previous T3 work" {
-                    continue;
-                }
-                let slot = env.key.clone();
-                let slot_toggle = slot.clone();
-                let slot_remove = slot.clone();
+            for env in workers {
+                let primary = env.key == "primary";
+                let slot_toggle = env.key.clone();
+                let slot_remove = env.key.clone();
                 let enabled = env.enabled;
-                let confirming = s.env_confirm_remove_key.as_deref() == Some(slot.as_str());
+                let removable = !primary && env.work_count == 0;
+                let confirming = removable && s.env_confirm_remove_key.as_deref() == Some(&env.key);
+                let note = if primary {
+                    Some("Primary worker managed by this host.")
+                } else if !removable {
+                    Some("Saved work uses this worker. Turn it off to stop new work.")
+                } else {
+                    None
+                };
                 let mut card = col()
                     .key(format!("env-row-{}", env.key))
                     .w_full()
@@ -367,51 +397,37 @@ pub fn settings_host_devices_body<S: 'static>(
                                         row()
                                             .gap(6.)
                                             .items_center()
-                                            .child(txt(&env.label, LABEL, c.text))
-                                            .child(badge_pill(
-                                                if env.connected {
-                                                    "Connected"
-                                                } else {
-                                                    "Disconnected"
-                                                },
-                                                if env.connected {
-                                                    c.working_bg
-                                                } else {
-                                                    c.pill
-                                                },
-                                                if env.connected {
-                                                    c.working
-                                                } else {
-                                                    c.muted
-                                                },
-                                            )),
+                                            .child(txt(&env.label, LABEL, c.text).min_w(0.).shrink().truncate().help(&env.label))
+                                            .child(worker_badge(enabled, env.connected, Some(env), c)),
                                     )
-                                    .child(txt(
-                                        env.endpoint.as_deref().unwrap_or(""),
-                                        META,
-                                        c.muted,
-                                    )),
+                                    .children(env.endpoint.as_deref().map(|endpoint| {
+                                        txt(endpoint, META, c.muted).w_full().truncate().help(endpoint)
+                                    }))
+                                    .children(env.unavailable.as_deref().filter(|_| enabled).map(|reason| {
+                                        txt(reason, META, c.secondary).w_full().wrap()
+                                    }))
+                                    .children(note.map(|note| txt(note, META, c.secondary).w_full().wrap())),
                             )
-                            .child(toggle_pill(
+                            .children((!primary).then(|| toggle_pill(
                                 format!("env-enable-{}", env.key),
-                                &env.label,
+                                &format!("Allow new work on {}", env.label),
                                 enabled,
-                                !can_manage || busy || env.historical,
+                                locked,
                                 c,
                                 move |root: &mut S| {
                                     write(root).toggle_remote_environment(slot_toggle.clone(), !enabled);
                                 },
-                            ))
-                            .child(secondary_button(
+                            )))
+                            .children(removable.then(|| secondary_button(
                                 format!("env-remove-{}", env.key),
                                 "Remove",
                                 confirming,
-                                !can_manage || busy || env.work_count > 0,
+                                locked,
                                 c,
                                 move |root: &mut S| {
                                     write(root).env_confirm_remove_key = Some(slot_remove.clone());
                                 },
-                            )),
+                            ).label(format!("Remove {}", env.label)))),
                     );
 
                 if confirming {
@@ -424,7 +440,7 @@ pub fn settings_host_devices_body<S: 'static>(
                                 cancel_label: "Cancel",
                             },
                         true,
-                        busy,
+                        locked,
                         c,
                         move |root: &mut S| write(root).env_confirm_remove_key = None,
                         move |root: &mut S| write(root).confirm_remove_environment(slot_go.clone()),

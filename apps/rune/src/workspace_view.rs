@@ -1186,12 +1186,24 @@ fn utility(route_name: &'static str, name: &str, c: &Colors) -> El {
         .hover_fill(c.hover)
 }
 
+fn thread_font(s: &State, style: TextStyle) -> TextStyle {
+    if s.embedded { return style; }
+    let (family, _) = crate::desktop_families(s.surfaces.appearance.thread_uses_inter());
+    style.family(rune::Family::Named(family))
+}
+
 /// The Markdown style replies are drawn in, at `body` size.
 pub(crate) fn prose_style(c: &Colors, body: TextStyle) -> rune_kit::MarkdownStyle {
     rune_kit::MarkdownStyle::neutral(c.dark)
         .text(c.prose)
         .muted(c.muted)
         .body_font(body)
+        .heading_font(1, TextStyle::new(20., 600.).lh(28.).family(body.family))
+        .heading_font(2, TextStyle::new(17., 600.).lh(25.).family(body.family))
+        .heading_font(3, TextStyle::new(15., 600.).lh(22.).family(body.family))
+        .heading_font(4, TextStyle::new(14., 600.).lh(21.).family(body.family))
+        .code_block_font(TextStyle::new(13., 400.).lh(20.).mono())
+        .inline_code_font(0.94, 500.)
         .link(c.action)
         .link_underline(c.action.alpha(0.35))
         .inline_code_bg(c.raised)
@@ -2976,7 +2988,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         title
     };
     let (_, palette) = s.surfaces.appearance.resolve_palette(cx.system_dark());
-    let prose = prose_style(&c, BODY);
+    let thread_body = thread_font(s, BODY);
+    let prose = prose_style(&c, thread_body);
 
     let mut previous_speaker = None;
     let mut previous_project_reply = None;
@@ -3013,7 +3026,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         transcript = transcript.child(col().key("worker-history-context").w(column).gap(5.)
             .child(label(&format!("Earlier message from {speaker}"), META, c.secondary))
-            .child(label(body, BODY, c.prose).wrap().max_lines(3)));
+            .child(label(body, thread_body, c.prose).wrap().max_lines(3)));
     }
     if !opening && s.older.is_some() {
         let loading = s.earlier.is_pending();
@@ -3300,7 +3313,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         card.child(content.w_full())
                     } else {
                         card.children((!result.summary.is_empty()).then(||
-                            label(&result.summary, BODY, c.secondary).w_full().wrap().max_lines(2)))
+                            label(&result.summary, thread_body, c.secondary).w_full().wrap().max_lines(2)))
                     };
                     item = item.child(well(card.child(toggle), &c, 14.));
                 } else if let Some((duration, interrupted, _)) = overview {
@@ -3343,7 +3356,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 &entry,
                 (
                     (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
-                    (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded),
+                    (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded, thread_body.family),
                     (expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply),
                 ),
                 build_entry,
@@ -3617,7 +3630,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .pr(4.)
                 .children(attach.map(El::self_end))
                 .child(
-                    el().grow(1.).min_w(0.).child(rune::auto_grow(text_input(&s.editor, BODY)
+                    el().grow(1.).min_w(0.).child(rune::auto_grow(text_input(&s.editor, thread_body)
                         .w_full()
                         .wrap_anywhere()
                         .key("message")
@@ -3669,7 +3682,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .key("composer-text-viewport").w_full().min_w(0.))
                         .children(suggestion.as_ref().map(|hint| row()
                             .pin(Some(0.), Some(0.), Some(0.), Some(0.)).items_center().gap(7.)
-                            .child(label(&hint.text, BODY, c.muted).shrink().min_w(0.).truncate().a11y_hidden())
+                            .child(label(&hint.text, thread_body, c.muted).shrink().min_w(0.).truncate().a11y_hidden())
                             .child(composer_suggestion::badge(hint, &c)))),
                 )
                 .child(actions)
@@ -4052,7 +4065,7 @@ fn user_text_bubble(
     };
     let folded = foldable && !s.expanded_messages.contains(ident);
     let copy = |text: &str, style, color, limit| {
-        let line = label(text, style, color).wrap_anywhere().max_w(bubble_width - 28.).selectable(true);
+        let line = label(text, thread_font(s, style), color).wrap_anywhere().max_w(bubble_width - 28.).selectable(true);
         if folded { line.max_lines(limit) } else { line }
     };
     let content = if let Some(answers) = answers {
@@ -4141,7 +4154,7 @@ fn outgoing_bubble(
         item = item.child(addressed_label(s, to, format!("{key}/recipient"), c));
     }
     if let Some(reply) = &entry.reply {
-        item = item.child(message_actions::quote(reply, c).max_w(bubble_width));
+        item = item.child(message_actions::quote(s, reply, c).max_w(bubble_width));
     }
     // A message of files alone has no text bubble, only its files.
     if !entry.text.is_empty() {

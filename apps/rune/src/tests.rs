@@ -2911,6 +2911,41 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
 }
 
 #[test]
+fn thread_family_switch_restyles_cached_messages_and_composer_independently_of_chrome() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.surfaces.appearance = appearance::AppearanceStore::default();
+    s.history_loaded = true;
+    s.catalog_loaded = true;
+    s.messages = vec![
+        serde_json::from_value(json!({"id":"question","role":"user","createdBy":"user","text":"How do I start the app?"})).unwrap(),
+        serde_json::from_value(json!({"id":"answer","role":"assistant","createdBy":"agent",
+            "text":"## Getting started\n\nRun this from the project folder.\n\n```sh\nvp run dev\n```"})).unwrap(),
+    ];
+    let mut rt = Runtime::new(s, view, (1120., 720.), Env::new(true, 1.));
+    for font in APP_FONTS { rt.add_font(*font); }
+    for (ui, thread) in [("Inter", "OpenMono"), ("Inter", "Inter"), ("OpenMono", "Inter"), ("OpenMono", "OpenMono")] {
+        rt.update(|s, _| {
+            s.surfaces.appearance.set_inter(ui == "Inter").unwrap();
+            s.surfaces.appearance.set_thread_inter(thread == "Inter").unwrap();
+        });
+        let (sans, mono) = desktop_families(ui == "Inter");
+        rt.set_font_families(sans, mono);
+        settle(&mut rt);
+        let elements = rt.elements();
+        for (sample, expected) in [
+            ("Projects", ui), ("How do I start the app?", thread), ("Getting started", thread),
+            ("Run this from the project folder.", thread), ("vp run dev", "OpenMono"), ("message", thread),
+        ] {
+            let node = elements.iter().find(|el| !el.exiting &&
+                (el.text.as_deref().map(str::trim) == Some(sample) || el.key.as_deref() == Some(sample)))
+                .unwrap_or_else(|| panic!("missing {sample}"));
+            assert_eq!(node.text_style.as_ref().and_then(|style| style.family.as_deref()), Some(expected),
+                "{sample} with {ui} interface and {thread} messages");
+        }
+    }
+}
+
+#[test]
 fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() {
     for page in [Page::Project("project".into()), Page::Main, Page::Persona { id: "editor".into(), thread: None }] {
         let mut s = state("http://127.0.0.1:1", false);

@@ -210,7 +210,7 @@ pub struct AppearanceStore {
     host: AppearancePreference,
     device_override: Option<AppearancePreference>,
     storage_path: Option<PathBuf>,
-    inter: bool,
+    fonts: DesktopFonts,
     font_changed: bool,
 }
 
@@ -220,30 +220,79 @@ impl Default for AppearanceStore {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum DesktopFont {
+    Inter,
+    OpenMono,
+}
+
+impl DesktopFont {
+    fn from_inter(inter: bool) -> Self {
+        if inter { Self::Inter } else { Self::OpenMono }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DesktopFonts {
+    interface: DesktopFont,
+    thread: DesktopFont,
+}
+
+impl Default for DesktopFonts {
+    fn default() -> Self {
+        Self { interface: DesktopFont::Inter, thread: DesktopFont::OpenMono }
+    }
+}
+
+fn read_fonts(path: &Path) -> DesktopFonts {
+    let Ok(raw) = fs::read_to_string(path.with_extension("font")) else {
+        return DesktopFonts::default();
+    };
+    match raw.trim() {
+        "Inter" => DesktopFonts { interface: DesktopFont::Inter, thread: DesktopFont::Inter },
+        "OpenMono" => DesktopFonts { interface: DesktopFont::OpenMono, thread: DesktopFont::OpenMono },
+        json => serde_json::from_str(json).unwrap_or_default(),
+    }
+}
+
 pub fn read_inter(path: &Path) -> bool {
-    fs::read_to_string(path.with_extension("font")).map_or(true, |s| s != "OpenMono")
+    read_fonts(path).interface == DesktopFont::Inter
 }
 
 impl AppearanceStore {
-    pub fn uses_inter(&self) -> bool { self.inter }
+    pub fn uses_inter(&self) -> bool { self.fonts.interface == DesktopFont::Inter }
+
+    pub fn thread_uses_inter(&self) -> bool { self.fonts.thread == DesktopFont::Inter }
 
     pub fn take_font_change(&mut self) -> bool { std::mem::take(&mut self.font_changed) }
 
     pub fn set_inter(&mut self, inter: bool) -> Result<(), String> {
-        if inter == self.inter { return Ok(()); }
+        self.save_fonts(DesktopFonts { interface: DesktopFont::from_inter(inter), ..self.fonts })
+    }
+
+    pub fn set_thread_inter(&mut self, inter: bool) -> Result<(), String> {
+        self.save_fonts(DesktopFonts { thread: DesktopFont::from_inter(inter), ..self.fonts })
+    }
+
+    pub fn reset_fonts(&mut self) -> Result<(), String> {
+        self.save_fonts(DesktopFonts::default())
+    }
+
+    fn save_fonts(&mut self, fonts: DesktopFonts) -> Result<(), String> {
+        if fonts == self.fonts { return Ok(()); }
         if let Some(path) = &self.storage_path {
             let path = path.with_extension("font");
             if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+                fs::create_dir_all(dir).map_err(|_| "Couldn’t prepare local font settings.")?;
             }
+            let json = serde_json::to_string(&fonts).map_err(|_| "Couldn’t save font settings.")?;
             let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-            if fs::write(&tmp, if inter { "Inter" } else { "OpenMono" })
-                .and_then(|_| fs::rename(&tmp, &path)).is_err() {
+            if fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, &path)).is_err() {
                 let _ = fs::remove_file(tmp);
-                return Err("Couldn’t save this computer’s font.".into());
+                return Err("Couldn’t save fonts on this computer.".into());
             }
         }
-        self.inter = inter;
+        self.fonts = fonts;
         self.font_changed = true;
         Ok(())
     }
@@ -255,7 +304,7 @@ impl AppearanceStore {
         Self {
             host: storage_path.as_ref().and_then(|p| load_device_override(&p.with_extension("host.json"))).unwrap_or_default(),
             device_override,
-            inter: storage_path.as_deref().is_none_or(read_inter),
+            fonts: storage_path.as_deref().map(read_fonts).unwrap_or_default(),
             font_changed: false,
             storage_path,
         }
@@ -1100,19 +1149,63 @@ mod tests {
     }
 
     #[test]
-    fn desktop_font_is_local_and_applied_once_per_change() {
+    fn desktop_font_choices_are_independent_and_persist_locally() {
         let path = std::env::temp_dir().join(format!("{}.json", uuid::Uuid::new_v4()));
         let mut store = AppearanceStore::new(Some(path.clone()));
         assert!(store.uses_inter());
+        assert!(!store.thread_uses_inter());
+        store.reset_fonts().unwrap();
+        assert!(!store.take_font_change());
         store.set_inter(false).unwrap();
         assert!(store.take_font_change());
         assert!(!store.take_font_change());
+        assert!(!store.thread_uses_inter());
+        store.set_thread_inter(true).unwrap();
+        assert!(store.take_font_change());
         let mut loaded = AppearanceStore::new(Some(path.clone()));
         assert!(!loaded.uses_inter());
+        assert!(loaded.thread_uses_inter());
+        assert_eq!(loaded.uses_inter(), read_inter(&path));
         assert!(!loaded.has_device_override());
-        loaded.set_inter(true).unwrap();
-        assert!(AppearanceStore::new(Some(path.clone())).uses_inter());
+        assert!(!path.exists());
+        assert!(!path.with_extension("host.json").exists());
+        loaded.reset_fonts().unwrap();
+        assert!(loaded.take_font_change());
+        assert!(read_inter(&path));
+        assert_eq!(read_fonts(&path), DesktopFonts::default());
         fs::remove_file(path.with_extension("font")).unwrap();
+    }
+
+    #[test]
+    fn desktop_font_legacy_choices_apply_to_both_roles() {
+        let path = std::env::temp_dir().join(format!("{}.json", uuid::Uuid::new_v4()));
+        for (value, interface, thread) in [
+            ("Inter", true, true),
+            ("OpenMono", false, false),
+            ("invalid", true, false),
+            (r#"{"interface":"Inter","thread":"Unknown"}"#, true, false),
+        ] {
+            fs::write(path.with_extension("font"), value).unwrap();
+            let mut store = AppearanceStore::new(Some(path.clone()));
+            assert_eq!(store.uses_inter(), interface);
+            assert_eq!(store.thread_uses_inter(), thread);
+            assert!(!store.take_font_change());
+            store.set_inter(!interface).unwrap();
+            assert_eq!(AppearanceStore::new(Some(path.clone())).thread_uses_inter(), thread);
+        }
+        fs::remove_file(path.with_extension("font")).unwrap();
+    }
+
+    #[test]
+    fn desktop_font_failed_write_does_not_change_live_choices() {
+        let path = std::env::temp_dir().join(format!("{}.json", uuid::Uuid::new_v4()));
+        let mut store = AppearanceStore::new(Some(path.clone()));
+        fs::create_dir(path.with_extension("font")).unwrap();
+        assert!(store.set_thread_inter(true).is_err());
+        assert!(!store.take_font_change());
+        assert!(!store.thread_uses_inter());
+        assert!(store.uses_inter());
+        fs::remove_dir(path.with_extension("font")).unwrap();
     }
 
     #[test]

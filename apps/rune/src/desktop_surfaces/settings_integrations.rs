@@ -1077,7 +1077,7 @@ fn provider_add_row<S: 'static>(
                         .child(txt("Add a provider", LABEL, c.text))
                         .child(
                             txt(
-                                "A second account for a supported provider.",
+                                "Set up another account or configuration on this host.",
                                 META,
                                 c.secondary,
                             )
@@ -1096,16 +1096,11 @@ fn provider_add_row<S: 'static>(
         );
 
     if s.provider_add_open {
-        let selected_driver = if !s.provider_add_driver.is_empty() {
-            s.provider_add_driver.as_str()
-        } else {
-            snapshot.drivers.first().map(String::as_str).unwrap_or("")
-        };
         let mut driver_picker = row().w_full().flex_wrap().gap(6.).items_center();
         for driver in &snapshot.drivers {
             let drv = driver.clone();
             let label = provider_driver_label(driver);
-            let active = selected_driver == driver.as_str();
+            let active = &s.provider_add_driver == driver;
             driver_picker = driver_picker.child(secondary_button(
                 format!("provider-add-driver-{driver}"),
                 &label,
@@ -1115,15 +1110,11 @@ fn provider_add_row<S: 'static>(
                 move |root: &mut S| write(root).select_provider_add_driver(drv.clone()),
             ));
         }
-        let id_placeholder = if selected_driver.is_empty() {
-            "provider_work".to_owned()
-        } else {
-            format!("{selected_driver}_work")
-        };
-        let can_submit = !busy
-            && scopes.can_write_settings
-            && !selected_driver.is_empty()
-            && !s.provider_add_instance_id.text.trim().is_empty();
+        let id = s.provider_add_id();
+        let can_submit = !busy && scopes.can_write_settings && id.is_ok();
+        let validation = id.as_ref().err().map(|reason| {
+            banner(reason, true, c).key("provider-add-validation")
+        });
 
         add_card = add_card.child(well_box(
             col()
@@ -1139,20 +1130,6 @@ fn provider_add_row<S: 'static>(
                         .gap(8.)
                         .child(
                             col().w(200.).grow(1.).min_w(0.).child(labeled_field(
-                                "Instance ID",
-                                input_field(
-                                    "provider-add-instance-id",
-                                    &s.provider_add_instance_id,
-                                    "Instance ID",
-                                    &id_placeholder,
-                                    c,
-                                    move |root: &mut S| &mut write(root).provider_add_instance_id,
-                                ),
-                                c,
-                            )),
-                        )
-                        .child(
-                            col().w(200.).grow(1.).min_w(0.).child(labeled_field(
                                 "Name",
                                 input_field(
                                     "provider-add-display-name",
@@ -1161,11 +1138,26 @@ fn provider_add_row<S: 'static>(
                                     "Display name (optional)",
                                     c,
                                     move |root: &mut S| &mut write(root).provider_add_display_name,
-                                ),
+                                ).disabled(busy),
+                                c,
+                            )),
+                        )
+                        .child(
+                            col().w(200.).grow(1.).min_w(0.).child(labeled_field(
+                                "Instance ID (optional)",
+                                input_field(
+                                    "provider-add-instance-id",
+                                    &s.provider_add_instance_id,
+                                    "Instance ID",
+                                    id.as_deref().unwrap_or("Automatic"),
+                                    c,
+                                    move |root: &mut S| &mut write(root).provider_add_instance_id,
+                                ).disabled(busy),
                                 c,
                             )),
                         ),
                 )
+                .children(validation)
                 .child(row().w_full().justify_end().child(primary_button(
                     "provider-add-submit",
                     "Add provider",
@@ -1198,7 +1190,7 @@ fn lead_model_section<S: 'static>(
                 .w_full()
                 .padding(12.)
                 .child(txt(
-                    if busy {
+                    if s.lead_model_load.is_pending() {
                         "Loading lead model…"
                     } else {
                         "Lead model status unavailable."

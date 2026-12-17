@@ -1088,12 +1088,13 @@ impl DesktopClient {
         Ok(())
     }
 
-    pub fn discover_environments(&self) -> Result<(), String> {
+    pub fn discover_environments(&self) -> Result<usize, String> {
         if !self.scopes.can_manage_limits {
             return Err("Discovering environments requires full control access.".into());
         }
-        let _: Value = self.post_json("/api/environments/discover", &json!({}))?;
-        Ok(())
+        let response: Value = self.post_json("/api/environments/discover", &json!({}))?;
+        response["failures"].as_array().map(Vec::len)
+            .ok_or_else(|| "The host didn’t report which project lists refreshed.".into())
     }
 
     pub fn connect_host_link(&self, link: &str) -> Result<HostLinksSnapshot, String> {
