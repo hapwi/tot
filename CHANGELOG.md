@@ -31,6 +31,11 @@ Candidate: 2.30.2
 
 ## Unreleased iPhone
 
+### Fixed
+
+- Published attachments wait for their own reply to finish appearing.
+- The question card keeps its exit animation when rapidly reopened or replaced.
+
 ### Added
 
 - Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
