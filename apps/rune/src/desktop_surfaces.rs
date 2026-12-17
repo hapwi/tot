@@ -51,6 +51,7 @@ struct DesktopCheck {
 /// Outcome of a generic settings mutation so `poll()` can refresh the right tab cleanly.
 pub(crate) enum MutationOutcome {
     ProjectGroupCreated,
+    MemoryEdited(String),
     PersonaSaved { id: String, previous_id: Option<String> },
     RoutineSaved(String),
     Notice {
@@ -1283,6 +1284,14 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                     self.request_routines_load(true);
                 }
+                Ok(MutationOutcome::MemoryEdited(id)) => {
+                    if self.memory_editing_id.as_deref() == Some(id.as_str()) {
+                        self.memory_editing_id = None;
+                    }
+                    self.settings_error = None;
+                    self.settings_notice = Some("Memory saved.".into());
+                    self.request_memory_load();
+                }
                 Ok(MutationOutcome::ProjectGroupCreated) => {
                     self.group_members = None;
                     self.group_name = TextEdit::new("");
@@ -2057,12 +2066,16 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn save_memory_edit(&mut self, entry: MemoryEntry) {
-        let next_val = self.memory_edit_draft.text.trim().to_owned();
-        if next_val.is_empty() {
+        if self.mutation.is_pending()
+            || entry.status == "note"
+            || self.memory_editing_id.as_deref() != Some(entry.stable_id().as_str())
+        {
             return;
         }
-        self.memory_editing_id = None;
-        self.run_memory_mutation(entry, "edit", Some(next_val));
+        let next_val = self.memory_edit_draft.text.trim().to_owned();
+        if !next_val.is_empty() && next_val != entry.value.trim() {
+            self.run_memory_mutation(entry, "edit", Some(next_val));
+        }
     }
 
     pub(crate) fn run_memory_mutation(
@@ -2077,10 +2090,13 @@ impl DesktopSurfacesState {
         }
         self.memory_confirm_forget_id = None;
         self.settings_error = None;
-        self.settings_notice = Some("Updating memory…".into());
+        self.settings_notice = Some(if action == "edit" { "Saving memory…" } else { "Updating memory…" }.into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             client.mutate_memory(&entry, action, value.as_deref())?;
+            if action == "edit" {
+                return Ok(MutationOutcome::MemoryEdited(entry.stable_id()));
+            }
             Ok(MutationOutcome::Notice {
                 message: "Memory updated.".into(),
                 reload: ReloadTarget::Memory,

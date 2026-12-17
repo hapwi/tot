@@ -2102,6 +2102,126 @@ fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
 }
 
 #[test]
+fn workspace_project_picker_profile_removal_and_import_use_only_mock_host() {
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let (origin, server) = spawn_disposable_http(move |method, path, body| {
+        let payload: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        if method == "POST" { seen.lock().unwrap().push((path.to_owned(), payload.clone())); }
+        match (method, path) {
+            ("GET", "/api/projects") => {
+                let connected = seen.lock().unwrap().iter().any(|(path, _)| path == "/api/projects/import/connect");
+                (200, serde_json::json!({
+                    "projects":[{"id":"p1","title":"Tot","workspaceRoot":"/fixture/tot"}],
+                    "importSource":{"connected":connected,"state":if connected { "connected" } else { "never" }}
+                }).to_string())
+            }
+            ("POST", "/api/projects/browse") => {
+                let folder = payload["path"].as_str().filter(|p| !p.is_empty()).unwrap_or("/fixture");
+                (200, serde_json::json!({
+                    "path":folder,"machine":"fixture","parent":"/fixture",
+                    "folders":[{"name":"tot","path":"/fixture/tot","repository":true}]
+                }).to_string())
+            }
+            ("POST", "/api/projects/preferences") => (200, r#"{"projectId":"p1","title":"Tot","icon":"","checkout":"inherit","pull":null,"actions":[],"revision":"r"}"#.into()),
+            ("POST", "/api/projects/inspect") => (200, r#"{"projectId":"p1","title":"Tot","workspaceRoot":"/fixture/tot","threads":2,"archivedThreads":1}"#.into()),
+            ("POST", "/api/projects/storage-review") => (200, r#"{"projectId":"p1","entries":[{"path":"/fixture/tot-worktree","reason":"Finished","eligible":true}]}"#.into()),
+            _ => (200, r#"{}"#.into()),
+        }
+    });
+
+    let mut surfaces = populated_settings();
+    surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    surfaces.settings_tab = SettingsTab::Projects;
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            rune::col().w_full().h_full().fill(c.panel)
+                .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.))
+        },
+        (1260., 1160.), Env::new(false, 1.),
+    );
+    let settle = |rt: &mut Runtime<HarnessState>| {
+        for _ in 0..24 { rt.frame(1. / 60.); }
+    };
+    let click = |rt: &mut Runtime<HarnessState>, key| {
+        rt.update(|_, tx| tx.scroll_into_view_in("settings-scroll", key));
+        settle(rt);
+        click_key(rt, key);
+        settle(rt);
+    };
+    let node = |rt: &Runtime<HarnessState>, key| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
+    let complete = |rt: &mut Runtime<HarnessState>| {
+        for _ in 0..240 {
+            rt.update(|s, _| { s.surfaces.poll(-1.); });
+            if !rt.state.surfaces.mutation.is_pending() && !rt.state.surfaces.projects_load.is_pending() {
+                settle(rt);
+                assert!(rt.state.surfaces.settings_error.is_none(), "{:?}", rt.state.surfaces.settings_error);
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("mock project request timed out");
+    };
+
+    settle(&mut rt);
+    click(&mut rt, "projects-browse");
+    complete(&mut rt);
+    assert_eq!(rt.state.surfaces.project_add_root.text, "/fixture");
+    rt.update(|s, _| s.surfaces.project_add_root = rune::TextEdit::new("/fixture/tot"));
+    settle(&mut rt);
+    assert!(!node(&rt, "projects-add-submit").focusable);
+    click(&mut rt, "project-folder-go");
+    complete(&mut rt);
+    assert_eq!(rt.state.surfaces.project_folders.as_ref().unwrap().path, "/fixture/tot");
+    click(&mut rt, "project-folder-up");
+    complete(&mut rt);
+    click(&mut rt, "project-folder//fixture/tot");
+    complete(&mut rt);
+    click(&mut rt, "projects-folder-cancel");
+    assert!(rt.state.surfaces.project_folders.is_none());
+
+    click(&mut rt, "project-row-p1");
+    complete(&mut rt);
+    assert!(!node(&rt, "project-profile-save").focusable);
+    rt.update(|s, _| s.surfaces.profile_title = rune::TextEdit::new("Work in progress"));
+    settle(&mut rt);
+    assert!(node(&rt, "project-profile-save").focusable);
+    click(&mut rt, "project-profile-reset");
+    assert_eq!(rt.state.surfaces.profile_title.text, "Tot");
+    click(&mut rt, "project-clean-p1");
+    complete(&mut rt);
+    click(&mut rt, "storage-select-0");
+    assert!(rt.state.surfaces.storage_selection.contains("/fixture/tot-worktree"));
+    click(&mut rt, "storage-select-all");
+    assert!(rt.state.surfaces.storage_selection.is_empty());
+
+    click(&mut rt, "project-inspect-p1");
+    complete(&mut rt);
+    assert!(!node(&rt, "project-delete-confirm-p1").focusable);
+    rt.update(|s, _| s.surfaces.project_delete_confirm = rune::TextEdit::new("Tot"));
+    settle(&mut rt);
+    assert!(node(&rt, "project-delete-confirm-p1").focusable);
+    click(&mut rt, "project-delete-cancel-p1");
+    assert!(rt.state.surfaces.project_inspection.is_none());
+    click(&mut rt, "project-row-p1");
+    click(&mut rt, "projects-import-connect");
+    complete(&mut rt);
+    click(&mut rt, "projects-import-run");
+    complete(&mut rt);
+
+    let writes = requests.lock().unwrap();
+    assert!(writes.iter().any(|(path, data)| path == "/api/projects/storage-review" && data["preview"] == true));
+    assert!(writes.iter().any(|(path, _)| path == "/api/projects/import"));
+    assert!(!writes.iter().any(|(path, _)| path == "/api/projects/delete" || path == "/api/projects/add"));
+    drop(writes);
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    server.join().unwrap();
+}
+
+#[test]
 fn workspace_settings_collection_shows_actions_and_explains_empty_states() {
     let captures = std::env::var_os("TOT_WORKSPACE_SETTINGS_CAPTURES").map(std::path::PathBuf::from);
     for (width, height, dark) in [(1130, 855, true), (375, 820, false)] {
@@ -3139,4 +3259,179 @@ fn desktop_font_controls_apply_and_reset_without_host_write_access() {
         assert!(!rt.state.surfaces.appearance().has_device_override());
         assert!(rt.state.surfaces.settings_error.is_none());
     }
+}
+
+fn personal_dialog_rt(surfaces: DesktopSurfacesState, width: f32) -> Runtime<HarnessState> {
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 700., &Default::default(), 0.)
+        },
+        (width, 1060.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+    rt
+}
+
+fn personal_dialog_click(rt: &mut Runtime<HarnessState>, key: &str) {
+    rt.update(|_, tx| tx.scroll_center_in_instant("settings-scroll", key));
+    for _ in 0..8 { rt.frame(1. / 60.); }
+    click_key(rt, key);
+}
+
+#[test]
+fn personal_dialog_name_and_instruction_drafts_cancel_at_wide_and_compact_sizes() {
+    for width in [375., 1100.] {
+        let mut s = populated_settings();
+        s.client = DesktopClient::new("http://127.0.0.1:1", "", "", None, Some(&scopes_vec(FULL_CONTROL_SCOPES))).unwrap();
+        s.owner_name_saved = Some("Alex".into());
+        s.owner_name_edit = TextEdit::new(&"a".repeat(81));
+        s.nickname_edit = TextEdit::new("Other name");
+        s.instructions_edit = TextEdit::new(&"x".repeat(6001));
+        let mut rt = personal_dialog_rt(s, width);
+        let enabled = |rt: &Runtime<HarnessState>, key| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key)).unwrap().focusable;
+        assert!(!enabled(&rt, "settings-save-owner-name"));
+        assert!(enabled(&rt, "settings-save-nickname"));
+        assert!(!enabled(&rt, "settings-save-instructions"));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Enter 1–80 characters on one line.")));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Remove 1 character to save.")));
+        personal_dialog_click(&mut rt, "settings-cancel-owner-name");
+        personal_dialog_click(&mut rt, "settings-cancel-nickname");
+        personal_dialog_click(&mut rt, "settings-cancel-instructions");
+        assert_eq!(rt.state.surfaces.owner_name_edit.text, "Alex");
+        assert_eq!(rt.state.surfaces.nickname_edit.text, rt.state.surfaces.host_prefs.nickname);
+        assert_eq!(rt.state.surfaces.instructions_edit.text, rt.state.surfaces.host_prefs.custom_instructions);
+        assert!(!rt.state.surfaces.owner_save.is_pending());
+        assert!(!rt.state.surfaces.prefs_writing);
+    }
+}
+
+fn personal_dialog_settle(rt: &mut Runtime<HarnessState>, done: impl Fn(&DesktopSurfacesState) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while !done(&rt.state.surfaces) {
+            assert!(std::time::Instant::now() < deadline, "memory fixture did not settle");
+            thread::sleep(Duration::from_millis(5));
+            rt.update(|s, _| { s.surfaces.poll(0.); });
+            rt.frame(1. / 60.);
+        }
+}
+
+#[test]
+fn personal_dialog_memory_retries_a_rejected_edit_and_protects_forget() {
+    let posts = Arc::new(AtomicUsize::new(0));
+    let writes = posts.clone();
+    let (origin, server) = spawn_disposable_http(move |method, path, body| {
+        match (method, path) {
+            ("POST", "/api/memory/fact") => {
+                let body: Value = serde_json::from_str(body).unwrap();
+                assert_eq!(body["id"], "m1");
+                assert_eq!(body["action"], "edit", "cancel and Escape cannot submit permanent deletion");
+                assert_eq!(body["value"], "New line one.
+New line two.");
+                if writes.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (409, r#"{"error":"Fixture conflict. Retry the edit."}"#.into())
+                } else { (200, "{}".into()) }
+            }
+            ("GET", "/__shutdown") => (200, "{}".into()),
+            ("GET", path) if path.starts_with("/api/memory/facts?") => (
+                200, r#"{"entries":[{"id":"m1","status":"active","value":"New line one.
+New line two."}],"total":1,"pageSize":20}"#.into(),
+            ),
+            _ => (503, "{}".into()),
+        }
+    });
+    let mut s = populated_settings();
+    s.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    s.settings_tab = SettingsTab::Memory;
+    let mut rt = personal_dialog_rt(s, 375.);
+    personal_dialog_click(&mut rt, "memory-forget-m1");
+    assert_eq!(rt.presented_focus_key(), Some("memory-forget-m1-cancel"));
+    personal_dialog_click(&mut rt, "memory-forget-m1-cancel");
+    assert_eq!(rt.state.surfaces.memory_confirm_forget_id, None);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    personal_dialog_click(&mut rt, "memory-edit-m1");
+    assert_eq!(rt.presented_focus_key(), Some("memory-edit-input-m1"));
+    rt.update(|s, _| s.surfaces.memory_edit_draft = TextEdit::new("New line one.
+New line two."));
+    rt.frame(1. / 60.);
+    personal_dialog_click(&mut rt, "memory-edit-save-m1");
+    assert_eq!(rt.state.surfaces.memory_editing_id.as_deref(), Some("m1"));
+    personal_dialog_settle(&mut rt, |s| !s.mutation.is_pending() && s.settings_error.is_some());
+    assert_eq!(rt.state.surfaces.memory_editing_id.as_deref(), Some("m1"));
+    assert_eq!(rt.state.surfaces.memory_edit_draft.text, "New line one.
+New line two.");
+    personal_dialog_click(&mut rt, "memory-edit-save-m1");
+    personal_dialog_settle(&mut rt, |s| s.memory_editing_id.is_none() && !s.memory_load.is_pending());
+    assert_eq!(posts.load(Ordering::SeqCst), 2);
+    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Memory saved."));
+    assert_eq!(rt.state.surfaces.memory_data.as_ref().unwrap().entries[0].value, "New line one.
+New line two.");
+    reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_host() {
+    let profile = Arc::new(std::sync::Mutex::new("Alex".to_owned()));
+    let preferences = Arc::new(std::sync::Mutex::new(serde_json::json!({
+        "nickname":"Tot", "theme":"system", "motion":true,
+        "detailedReplies":false, "progressUpdates":true, "promptSuggestions":true,
+        "customInstructions":""
+    })));
+    let profile_backend = profile.clone();
+    let preferences_backend = preferences.clone();
+    let (origin, server) = spawn_disposable_http(move |method, path, body| {
+        match (method, path) {
+            ("POST", "/api/profile/name") => {
+                let body: Value = serde_json::from_str(body).unwrap();
+                *profile_backend.lock().unwrap() = body["name"].as_str().unwrap().into();
+                (200, body.to_string())
+            }
+            ("GET", "/api/profile/name") => (200, serde_json::json!({"name":*profile_backend.lock().unwrap()}).to_string()),
+            ("POST", "/api/preferences") => {
+                let patch: Value = serde_json::from_str(body).unwrap();
+                preferences_backend.lock().unwrap().as_object_mut().unwrap()
+                    .extend(patch.as_object().unwrap().clone());
+                (200, "{}".into())
+            }
+            ("GET", p) if p.starts_with("/api/state?") => (
+                200, serde_json::json!({"preferences":*preferences_backend.lock().unwrap()}).to_string(),
+            ),
+            ("GET", "/__shutdown") => (200, "{}".into()),
+            _ => (503, "{}".into()),
+        }
+    });
+
+    let mut s = populated_settings();
+    s.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    s.owner_name_saved = Some("Alex".into());
+    s.owner_name_edit = TextEdit::new("Alex Rivera");
+    let mut rt = personal_dialog_rt(s, 1100.);
+    personal_dialog_click(&mut rt, "settings-save-owner-name");
+    personal_dialog_settle(&mut rt, |s| s.owner_name_saved.as_deref() == Some("Alex Rivera"));
+    assert_eq!(&*profile.lock().unwrap(), "Alex Rivera");
+    rt.update(|s, _| s.surfaces.nickname_edit = TextEdit::new("Studio Tot"));
+    rt.frame(1. / 60.);
+    personal_dialog_click(&mut rt, "settings-save-nickname");
+    personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+    assert_eq!(preferences.lock().unwrap()["nickname"], "Studio Tot");
+    rt.update(|s, _| s.surfaces.instructions_edit = TextEdit::new("Start with the result."));
+    rt.frame(1. / 60.);
+    personal_dialog_click(&mut rt, "settings-save-instructions");
+    personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+    assert_eq!(preferences.lock().unwrap()["customInstructions"], "Start with the result.");
+    for (key, wire, expected) in [
+        ("settings-detailed-replies", "detailedReplies", true),
+        ("settings-progress-updates", "progressUpdates", false),
+        ("settings-prompt-suggestions", "promptSuggestions", false),
+    ] {
+        personal_dialog_click(&mut rt, key);
+        personal_dialog_settle(&mut rt, |s| !s.prefs_writing && !s.settings_load.is_pending());
+        assert_eq!(preferences.lock().unwrap()[wire], expected);
+    }
+    reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
+    server.join().unwrap();
 }
