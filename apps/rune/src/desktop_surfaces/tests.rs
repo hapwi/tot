@@ -1524,10 +1524,30 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
 
     // Update still requires two-step confirmation before mutating.
     click_key(&mut rt, "provider-update-codex");
-    assert_eq!(rt.state.surfaces.provider_confirm_update_id.as_deref(), Some("codex"));
+    let review = rt.state.surfaces.provider_update_review.as_ref().unwrap();
+    assert_eq!((review.instance_id.as_str(), review.version.as_str()), ("codex", "0.5.0"));
     assert!(!rt.state.surfaces.mutation.is_pending());
     click_key(&mut rt, "provider-update-confirm-codex-cancel");
-    assert!(rt.state.surfaces.provider_confirm_update_id.is_none());
+    assert!(rt.state.surfaces.provider_update_review.is_none());
+
+    // A catalog refresh must not turn the reviewed version into a different update.
+    click_key(&mut rt, "provider-update-codex");
+    rt.update(|st, _| {
+        let codex = st.surfaces.providers_data.as_mut().unwrap().providers.iter_mut()
+            .find(|provider| provider.instance_id == "codex").unwrap();
+        codex.latest_version = Some("0.6.0".into());
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.surfaces.provider_update_review.as_ref().unwrap().version, "0.5.0");
+    let elements = rt.elements();
+    assert!(!elements.iter().any(|el| !el.exiting && el.key.as_deref() == Some("provider-update-confirm-codex-confirm")));
+    assert!(elements.iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("v0.5.0 is no longer offered"))));
+    rt.state.surfaces.confirm_update_provider("codex".into(), "0.6.0".into());
+    assert!(!rt.state.surfaces.mutation.is_pending(), "an unreviewed version must not start");
+    rt.state.surfaces.confirm_update_provider("codex".into(), "0.5.0".into());
+    assert!(!rt.state.surfaces.mutation.is_pending(), "the removed offer must not start");
+    assert!(rt.state.surfaces.provider_update_review.is_none());
+    assert!(rt.state.surfaces.settings_error.as_deref().is_some_and(|error| error.contains("offer changed")));
 
     // Apps action works on enabled installed provider.
     assert!(
