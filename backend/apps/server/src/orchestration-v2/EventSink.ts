@@ -316,14 +316,38 @@ const layerBase: Layer.Layer<
       return Effect.forEach(
         events,
         (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
-            ? turnItemPositions
-                .normalize(
-                  event.payload,
-                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-                )
-                .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+          Effect.gen(function* () {
+            if (event.type === "turn-item.updated") {
+              const payload = yield* turnItemPositions.normalize(
+                event.payload,
+                event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
+              );
+              return { ...event, payload };
+            }
+            if (
+              event.type === "run.updated" &&
+              event.payload.status === "running" &&
+              event.payload.activeAttemptId !== null &&
+              event.payload.delegatedCompletion !== undefined
+            ) {
+              // A child result can commit its cohort after the same parent attempt
+              // has finished. Accept the cohort without reopening that attempt.
+              const { runs } = yield* projectionStore.getThreadRecords(event.threadId, ["runs"], {
+                runIds: [event.payload.id],
+              });
+              const current = runs[0];
+              if (
+                current?.status === "completed" &&
+                current.activeAttemptId === event.payload.activeAttemptId
+              ) {
+                return {
+                  ...event,
+                  payload: { ...current, delegatedCompletion: event.payload.delegatedCompletion },
+                };
+              }
+            }
+            return event;
+          }),
         { concurrency: 1 },
       );
     };

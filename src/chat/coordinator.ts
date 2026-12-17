@@ -4028,7 +4028,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     ) throw new Error("The active chat turn changed. Refresh before stopping it.");
     await this.command({
       type: "run.interrupt",
-      commandId: `tot-chat-interrupt:${hash(JSON.stringify([session.id, session.epoch, input.runId]))}`,
+      // A pre-repair Stop may already have a receipt for this still-stuck run.
+      commandId: `tot-chat-interrupt-v2:${hash(JSON.stringify([session.id, session.epoch, input.runId]))}`,
       threadId: session.threadId,
       runId: input.runId,
       holdQueue: true,
