@@ -1324,7 +1324,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                     className={active ? "contents" : undefined}
                     inert={active ? undefined : true}
                   >
-                    <ProjectChannel environment={chat.environmentId} bot={held} />
+                    <ProjectChannel environment={chat.environmentId} bot={held} active={active} />
                   </div>
                 );
               })}

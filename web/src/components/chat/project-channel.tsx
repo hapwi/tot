@@ -41,23 +41,27 @@ function History({
   environment,
   id,
   outgoing,
+  active,
   onObserved,
   onError,
 }: {
   environment: string;
   id: string;
   outgoing: readonly TimelineEcho[];
+  active: boolean;
   onObserved: (ids: ReadonlySet<string>) => void;
   onError: (message: string) => void;
 }) {
-  const session = useMemo(() => nativeThreadSessions.get(environment, id), [environment, id]);
+  const session = useMemo(() => nativeThreadSessions.get(environment, id, false), [environment, id]);
   const scroll = useRef<((animated?: boolean) => void) | null>(null);
   const latest = outgoing.at(-1);
   const submitting = latest?.phase === "sending" ? latest.command.messageId : null;
   useEffect(() => {
     if (submitting) scroll.current?.(false);
   }, [submitting]);
+  useEffect(() => nativeThreadSessions.retain(environment, id, false), [environment, id]);
   useEffect(() => {
+    if (!active) return;
     const release = nativeThreadSessions.retain(environment, id);
     const stop = watchForeground(
       { window, document },
@@ -68,7 +72,7 @@ function History({
       stop();
       release();
     };
-  }, [session, environment, id]);
+  }, [session, environment, id, active]);
   useEffect(() => {
     if (!outgoing.length) return;
     const observe = () => {
@@ -98,7 +102,15 @@ function History({
   );
 }
 
-export function ProjectChannel({ bot, environment }: { bot: PersonaSummary; environment: string }) {
+export function ProjectChannel({
+  bot,
+  environment,
+  active = true,
+}: {
+  bot: PersonaSummary;
+  environment: string;
+  active?: boolean;
+}) {
   const key = JSON.stringify(["project-channel", environment, bot.id]);
   const receiptKey = key + ":receipt";
   const [outgoing, setOutgoing] = useState(() => {
@@ -207,6 +219,7 @@ export function ProjectChannel({ bot, environment }: { bot: PersonaSummary; envi
           environment={environment}
           id={threadId}
           outgoing={outgoing}
+          active={active}
           onObserved={observed}
           onError={setError}
         />

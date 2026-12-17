@@ -14,6 +14,7 @@ export class NativeThreadSessions {
     {
       session: ChatSession;
       readers: number;
+      streaming: number;
       unsubscribe: () => void;
       saveTimer?: ReturnType<typeof setTimeout>;
     }
@@ -30,11 +31,11 @@ export class NativeThreadSessions {
     this.limit = limit;
     this.snapshots = snapshots;
   }
-  get(environmentId: string, threadId: string) {
+  get(environmentId: string, threadId: string, start = true) {
     const key = JSON.stringify([environmentId, threadId]);
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = { session: this.create(environmentId, threadId), readers: 0, unsubscribe: () => {} };
+      entry = { session: this.create(environmentId, threadId), readers: 0, streaming: 0, unsubscribe: () => {} };
       const current = entry;
       let saved: unknown;
       current.unsubscribe = current.session.subscribe(() => {
@@ -70,7 +71,7 @@ export class NativeThreadSessions {
           }, 250);
         }
         // Hover warms one bounded snapshot, then stops the subscription until a viewer mounts.
-        if (!current.readers && current.session.getState().status === "live")
+        if (!current.streaming && current.session.getState().status === "live")
           current.session.thread.stop();
       });
       this.entries.set(key, entry);
@@ -101,7 +102,7 @@ export class NativeThreadSessions {
       this.entries.delete(key);
       this.entries.set(key, entry);
     }
-    entry.session.thread.start();
+    if (start) entry.session.thread.start();
     this.trim(key);
     return entry.session;
   }
@@ -109,15 +110,18 @@ export class NativeThreadSessions {
     const entry = this.entries.get(JSON.stringify([environmentId, threadId]));
     if (!entry?.session.getState().projection) this.get(environmentId, threadId);
   }
-  retain(environmentId: string, threadId: string) {
+  retain(environmentId: string, threadId: string, stream = true) {
     const key = JSON.stringify([environmentId, threadId]);
     const entry = this.entries.get(key);
     if (!entry) return () => {};
     entry.readers++;
-    entry.session.thread.start();
+    if (stream) {
+      entry.streaming++;
+      entry.session.thread.start();
+    }
     return () => {
       entry.readers--;
-      if (!entry.readers) entry.session.thread.stop();
+      if (stream && --entry.streaming === 0) entry.session.thread.stop();
       this.trim();
     };
   }

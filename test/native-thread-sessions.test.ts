@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NativeThreadSessions } from "../web/src/lib/native-thread-sessions.ts";
+import { watchForeground } from "../web/src/lib/chat/foreground.ts";
 import { ChatSession } from "../web/src/lib/chat/session.ts";
 import type { NativeThreadSnapshot } from "../web/src/lib/native-thread-snapshots.ts";
 import { nativeProjection, nativeThread } from "./fixtures/native-projection.ts";
@@ -8,13 +9,18 @@ import { nativeProjection, nativeThread } from "./fixtures/native-projection.ts"
 function fixture(limit = 2) {
   const requests: { environment: string; threadId: string; input: Record<string, unknown> }[] = [];
   const closed: string[] = [],
-    cancelled: string[] = [];
+    cancelled: string[] = [],
+    probed: string[] = [];
   const pool = new NativeThreadSessions((environment, threadId) => {
     const key = `${environment}:${threadId}`;
     const rpc = {
       subscribe: (_name: string, input: Record<string, unknown>) => {
         requests.push({ environment, threadId, input });
         return { cancel: () => cancelled.push(key), done: new Promise(() => {}) };
+      },
+      checkConnection: async () => {
+        probed.push(key);
+        return true;
       },
       close: () => closed.push(key),
     };
@@ -24,7 +30,7 @@ function fixture(limit = 2) {
       removeItem() {},
     });
   }, limit);
-  return { pool, requests, closed, cancelled };
+  return { pool, requests, closed, cancelled, probed };
 }
 
 test("native thread switching paints the cached snapshot and resumes its cursor without another full read", () => {
@@ -280,5 +286,69 @@ test("late display history cannot rewind live content or cross thread and enviro
     );
   } finally {
     pool.close();
+  }
+});
+
+test("retained project panes keep their cursor but only the active pane streams and wakes", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(3);
+  const window = new EventTarget();
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  const live = () =>
+    f.requests.map(({ environment, threadId }) => [environment + ":" + threadId, 1] as const)
+      .reduce((counts, [id, inc]) => counts.set(id, (counts.get(id) ?? 0) + inc), new Map<string, number>());
+  const activeStreams = () => {
+    const counts = live();
+    for (const id of f.cancelled) counts.set(id, (counts.get(id) ?? 0) - 1);
+    return [...counts.entries()].filter(([, count]) => count).map(([id]) => id);
+  };
+  const mount = (id: string) => {
+    const session = f.pool.get("host", id, false);
+    const unpin = f.pool.retain("host", id, false);
+    const select = () => {
+      const release = f.pool.retain("host", id);
+      const stop = watchForeground({ window, document }, session.thread.resume, session.thread.offline);
+      return () => { stop(); release(); };
+    };
+    return { session, unpin, select };
+  };
+  try {
+    const a = mount("a");
+    let hide = a.select();
+    const projection = nativeProjection({ thread: nativeThread("a") });
+    a.session.thread.receive({ kind: "snapshot", projection, snapshotSequence: 45 } as never);
+    a.session.thread.receive({ kind: "synchronized" } as never);
+    const b = mount("b");
+    const c = mount("c");
+    hide();
+    hide = b.select();
+    hide();
+    hide = c.select();
+    c.session.thread.receive({ kind: "snapshot", projection: nativeProjection({ thread: nativeThread("c") }), snapshotSequence: 7 } as never);
+    c.session.thread.receive({ kind: "synchronized" } as never);
+
+    assert.deepEqual(activeStreams(), ["host:c"]);
+    window.dispatchEvent(new Event("focus"));
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.probed, ["host:c"]);
+    f.pool.get("host", "d", false); // Exceed the cache limit while A/B/C are pinned.
+    assert.equal(f.pool.get("host", "a", false), a.session);
+    assert.equal(a.session.getState().projection, projection);
+    hide();
+    hide = a.select();
+    assert.equal(f.requests.at(-1)?.input.afterSequence, 45);
+    assert.deepEqual(activeStreams(), ["host:a"]);
+
+    // Another visible surface sharing A owns its own active lease.
+    const releaseOther = f.pool.retain("host", "a");
+    hide();
+    assert.deepEqual(activeStreams(), ["host:a"]);
+    releaseOther();
+    assert.deepEqual(activeStreams(), []);
+    a.unpin();
+    b.unpin();
+    c.unpin();
+  } finally {
+    f.pool.close();
   }
 });
