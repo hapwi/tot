@@ -2788,9 +2788,18 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/interrupt")
         return json(res, 200, await chatProvider.interruptTurn(strings(input, ["sessionId", "epoch", "threadId", "runId"])));
       if (url.pathname === "/api/chat/setup") {
-        const result = await chatHandoff.setup();
-        await projects.initialize();
-        return json(res, 200, result);
+        let stage: "chat runtime and authorization" | "owned project initialization" =
+          "chat runtime and authorization";
+        try {
+          const result = await chatHandoff.setup();
+          stage = "owned project initialization";
+          await projects.initialize();
+          return json(res, 200, result);
+        } catch (error) {
+          if (process.env.TOT_HOST_RELEASE === "1")
+            console.error(`Tot Chat setup failed during ${stage}.`);
+          throw error;
+        }
       }
       if (url.pathname === "/api/chat/catalog")
         return json(res, 200, await chatProvider.discover());

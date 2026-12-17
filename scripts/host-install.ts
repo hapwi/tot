@@ -567,7 +567,7 @@ export async function installHost(
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(
-          "The chosen host could not initialize Tot Chat. The previous host is being restored.",
+          `The chosen host could not initialize Tot Chat (HTTP ${response.status}). The previous host is being restored.`,
         );
       }
       await response.body?.cancel();
