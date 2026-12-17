@@ -155,11 +155,34 @@ fn supervisor_status(directory: &Path) -> Result<(), supervisor::RequestError> {
     }
 }
 
+struct StartupPoll {
+    delay: Duration,
+    steady: Duration,
+    burst_left: Duration,
+}
+
+impl StartupPoll {
+    fn new(initial_ms: u64, steady_ms: u64) -> Self {
+        let steady = Duration::from_millis(steady_ms);
+        Self { delay: Duration::from_millis(initial_ms), steady, burst_left: steady }
+    }
+
+    fn next(&mut self, remaining: Duration) -> Duration {
+        if self.burst_left.is_zero() { return self.steady.min(remaining); }
+        // Add a few early checks without moving the first regular polling boundary.
+        let delay = self.delay.min(self.burst_left).min(remaining);
+        self.burst_left -= delay;
+        self.delay *= 2;
+        delay
+    }
+}
+
 /// Waits through a previous window's shutdown without taking over a live supervisor.
 fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result<bool, String> {
     use supervisor::{ListenError, RequestError};
 
     let deadline = Instant::now() + grace;
+    let mut poll = StartupPoll::new(15, 150);
     loop {
         {
             let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -206,7 +229,7 @@ fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result
                 "Tot’s service supervisor didn’t become ready. Try starting the host again.".into(),
             );
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(poll.next(deadline.saturating_duration_since(Instant::now())));
     }
 }
 
@@ -214,12 +237,14 @@ fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result
 pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
     let client = Client::builder()
         .redirect(Policy::none())
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| e.to_string())?;
     let directory = receipt.base.join("supervisor");
     let mut owned = start_supervised(&directory, &receipt.instance_id, Duration::from_secs(75))?;
     let deadline = Instant::now() + Duration::from_secs(45);
+    let mut poll = StartupPoll::new(10, 100);
     loop {
         let identity = identity(&client, &receipt.origin, &receipt.instance_id);
         if matches!(identity, Identity::Other) {
@@ -250,7 +275,7 @@ pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
         if Instant::now() >= deadline {
             break;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(poll.next(deadline.saturating_duration_since(Instant::now())));
     }
     if owned {
         stop_owned(false);
@@ -574,6 +599,21 @@ mod tests {
         assert!(supervisor_status(&dir).is_ok());
         next.close(&[HOST_UNIT]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn local_host_startup_polls_earlier_without_raising_the_steady_rate() {
+        for (initial, max, schedule) in [
+            (10, 100, [10, 20, 40, 30, 100, 100]),
+            (15, 150, [15, 30, 60, 45, 150, 150]),
+        ] {
+            let mut poll = StartupPoll::new(initial, max);
+            for delay in schedule {
+                assert_eq!(poll.next(Duration::from_secs(1)), Duration::from_millis(delay));
+            }
+            assert_eq!(poll.next(Duration::from_millis(3)), Duration::from_millis(3));
+            assert_eq!(poll.next(Duration::ZERO), Duration::ZERO);
+        }
     }
 
     #[test]

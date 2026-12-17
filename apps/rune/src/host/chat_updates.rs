@@ -83,18 +83,32 @@ struct HistoryFrame {
     reset: bool,
 }
 
+const HISTORY_PAGE_LIMIT: usize = 128 * 1024;
+
+struct HistoryBudget(usize);
+
+impl std::io::Write for HistoryBudget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.checked_sub(buf.len()).ok_or(std::io::ErrorKind::InvalidData)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
 #[derive(Default)]
 struct ScopedHistory {
-    base: Option<(u64, Map<String, Value>)>,
+    base: Option<(u64, Value)>,
 }
 
 impl ScopedHistory {
-    fn apply(&mut self, data: &str) -> Result<Option<(String, bool)>, ()> {
+    fn apply(&mut self, data: &str, project: bool) -> Result<Option<(HistoryPage, bool)>, ()> {
         let frame: HistoryFrame = serde_json::from_str(data).map_err(|_| ())?;
         if frame.v != 1 { return Err(()); }
         if self.base.as_ref().is_some_and(|(sequence, _)| *sequence >= frame.sequence) { return Ok(None); }
         let page = if let Some(base) = frame.base {
             let (_, prior) = self.base.as_ref().filter(|(sequence, _)| *sequence == base).ok_or(())?;
+            let prior = prior.as_object().ok_or(())?;
             if frame.reset || frame.page.is_some() { return Err(()); }
             let items = prior.get("items").and_then(Value::as_array).ok_or(())?;
             let drop = frame.drop.ok_or(())?;
@@ -115,10 +129,12 @@ impl ScopedHistory {
             page.get("items").and_then(Value::as_array).ok_or(())?;
             page
         };
-        let data = serde_json::to_string(&page).map_err(|_| ())?;
-        if data.len() > 128 * 1024 { return Err(()); }
+        let page = Value::Object(page);
+        // Keep the existing serialized byte limit without allocating and reparsing a JSON buffer.
+        serde_json::to_writer(HistoryBudget(HISTORY_PAGE_LIMIT), &page).map_err(|_| ())?;
+        let presented = HistoryPage::from_thread_value(&page, project).map_err(|_| ())?;
         self.base = Some((frame.sequence, page));
-        Ok(Some((data, frame.reset)))
+        Ok(Some((presented, frame.reset)))
     }
 
     fn identities(&self) -> Vec<(u64, String)> {
@@ -127,6 +143,54 @@ impl ScopedHistory {
                 Some((item["position"].as_u64()?, item["itemId"].as_str()?.to_owned()))
             }).collect()
     }
+}
+
+#[test]
+fn compact_history_preserves_window_metadata_and_exact_reply_identity() {
+    use serde_json::json;
+    let mut compact = ScopedHistory::default();
+    let first = json!({"type":"assistant_message","position":9,"itemId":"old","text":"Old"});
+    let second = json!({"type":"assistant_message","position":10,"itemId":"keep","text":"Café"});
+    let early_image = json!({"type":"assistant_message","position":11,"itemId":"early",
+        "text":"", "photos":[{"id":"image","name":"Preview.png"}],
+        "attachmentRunPending":true,"sourceThreadId":"thread","runId":"exact"});
+    let initial = json!({"v":1,"sequence":20,"reset":true,"page":{"items":[first,second],"historyBefore":9}});
+    let (page, reset) = compact.apply(&initial.to_string(), true).unwrap().unwrap();
+    assert!(reset);
+    assert_eq!(page.older, Some(crate::host::HistoryCursor::Project { position: 9, item_id: "old".into() }));
+
+    let delta = json!({"v":1,"sequence":21,"base":20,"drop":1,"keep":1,"items":[early_image],
+        "meta":{"historyBefore":10,"trackedSend":{"id":"accepted","working":true,"phase":"working"},
+            "earlierConversation":{"type":"assistant_message","itemId":"context","text":"Earlier context"}}});
+    let (page, reset) = compact.apply(&delta.to_string(), true).unwrap().unwrap();
+    let expected = json!({"items":[second,early_image],"historyBefore":10,
+        "trackedSend":{"id":"accepted","working":true,"phase":"working"},
+        "earlierConversation":{"type":"assistant_message","itemId":"context","text":"Earlier context"}});
+    let decoded = HistoryPage::from_thread_event(&expected.to_string(), true).unwrap();
+    assert!(!reset);
+    assert!(page.messages == decoded.messages);
+    assert!(page.earlier_conversation == decoded.earlier_conversation);
+    assert_eq!(page.older, decoded.older);
+    assert_eq!(page.tracked_send.unwrap().id, "accepted");
+    assert_eq!(compact.identities(), vec![(10, "keep".into()), (11,"early".into())]);
+    assert!(compact.apply(&delta.to_string(), true).unwrap().is_none());
+}
+
+#[test]
+fn compact_history_still_rejects_oversized_materialized_windows() {
+    use serde_json::json;
+    let mut compact = ScopedHistory::default();
+    let mut row = json!({"type":"assistant_message","position":1,"itemId":"r","text":"Café \"{}"});
+    let overhead = json!({"items":[row]}).to_string().len();
+    row["text"] = Value::String(format!("Café \"{{}}{}", "x".repeat(HISTORY_PAGE_LIMIT - overhead)));
+    let page = json!({"items":[row]});
+    assert_eq!(page.to_string().len(), HISTORY_PAGE_LIMIT);
+    let snapshot = json!({"v":1,"sequence":1,"page":page});
+    assert!(compact.apply(&snapshot.to_string(), false).unwrap().is_some());
+    let delta = json!({"v":1,"sequence":2,"base":1,"drop":0,"keep":1,
+        "items":[{"type":"assistant_message","position":2,"itemId":"s","text":"too long"}]});
+    assert!(compact.apply(&delta.to_string(), false).is_err());
+    assert_eq!(compact.identities(), vec![(1, "r".into())]);
 }
 
 const SSE_LINE_LIMIT: usize = 132_000;
@@ -364,22 +428,22 @@ impl ChatUpdates {
                             if line.is_empty() && let Some(versioned) = history_event.take() {
                                 let Some((_, None, project, _)) = &scope else { break 'stream };
                                 let Some(data) = history_data.take() else { break 'stream };
-                                let (data, reset) = if versioned {
-                                    match compact.apply(&data) {
-                                        Ok(Some((window, reset))) => {
+                                let (page, reset) = if versioned {
+                                    match compact.apply(&data, *project) {
+                                        Ok(Some((page, reset))) => {
                                             let identity = compact.identities();
                                             let replaced = replaces_history(&observed, &identity);
                                             observed = identity;
-                                            (window, reset || replaced)
+                                            (page, reset || replaced)
                                         }
                                         Ok(None) => continue,
                                         Err(()) => break 'stream,
                                     }
                                 } else {
                                     compact = ScopedHistory::default();
-                                    (data, false)
+                                    let Ok(page) = HistoryPage::from_thread_event(&data, *project) else { break 'stream };
+                                    (page, false)
                                 };
-                                let Ok(page) = HistoryPage::from_thread_event(&data, *project) else { break 'stream };
                                 let mut latest = pending.history.lock().unwrap();
                                 latest.0 = Some(page);
                                 latest.1 |= reset;

@@ -129,9 +129,11 @@ impl DesktopClient {
         };
         let client = Client::builder()
             .redirect(Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15));
+        let client = if local { client.no_proxy() } else { client }
+            .build().map_err(|e| e.to_string())?;
         Ok(Self {
             origin,
             request_origin,
