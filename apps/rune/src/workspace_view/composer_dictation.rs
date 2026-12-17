@@ -152,14 +152,14 @@ fn waveform(s: &State, c: &Colors) -> El {
 pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     let phase = s.dictation.phase()?;
     let raw = s.dictation.raw();
-    let (status, description, color) = match phase {
-        Phase::Recording if raw => ("", "Recording audio for the draft", c.error),
-        Phase::Recorded if raw => ("Mic off", "Five-minute limit reached. Finish to attach audio.", c.secondary),
-        Phase::Transcribing if raw => ("Attaching…", "Preparing audio attachment", c.secondary),
-        Phase::Preparing => ("Preparing mic…", "Preparing microphone", c.secondary),
-        Phase::Recording => ("", "Recording. Finish to transcribe on this device.", c.error),
-        Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device.", c.secondary),
-        Phase::Transcribing => ("Transcribing…", "Transcribing dictation", c.secondary),
+    let (status, description) = match phase {
+        Phase::Recording if raw => ("", "Recording audio for the draft"),
+        Phase::Recorded if raw => ("Mic off", "Five-minute limit reached. Finish to attach audio."),
+        Phase::Transcribing if raw => ("Attaching…", "Preparing audio attachment"),
+        Phase::Preparing => ("Preparing mic…", "Preparing microphone"),
+        Phase::Recording => ("", "Recording. Finish to transcribe on this device."),
+        Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device."),
+        Phase::Transcribing => ("Transcribing…", "Transcribing dictation"),
     };
     let discarding = phase == Phase::Transcribing;
     let can_finish = matches!(phase, Phase::Recording | Phase::Recorded);
@@ -183,7 +183,7 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     };
     Some(row().key("composer-voice-row").w_full().h(44.).pl(16.).pr(4.).items_center()
         .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description)
-            .child(el().size(7., 7.).radius(3.5).fill(color).a11y_hidden())
+            .children((!status.is_empty()).then(|| el().size(7., 7.).radius(3.5).fill(c.secondary).a11y_hidden()))
             .children((!status.is_empty()).then(|| label(status, META, c.text).min_w(0.).shrink().truncate().a11y_hidden()))
             .children(matches!(phase, Phase::Recording | Phase::Recorded).then(|| waveform(s, c))))
         .child(voice_action("dictation-cancel", if raw { "Discard recording" } else if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
@@ -452,6 +452,8 @@ mod tests {
                 assert!(x >= voice_row[0] && x + w <= voice_row[0] + voice_row[2]);
                 [x, y, w, h]
             };
+            let wave = find(&rt, "dictation-waveform").unwrap();
+            assert!((wave[0] - voice_row[0] - 24.).abs() <= 0.5, "waveform starts after only the row and waveform padding");
             let cancel = hit("dictation-cancel");
             let finish = hit("dictation-finish");
             assert!(cancel[0] + cancel[2] <= finish[0]);

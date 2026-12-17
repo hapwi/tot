@@ -5,6 +5,7 @@ Candidate: 2.30.2
 
 ### Changed
 
+- The dictation waveform shows recording without a separate red status dot. Finish and Cancel stay in place.
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
 
 ### Fixed
