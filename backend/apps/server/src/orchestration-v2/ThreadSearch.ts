@@ -51,6 +51,10 @@ function foldAsciiCase(value: string): string {
   return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
 }
 
+function splitsSurrogatePair(text: string, offset: number): boolean {
+  return offset > 0 && /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text.slice(offset - 1, offset + 1));
+}
+
 function buildSearchSnippet(text: string, query: string): string {
   const normalizedText = text.replace(/\s+/g, " ").trim();
   if (normalizedText.length <= 240) {
@@ -59,9 +63,12 @@ function buildSearchSnippet(text: string, query: string): string {
   const normalizedQuery = foldAsciiCase(query.replace(/\s+/g, " ").trim());
   const matchIndex = foldAsciiCase(normalizedText).indexOf(normalizedQuery);
   const bodyLength = 236;
-  const idealStart = Math.max(0, matchIndex - 72);
-  const start = Math.min(idealStart, normalizedText.length - bodyLength);
-  const end = Math.min(normalizedText.length, start + bodyLength);
+  const contextBefore = Math.max(0, Math.min(72, bodyLength - normalizedQuery.length));
+  const idealStart = Math.max(0, matchIndex - contextBefore);
+  const bodyStart = Math.min(idealStart, normalizedText.length - bodyLength);
+  const bodyEnd = bodyStart + bodyLength;
+  const start = splitsSurrogatePair(normalizedText, bodyStart) ? bodyStart - 1 : bodyStart;
+  const end = splitsSurrogatePair(normalizedText, bodyEnd) ? bodyEnd + 1 : bodyEnd;
   return `${start > 0 ? "…" : ""}${normalizedText.slice(start, end)}${
     end < normalizedText.length ? "…" : ""
   }`;

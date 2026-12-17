@@ -209,6 +209,36 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     }),
   );
 
+  it.effect("keeps a long search match and adjacent emoji intact in a snippet", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:search-long-query");
+      const threadId = ThreadId.make("thread:long-query");
+      const matched = "MiXeD ".repeat(28) + "🙂".repeat(16);
+      const query = "mixed ".repeat(28) + "🙂".repeat(16);
+      const beforeMatch = "🙂" + "a".repeat(35);
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          thread(threadId, project),
+          message(
+            threadId,
+            "long-match",
+            "user",
+            `${"x".repeat(300)}${beforeMatch}${matched}${"y".repeat(300)}`,
+          ),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+
+      const { matches } = yield* search.search({ query });
+      assert.equal(matches[0]?.snippet, `…${beforeMatch}${matched}…`);
+      assert.isAtMost(matches[0]!.snippet.length, 240);
+    }),
+  );
+
   it.effect("reports an unreadable match as a decode failure", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
