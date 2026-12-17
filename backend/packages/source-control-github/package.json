@@ -74,7 +74,7 @@
   },
   "scripts": {
     "typecheck": "tsc-rs --noEmit",
-    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "test": "node ../../scripts/run-package-tests.mjs",
     "generate": "graphqlgen"
   },
   "dependencies": {
