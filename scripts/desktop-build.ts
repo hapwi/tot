@@ -151,6 +151,7 @@ export type PackageDesktopOptions = {
     bundle: string;
     hostDirectory: string;
     identity?: string;
+    keychain?: string;
     entitlements: string;
     hostEntitlements: string;
     notary?: MacNotaryConfig;
@@ -164,6 +165,7 @@ async function defaultSignMacBundle({
   bundle,
   hostDirectory,
   identity,
+  keychain,
   entitlements,
   hostEntitlements,
   notary,
@@ -172,6 +174,7 @@ async function defaultSignMacBundle({
   bundle: string;
   hostDirectory: string;
   identity?: string;
+  keychain?: string;
   entitlements: string;
   hostEntitlements: string;
   notary?: MacNotaryConfig;
@@ -186,6 +189,7 @@ async function defaultSignMacBundle({
     });
     return;
   }
+  const keychainArgs = keychain ? ["--keychain", keychain] : [];
   const nested = await collectNestedMachOFiles(hostDirectory);
   await signMacHostBinaries(hostDirectory, nested, (file) => {
     execFileSync(
@@ -199,6 +203,7 @@ async function defaultSignMacBundle({
         hostEntitlements,
         "--sign",
         identity,
+        ...keychainArgs,
         file,
       ],
       { stdio: "inherit" },
@@ -215,6 +220,7 @@ async function defaultSignMacBundle({
       entitlements,
       "--sign",
       identity,
+      ...keychainArgs,
       bundle,
     ],
     { stdio: "inherit" },
@@ -490,6 +496,7 @@ export async function packageDesktop({
         bundle,
         hostDirectory,
         identity: macIdentity,
+        keychain: environment.TOT_MAC_SIGN_KEYCHAIN,
         entitlements: join(root, "desktop/entitlements.mac.app.plist"),
         hostEntitlements: join(root, "desktop/entitlements.mac.plist"),
         notary,
@@ -516,7 +523,7 @@ export async function packageDesktop({
     const dmg = release && platform === "darwin" ? join(artifacts, `Tot-${version}-${target}.dmg`) : undefined;
     if (dmg) {
       if (!macIdentity || !notary) throw new Error("Mac installers require signing and notarization.");
-      await buildDiskImage(bundle, dmg, macIdentity, notary);
+      await buildDiskImage(bundle, dmg, macIdentity, notary, environment.TOT_MAC_SIGN_KEYCHAIN);
     }
     const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
     const differential = blockmap ? await buildMacBlockMap(archive, blockmap) : undefined;
