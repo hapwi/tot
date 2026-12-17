@@ -886,9 +886,6 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
             "Follow Tot", None, PickerState { selected: !lm.worker_model_automatic && lm.worker_model.is_none(), disabled: surfaces.worker_model_locked(), in_well: true }, c)
             .on_press(|s: &mut State| s.surfaces.save_worker_model(None));
         card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));
-        if let Some(error) = &surfaces.composer_model_error {
-            card = card.child(text(error.clone()).font(META).color(c.waiting).px(8.).wrap());
-        }
     } else if let Some(bot) = bot {
         let (label, title) = if bot.persona {
             ("Its skill’s model, or Tot’s".to_owned(), "Default".to_owned())
@@ -901,6 +898,24 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
             &label, None, PickerState { selected: bot.model.is_none(), disabled: s.project_model_save.is_pending() || !surfaces.scopes().can_write_settings, in_well: true }, c)
             .on_press(|s: &mut State| save_project_model(s, None, true));
         card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));
+    }
+    if surfaces.lead_model_picker_open || surfaces.worker_model_picker_open {
+        if let Some(error) = &surfaces.composer_model_error {
+            card = card.child(
+                text(error.clone()).key("settings-model-save-error").role("alert")
+                    .font(META).color(c.error).px(10.).py(6.).w_full().wrap(),
+            );
+        } else if let Some(status) = surfaces.pending_model.as_ref()
+            .map(|(_, label)| format!("Switching to {label}…"))
+            .or_else(|| (surfaces.worker_model_picker_open && surfaces.mutation.is_pending())
+                .then(|| "Saving worker model…".into()))
+        {
+            card = card.child(
+                text(status)
+                    .key("settings-model-save-status").role("status")
+                    .font(META).color(c.secondary).px(10.).py(6.).w_full().wrap(),
+            );
+        }
     }
     let body = if wide {
         let mut body = row().w_full().h(body_height).shrink().min_h(0.).child(scroller(rail)).child(models);

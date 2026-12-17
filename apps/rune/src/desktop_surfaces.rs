@@ -73,7 +73,7 @@ pub(crate) enum MutationOutcome {
         id: String,
         url: Option<String>,
     },
-    ProviderCreated(ProvidersSnapshot),
+    ProviderCreated(ProvidersSnapshot, String),
     Providers(ProvidersSnapshot, String),
     VoiceKey(VoiceKeyStatus, String),
     VoiceSettings(VoiceSettings),
@@ -1360,9 +1360,14 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                     self.request_apps_load();
                 }
-                Ok(MutationOutcome::ProviderCreated(view)) => {
+                Ok(MutationOutcome::ProviderCreated(view, instance_id)) => {
                     self.clear_provider_add();
-                    self.apply_provider_change(view, "Provider added.".into());
+                    let message = match view.providers.iter().find(|row| row.instance_id == instance_id) {
+                        Some(row) if !row.installed => "Provider added. Install its CLI on the host, then refresh Providers.",
+                        Some(row) if row.auth == "unauthenticated" => "Provider added. Open Configure for sign-in help.",
+                        _ => "Provider added.",
+                    };
+                    self.apply_provider_change(view, message.into());
                 }
                 Ok(MutationOutcome::Providers(view, msg)) => self.apply_provider_change(view, msg),
                 Ok(MutationOutcome::VoiceKey(status, msg)) => {
@@ -2666,7 +2671,7 @@ impl DesktopSurfacesState {
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             let view = client.create_provider(&driver, &instance_id, display_opt.as_deref())?;
-            Ok(MutationOutcome::ProviderCreated(view))
+            Ok(MutationOutcome::ProviderCreated(view, instance_id))
         });
     }
 
@@ -2756,7 +2761,7 @@ impl DesktopSurfacesState {
         self.choose_lead_model(provider_id, model_id, label);
         if let Some(error) = &self.settings_error {
             self.composer_model_error = Some(error.clone());
-        } else {
+        } else if !self.lead_model_picker_open {
             self.composer_model_open = false;
         }
     }
@@ -2952,7 +2957,6 @@ impl DesktopSurfacesState {
         self.settings_error = None;
         self.pending_model = Some((provider_id.clone(), label.clone()));
         self.composer_model_switching = true;
-        self.lead_model_picker_open = false;
         self.settings_notice = Some(format!("Switching lead model to {label}…"));
         let client = self.client.clone();
         self.mutation.request((), move |_| {

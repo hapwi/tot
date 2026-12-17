@@ -1048,6 +1048,52 @@ fn labeled_field(label: &str, field: El, c: &ThemeColors) -> El {
         .child(field)
 }
 
+fn provider_sign_in_help<S: 'static>(
+    provider: &ProviderRow,
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+) -> Option<El> {
+    if !provider.installed || provider.auth != "unauthenticated" {
+        return None;
+    }
+    let (instruction, docs) = match provider.driver.as_str() {
+        "codex" => ("Run codex login for this Codex profile.", Some("https://learn.chatgpt.com/docs/auth")),
+        "claudeAgent" | "claude" => ("Use the Claude Code CLI’s own authentication for this profile.", Some("https://code.claude.com/docs/en/authentication")),
+        "gemini" => ("Choose your sign-in method in the Gemini CLI.", Some("https://geminicli.com/docs/get-started/authentication/")),
+        "opencode" => ("Use OpenCode’s /connect flow to connect your model provider.", Some("https://opencode.ai/docs/providers/")),
+        _ => ("Use the provider’s own sign-in or connection setup.", None),
+    };
+    let id = &provider.instance_id;
+    let mut actions = row().w_full().flex_wrap().items_center().gap(8.)
+        .child(secondary_button(
+            format!("provider-recheck-sign-in-{id}"), "Refresh status", false,
+            s.providers_load.is_pending() || s.mutation.is_pending(), c,
+            move |root: &mut S| {
+                let s = write(root);
+                s.request_providers_load();
+                s.request_lead_model_load();
+            },
+        ).press_on_return());
+    if let Some(docs) = docs {
+        actions = actions.child(external_url_button(
+            format!("provider-sign-in-docs-{id}"), "Official instructions", docs, c,
+            move |root: &mut S, result| write(root).record_settings_url_open(result),
+        ).press_on_return());
+    }
+    Some(well_box(
+        col().key(format!("provider-sign-in-help-{id}")).w_full().padding(12.).gap(6.)
+            .child(txt("Sign in on the host", LABEL, c.text))
+            .child(txt(instruction, BODY, c.text).w_full().wrap())
+            .child(txt(
+                "Use the same executable and configuration directory as this instance on the Mac or Linux computer running Tot. Sign-in uses the provider’s tools, not a Tot credential form.",
+                META, c.secondary,
+            ).w_full().wrap())
+            .child(actions),
+        c, 8.,
+    ))
+}
+
 fn provider_edit_drawer<S: 'static>(
     s: &DesktopSurfacesState,
     provider: &ProviderRow,
@@ -1201,6 +1247,8 @@ fn provider_edit_drawer<S: 'static>(
         ).w_full().wrap());
     }
 
+    drawer = drawer.children(provider_sign_in_help(provider, s, write, c));
+
     let mut other = row().flex_wrap().gap(6.).items_center();
     if !provider.enabled && provider.installed {
         let pid_apps = provider.instance_id.clone();
@@ -1342,6 +1390,10 @@ fn provider_add_row<S: 'static>(
                     true
                 })
                 .child(labeled_field("Provider type", driver_picker, c))
+                .child(txt(
+                    "Adding an instance registers it on this host. It does not install a CLI or sign you in.",
+                    META, c.secondary,
+                ).w_full().wrap())
                 .child(
                     row()
                         .w_full()
@@ -1449,6 +1501,8 @@ fn lead_model_section<S: 'static>(
         });
     let subtitle = if let Some(reason) = locked_reason {
         reason.to_owned()
+    } else if ready.is_empty() {
+        "Enable and connect a provider below, then refresh to load its models.".to_owned()
     } else if !lm.is_coordinator_managed()
         && let Some(provider_name) = lead_provider_name
     {
