@@ -92,7 +92,7 @@ impl SettingsTab {
             Self::Routines => "schedule scheduled scheduler automations recurring reminders repeat once one time",
             Self::Hapstack => "workflows engineering bundle skills playbooks principles",
             Self::Providers => "models lead main conversation worker reasoning codex claude gemini update sign in live voice openai api key",
-            Self::Apps => "apps plugins tools skills mcp servers integrations connections connectors oauth",
+            Self::Apps => "apps & connections plugins tools skills mcp servers integrations connectors oauth",
             Self::Browser => "sign-ins sign in cookies sessions webkit chromium engine tab privacy passkeys passwords security keys",
             Self::HostDevices => "devices pairing pair qr codes tailscale https private connection host phone worker computers environments local remote linked tot hosts",
             Self::Updates => "version release install upgrade recovery release notes stable channel",

@@ -527,7 +527,7 @@ mod tests {
             key(&mut rt, Key::Command(','));
             key(&mut rt, Key::Command('f'));
             assert_eq!(rt.presented_focus_key(), Some("settings-search"));
-            key(&mut rt, Key::Text("connector".into()));
+            key(&mut rt, Key::Text("Apps & connections".into()));
             assert!(find(&rt, "settings-tab-apps").is_some());
             key(&mut rt, Key::Down);
             key(&mut rt, Key::Escape);
