@@ -1370,6 +1370,36 @@ export function createOrchestratorRunControl(deps: OrchestratorDelegatedCompleti
         message: command.reason ?? "Interrupt requested",
       };
 
+      const activeAttempt = projection.attempts.find(
+        (candidate) => candidate.id === run.activeAttemptId,
+      );
+      if (
+        run.status === "running" &&
+        activeAttempt?.status === "completed" &&
+        activeAttempt.completedAt !== null &&
+        activeAttempt.runId === run.id &&
+        rootNode.status === "completed" &&
+        rootNode.completedAt !== null &&
+        providerTurn?.status === "completed" &&
+        providerTurn.completedAt !== null &&
+        providerTurn.runAttemptId === activeAttempt.id &&
+        providerTurn.providerThreadId === providerThread.id
+      ) {
+        // The exact provider attempt ended. Stop repairs the stale run rather
+        // than asking the provider to interrupt a completed turn.
+        yield* emitEvent({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          nodeId: rootNode.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: activeAttempt.completedAt },
+        });
+        yield* stopRemainingWork();
+        return undefined;
+      }
+
       const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
       if (hasBackgroundWork || command.holdQueue === true) {
         const runOrdinals = new Map(

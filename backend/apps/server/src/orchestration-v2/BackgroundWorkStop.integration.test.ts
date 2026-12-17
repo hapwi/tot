@@ -40,11 +40,13 @@ const stopEarlierBackgroundWork = ({
   olderStart = false,
   stalledRun,
   workflowMember = false,
+  finishedAttempt,
 }: {
   readonly failedStart?: boolean;
   readonly stopWithQueue?: "thread.stop" | "run.interrupt";
   readonly olderStart?: boolean;
   readonly workflowMember?: boolean;
+  readonly finishedAttempt?: "stale-cohort-write" | "stuck-before-fix";
   readonly stalledRun?:
     | "missing-session"
     | "missing-session-terminal"
@@ -212,6 +214,83 @@ const stopEarlierBackgroundWork = ({
             },
           ],
         });
+        if (finishedAttempt !== undefined) {
+          const before = yield* orchestrator.getThreadProjection(threadId);
+          const run = before.runs[0]!;
+          const attempt = before.attempts.find((candidate) => candidate.id === run.activeAttemptId)!;
+          const node = before.nodes.find((candidate) => candidate.id === run.rootNodeId)!;
+          const completed = { status: "completed", completedAt: now } as const;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("finished-attempt"),
+                type: "run-attempt.updated",
+                threadId,
+                occurredAt: now,
+                payload: { ...attempt, ...completed },
+              },
+              {
+                id: EventId.make("finished-root"),
+                type: "node.updated",
+                threadId,
+                occurredAt: now,
+                payload: { ...node, ...completed },
+              },
+              {
+                id: EventId.make("finished-provider"),
+                type: "provider-turn.updated",
+                threadId,
+                occurredAt: now,
+                payload: { ...codexTurn, ...completed },
+              },
+            ],
+          });
+          if (finishedAttempt === "stale-cohort-write") {
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("finished-run"),
+                  type: "run.updated",
+                  threadId,
+                  occurredAt: now,
+                  payload: { ...run, ...completed },
+                },
+              ],
+            });
+            yield* sink.write({
+              events: [{
+                id: EventId.make("late-child-cohort"),
+                type: "run.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...run,
+                  delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: null },
+                },
+              }],
+            });
+            const after = yield* orchestrator.getThreadProjection(threadId);
+            assert.equal(after.runs[0]?.status, "completed");
+            assert.equal(after.runs[0]?.delegatedCompletion?.nextGeneration, 2);
+            return;
+          }
+          assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs[0]?.status, "running");
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-stale-finished-run"),
+            threadId,
+            runId: run.id,
+            holdQueue: true,
+          });
+          yield* worker.drain();
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.runs[0]?.status, "completed");
+          assert.deepEqual(after.runs[0]?.completedAt, now);
+          assert.equal(after.attempts[0]?.status, "completed");
+          assert.equal(after.providerTurns[0]?.status, "completed");
+          assert.isEmpty(interrupts);
+          return;
+        }
         if (stalledRun !== undefined) {
           const before = yield* orchestrator.getThreadProjection(threadId);
           const run = before.runs[0]!;
@@ -949,4 +1028,12 @@ it.effect.each([
   "superseded-attempt",
 ] as const)("Stop recovers a stalled run after %s without changing a newer attempt", (stalledRun) =>
   stopEarlierBackgroundWork({ stalledRun }),
+);
+
+it.effect("a late child result preserves the completion of its parent attempt", () =>
+  stopEarlierBackgroundWork({ finishedAttempt: "stale-cohort-write" }),
+);
+
+it.effect("composer Stop clears stale running status without interrupting a finished provider", () =>
+  stopEarlierBackgroundWork({ finishedAttempt: "stuck-before-fix" }),
 );

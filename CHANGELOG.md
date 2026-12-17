@@ -19,6 +19,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- A finished reply no longer gets stuck as running when a delegated result arrives. Stop can clear the stale state without interrupting the already-finished provider turn.
+
 - Desktop Settings stays below the macOS window controls, which remain clickable while it is open.
 
 - The Context panel separates provider-reported usage from itemized estimates and explains missing coverage without letting it dominate the breakdown.
