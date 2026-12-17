@@ -21,6 +21,7 @@ Candidate: 2.30.2
 - The desktop browser does less repeated work while keeping multiple tabs open.
 - The desktop chat does less background work while reading and streaming replies.
 - Connected views reuse the same prepared stream events rather than repeating the same work.
+- Large work lists load shared details in one read instead of repeatedly looking up the same settings.
 
 ## Unreleased iPhone
 
