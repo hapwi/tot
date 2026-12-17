@@ -8884,7 +8884,15 @@ test("a server handoff can finish its own restart once without reauthorizing or 
   assert.equal(sends.length, 0);
   const result = await follow();
   assert.ok(!result.isError, JSON.stringify(result));
-  await follow({ clientRequestId: "another-retry" });
+  worker.runs.push(nativeRun("continued", "child", "running", { ordinal: 3 }));
+  assert.equal((await follow({ mode: "restart" })).isError, true);
+  assert.equal((await follow({ modelSelection: { model: "other" } })).isError, true);
+  f.store.set("stopped-run:before", true);
+  assert.equal((await follow()).isError, true);
+  f.store.delete("stopped-run:before");
+  const retry = await follow({ clientRequestId: "another-retry" });
+  assert.ok(!retry.isError, JSON.stringify(retry));
+  assert.deepEqual(retry.structuredContent, result.structuredContent);
   assert.equal(sends.length, 1);
   assert.match(String(sends[0]!.text), /remaining authorized work/);
   assert.doesNotMatch(String(sends[0]!.text), /Change the scope/);
