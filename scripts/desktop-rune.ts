@@ -474,7 +474,7 @@ export function runeArtifact(value: unknown, expectedTarget?: Target): RuneArtif
   const record = value as Partial<RuneArtifact> & { electron?: unknown };
   if (!record || typeof record !== "object" || "electron" in record || record.shell !== SHELL)
     throw new Error(
-      "This is not a standalone Tot window artifact. Electron desktop artifacts install with vp run desktop:electron:install.",
+      "This is not a native Tot window artifact. Electron desktop artifacts are no longer supported.",
     );
   const targetKey = `${record.platform}-${record.arch}` as Target;
   if (!(targetKey in targets))
@@ -1016,6 +1016,5 @@ vp run desktop:verify     Verify the packaged standalone window archive, manifes
 vp run desktop:install    Install that artifact for this user (tot-rune on Linux; ~/Applications/Tot Rune.app and tot-rune on Mac), without launching it.
 
 The window opens this computer's installed Tot host, or a host it paired with through
-tot-rune --pair. It does not install or update the host. The Electron app remains available
-through the desktop:electron scripts.`);
+tot-rune --pair. It does not install or update the host.`);
 }
