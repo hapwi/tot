@@ -1,5 +1,5 @@
 use super::{DesktopClient, DesktopSurface, DesktopSurfacesState, SettingsTab, hosting};
-use super::models::{HostUpdateView, UpdatesSnapshot};
+use super::models::{HostSnapshotTarget, HostUpdateRequestState, HostUpdateView, UpdatesSnapshot};
 use super::self_update::{self, ClientUpdateOffer, ClientUpdatePhase, ErrorContext, LastUpdateOutcome};
 use super::ui::{
     BADGE, META, META_ON, banner, card_box, external_url_button,
@@ -34,8 +34,33 @@ impl HostUpdateView {
 
     fn prepared_id(&self, target: &Target) -> Option<String> {
         self.request.as_ref().filter(|r| self.instance_id == target.instance
-            && r.version == target.version && r.phase == "prepared" && !r.id.is_empty())
+            && target.matches_request(r) && r.phase == "prepared" && !r.id.is_empty())
             .map(|r| r.id.clone())
+    }
+
+    pub(super) fn display_version(&self) -> String {
+        let version = self.app_version.as_deref().unwrap_or(&self.backend_version);
+        if self.installed_channel.as_deref() == Some("latest") {
+            return super::update_notes::latest_label(Some(version), self.sequence, self.source_commit.as_deref().unwrap_or(""));
+        }
+        version.to_owned()
+    }
+
+    pub(super) fn uses_latest(&self) -> bool {
+        self.channel.as_deref() == Some("latest") || self.installed_channel.as_deref() == Some("latest")
+    }
+
+    fn latest_unavailable(&self) -> Option<String> {
+        if !self.uses_latest() { return None; }
+        if self.channel.as_deref() == Some("stable") {
+            return Some("Open Tot on this computer to return to Stable.".into());
+        }
+        if !self.available {
+            return Some("Open a compatible Tot desktop on this computer to update it remotely.".into());
+        }
+        self.latest_error.clone().or_else(|| {
+            (!self.latest_checked).then(|| "Waiting for this computer to verify its Latest feed.".into())
+        })
     }
 
     fn needs_release(&self, version: &str) -> bool {
@@ -53,6 +78,23 @@ pub(super) struct Target {
     pub version: String,
     #[serde(default)]
     pub from_version: Option<String>,
+    #[serde(default)]
+    pub snapshot: Option<HostSnapshotTarget>,
+}
+
+impl Target {
+    pub(super) fn display_version(&self) -> String {
+        self.snapshot.as_ref().map(HostSnapshotTarget::display_version).unwrap_or_else(|| self.version.clone())
+    }
+
+    fn matches_request(&self, request: &HostUpdateRequestState) -> bool {
+        if request.version != self.version { return false; }
+        match &self.snapshot {
+            Some(snapshot) => request.source_commit.as_ref() == Some(&snapshot.source_commit) &&
+                request.snapshot_sequence == Some(snapshot.sequence),
+            None => request.source_commit.is_none() && request.snapshot_sequence.is_none(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +108,7 @@ pub(super) struct SkippedTarget {
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(super) struct Plan {
     pub desktop: Option<String>,
+    pub desktop_snapshot: Option<HostSnapshotTarget>,
     pub hosts: Vec<Target>,
     /// Connected host that is already updating (started elsewhere); we wait for its verified
     /// recovery before dispatching linked peers without issuing a duplicate start.
@@ -139,6 +182,8 @@ pub(super) struct DesktopStep {
     pub version: String,
     #[serde(default)]
     pub from_version: Option<String>,
+    #[serde(default)]
+    pub snapshot: Option<HostSnapshotTarget>,
     pub coordinates_local_host: bool,
     #[serde(default)]
     pub local_host_instance: Option<String>,
@@ -146,6 +191,32 @@ pub(super) struct DesktopStep {
     pub started_at_ms: u64,
     #[serde(default)]
     pub install_dispatched: bool,
+}
+
+impl DesktopStep {
+    pub(super) fn display_version(&self) -> String {
+        self.snapshot.as_ref().map(HostSnapshotTarget::display_version).unwrap_or_else(|| self.version.clone())
+    }
+
+    fn matches_offer(&self, offer: &ClientUpdateOffer) -> bool {
+        self.version == offer.version && !offer.returning_to_stable &&
+            self.snapshot == offer.snapshot.as_ref().map(HostSnapshotTarget::from_snapshot)
+    }
+
+    fn matches_staged(&self, staged: &self_update::StagedUpdate) -> bool {
+        self.version == staged.version && staged.stable_return.is_none() &&
+            self.snapshot.as_ref().map(|s| &s.source_commit) == staged.snapshot_commit.as_ref()
+    }
+
+    fn matches_running(&self, version: &str) -> bool {
+        if self.version != version { return false; }
+        if let Some(snapshot) = &self.snapshot {
+            let build = super::snapshot_updates::installed_build();
+            return build.channel == "snapshot" && !build.source_dirty &&
+                build.source_commit == snapshot.source_commit && build.sequence == Some(snapshot.sequence);
+        }
+        !super::snapshot_updates::running_snapshot()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,9 +544,9 @@ pub(super) fn restore_saved_run(
                 clear_saved_run(work_dir);
                 return (Some(run), None);
             }
-            _ if app_version == desktop.version => {
+            _ if desktop.matches_running(app_version) => {
                 desktop.status = StepStatus::Done;
-                let notice = format!("Updated to Tot desktop v{app_version}.");
+                let notice = format!("Updated to Tot desktop v{}.", desktop.display_version());
                 if run.all_done() {
                     clear_saved_run(work_dir);
                     return (None, Some(notice));
@@ -486,7 +557,7 @@ pub(super) fn restore_saved_run(
             _ => {
                 desktop.status = StepStatus::Failed(format!(
                     "Update to v{} did not apply. Still running v{app_version}.",
-                    desktop.version
+                    desktop.display_version()
                 ));
                 if desktop.coordinates_local_host {
                     run.connected_host = None;
@@ -515,7 +586,9 @@ fn superseded(run: &FleetRun, app_version: &str) -> bool {
         .chain(&run.peers)
         .all(|step| step.status.is_done() || step.status.is_failed())
         && run.desktop.as_ref().is_none_or(|d| d.status.is_done() || d.status.is_failed());
-    if !finished {
+    if !finished || run.desktop.as_ref().is_some_and(|d| d.snapshot.is_some())
+        || run.connected_host.iter().chain(&run.peers).any(|step| step.target.snapshot.is_some())
+    {
         return false;
     }
     let mut versions = run
@@ -553,12 +626,18 @@ fn evaluate_host_view(
         ));
     }
 
-    let backend_matches = view.backend_version == target.version;
-    let app_matches = view.app_version.as_deref() == Some(target.version.as_str());
+    let backend_matches = view.backend_version == target.version && target.snapshot.as_ref()
+        .is_none_or(|snapshot| view.backend_source_commit.as_ref() == Some(&snapshot.source_commit));
+    let app_matches = view.app_version.as_deref() == Some(target.version.as_str())
+        && match &target.snapshot {
+            Some(snapshot) => view.installed_channel.as_deref() == Some("latest")
+                && view.source_commit.as_ref() == Some(&snapshot.source_commit) && view.sequence == Some(snapshot.sequence),
+            None => view.installed_channel.as_deref() != Some("latest"),
+        };
 
     if let Some(req) = &view.request {
         let same_req = expected_req_id.is_some_and(|id| !id.is_empty() && req.id == id);
-        let same_ver = req.version == target.version;
+        let same_ver = target.matches_request(req);
         let next_req_id = (!req.id.is_empty())
             .then(|| req.id.clone())
             .or_else(|| expected_req_id.map(str::to_owned));
@@ -763,6 +842,7 @@ impl DesktopSurfacesState {
             desktop: Some(DesktopStep {
                 version: "2.9.1".into(),
                 from_version: Some("2.9.0".into()),
+                snapshot: None,
                 coordinates_local_host: true,
                 local_host_instance: None,
                 status,
@@ -1274,14 +1354,14 @@ impl DesktopSurfacesState {
                 .as_ref()
                 .and_then(|d| d.host_update.as_ref())
                 .is_some_and(|v| v.available);
-        let desktop = if delegated_local || self.desktop_update_channel == super::snapshot_updates::UpdateChannel::Latest
-            || super::snapshot_updates::running_snapshot()
-        {
+        let mut desktop_snapshot = None;
+        let desktop = if delegated_local {
             // A background hosting desktop on this exact computer owns updating both host & app.
             None
         } else {
             match &self.client_update_phase {
-                Available { offer, .. } | Downloading { offer, .. } | Ready { offer, .. } if self.scopes().can_read => {
+                Available { offer, .. } | Downloading { offer, .. } | Ready { offer, .. }
+                    if self.scopes().can_read && !offer.returning_to_stable => {
                     if let Some(reason) = &self.client_update_env.manual_reason {
                         skipped.push(SkippedTarget {
                             name: "This desktop".into(),
@@ -1290,6 +1370,7 @@ impl DesktopSurfacesState {
                         });
                         None
                     } else {
+                        desktop_snapshot = offer.snapshot.as_ref().map(HostSnapshotTarget::from_snapshot);
                         Some(offer.version.clone())
                     }
                 }
@@ -1307,10 +1388,11 @@ impl DesktopSurfacesState {
         if let Some(data) = &self.updates_data
             && let Some(view) = &data.host_update
         {
-            let next_ver = data
-                .checked_release()
-                .filter(|r| r.available)
-                .and_then(|r| r.version.as_ref());
+            let next_ver = if view.uses_latest() {
+                view.latest_offer.as_ref().map(|offer| &offer.version)
+            } else {
+                data.checked_release().filter(|r| r.available).and_then(|r| r.version.as_ref())
+            };
 
             if local_hosted && let Some(dver) = &desktop {
                 // Coordinated local desktop + bundled host update via `install_local`.
@@ -1325,8 +1407,8 @@ impl DesktopSurfacesState {
                     instance: inst,
                     name: host_name.clone(),
                     version: dver.clone(),
-                    from_version: (!view.backend_version.is_empty())
-                        .then(|| view.backend_version.clone()),
+                    snapshot: desktop_snapshot.clone(),
+                    from_version: (!view.backend_version.is_empty()).then(|| view.display_version()),
                 });
             } else if view.updating() {
                 if let Some(req) = &view.request {
@@ -1336,14 +1418,20 @@ impl DesktopSurfacesState {
                             instance: view.instance_id.clone(),
                             name: host_name.clone(),
                             version: req.version.clone(),
-                            from_version: (!view.backend_version.is_empty())
-                                .then(|| view.backend_version.clone()),
+                            snapshot: req.snapshot(),
+                            from_version: (!view.backend_version.is_empty()).then(|| view.display_version()),
                         },
                         (!req.id.is_empty()).then(|| req.id.clone()),
                     ));
                 }
+            } else if let Some(reason) = view.latest_unavailable() {
+                skipped.push(SkippedTarget {
+                    name: host_name.clone(),
+                    version: None,
+                    reason,
+                });
             } else if let Some(version) = next_ver
-                && view.needs_release(version)
+                && (view.latest_offer.is_some() || view.needs_release(version))
             {
                 if !self.scopes().can_manage_limits {
                     skipped.push(SkippedTarget {
@@ -1369,8 +1457,8 @@ impl DesktopSurfacesState {
                         instance: view.instance_id.clone(),
                         name: host_name.clone(),
                         version: version.clone(),
-                        from_version: (!view.backend_version.is_empty())
-                            .then(|| view.backend_version.clone()),
+                        snapshot: view.latest_offer.clone(),
+                        from_version: (!view.backend_version.is_empty()).then(|| view.display_version()),
                     });
                 }
             }
@@ -1382,6 +1470,7 @@ impl DesktopSurfacesState {
                     instance: inst,
                     name: host_name.clone(),
                     version: dver.clone(),
+                    snapshot: desktop_snapshot.clone(),
                     from_version: None,
                 });
             }
@@ -1413,10 +1502,15 @@ impl DesktopSurfacesState {
                         });
                         continue;
                     }
-                    let Some(version) = &peer.version else {
+                    if let Some(reason) = view.latest_unavailable() {
+                        skipped.push(SkippedTarget { name: peer.label.clone(), version: None, reason });
                         continue;
-                    };
-                    if !view.needs_release(version) {
+                    }
+                    let version = if view.uses_latest() {
+                        view.latest_offer.as_ref().map(|offer| &offer.version)
+                    } else { peer.version.as_ref() };
+                    let Some(version) = version else { continue };
+                    if view.latest_offer.is_none() && !view.needs_release(version) {
                         continue;
                     }
                     if !peer.control {
@@ -1440,8 +1534,8 @@ impl DesktopSurfacesState {
                             instance: view.instance_id.clone(),
                             name: peer.label.clone(),
                             version: version.clone(),
-                            from_version: (!view.backend_version.is_empty())
-                                .then(|| view.backend_version.clone()),
+                            snapshot: view.latest_offer.clone(),
+                            from_version: (!view.backend_version.is_empty()).then(|| view.display_version()),
                         });
                     }
                 }
@@ -1450,6 +1544,7 @@ impl DesktopSurfacesState {
 
         Plan {
             desktop,
+            desktop_snapshot,
             hosts,
             in_progress_host,
             local_host_target,
@@ -1478,9 +1573,14 @@ impl DesktopSurfacesState {
 
     pub(super) fn can_prepare_target(&self, target: &Target) -> bool {
         self.target_view(target).is_some_and(|v| v.available && v.staging && !v.updating()
-            && v.app_version.as_deref().is_some_and(|app| self_update::is_newer_version(&target.version, app))
-            && (v.backend_version == target.version || self_update::is_newer_version(&target.version, &v.backend_version))
-            && v.preparation().is_none())
+            && v.preparation().is_none()
+            && if let Some(snapshot) = &target.snapshot {
+                v.channel.as_deref() == Some("latest") && v.latest_offer.as_ref() == Some(snapshot)
+            } else {
+                !v.uses_latest()
+                    && v.app_version.as_deref().is_some_and(|app| self_update::is_newer_version(&target.version, app))
+                    && (v.backend_version == target.version || self_update::is_newer_version(&target.version, &v.backend_version))
+            })
     }
 
     pub(super) fn can_prepare_desktop(&self, plan: &Plan) -> bool {
@@ -1489,7 +1589,7 @@ impl DesktopSurfacesState {
 
     pub(super) fn waiting_for_preparation(&self, plan: &Plan) -> bool {
         plan.hosts.iter().any(|t| self.target_view(t).and_then(HostUpdateView::preparation)
-            .is_some_and(|r| r.phase != "prepared" || r.version != t.version))
+            .is_some_and(|r| r.phase != "prepared" || !t.matches_request(r)))
     }
 
     pub(super) fn prepare_fleet(&mut self, selected: Option<Target>) {
@@ -1515,7 +1615,7 @@ impl DesktopSurfacesState {
             return;
         }
         if self.target_view(&target).and_then(HostUpdateView::preparation)
-            .is_some_and(|r| r.id == id && r.version == target.version)
+            .is_some_and(|r| r.id == id && target.matches_request(r))
         {
             self.request_preparations(vec![(target, "cancel", Some(id))]);
         }
@@ -1556,13 +1656,15 @@ impl DesktopSurfacesState {
             || plan.count() == 0
             || self.waiting_for_preparation(&plan)
             || !plan.hosts.iter().all(|t| current.hosts.contains(t))
-            || (plan.desktop.is_some() && (plan.desktop != current.desktop || plan.local_host_target != current.local_host_target))
+            || (plan.desktop.is_some() && (plan.desktop != current.desktop || plan.desktop_snapshot != current.desktop_snapshot
+                || plan.local_host_target != current.local_host_target))
         {
             self.fleet.feedback = Some(PLAN_CHANGED.into());
             return;
         }
         let merged = Plan {
             desktop: plan.desktop,
+            desktop_snapshot: plan.desktop_snapshot,
             hosts: plan.hosts,
             in_progress_host: current.in_progress_host,
             local_host_target: current.local_host_target,
@@ -1635,6 +1737,7 @@ impl DesktopSurfacesState {
 
         let desktop = plan.desktop.map(|version| DesktopStep {
             version,
+            snapshot: plan.desktop_snapshot,
             from_version: Some(self.client_update_env.app_version.clone()),
             coordinates_local_host: local_hosted,
             local_host_instance: plan.local_host_target.as_ref().map(|t| t.instance.clone()),
@@ -1684,14 +1787,14 @@ impl DesktopSurfacesState {
                     &self.client_update_phase,
                     ClientUpdatePhase::Available { offer, .. }
                     | ClientUpdatePhase::Ready { offer, .. }
-                        if offer.version == desktop.version
+                        if desktop.matches_offer(offer)
                 )
                 || matches!(
                     &self.client_update_phase,
                     ClientUpdatePhase::Error {
                         retained_offer: Some(offer),
                         ..
-                    } if offer.version == desktop.version
+                    } if desktop.matches_offer(offer)
                 );
         }
         false
@@ -1778,7 +1881,7 @@ impl DesktopSurfacesState {
         if let Some(desktop) = &mut run.desktop
             && desktop.status.is_failed()
         {
-            if app_version == desktop.version {
+            if desktop.matches_running(&app_version) {
                 desktop.status = StepStatus::Done;
                 retried = true;
             } else if self.client_update_env.manual_reason.is_none() {
@@ -1786,13 +1889,13 @@ impl DesktopSurfacesState {
                     &self.client_update_phase,
                     ClientUpdatePhase::Available { offer, .. }
                     | ClientUpdatePhase::Ready { offer, .. }
-                        if offer.version == desktop.version
+                        if desktop.matches_offer(offer)
                 ) || matches!(
                     &self.client_update_phase,
                     ClientUpdatePhase::Error {
                         retained_offer: Some(offer),
                         ..
-                    } if offer.version == desktop.version
+                    } if desktop.matches_offer(offer)
                 );
                 if can_retry_desktop {
                     desktop.status = StepStatus::Waiting;
@@ -1811,27 +1914,27 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn restart_ready_desktop_from_fleet(&mut self) {
-        let Some(version) = self
+        let Some(desktop) = self
             .fleet
             .run
             .as_ref()
             .filter(|r| r.connected_host_ready() && r.peers_all_done())
             .and_then(|r| r.desktop.as_ref())
             .filter(|d| !d.install_dispatched)
-            .map(|d| d.version.clone())
         else {
             return;
         };
         let ready = matches!(
             &self.client_update_phase,
-            ClientUpdatePhase::Ready { staged, .. } if staged.version == version
+            ClientUpdatePhase::Ready { offer, staged } if desktop.matches_offer(offer) && desktop.matches_staged(staged)
         ) || matches!(
             &self.client_update_phase,
             ClientUpdatePhase::Error {
                 context: ErrorContext::Install,
                 retained_staged: Some(staged),
+                retained_offer: Some(offer),
                 ..
-            } if staged.version == version
+            } if desktop.matches_offer(offer) && desktop.matches_staged(staged)
         );
         if !ready {
             return;
@@ -1886,6 +1989,7 @@ impl DesktopSurfacesState {
                     instance,
                     name: "Hosting computer".into(),
                     version: desktop.version.clone(),
+                    snapshot: desktop.snapshot.clone(),
                     from_version: desktop.from_version.clone(),
                 },
                 status: StepStatus::Running {
@@ -1955,7 +2059,7 @@ impl DesktopSurfacesState {
                         offer,
                         progress,
                         stage,
-                    } if offer.version == desktop.version => {
+                    } if desktop.matches_offer(offer) => {
                         let next = StepStatus::Running {
                             detail: stage.label().to_owned(),
                             progress: Some(*progress),
@@ -1984,7 +2088,7 @@ impl DesktopSurfacesState {
                         persist_needed = !desktop_failed_sync;
                         clear_saved_needed = desktop_failed_sync;
                     }
-                    ClientUpdatePhase::Ready { staged, .. } if staged.version == desktop.version
+                    ClientUpdatePhase::Ready { offer, staged } if desktop.matches_offer(offer) && desktop.matches_staged(staged)
                         && !desktop.install_dispatched
                             && matches!(desktop.status, StepStatus::Running { .. })
                         => {
@@ -1997,7 +2101,7 @@ impl DesktopSurfacesState {
 
             let desktop_ready = run.desktop.as_ref().is_none_or(|d| d.status.is_done()
                 || matches!(&self.client_update_phase,
-                    ClientUpdatePhase::Ready { staged, .. } if staged.version == d.version));
+                    ClientUpdatePhase::Ready { offer, staged } if d.matches_offer(offer) && d.matches_staged(staged)));
 
             if let Some(desktop) = run.desktop.as_mut()
                 && matches!(desktop.status, StepStatus::Waiting)
@@ -2006,7 +2110,7 @@ impl DesktopSurfacesState {
                 && matches!(&self.client_update_phase,
                     ClientUpdatePhase::Available { offer, .. }
                     | ClientUpdatePhase::Error { context: ErrorContext::Download, retained_offer: Some(offer), .. }
-                    if offer.version == desktop.version)
+                    if desktop.matches_offer(offer))
             {
                 desktop.status = StepStatus::Running {
                     detail: "Preparing download…".into(),
@@ -2052,7 +2156,7 @@ impl DesktopSurfacesState {
                 trigger_install = run.connected_host_ready() && run.desktop.as_ref().is_some_and(|d|
                     !d.install_dispatched && !d.status.is_terminal()
                     && matches!(&self.client_update_phase,
-                        ClientUpdatePhase::Ready { staged, .. } if staged.version == d.version));
+                        ClientUpdatePhase::Ready { offer, staged } if d.matches_offer(offer) && d.matches_staged(staged)));
             }
 
             if run.all_done() {
@@ -2714,9 +2818,10 @@ fn sidebar_offer_card<S: 'static>(
 
     let desktop_offer = s.desktop_offer_for_notes();
     let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
-    let track_offer = desktop_offer.filter(|offer| offer.snapshot.is_some() || offer.returning_to_stable);
+    let track_offer = desktop_offer.filter(|offer| offer.returning_to_stable || offer.snapshot.is_some() && plan.desktop.is_none());
     let ready_desktop = matches!(&s.client_update_phase, ClientUpdatePhase::Ready { offer, .. }
-        if plan.desktop.as_deref() == Some(offer.version.as_str()));
+        if plan.desktop.as_deref() == Some(offer.version.as_str())
+            && plan.desktop_snapshot == offer.snapshot.as_ref().map(HostSnapshotTarget::from_snapshot));
     let ready_to_install = ready_desktop && count == 1;
     let lifecycle_visible = matches!(&s.client_update_phase,
         ClientUpdatePhase::Downloading { .. }
@@ -2724,6 +2829,10 @@ fn sidebar_offer_card<S: 'static>(
         | ClientUpdatePhase::Error { context: ErrorContext::Download | ErrorContext::Install, .. });
     let title = if count > 1 {
         format!("Update {count} devices?")
+    } else if let Some(offer) = latest_offer {
+        offer.display_version()
+    } else if let Some(target) = plan.hosts.first().filter(|target| count == 1 && target.snapshot.is_some()) {
+        target.display_version()
     } else if ready_to_install {
         "Ready to install".to_owned()
     } else if count == 1 {
@@ -2739,8 +2848,6 @@ fn sidebar_offer_card<S: 'static>(
                     .map_or("host", |h| h.name.as_str())
             )
         }
-    } else if latest_offer.is_some() {
-        "Latest snapshot".to_owned()
     } else if track_offer.is_some() {
         "Switch to Stable".to_owned()
     } else if lifecycle_visible {
@@ -2753,6 +2860,9 @@ fn sidebar_offer_card<S: 'static>(
 
     let card = update_popover(&title, size, close_btn, c);
     let mut details = update_details();
+    if let Some(date) = latest_offer.and_then(ClientUpdateOffer::build_date_label) {
+        details = details.child(txt(&date, META, c.secondary).w_full().wrap());
+    }
 
     if let Some(msg) = &s.fleet.feedback {
         details = details.child(banner(msg, true, c));
@@ -2771,7 +2881,7 @@ fn sidebar_offer_card<S: 'static>(
         rows = rows.child(plan_row(
             &host.name,
             host.from_version.as_deref(),
-            &host.version,
+            &host.display_version(),
             "Already updating. Tot waits for it to recover.",
             c,
         ));
@@ -2779,21 +2889,23 @@ fn sidebar_offer_card<S: 'static>(
 
     for target in plan.hosts.iter().filter(|target| target.peer.is_some()) {
         row_count += 1;
-        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.version, "", c));
+        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.display_version(), "", c));
     }
     for target in plan.hosts.iter().filter(|target| target.peer.is_none()) {
         row_count += 1;
         let note = if has_peers { "Restarts after linked computers" } else { "" };
-        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.version, note, c));
+        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.display_version(), note, c));
     }
 
     if let Some(version) = &plan.desktop {
         let note = if row_count > 0 { "Restarts last" } else { "" };
         row_count += 1;
+        let next = plan.desktop_snapshot.as_ref().map(HostSnapshotTarget::display_version).unwrap_or_else(|| version.clone());
+        let installed = s.client_update_env.installed_build_label();
         rows = rows.child(plan_row(
             if local_hosted { "This desktop & host" } else { "This desktop" },
-            Some(s.client_update_env.app_version.as_str()),
-            version,
+            Some(installed.trim_start_matches('v')),
+            &next,
             note,
             c,
         ));
@@ -2879,7 +2991,7 @@ fn sidebar_offer_card<S: 'static>(
         super::settings_system::desktop_notes_disclosure(s, offer, write, c)
     });
     for target in &plan.hosts {
-        if let Some(from) = &target.from_version {
+        if target.snapshot.is_none() && let Some(from) = &target.from_version {
             details = details.child(super::settings_system::host_notes_disclosure(
                 s, write, c, &format!("sidebar-notes-{}", target.instance), from, &target.version, 175.,
             ));
@@ -2906,13 +3018,19 @@ fn sidebar_offer_card<S: 'static>(
         ));
 
     if count > 0 {
+        let reviewed = plan.clone();
         footer = footer.child(primary_button(
             "sidebar-update-confirm",
             if ready_to_install { "Install & restart" } else { "Update & restart" },
             checking || s.update_controls_locked(),
             c,
             move |root: &mut S| {
-                write(root).confirm_sidebar_fleet_update();
+                let state = write(root);
+                if state.update_plan() == reviewed {
+                    state.confirm_sidebar_fleet_update();
+                } else {
+                    state.fleet.feedback = Some(PLAN_CHANGED.into());
+                }
             },
         ));
     }
@@ -2957,7 +3075,7 @@ fn sidebar_run_card<S: 'static>(
         };
         rows = rows.child(run_step_row(
             "This desktop & host",
-            &desktop.version,
+            &desktop.display_version(),
             status_view,
             None,
             c,
@@ -2965,7 +3083,7 @@ fn sidebar_run_card<S: 'static>(
     } else if let Some(host) = &run.connected_host {
         rows = rows.child(run_step_row(
             &host.target.name,
-            &host.target.version,
+            &host.target.display_version(),
             &host.status,
             None,
             c,
@@ -2983,7 +3101,7 @@ fn sidebar_run_card<S: 'static>(
         };
         rows = rows.child(run_step_row(
             &peer.target.name,
-            &peer.target.version,
+            &peer.target.display_version(),
             &peer.status,
             waiting_hint,
             c,
@@ -2998,7 +3116,7 @@ fn sidebar_run_card<S: 'static>(
         } else if matches!(desktop.status, StepStatus::Waiting) {
             if matches!(
                 &s.client_update_phase,
-                ClientUpdatePhase::Ready { staged, .. } if staged.version == desktop.version
+                ClientUpdatePhase::Ready { offer, staged } if desktop.matches_offer(offer) && desktop.matches_staged(staged)
             ) {
                 Some("Ready · restarts last")
             } else {
@@ -3009,7 +3127,7 @@ fn sidebar_run_card<S: 'static>(
         };
         rows = rows.child(run_step_row(
             "This desktop",
-            &desktop.version,
+            &desktop.display_version(),
             &desktop.status,
             waiting_hint,
             c,
@@ -3024,15 +3142,17 @@ fn sidebar_run_card<S: 'static>(
         details = details.children(super::settings_system::host_update_decision(s, write, c));
     }
     let offer = s.desktop_offer_for_notes()
-        .filter(|offer| run.desktop.as_ref().is_some_and(|desktop| desktop.version == offer.version));
+        .filter(|offer| run.desktop.as_ref().is_some_and(|desktop| desktop.matches_offer(offer)));
     let notes = offer.and_then(|offer| {
         super::settings_system::desktop_notes_disclosure(s, offer, write, c)
     });
-    if offer.is_none() && let Some(desktop) = &run.desktop && let Some(from) = &desktop.from_version {
+    if offer.is_none() && let Some(desktop) = &run.desktop && desktop.snapshot.is_none()
+        && let Some(from) = &desktop.from_version {
         details = details.child(super::settings_system::host_notes_disclosure(
             s, write, c, "sidebar-run-desktop", from, &desktop.version, 175.,
         ));
-    } else if offer.is_none() && let Some(host) = &run.connected_host && let Some(from) = &host.target.from_version {
+    } else if offer.is_none() && let Some(host) = &run.connected_host && host.target.snapshot.is_none()
+        && let Some(from) = &host.target.from_version {
         details = details.child(super::settings_system::host_notes_disclosure(
             s, write, c, "sidebar-run-host", from, &host.target.version, 175.,
         ));
@@ -3064,7 +3184,7 @@ fn sidebar_run_card<S: 'static>(
                 && !d.status.is_done()
                 && matches!(
                     &s.client_update_phase,
-                    ClientUpdatePhase::Ready { staged, .. } if staged.version == d.version
+                    ClientUpdatePhase::Ready { offer, staged } if d.matches_offer(offer) && d.matches_staged(staged)
                 )
         });
 
@@ -3235,30 +3355,105 @@ impl DesktopClient {
         Ok(status)
     }
     fn install_fleet_target(&self, target: &Target, prepared: Option<&str>) -> Result<HostUpdateView, String> {
+        if !self.scopes().can_manage_limits {
+            return Err("Updating Tot requires full control access.".into());
+        }
         if let Some(id) = prepared {
             return self.stage_host_update(target, "commit", Some(id));
         }
-        match &target.peer {
-            Some(id) => self.start_peer_update(id, &target.instance, &target.version),
-            None => self.start_host_update(&target.instance, &target.version),
+        if target.snapshot.is_none() && target.peer.is_none() {
+            return self.start_host_update(&target.instance, &target.version);
         }
+        let path = if target.peer.is_some() { "/api/linked-host-updates" } else { "/api/host-app-update" };
+        let mut body = serde_json::json!({
+            "id": target.peer, "instanceId": target.instance, "version": target.version,
+        });
+        if let Some(snapshot) = &target.snapshot {
+            body["snapshot"] = serde_json::json!(snapshot);
+        }
+        self.post_json(path, &body)
     }
     fn stage_host_update(&self, target: &Target, action: &str, request_id: Option<&str>) -> Result<HostUpdateView, String> {
+        if !self.scopes().can_manage_limits {
+            return Err("Updating Tot requires full control access.".into());
+        }
         let path = if target.peer.is_some() { "/api/linked-host-update-stage" } else { "/api/host-app-update-stage" };
-        self.post_json(path, &serde_json::json!({
+        let mut body = serde_json::json!({
             "id": target.peer, "instanceId": target.instance, "version": target.version,
             "action": action, "requestId": request_id,
-        }))
+        });
+        if let Some(snapshot) = &target.snapshot {
+            body["snapshot"] = serde_json::json!(snapshot);
+        }
+        self.post_json(path, &body)
     }
-    fn start_peer_update(
-        &self,
-        id: &str,
-        instance: &str,
-        version: &str,
-    ) -> Result<HostUpdateView, String> {
-        self.post_json(
-            "/api/linked-host-updates",
-            &serde_json::json!({"id": id, "instanceId": instance, "version": version}),
-        )
+}
+
+#[cfg(test)]
+mod latest_fleet_tests {
+    use super::*;
+
+    fn snapshot() -> HostSnapshotTarget {
+        HostSnapshotTarget {
+            version: "2.30.2".into(), source_commit: "a".repeat(40), sequence: 2111,
+        }
+    }
+
+    #[test]
+    fn latest_fleet_same_version_recovers_only_at_the_exact_app_and_host_identity() {
+        let snapshot = snapshot();
+        let target = Target {
+            peer: Some("fixture".into()), instance: "fixture-host".into(), name: "Linux".into(),
+            version: snapshot.version.clone(), from_version: Some("2.30.2".into()), snapshot: Some(snapshot.clone()),
+        };
+        let mut view = HostUpdateView {
+            instance_id: target.instance.clone(), backend_version: snapshot.version.clone(),
+            app_version: Some(snapshot.version.clone()), available: true, channel: Some("latest".into()),
+            installed_channel: Some("latest".into()), source_commit: Some("b".repeat(40)),
+            backend_source_commit: Some("b".repeat(40)), sequence: Some(2110),
+            ..Default::default()
+        };
+        let check = |view: &HostUpdateView| evaluate_host_view(view, &target, Some("attempt"), false);
+        view.request = Some(HostUpdateRequestState {
+            id: "attempt".into(), version: snapshot.version.clone(), phase: "completed".into(),
+            source_commit: Some(snapshot.source_commit.clone()), snapshot_sequence: Some(snapshot.sequence),
+            ..Default::default()
+        });
+        assert!(matches!(check(&view), HostEval::StillRunning { .. }));
+        view.source_commit = Some(snapshot.source_commit.clone());
+        view.sequence = Some(snapshot.sequence);
+        assert!(matches!(check(&view), HostEval::StillRunning { .. }));
+        view.backend_source_commit = Some(snapshot.source_commit.clone());
+        assert!(matches!(check(&view), HostEval::Recovered));
+        let stable = Target { snapshot: None, ..target.clone() };
+        let mut unrequested = view.clone();
+        unrequested.request = None;
+        assert!(!matches!(evaluate_host_view(&unrequested, &stable, None, false), HostEval::Recovered));
+        unrequested.installed_channel = Some("stable".into());
+        assert!(matches!(evaluate_host_view(&unrequested, &stable, None, false), HostEval::Recovered));
+        view.installed_channel = Some("stable".into());
+        assert!(matches!(check(&view), HostEval::StillRunning { .. }));
+        view.instance_id = "replacement".into();
+        assert!(matches!(check(&view), HostEval::Failed(_)));
+    }
+
+    #[test]
+    fn latest_fleet_does_not_adopt_a_preparation_with_the_same_version_and_a_different_commit() {
+        let snapshot = snapshot();
+        let target = Target {
+            peer: Some("fixture".into()), instance: "fixture-host".into(), name: "Mac".into(),
+            version: snapshot.version.clone(), from_version: None, snapshot: Some(snapshot.clone()),
+        };
+        let mut view = HostUpdateView {
+            instance_id: target.instance.clone(), request: Some(HostUpdateRequestState {
+                id: "receipt".into(), version: snapshot.version.clone(), phase: "prepared".into(),
+                source_commit: Some("b".repeat(40)), snapshot_sequence: Some(snapshot.sequence),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(view.prepared_id(&target), None);
+        view.request.as_mut().unwrap().source_commit = Some(snapshot.source_commit);
+        assert_eq!(view.prepared_id(&target).as_deref(), Some("receipt"));
     }
 }

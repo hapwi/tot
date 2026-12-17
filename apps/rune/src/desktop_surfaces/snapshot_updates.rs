@@ -93,23 +93,22 @@ pub(super) fn running_snapshot() -> bool {
 #[derive(Deserialize, Serialize)]
 struct SnapshotLabel {
     issued_at: u64,
-    stable_version: Option<String>,
 }
 
-pub(super) fn save_label(dir: &Path, snapshot: &Snapshot, stable_version: Option<&str>) {
+pub(super) fn save_issued_at(dir: &Path, snapshot: &Snapshot) {
     let name = format!("snapshot-label-{}", snapshot.source_commit);
-    let label = SnapshotLabel { issued_at: snapshot.issued_at, stable_version: stable_version.map(str::to_owned) };
-    if let Ok(bytes) = serde_json::to_vec(&label)
-        && fs::read(dir.join(&name)).as_deref().ok() != Some(bytes.as_slice())
+    let label = SnapshotLabel { issued_at: snapshot.issued_at };
+    if load_issued_at(dir, &snapshot.source_commit).is_none()
+        && let Ok(bytes) = serde_json::to_vec(&label)
     {
         let _ = save(dir, &name, &bytes);
     }
 }
 
-pub(super) fn load_label(dir: &Path, commit: &str) -> Option<String> {
+pub(super) fn load_issued_at(dir: &Path, commit: &str) -> Option<u64> {
     if !is_commit(commit) { return None; }
     let label: SnapshotLabel = serde_json::from_slice(&fs::read(dir.join(format!("snapshot-label-{commit}"))).ok()?).ok()?;
-    Some(super::update_notes::latest_label(label.stable_version.as_deref(), label.issued_at))
+    Some(label.issued_at)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

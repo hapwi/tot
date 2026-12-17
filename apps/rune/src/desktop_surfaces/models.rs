@@ -1621,10 +1621,41 @@ pub struct HostUpdateView {
     pub available: bool,
     #[serde(default)]
     pub staging: bool,
+    pub channel: Option<String>,
+    pub installed_channel: Option<String>,
+    pub source_commit: Option<String>,
+    pub backend_source_commit: Option<String>,
+    pub sequence: Option<u64>,
+    pub latest_offer: Option<HostSnapshotTarget>,
+    pub latest_error: Option<String>,
+    #[serde(default)]
+    pub latest_checked: bool,
     #[serde(default)]
     pub request: Option<HostUpdateRequestState>,
     #[serde(default)]
     pub(crate) blocking_decision: Option<HostUpdateDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSnapshotTarget {
+    pub version: String,
+    pub source_commit: String,
+    pub sequence: u64,
+}
+
+impl HostSnapshotTarget {
+    pub(super) fn from_snapshot(snapshot: &super::snapshot_updates::Snapshot) -> Self {
+        Self {
+            version: snapshot.version.clone(),
+            source_commit: snapshot.source_commit.clone(),
+            sequence: snapshot.sequence,
+        }
+    }
+
+    pub(super) fn display_version(&self) -> String {
+        super::update_notes::latest_label(Some(&self.version), Some(self.sequence), &self.source_commit)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1649,6 +1680,7 @@ pub struct HostUpdateRequestState {
     pub version: String,
     #[serde(default)]
     pub source_commit: Option<String>,
+    pub snapshot_sequence: Option<u64>,
     #[serde(default)]
     pub return_to_stable: bool,
     #[serde(default)]
@@ -1659,6 +1691,13 @@ pub struct HostUpdateRequestState {
     pub detail: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+impl HostUpdateRequestState {
+    pub(super) fn snapshot(&self) -> Option<HostSnapshotTarget> {
+        let commit = self.source_commit.as_ref().filter(|commit| super::snapshot_updates::is_commit(commit))?;
+        Some(HostSnapshotTarget { version: self.version.clone(), source_commit: commit.clone(), sequence: self.snapshot_sequence? })
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

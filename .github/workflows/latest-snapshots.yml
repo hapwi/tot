@@ -199,6 +199,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.TOT_RELEASES_TOKEN }}
           TARGET: ${{ matrix.target }}
+          TOT_SNAPSHOT_SIGNING_KEY: ${{ secrets.TOT_SNAPSHOT_SIGNING_KEY }}
           TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
           TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
           TOT_GITHUB_LATEST_ENABLED: ${{ vars.TOT_GITHUB_LATEST_ENABLED }}

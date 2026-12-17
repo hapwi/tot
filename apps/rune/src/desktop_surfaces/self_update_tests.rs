@@ -951,7 +951,7 @@ fn mac_update_support_ui_and_bundle_swap_fixture() {
             snapshot: None,
             returning_to_stable: false,
             release_url: "https://github.com/hapwi/tot/releases/tag/v0.81.0".into(),
-            history: Default::default(), stable_label_version: None,
+            history: Default::default(),
         },
         checked_at_ms: 1,
     };
@@ -1867,7 +1867,6 @@ fn desktop_download_shows_held_release_check_and_recovers_for_retry() {
         returning_to_stable: false,
         release_url: "https://github.com/hapwi/tot/releases/tag/v1.14.1".into(),
         history: Default::default(),
-        stable_label_version: None,
     };
     surfaces.client_update_phase = ClientUpdatePhase::Available { offer: offer.clone(), checked_at_ms: 0 };
     let mut rt = Runtime::new(
@@ -2029,7 +2028,7 @@ fn download_leaves_assets_untouched_if_freshness_cannot_be_confirmed() {
                 snapshot: None,
                 returning_to_stable: false,
                 release_url: "https://github.com/hapwi/tot/releases/tag/v1.5.1".into(),
-                history: Default::default(), stable_label_version: None,
+                history: Default::default(),
             },
             checked_at_ms: 0,
         };
@@ -2058,7 +2057,7 @@ fn ready_desktop_phase(scratch: &Path, version: &str) -> ClientUpdatePhase {
             snapshot: None,
             returning_to_stable: false,
             release_url: format!("https://github.com/hapwi/tot/releases/tag/v{version}"),
-            history: Default::default(), stable_label_version: None,
+            history: Default::default(),
         },
         staged: StagedUpdate {
             version: version.into(),
@@ -2173,6 +2172,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             offer.history = UpdateHistory {
                 sections: vec![NoteSection {
                     title: "v1.14.1".into(),
+                    date_label: None,
                     notes: Some(SanitizedNotes {
                         items: (1..=12).map(|n| format!("{n}. Project chats keep the latest replies visible while the host reconnects.")).collect(),
                         more: 0,
@@ -3287,7 +3287,7 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
 }
 
 #[test]
-fn installed_update_labels_keep_version_and_date_without_source_identity() {
+fn installed_update_labels_use_embedded_build_identity_with_optional_date() {
     let scratch = ScratchDir::new("build-label");
     let env = fleet_test_env(scratch.path().into(), "1.12.0");
     let mut build = snapshot_updates::InstalledBuild {
@@ -3296,14 +3296,18 @@ fn installed_update_labels_keep_version_and_date_without_source_identity() {
     assert_eq!(env.installed_build_label_for(&build), "v1.12.0 · Stable");
 
     build.channel = "snapshot".into();
-    assert_eq!(env.installed_build_label_for(&build), "v1.12.0 · Latest");
+    build.sequence = Some(72);
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0-latest.72.aaaaaaa");
+    assert_eq!(env.installed_build_date_label_for(&build), None);
     fs::write(env.channel_state_dir().join(format!("snapshot-label-{}", build.source_commit)),
-        r#"{"stable_version":"1.12.0","issued_at":1796409000}"#).unwrap();
-    let label = env.installed_build_label_for(&build);
-    assert!(label.starts_with("v1.12.0 · Latest · Dec 4"));
-    assert!(label.ends_with("6:30 PM UTC"));
+        r#"{"stable_version":"1.11.4","issued_at":1796409000}"#).unwrap();
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0-latest.72.aaaaaaa");
+    let date = env.installed_build_date_label_for(&build).unwrap();
+    assert!(date.contains("Dec 4"));
+    assert!(date.ends_with("6:30 PM UTC"));
     build.source_commit = "b".repeat(40);
-    assert_eq!(env.installed_build_label_for(&build), "v1.12.0 · Latest");
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0-latest.72.bbbbbbb");
+    assert_eq!(env.installed_build_date_label_for(&build), None);
 }
 
 #[test]

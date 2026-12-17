@@ -36,6 +36,7 @@ pub(super) struct HistoryCursor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NoteSection {
     pub title: String,
+    pub date_label: Option<String>,
     pub notes: Option<SanitizedNotes>,
     pub shortened: bool,
     pub full_notes_url: Option<String>,
@@ -55,6 +56,7 @@ impl NoteSection {
             });
         Self {
             title: format!("v{version}"),
+            date_label: None,
             notes: parsed,
             shortened,
             full_notes_url,
@@ -139,19 +141,32 @@ pub(super) fn stable_history(
     }
 }
 
-pub(super) fn latest_label(stable: Option<&str>, issued_at: u64) -> String {
+pub(super) fn latest_label(
+    version: Option<&str>,
+    sequence: Option<u64>,
+    source_commit: &str,
+) -> String {
+    let mut label = version
+        .filter(|version| parse_stable_version(version).is_some())
+        .map_or_else(|| "Latest".into(), |version| format!("{version}-latest"));
+    if let Some(sequence) = sequence.filter(|sequence| *sequence > 0) {
+        label.push_str(&format!(".{sequence}"));
+    }
+    if snapshot_updates::is_commit(source_commit) {
+        label.push('.');
+        label.push_str(&source_commit[..7]);
+    }
+    label
+}
+
+pub(super) fn build_date_label(issued_at: u64) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let label = stable
-        .filter(|version| parse_stable_version(version).is_some())
-        .map_or_else(|| "Latest".into(), |version| format!("v{version} · Latest"));
-    let Some(date) = i64::try_from(issued_at)
-        .ok()
-        .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
-    else {
-        return label;
-    };
+    if issued_at == 0 {
+        return None;
+    }
+    let date = time::OffsetDateTime::from_unix_timestamp(i64::try_from(issued_at).ok()?).ok()?;
     let hour = date.hour();
     let year = if date.year() == time::OffsetDateTime::now_utc().year() {
         String::new()
@@ -160,12 +175,12 @@ pub(super) fn latest_label(stable: Option<&str>, issued_at: u64) -> String {
     };
     let clock_hour = (hour + 11) % 12 + 1;
     let meridiem = if hour < 12 { "AM" } else { "PM" };
-    format!(
-        "{label} · {} {}{year}, {clock_hour}:{:02} {meridiem} UTC",
+    Some(format!(
+        "{} {}{year}, {clock_hour}:{:02} {meridiem} UTC",
         MONTHS[usize::from(u8::from(date.month())) - 1],
         date.day(),
         date.minute()
-    )
+    ))
 }
 
 #[derive(Deserialize)]
@@ -264,8 +279,7 @@ fn history_sections(
                 || previous.is_some_and(|last| entry.sequence >= last)
                 || (previous.is_none()
                     && (entry.sequence != snapshot.sequence
-                        || entry.source_commit != snapshot.source_commit
-                        || entry.issued_at != snapshot.issued_at))
+                        || entry.source_commit != snapshot.source_commit))
                 || (installed.sequence == Some(entry.sequence)
                     && installed.source_commit != entry.source_commit)
             {
@@ -276,9 +290,14 @@ fn history_sections(
                 return result;
             }
             previous = Some(entry.sequence);
-            if installed.source_commit == entry.source_commit
-                || installed.sequence.is_some_and(|at| entry.sequence < at)
-            {
+            if installed.source_commit == entry.source_commit {
+                return result;
+            }
+            if installed.sequence.is_some_and(|at| entry.sequence < at) {
+                result.notice = Some(
+                    "The verified notes do not match your exact installed build. Some changes shown may already be installed."
+                        .into(),
+                );
                 return result;
             }
             let raw = entry
@@ -288,10 +307,20 @@ fn history_sections(
                 .collect::<Vec<_>>()
                 .join("\n");
             result.sections.push(NoteSection {
-                title: latest_label(None, entry.issued_at),
+                title: latest_label(
+                    (entry.sequence == snapshot.sequence).then_some(snapshot.version.as_str()),
+                    Some(entry.sequence),
+                    &entry.source_commit,
+                ),
+                date_label: build_date_label(entry.issued_at),
                 notes: sanitize_release_notes(Some(&raw), None),
                 shortened: entry.shortened,
-                full_notes_url: None,
+                full_notes_url: (!raw.is_empty()
+                    && matches!(target, "darwin-arm64" | "linux-x64"))
+                .then(|| format!(
+                    "https://github.com/hapwi/tot-releases/releases/tag/snapshot-{}-{}-{target}",
+                    entry.sequence, entry.source_commit
+                )),
             });
         }
         let Some(next) = page.next_sha256 else {
@@ -444,9 +473,15 @@ mod tests {
     #[test]
     fn update_notes_latest_verifies_pagination_and_discloses_missing_pages_or_history() {
         const DATE: u64 = 1796409000;
-        let label = latest_label(Some("1.11.4"), DATE);
-        assert!(label.starts_with("v1.11.4 · Latest · Dec 4"));
-        assert!(label.ends_with("6:30 PM UTC"));
+        assert_eq!(
+            latest_label(Some("1.11.4"), Some(115), &"c".repeat(40)),
+            "1.11.4-latest.115.ccccccc"
+        );
+        assert_eq!(latest_label(None, Some(115), ""), "Latest.115");
+        assert_eq!(build_date_label(0), None);
+        let date = build_date_label(DATE).unwrap();
+        assert!(date.starts_with("Dec 4"));
+        assert!(date.ends_with("6:30 PM UTC"));
         let snapshot: Snapshot = serde_json::from_value(json!({
             "schemaVersion":1, "channel":"snapshot", "sourceRepository":"hapwi/tot",
             "sourceBranch":"main", "sourceCommit":"c".repeat(40), "sequence":115, "target":"linux-x64",
@@ -516,7 +551,15 @@ mod tests {
             ["Current snapshot", "Previous snapshot"]
         );
         assert_eq!(correct.notice, None);
-        assert_eq!(correct.sections[0].title, latest_label(None, DATE));
+        assert_eq!(correct.sections[0].title, "1.12.0-latest.115.ccccccc");
+        assert_eq!(correct.sections[0].date_label, build_date_label(DATE));
+        assert_eq!(correct.sections[1].title, "Latest.114.bbbbbbb");
+        let mut renewed = snapshot.clone();
+        renewed.issued_at = DATE + 100;
+        assert_eq!(
+            history_sections(&renewed, &installed, "linux-x64", &key.verifying_key(), None, read),
+            correct,
+        );
         let damaged = history_sections(
             &snapshot,
             &installed,

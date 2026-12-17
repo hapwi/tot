@@ -5,6 +5,9 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Latest updates show the actual build version first, with the feed date separately. New Latest releases include verified changelog notes when available.
+- Update all can include linked desktop hosts on Stable or Latest without changing their selected channels.
+
 - Desktop Settings groups related controls with clearer summaries and responsive layouts. Search can take you straight to common controls. Apps & connections is now Extensions under Tools; connected accounts and MCP tools are unchanged.
 - Desktop Settings edit forms make Save and Cancel clearer, keep drafts when a save fails, and let Escape dismiss an open confirmation without closing Settings.
 - Provider settings distinguish installation, sign-in, and readiness, with help for signing in on the right host. Failed model changes stay open for retry; an update review applies only to the version shown.
@@ -13,6 +16,8 @@ Candidate: 2.30.2
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
 
 ### Fixed
+
+- Desktop Settings stays below the macOS window controls, which remain clickable while it is open.
 
 - The Context panel separates provider-reported usage from itemized estimates and explains missing coverage without letting it dominate the breakdown.
 - Adding a desktop provider preserves the form if the host rejects the save, so you can correct it and retry. Host & devices distinguishes disabled or unavailable workers from connected ones.
