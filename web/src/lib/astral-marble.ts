@@ -277,7 +277,7 @@ export function drawMarble(
     const size = Math.max(
       1,
       Math.min(
-        Math.min(rasterLimit, 48),
+        rasterLimit,
         Math.round(canvas.getBoundingClientRect().width * window.devicePixelRatio),
       ),
     );
