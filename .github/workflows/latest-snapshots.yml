@@ -3,7 +3,7 @@ run-name: Tot Latest · ${{ github.sha }}
 
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       verifySigningOnly:

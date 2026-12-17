@@ -17,6 +17,7 @@ const platforms = [
 const repo = `repos/${SNAPSHOT_REPOSITORY}`;
 const latestRepo = "repos/hapwi/tot-releases";
 export const githubLatestBase = "https://raw.githubusercontent.com/hapwi/tot-releases/latest-feed/";
+const latestReleaseGap = 6 * 3600;
 const uploadStep = "Upload verified Latest snapshot";
 type ReadGitHub = (path: string, paginate?: boolean) => unknown;
 type Check = { conclusion: string; app: { slug: string } | null; details_url: string };
@@ -75,6 +76,7 @@ function successfulSnapshotRun(sha: string, target: string, read: ReadGitHub, ru
 }
 
 type PublicPlan = {
+  retryAfter?: number;
   include: typeof platforms;
   promote: { target: string; mode: "build" | "reuse" | "renew"; artifactId?: number; runId?: number }[];
 };
@@ -90,13 +92,16 @@ export function planPublicLatest(
   read: ReadGitHub,
   pointer: (target: string) => unknown,
   now = Math.floor(Date.now() / 1000),
+  scheduled = false,
 ): PublicPlan {
   if (!/^[a-f0-9]{40}$/.test(sha) || !positiveInteger(sequence))
     throw new Error("Expected the exact main commit and sequence.");
   const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: publicKey }, format: "jwk" });
   const plan: PublicPlan = { include: [], promote: [] };
-  for (const platform of platforms) {
-    const { target } = platform;
+  const published = new Map<string, {
+    sourceCommit: string; sequence: number; expiresAt: number;
+  }>();
+  for (const { target } of platforms) {
     const raw = pointer(target);
     if (raw !== undefined) {
       const envelope = raw as { payload?: string; signature?: string } | null;
@@ -116,10 +121,32 @@ export function planPublicLatest(
       if (signed.sequence > sequence || (signed.sequence === sequence && signed.sourceCommit !== sha) ||
           (signed.sourceCommit === sha && signed.sequence !== sequence))
         throw new Error(`The published Latest pointer conflicts with the exact main commit for ${target}.`);
-      if (signed.sourceCommit === sha) {
-        if (signed.expiresAt <= now + 2 * 86400) plan.promote.push({ target, mode: "renew" });
-        continue;
-      }
+      published.set(target, signed);
+    }
+  }
+
+  if (scheduled && published.size > 0 &&
+      ![...published.values()].some(({ sourceCommit }) => sourceCommit === sha)) {
+    const retryAfter = Math.max(...[...published].map(([target, pointer]) => {
+      const tag = `snapshot-${pointer.sequence}-${pointer.sourceCommit}-${target}`;
+      const release = read(`${latestRepo}/releases/tags/${tag}`) as {
+        tag_name?: string; draft?: boolean; prerelease?: boolean; immutable?: boolean; published_at?: string;
+      } | null;
+      const publishedAt = Date.parse(release?.published_at ?? "") / 1000;
+      if (release?.tag_name !== tag || release.draft !== false || release.prerelease !== true ||
+          release.immutable !== true || !positiveInteger(publishedAt) || publishedAt > now + 300)
+        throw new Error(`Could not verify the Latest release time for ${target}.`);
+      return publishedAt + latestReleaseGap;
+    }));
+    if (now < retryAfter) return { ...plan, retryAfter };
+  }
+
+  for (const platform of platforms) {
+    const { target } = platform;
+    const previous = published.get(target);
+    if (previous?.sourceCommit === sha) {
+      if (previous.expiresAt <= now + 2 * 86400) plan.promote.push({ target, mode: "renew" });
+      continue;
     }
 
     const runId = successfulSnapshotRun(sha, target, read);
@@ -289,10 +316,16 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
       if (!feed.protected) throw new Error("Protect the tot-releases latest-feed branch first.");
       const pointers = new Map(await Promise.all(platforms.map(async ({ target }) =>
         [target, await readPublicPointer(target)] as const)));
-      ({ include, promote } = planPublicLatest(
+      const plan = planPublicLatest(
         sha, identity.sequence, process.env.TOT_SNAPSHOT_PUBLIC_KEY!, readGitHub,
-        (target) => pointers.get(target),
-      ));
+        (target) => pointers.get(target), Math.floor(Date.now() / 1000),
+        process.env.GITHUB_EVENT_NAME === "schedule",
+      );
+      if (plan.retryAfter !== undefined) {
+        note(`Skipping the automatic Latest build until ${new Date(plan.retryAfter * 1000).toISOString()}: six hours must pass after the last published Latest snapshot.`);
+        process.exit(0);
+      }
+      ({ include, promote } = plan);
     }
     if (include.length)
       appendFileSync(process.env.GITHUB_OUTPUT!, `matrix=${JSON.stringify({ include })}\n`);
