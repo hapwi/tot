@@ -8,6 +8,7 @@ use crate::browser_engine::PageAppearance;
 use crate::icons;
 use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::time::Instant;
 
 mod controls;
@@ -248,7 +249,7 @@ pub struct Browser {
     shown: std::cell::Cell<Option<Presentation>>,
     shown_size: Cell<Option<(f32, f32)>>,
     route_visible: bool,
-    opened: Vec<TabId>,
+    opened: HashSet<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
     pending_page_input: Option<Instant>,
     composer_focused_at: Option<Instant>,
@@ -372,7 +373,7 @@ impl Browser {
             shown: Default::default(),
             shown_size: Default::default(),
             route_visible: false,
-            opened: vec![],
+            opened: HashSet::new(),
             pending_shortcuts: Default::default(),
             pending_page_input: None,
             composer_focused_at: None,
@@ -464,7 +465,7 @@ impl Browser {
         }
         let tab = self.tabs.remove(index);
         self.device.tab_closed(&tab);
-        self.opened.retain(|id| *id != tab.id);
+        self.opened.remove(&tab.id);
         self.send(Cmd::Close { id: tab.id });
         let opener = tab.opener.filter(|_| was_active)
             .and_then(|id| self.tabs.iter().position(|tab| tab.id == id));
@@ -718,7 +719,7 @@ impl Browser {
                     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
                     if tab.private_sign_in && crate::browser_engine::chromium_requested() {
                         self.engine.as_ref().unwrap().private_open(tab.id,tab.url.clone());
-                        self.opened.push(tab.id);
+                        self.opened.insert(tab.id);
                         continue;
                     }
                     self.send(Cmd::Open { id: tab.id, url: tab.url.clone() });
@@ -734,7 +735,7 @@ impl Browser {
                 if tab.appearance != PageAppearance::System {
                     self.send(Cmd::Appearance { id: tab.id, appearance: tab.appearance });
                 }
-                self.opened.push(tab.id);
+                self.opened.insert(tab.id);
             }
         }
         if self.panel == Some(Panel::Find) && self.find_query != self.find_text.text {
@@ -920,7 +921,7 @@ impl Browser {
                 let parent = self.tabs.iter().find(|tab| tab.id == opener);
                 let private = parent.is_none_or(|tab| tab.private_sign_in);
                 let site = parent.and_then(|tab| tab.last_site_origin.clone());
-                self.opened.push(id);
+                self.opened.insert(id);
                 self.insert_tab(id, url);
                 self.tabs[self.active].opener = Some(opener);
                 self.tabs[self.active].last_site_origin = site;
@@ -1714,6 +1715,28 @@ mod tests {
             let favorite = elements.iter().find(|e| e.key.as_deref() == Some("browser-remove-favorite")).unwrap();
             assert!(favorite.rect[0] + favorite.rect[2] <= width - 20.);
         }
+    }
+
+    #[test]
+    fn opened_popups_follow_tab_ids_across_closes_and_engine_reset() {
+        use super::{Browser, Event, next_tab_id};
+        let mut browser = Browser::new();
+        browser.new_tab("https://example.com/");
+        let opener = browser.tab().unwrap().id;
+        let first = next_tab_id();
+        let second = next_tab_id();
+        for id in [first, second] {
+            browser.apply(Event::OpenTab { id, opener, url: "https://example.com/popup".into() });
+            assert!(browser.opened.contains(&id));
+        }
+        browser.apply(Event::CloseTab { id: first });
+        assert!(!browser.opened.contains(&first));
+        assert!(browser.opened.contains(&second));
+        assert_eq!(browser.tab().unwrap().id, second);
+        browser.generation = browser.generation.wrapping_add(1);
+        browser.pump(false, None);
+        assert!(browser.opened.is_empty());
+        assert_eq!(browser.tab().unwrap().id, second);
     }
 
     #[test]

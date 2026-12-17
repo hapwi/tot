@@ -904,10 +904,13 @@ impl Engine {
             let n = t.native;
             let Some(page) = host.tab(n) else { continue };
             let agent = super::bot_input(id);
-            if page.prompts.agent_driven != agent {
+            let page = if page.prompts.agent_driven != agent {
                 host.set_agent_driven(n, agent);
-            }
-            let page = host.tab(n).unwrap();
+                let Some(updated) = host.tab(n) else { continue };
+                updated
+            } else {
+                page
+            };
             if !page.engine_confirmed() {
                 continue;
             }
@@ -945,6 +948,7 @@ impl Engine {
                 });
             }
             if old.title != page.title {
+                old.title.clone_from(&page.title);
                 self.out.post(Event::Title {
                     id,
                     title: page.title.clone(),
@@ -959,6 +963,7 @@ impl Engine {
             }
             if let Some(e) = page.load_error.as_ref().or(page.refusal.as_ref()) {
                 if old.error.as_ref() != Some(e) {
+                    old.error = Some(e.clone());
                     self.out.post(Event::Failed {
                         id,
                         error: e.clone(),
@@ -974,12 +979,15 @@ impl Engine {
                     loading: page.loading,
                 });
             }
-            old.url.clone_from(&page.url);
-            old.title.clone_from(&page.title);
+            if changed {
+                old.url.clone_from(&page.url);
+            }
+            if page.load_error.is_none() && page.refusal.is_none() {
+                old.error = None;
+            }
             old.back = page.can_go_back;
             old.forward = page.can_go_forward;
             old.loading = page.loading;
-            old.error = page.load_error.clone().or_else(|| page.refusal.clone());
         }
         let mut popups = Vec::new();
         for p in host.drain_popup_opens() {
