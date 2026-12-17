@@ -193,7 +193,10 @@ One-time setup:
    main-only `release-signing` environment. The token is scoped only to
    `hapwi/tot-releases`, with Contents write and Administration read. The
    planning job does not have either secret.
-3. Deliver one authorized signed Stable bootstrap with the built-in public key
+3. On `main`, manually run **Tot Latest snapshots** with `verifySigningOnly`
+   selected to test both platforms without uploading artifacts, changing a
+   pointer, or publishing a release. Then deliver one authorized signed
+   Stable bootstrap with the built-in public key
    and pinned GitHub feed URL. Existing clients do not silently change origins.
    Verify it opens Stable normally and can check Latest.
 4. Only after authorizing ongoing public snapshots, set

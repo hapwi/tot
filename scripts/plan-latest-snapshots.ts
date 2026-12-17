@@ -185,6 +185,12 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     note("Latest builds are not configured. Set TOT_SNAPSHOT_BASE_URL and TOT_SNAPSHOT_PUBLIC_KEY first.");
   } else {
     assertSnapshotConfig(process.env);
+    if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+        process.env.TOT_LATEST_VERIFY_ONLY === "true") {
+      appendFileSync(process.env.GITHUB_OUTPUT!, `matrix=${JSON.stringify({ include: platforms })}\n`);
+      note("Verifying signed packages only. This run does not upload artifacts or publish.");
+      process.exit(0);
+    }
     const repository = readGitHub(repo) as { private: boolean; default_branch: string };
     if (repository.default_branch !== "main") throw new Error("Expected Tot main as the default branch.");
     let include: typeof platforms;

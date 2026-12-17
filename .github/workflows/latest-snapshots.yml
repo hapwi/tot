@@ -5,6 +5,11 @@ on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+    inputs:
+      verifySigningOnly:
+        description: Verify signed Mac and Linux packages without uploading artifacts or publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +47,7 @@ jobs:
           TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
           TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
           TOT_GITHUB_LATEST_ENABLED: ${{ vars.TOT_GITHUB_LATEST_ENABLED }}
+          TOT_LATEST_VERIFY_ONLY: ${{ inputs.verifySigningOnly }}
         run: node scripts/plan-latest-snapshots.ts
 
   package:
@@ -166,6 +172,7 @@ jobs:
           TOT_SNAPSHOT_SIGNING_KEY: ${{ secrets.TOT_SNAPSHOT_SIGNING_KEY }}
         run: node scripts/desktop-snapshot.ts "$TARGET" "$RUNNER_TEMP/latest"
       - name: Upload verified Latest snapshot
+        if: inputs.verifySigningOnly != true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: latest-${{ github.sha }}-${{ matrix.target }}-${{ github.run_attempt }}
@@ -178,7 +185,7 @@ jobs:
     name: Publish Latest snapshot (${{ matrix.target }})
     needs: [plan, package]
     # A failed Mac build must not hold back a verified Linux artifact, or vice versa.
-    if: ${{ !cancelled() && github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && vars.TOT_GITHUB_LATEST_ENABLED == 'true' && needs.plan.result == 'success' && needs.plan.outputs.promote != '' }}
+    if: ${{ !cancelled() && inputs.verifySigningOnly != true && github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && vars.TOT_GITHUB_LATEST_ENABLED == 'true' && needs.plan.result == 'success' && needs.plan.outputs.promote != '' }}
     environment: release-signing
     permissions:
       actions: read
