@@ -6983,11 +6983,33 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }
       assert.deepEqual(turnPagedIds, expectedNestedIds);
       const fullNested = yield* projectionStore.getThreadProjection(nestedThreadId);
-      const nestedForward = yield* projectionStore.getTimelinePage(nestedThreadId, {
+      const nestedForward = yield* Effect.acquireUseRelease(
+        Effect.sync(() => vi.spyOn(JSON, "stringify")),
+        (stringify) => Effect.gen(function* () {
+          const page = yield* projectionStore.getTimelinePage(nestedThreadId, {
+            view: "activity",
+            limit: expectedNestedIds.length + 1,
+          });
+          const identityEncodes = stringify.mock.calls.filter(([value]) =>
+            Array.isArray(value) && value.length === 2 &&
+            value.every((part) => typeof part === "string"),
+          ).length;
+          return { page, identityEncodes };
+        }),
+        (stringify) => Effect.sync(() => stringify.mockRestore()),
+      );
+      assert.deepEqual(nestedForward.page.items, fullNested.visibleTurnItems);
+      assert.equal(nestedForward.identityEncodes, 0);
+
+      const marker = fullNested.visibleTurnItems.find((row) => row.visibility === "synthetic")!;
+      const { tracer: markerTracer, statements: markerStatements } = traceSqlStatements();
+      const markerPage = yield* projectionStore.getTimelinePage(nestedThreadId, {
         view: "activity",
-        limit: expectedNestedIds.length + 1,
-      });
-      assert.deepEqual(nestedForward.items, fullNested.visibleTurnItems);
+        itemId: marker.sourceItemId,
+        limit: 1,
+      }).pipe(Effect.withTracer(markerTracer));
+      assert.deepEqual(markerPage.items, [marker]);
+      assert.isFalse(markerStatements.some((statement) => statement.includes("wanted CROSS JOIN")));
       const messagePage = yield* projectionStore.getTimelinePage(nestedThreadId, {
         view: "messages",
         limit: 2,

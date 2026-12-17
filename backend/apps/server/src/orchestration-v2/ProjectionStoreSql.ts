@@ -4061,13 +4061,16 @@ export const makeProjectionStoreSql: Effect.Effect<
     readTimelineIndex(threadId, new Set()).pipe(Effect.map((index) => index.visible)),
   );
 
+  type TimelinePayload = {
+    readonly requested_index: number;
+    readonly thread_id: string;
+    readonly turn_item_id: string;
+    readonly payload_json: string;
+  };
+
   // Keep the chosen IDs outermost, so SQLite seeks each payload by ID.
-  const readTimelinePayloads = (sources: string) => sql<{
-    thread_id: string;
-    turn_item_id: string;
-    payload_json: string;
-  }>`
-    SELECT item.thread_id, item.turn_item_id, item.payload_json
+  const readTimelinePayloads = (sources: string) => sql<TimelinePayload>`
+    SELECT wanted.key AS requested_index, item.thread_id, item.turn_item_id, item.payload_json
     FROM json_each(${sources}) wanted CROSS JOIN orchestration_v2_projection_turn_items item
     ON item.thread_id = json_extract(wanted.value, '$.threadId')
       AND item.turn_item_id = json_extract(wanted.value, '$.id')`;
@@ -4077,18 +4080,27 @@ export const makeProjectionStoreSql: Effect.Effect<
     rows: ReadonlyArray<PositionedTimelineRow>,
   ) {
     if (rows.length === 0) return [];
-    const sources = yield* encodeTimelineSources(rows
-      .filter((row) => row.synthetic === undefined)
-      .map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })));
-    const payloads = yield* readTimelinePayloads(sources);
-    const byIdentity = new Map(payloads.map((row) => [
-      encodeIdList([row.thread_id, row.turn_item_id]), row.payload_json,
-    ]));
-    return yield* Effect.forEach(rows, (row) => Effect.gen(function* () {
-      const payload = byIdentity.get(encodeIdList([row.sourceThreadId, row.sourceItemId]));
-      const item = row.synthetic ?? (payload === undefined
-        ? yield* new ProjectionStoreReadError({ threadId, cause: "Timeline item disappeared during snapshot" })
-        : yield* decodeTurnItemPayload(payload));
+    const requested: Array<{ threadId: ThreadId; id: TurnItemId }> = [];
+    const indices = rows.map((row) =>
+      row.synthetic === undefined
+        ? requested.push({ threadId: row.sourceThreadId, id: row.sourceItemId }) - 1
+        : -1,
+    );
+    const byRequest: Array<TimelinePayload | undefined> = [];
+    if (requested.length > 0) {
+      const sources = yield* encodeTimelineSources(requested);
+      const payloads = yield* readTimelinePayloads(sources);
+      for (const payload of payloads) byRequest[payload.requested_index] = payload;
+    }
+    return yield* Effect.forEach(rows, (row, i) => Effect.gen(function* () {
+      const payload = byRequest[indices[i]!];
+      const item = row.synthetic ?? (
+        payload === undefined ||
+        payload.thread_id !== row.sourceThreadId ||
+        payload.turn_item_id !== row.sourceItemId
+          ? yield* new ProjectionStoreReadError({ threadId, cause: "Timeline item disappeared during snapshot" })
+          : yield* decodeTurnItemPayload(payload.payload_json)
+      );
       return {
         position: row.position, sourceThreadId: row.sourceThreadId,
         ...(row.workerOrder === undefined ? {} : { workerOrder: row.workerOrder }),
