@@ -1,4 +1,4 @@
-import type { WorkAreaTarget } from "../../web/src/lib/work-area-client.ts";
+import type { WorkAreaTarget } from "../../native-viewers/src/lib/work-area-client.ts";
 export interface WorkAreaRecord {
   requestId: string;
   fingerprint: string;

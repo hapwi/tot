@@ -5,9 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
-import type { InputQuestion } from "../web/src/lib/api.ts";
+import type { InputQuestion } from "../native-viewers/src/lib/api.ts";
 import { PendingInputs, readPendingInputCollection, validateAnswers } from "../src/pending-input.ts";
-import { buildAnswers, resolveAnswer, selectOption } from "../web/src/lib/pending-input.ts";
 
 const questions: InputQuestion[] = [
   {
@@ -242,55 +241,7 @@ function current(f: ReturnType<typeof fixture>) {
   assert.ok(request?.schemaHash);
   return { ...request, schemaHash: request.schemaHash };
 }
-test("T3 answer semantics preserve provider identities, custom initial whitespace, required and multiple selections", () => {
-  assert.equal(resolveAnswer(questions[0], {}), null);
-  let draft = selectOption(questions[1], {}, " A ");
-  draft = selectOption(questions[1], draft, "B");
-  assert.deepEqual(draft.selectedOptionValues, [" A ", "B"]);
-  assert.deepEqual(
-    structuredClone(
-      buildAnswers(questions, {
-        "choice id": { selectedOptionValues: [" one "] },
-        many: draft,
-        text: { customAnswer: answers.text },
-      }),
-    ),
-    answers,
-  );
-  assert.equal(
-    resolveAnswer({ ...questions[2], initialAnswer: undefined }, { customAnswer: "  typed  " }),
-    "typed",
-  );
-  assert.equal(resolveAnswer(questions[2], { customAnswer: answers.text }), answers.text);
-  assert.deepEqual(Object.keys(validateAnswers([{ ...questions[0], required: false }], {})), []);
-  for (const invalid of [
-    { ...answers, "choice id": "one" },
-    { ...answers, many: ["unknown"] },
-    { ...answers, extra: "injected" },
-    { ...answers, many: ["B", "B"] },
-  ])
-    assert.throws(() => validateAnswers(questions, invalid));
-});
-test("allowed choices and explanations use a native string without changing selected identities", () => {
-  const question = { ...questions[1], allowCustomAnswer: true };
-  const draft = {
-    combineWithSelection: true,
-    customAnswer: "  Keep both for keyboard access.  ",
-    selectedOptionValues: [" A "],
-  };
-  const both = selectOption(question, draft, "B");
-  assert.equal(both.customAnswer, draft.customAnswer);
-  assert.deepEqual(both.selectedOptionValues, [" A ", "B"]);
-  const answer = " A \nB\n\nKeep both for keyboard access.";
-  assert.equal(resolveAnswer(question, both), answer);
-  assert.equal(validateAnswers([question], { many: answer }).many, answer);
-  assert.deepEqual(resolveAnswer({ ...question, allowCustomAnswer: false }, both), [" A ", "B"]);
-  assert.equal(
-    resolveAnswer(question, { ...both, combineWithSelection: false }),
-    "Keep both for keyboard access.",
-  );
-  assert.deepEqual(resolveAnswer(question, { ...both, customAnswer: "" }), [" A ", "B"]);
-});
+
 test("tracked running/terminal message-mode questions surface, respond exactly, persist acknowledgement and deduplicate", async (t) => {
   const f = fixture(t);
   await f.pending.refresh();

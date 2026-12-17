@@ -1,5 +1,5 @@
 import { publishDownloads } from "./public-release.ts";
-import { releaseFeedName, stableVersion } from "../desktop/release-version.ts";
+import { releaseFeedName, stableVersion } from "../src/desktop-support/release-version.ts";
 import { execFileSync } from "node:child_process";
 import { readFileSync, appendFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";

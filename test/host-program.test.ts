@@ -13,9 +13,13 @@ test("packaged host starts from compiled entries with matching runtime paths", a
   t.after(() => rm(output, { recursive: true, force: true }));
   await compileHost(root, output, hostBundleFiles(root));
   await assertDistributionTree(output);
-  for (const entry of ["src/server.js", "scripts/host-install.js", "src/theme-init.js", "public/push-worker.js",
+  for (const entry of ["src/server.js", "scripts/host-install.js",
     "src/shared-skills-cli.js", "src/chat/browser-runtime.js", "src/service-lease.js", "src/shared/browser-duplex.js",
     "src/shared/browser-transport.js"]) await access(join(output, entry));
+  for (const legacy of ["src/theme-init.js", "public/push-worker.js", "public/app.js", "public/index.html"])
+    await assert.rejects(access(join(output, legacy)), { code: "ENOENT" });
+  assert.ok(hostBundleFiles(root).includes("public/assets/tot-marble.png"));
+  assert.ok(!hostBundleFiles(root).some((name) => name.startsWith("public/assets/pwa/")));
   assert.match(await readFile(join(output, "scripts/host-install.js"), "utf8"), /src\/server\.js/);
   for (const name of ["server.ts", "app/dist/index.cjs.map", "runtime/source.zip", ".env.local"])
     assert.throws(() => assertDistributionEntries([name]));

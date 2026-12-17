@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { T3 } from "../src/t3.ts";
 import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
-import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type { ReleaseEvent } from "../native-viewers/src/lib/api.ts";
 import {
   nativeProjection,
   nativeThread,

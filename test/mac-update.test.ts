@@ -28,7 +28,7 @@ import {
   verifyManifest,
   type MacRun,
   type MacDelta,
-} from "../desktop/mac-update.ts";
+} from "../src/desktop-support/mac-update.ts";
 
 const version = "0.5.0-alpha.6";
 const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");

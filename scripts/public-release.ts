@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { constants, copyFileSync, existsSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { distributionRepository } from "../desktop/release-version.ts";
+import { distributionRepository } from "../src/desktop-support/release-version.ts";
 
 type Asset = { id: number; name: string; size: number; digest?: string | null };
 type Release = {

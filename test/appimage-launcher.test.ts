@@ -12,7 +12,7 @@ import {
   perRunAppImageLauncher,
   refreshAppImageLauncherIcon,
   repairAppImageLauncher,
-} from "../desktop/appimage-launcher.ts";
+} from "../src/desktop-support/appimage-launcher.ts";
 const exec = promisify(execFile);
 
 // A stand-in AppImage: `--appimage-extract` unpacks (and counts it); a normal run prints its env.

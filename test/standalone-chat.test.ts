@@ -1,26 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { T3 } from "../src/t3.ts";
-import type { CoordinatorStatus } from "../web/src/lib/api.ts";
 import type { NativeProviderSession } from "../src/shared/settings.ts";
 import { Store } from "../src/store.ts";
 import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 import { uploadPhoto, pendingPhotos, discardPhoto, photoBytes } from "../src/photos.ts";
 import { replyReference } from "../src/replies.ts";
-
-const hook = registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith("/lib/setup-stage.ts") && specifier === "@/lib/api")
-      return next("./api.ts", context);
-    return next(specifier, context);
-  },
-});
-const { setupStage } = await import("../web/src/lib/setup-stage.ts");
-hook.deregister();
 
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-standalone-"));
@@ -35,62 +23,6 @@ function fixture(t: test.TestContext) {
   });
   return { store, dir, disconnected };
 }
-
-test("a configured Tot session opens chat without T3 authorization or discovery", () => {
-  const coordinator: CoordinatorStatus = {
-    backend: "tot-provider",
-    config: null,
-    catalog: null,
-    handoff: null,
-    pending: [],
-    workerStream: { authenticated: false, state: { phase: "disconnected" } },
-    selection: {
-      profileId: "fixture",
-      modelId: "saved-model",
-      effort: "high",
-      serviceTier: "auto",
-      runtimeMode: "approval-required",
-    },
-    session: {
-      id: "session",
-      epoch: "fixture",
-      state: "idle",
-      instructionHash: "fixture",
-      nativeThreadId: "native-thread",
-    },
-  };
-  const state = {
-    connection: null,
-    discovery: null,
-    selection: null,
-    coordinator,
-  };
-  assert.equal(setupStage(state), "ready");
-  assert.equal(
-    setupStage({ ...state, coordinator: { ...state.coordinator, selection: null } }),
-    "model",
-  );
-  assert.equal(setupStage({ ...state, coordinator: null }), "connect");
-  assert.equal(setupStage({ ...state, coordinator: null, projectExecution: "tot" }), "model");
-  const paused = {
-    ...coordinator,
-    backend: "paused" as const,
-    session: { ...coordinator.session!, threadId: "owned-thread" },
-  };
-  assert.equal(setupStage({ ...state, coordinator: paused, projectExecution: "tot" }), "ready");
-  assert.equal(
-    setupStage({ ...state, coordinator: { ...paused, session: null }, projectExecution: "tot" }),
-    "model",
-  );
-  assert.equal(
-    setupStage({
-      ...state,
-      coordinator: { ...paused, backend: "tot-t3" },
-      projectExecution: "tot",
-    }),
-    "ready",
-  );
-});
 
 test("local attachments upload, validate ownership and discard without T3", async (t) => {
   const { store, dir, disconnected } = fixture(t);

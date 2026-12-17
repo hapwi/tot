@@ -8,7 +8,7 @@ import {
   usageLimits,
   type UsageSummary,
 } from "../src/shared/usage.ts";
-import { usageVisualSnapshot, usageVisualView } from "../web/src/lib/chat/usage-visual.ts";
+import { usageVisualSnapshot, usageVisualView } from "../native-viewers/src/lib/chat/usage-visual.ts";
 import { readUsage } from "../src/chat/usage.ts";
 
 const bucket = {

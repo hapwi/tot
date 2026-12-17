@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   internalBackgroundItem,
   mainConversationNotice,
-} from "../web/src/lib/chat/background-visibility.ts";
+} from "../native-viewers/src/lib/chat/background-visibility.ts";
 
 test("main conversation shows gates and errors without inline work history", () => {
   for (const type of [

@@ -561,6 +561,79 @@ test(
   },
 );
 
+test("native PDF and Office viewers claim the exact attachment without a web chat client", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-native-preview-api-"));
+  const { default: Zip } = await import("jszip");
+  const pdf = readFileSync(new URL("./fixtures/documents/field-notes.pdf", import.meta.url));
+  const office = await new Zip()
+    .file("[Content_Types].xml", "<Types/>")
+    .file("word/document.xml", "<document/>")
+    .generateAsync({ type: "nodebuffer" });
+  const store = new Store(directory);
+  for (const [id, name, mimeType, bytes] of [
+    ["native-pdf", "Field Notes.pdf", "application/pdf", pdf],
+    ["native-office", "Notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", office],
+  ] as const) {
+    const path = join(directory, name);
+    writeFileSync(path, bytes);
+    store.set(`photo:${id}`, { id, type: "file", path, name, mimeType, sizeBytes: bytes.length, uploadedAt: 0 });
+  }
+  store.close();
+  let host: Instance | undefined;
+  t.after(async () => {
+    await host?.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const local = (host = await instance(directory, "native-preview"));
+  const origin = local.endpoint;
+  const issue = (id: string) =>
+    call(local, `/api/photo?id=${id}`, {
+      origin,
+      headers: {
+        "x-tot-request": "1",
+        "x-tot-office-viewer": "1",
+        "x-tot-document-preview": "1",
+      },
+    });
+  const pdfTicket = await issue("native-pdf");
+  assert.equal(pdfTicket.status, 200);
+  const pdfGrant = await pdfTicket.json();
+  assert.match(pdfGrant.token, /^[a-zA-Z0-9_-]{43}$/);
+  assert.equal(pdfGrant.office, undefined);
+  const claimPdf = (requestOrigin = origin) =>
+    call(local, "/api/document-preview/open", {
+      method: "POST",
+      origin: requestOrigin,
+      body: { token: pdfGrant.token },
+    });
+  assert.equal((await claimPdf("https://another.example")).status, 403);
+  const opened = await claimPdf();
+  assert.equal(opened.status, 200);
+  assert.equal(opened.headers.get("content-type"), "application/pdf");
+  assert.deepEqual(Buffer.from(await opened.arrayBuffer()), pdf);
+  assert.equal((await claimPdf()).status, 404);
+
+  const officeTicket = await issue("native-office");
+  assert.equal(officeTicket.status, 200);
+  const officeGrant = await officeTicket.json();
+  assert.equal(officeGrant.office, true);
+  assert.match(officeGrant.token, /^[a-zA-Z0-9_-]{43}$/);
+  const claimOffice = (key: string, action = "open") =>
+    call(local, `/api/office/${action}`, {
+      method: "POST",
+      origin,
+      headers: { "x-tot-request": "1", "x-tot-office": key },
+    });
+  const openedOffice = await claimOffice(officeGrant.token);
+  assert.equal(openedOffice.status, 200);
+  assert.deepEqual(Buffer.from(await openedOffice.arrayBuffer()), office);
+  const session = openedOffice.headers.get("x-tot-office");
+  assert.ok(session);
+  assert.notEqual(session, officeGrant.token);
+  assert.equal((await claimOffice(officeGrant.token)).status, 403);
+  assert.equal((await claimOffice(session, "save")).status, 403);
+});
+
 test("real Tot APIs isolate paired state and authenticate reads, mutations, media, and SSE", async () => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pairing-api-"));
   const instances: Instance[] = [];

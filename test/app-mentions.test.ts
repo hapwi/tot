@@ -7,13 +7,13 @@ import {
   messageAppMentions,
   stripAppMentionLinks,
   withAppMentionLinks,
-} from "../web/src/lib/chat/app-mentions.ts";
+} from "../native-viewers/src/lib/chat/app-mentions.ts";
 import {
   messageReply,
   replyRecord,
   stripReplyLink,
   withReplyLink,
-} from "../web/src/lib/chat/reply-context.ts";
+} from "../native-viewers/src/lib/chat/reply-context.ts";
 
 const calendar = {
   instanceId: "codex",

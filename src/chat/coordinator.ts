@@ -59,7 +59,7 @@ import type {
   ChatThreadEvent,
   SavedChatRequest,
 } from "./contracts.ts";
-import type { ModelOption, Selection } from "../../web/src/lib/api.ts";
+import type { ModelOption, Selection } from "../../native-viewers/src/lib/api.ts";
 import type { T3 } from "../t3.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import { errorMessage, isRecord } from "../shared/json.ts";

@@ -338,11 +338,11 @@ export async function buildRune({
     const plistPath = join(bundle, "Contents/Info.plist");
     await writeFile(plistPath, infoPlist(version, displayName));
     await writeFile(join(bundle, "Contents/PkgInfo"), "APPL????");
-    await icns(join(root, "desktop/icon.png"), join(resources, "Tot.icns"));
+    await icns(join(root, "apps/rune/assets/icon.png"), join(resources, "Tot.icns"));
     execFileSync("/usr/bin/plutil", ["-lint", plistPath], { stdio: "inherit" });
   } else {
     await mkdir(join(directory, "share"), { recursive: true });
-    await cp(join(root, "desktop/assets/tot-linux-icon.png"), join(directory, "share/icon.png"));
+    await cp(join(root, "apps/rune/assets/tot-linux-icon.png"), join(directory, "share/icon.png"));
   }
   await cp(join(root, "LICENSE"), join(resources, "Tot-LICENSE.txt"));
   await writeRuneNotices(root, rust, resources);

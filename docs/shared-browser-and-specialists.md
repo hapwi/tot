@@ -20,7 +20,7 @@ Use `tot_browser_status` to find your own tabs before opening a page. By default
 
 Local human input is never prevented by the automation relay. Recent input pauses fresh automation for 1.5 seconds. Input during an in-flight interactive command invalidates its result; already-dispatched effects cannot be undone and are not replayed. Read/evaluation traffic no longer masks human input as synthetic automation. The existing short suppression window for synthetic CDP input remains; genuine input exactly overlapping synthetic input requires physical-device acceptance.
 
-Web clients retain their separate host-browser surface and cannot borrow a desktop browser. Existing host tabs from the shared-host regression are not moved or closed. A desktop surface saved with a host tab identity offers a local address entry instead of connecting to its stream. Closing that surface removes the local workbench entry without sending a close to the host. Existing device-local sessions and cookie imports retain their original partition.
+The standalone web interface is retired. Host browser tooling and the native Work browser are separate from the retired frontend. Existing host tabs and device-local browser sessions are not moved or closed.
 
 PR #320 changed desktop registration and rendering to shared host browsing. This correction restores device-local behavior while retaining the stale-inventory fixes and the later native-credential reattachment fix. Full-control pairing and existing transport revocation rules still apply. Use the host's saved Tailscale HTTPS address; no public exposure or new pairing is created.
 

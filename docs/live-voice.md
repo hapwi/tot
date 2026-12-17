@@ -101,7 +101,6 @@ On a development host, `TOT_HARNESS_PERFORMANCE=1` records numeric Realtime tran
 
 ## Limitations
 
-- Web and PWA clients don't support Live Voice.
 - On Linux, Rune uses the current default desktop microphone and output through PipeWire's PulseAudio service or PulseAudio when available. It falls back to ALSA without a desktop audio server.
 - Rune filters low-frequency rumble from call input. This does not remove nearby voices or replace hardware echo cancellation. iPhone keeps its built-in voice processing.
 - To interrupt Tot, start talking. Noise annotations and matching speaker echoes do not count as caller words. On iPhone, the host waits for transcribed words instead of stopping at the first activity cue. If transcription arrives after you pause, the interruption can take longer. **Mute** silences only your microphone.

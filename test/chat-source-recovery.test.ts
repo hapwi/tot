@@ -8,7 +8,7 @@ import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
 import { preparedBriefForMessage, preparedBriefForId } from "../src/chat/developer-brief.ts";
 import { ShipmentSettlement } from "../src/shipment-settlement.ts";
-import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type { ReleaseEvent } from "../native-viewers/src/lib/api.ts";
 
 function fixture(t: test.TestContext) {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);

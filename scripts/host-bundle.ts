@@ -19,7 +19,7 @@ import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
 import { compileHost } from "./host-program.ts";
 import { assertDistributionTree, sourceFile } from "./packaged-source-maps.ts";
-import { stageShellBuild } from "./desktop-client.ts";
+import { stageDocumentViewerBuild } from "./desktop-client.ts";
 
 export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGuidance.ts";
 
@@ -59,19 +59,13 @@ export function hostBundleFiles(root: string) {
       "scripts/routine-webhook-relay.ts",
       "scripts/runtime.ts",
       ...bundledWorkspaceContracts,
-      "desktop/guards.ts",
-      "desktop/pairing-link.ts",
-      "desktop/release-version.ts",
-      "desktop/appimage-launcher.ts",
-      "desktop/update-offer.ts",
-      "desktop/browser-address.ts",
-      "desktop/download-security.ts",
       "vendor/hapstack",
       "vendor/shadcn",
       "LICENSE",
       "package.json",
       "bun.lock",
-      "public",
+      "public/assets",
+      ":(exclude)public/assets/pwa",
     ],
     { cwd: root, encoding: "utf8" },
   )
@@ -92,14 +86,14 @@ export async function stageHostBundle(root: string, output: string) {
       "src",
       "scripts",
       ...bundledWorkspaceContracts,
-      "desktop",
       "vendor/hapstack",
       "vendor/shadcn",
       "network/tailnet",
       "LICENSE",
       "package.json",
       "bun.lock",
-      "public",
+      "public/assets",
+      ":(exclude)public/assets/pwa",
     ],
     { cwd: root, stdio: "pipe" },
   );
@@ -136,9 +130,9 @@ export async function stageHostBundle(root: string, output: string) {
     stdio: "inherit",
   });
   await pruneHostModules(output);
-  const web = join(output, "dist");
-  const { manifest } = await stageShellBuild(root, web);
-  await writeFile(join(web, "tot-client-build.json"), manifest);
+  const viewers = join(output, "dist");
+  const { manifest } = await stageDocumentViewerBuild(root, viewers);
+  await writeFile(join(viewers, "tot-client-build.json"), manifest);
   await cp(native.distribution, join(output, "runtime/tot-chat"), {
     recursive: true,
     dereference: false,
@@ -190,7 +184,7 @@ export async function stageHostBundle(root: string, output: string) {
  * but the client ships prebuilt, so the host needs none of them. Apple's notary service slows with
  * the number of files it scans, and those libraries were about 39,000 of the Mac app's 43,500.
  */
-export const HOST_DEPENDENCIES = ["@betteroffice/agents", "jszip", "json5", "smol-toml", "ws", "web-push", "@modelcontextprotocol/client"];
+export const HOST_DEPENDENCIES = ["@betteroffice/agents", "jszip", "json5", "smol-toml", "ws", "@modelcontextprotocol/client"];
 // Never loaded at runtime: type declarations, source maps and documentation.
 const UNUSED_FILE = /(?:\.d\.[cm]?ts|\.map|\.md|\.markdown)$/i;
 const KEPT_DOC = /^(?:licen[cs]e|notice|copying)/i;

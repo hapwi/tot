@@ -49,7 +49,7 @@ import {
 import type { Store } from "./store.ts";
 import { errorMessage } from "./shared/json.ts";
 import { firstBy } from "./shared/first-by.ts";
-import type { Project, Selection } from "../web/src/lib/api.ts";
+import type { Project, Selection } from "../native-viewers/src/lib/api.ts";
 import type { T3ToolInput, T3ToolOutput } from "./shared/t3-contracts.ts";
 type PromptProject = Pick<Project, "id" | "title">;
 type PromptSnapshot = Record<

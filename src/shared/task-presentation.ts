@@ -1,4 +1,4 @@
-import type { WorkSummaryItem } from "../../web/src/lib/api.ts";
+import type { WorkSummaryItem } from "../../native-viewers/src/lib/api.ts";
 
 export const taskFinished = (item: WorkSummaryItem) =>
   !item.isWorking && !item.blocked && (item.state === "done" || item.state === "shipped");

@@ -1,4 +1,3 @@
-import { runtimeSource } from "./scripts/source-build.ts";
 import { shellBuildSource, writeShellBuildManifest } from "./scripts/client-build-source.ts";
 import {
   cpSync,
@@ -7,13 +6,11 @@ import {
   readFileSync,
   readdirSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzip } from "node:zlib";
 import react from "@vitejs/plugin-react";
-import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin, type ProxyOptions, lazyPlugins } from "vite-plus";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -146,11 +143,6 @@ function companionAssets(): Plugin {
       for (const name of Object.keys(bundle)) files.add(name);
     },
     configureServer(server) {
-      server.middlewares.use("/push-worker.js", (_req, res) => {
-        res.setHeader("content-type", "text/javascript; charset=utf-8");
-        res.setHeader("cache-control", "no-store");
-        res.end(runtimeSource(readFileSync(`${root}public/push-worker.ts`, "utf8")));
-      });
       server.middlewares.use("/assets", (req, res, next) => {
         const file = normalize(
           `${root}public/assets/${decodeURIComponent((req.url ?? "").split("?")[0])}`,
@@ -172,51 +164,23 @@ function companionAssets(): Plugin {
       if (!building || !buildSource) return;
       cpSync(`${root}LICENSE`, `${output}/LICENSE`);
       files.add("LICENSE");
-      cpSync(`${root}web/src/lib/chat/LICENSE.t3`, `${output}/LICENSE.t3`);
+      cpSync(`${root}native-viewers/src/lib/chat/LICENSE.t3`, `${output}/LICENSE.t3`);
       files.add("LICENSE.t3");
-      cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`);
-      writeFileSync(
-        `${output}/push-worker.js`,
-        runtimeSource(readFileSync(`${root}public/push-worker.ts`, "utf8")),
-      );
-      cpSync(`${root}public/assets/pwa/tot-v4-180.png`, `${output}/apple-touch-icon.png`);
-      cpSync(
-        `${root}public/assets/pwa/tot-v4-180.png`,
-        `${output}/apple-touch-icon-precomposed.png`,
-      );
-      const manifest = JSON.parse(readFileSync(`${root}web/manifest.webmanifest`, "utf8"));
-      writeFileSync(
-        `${output}/manifest-light.webmanifest`,
-        JSON.stringify(
-          { ...manifest, background_color: "#f6f6f6", theme_color: "#f6f6f6" },
-          null,
-          2,
-        ) + "\n",
-      );
-      writeFileSync(
-        `${output}/theme-init.js`,
-        runtimeSource(readFileSync(`${root}src/theme-init.ts`, "utf8")),
-      );
       const source = `${root}public/assets`;
-      if (existsSync(source)) cpSync(source, `${output}/assets`, { recursive: true });
-      for (const name of [
-        "manifest.webmanifest",
-        "manifest-light.webmanifest",
-        "push-worker.js",
-        "theme-init.js",
-        "apple-touch-icon.png",
-        "apple-touch-icon-precomposed.png",
-      ])
-        files.add(name);
       if (existsSync(source))
-        for (const name of readdirSync(source, { recursive: true, encoding: "utf8" }))
-          if (statSync(`${source}/${name}`).isFile()) files.add(`assets/${name}`);
+        cpSync(source, `${output}/assets`, {
+          recursive: true,
+          filter: (file) => file !== `${source}/pwa`,
+        });
+      if (existsSync(source))
+        for (const name of readdirSync(`${output}/assets`, { recursive: true, encoding: "utf8" }))
+          if (statSync(`${output}/assets/${name}`).isFile()) files.add(`assets/${name}`);
       writeShellBuildManifest(
         root,
         output,
         buildSource,
         files,
-        process.env.VITE_TOT_HOSTED === "1",
+        false,
       );
     },
   };
@@ -226,39 +190,25 @@ export default defineConfig({
   fmt: {},
   lint: {
     jsPlugins: [
-      "@shadcn/lint",
       {
         name: "vite-plus",
         specifier: "vite-plus/oxlint-plugin",
       },
     ],
     rules: {
-      "shadcn/no-unknown-classes": "error",
-      "shadcn/require-static-classes": "error",
       "vite-plus/prefer-vite-plus-imports": "error",
     },
     ignorePatterns: ["vendor/**", "out/**", "dist/**", "node_modules/**"],
-    settings: {
-      shadcn: {
-        ui: "@/components/ui",
-        theme: "web/src/index.css",
-      },
-    },
+
   },
-  define: {
-    __TOT_HOSTED__: process.env.VITE_TOT_HOSTED === "1",
-    __TOT_CLIENT_VERSION__: JSON.stringify(
-      JSON.parse(readFileSync(`${root}package.json`, "utf8")).version,
-    ),
-  },
-  root: "web",
+  root: "native-viewers",
   publicDir: false,
-  plugins: lazyPlugins(() => [devCompression(), react(), tailwindcss(), companionAssets()]),
-  resolve: { alias: { "@": `${root}web/src` } },
-  build: { rolldownOptions: { input: [resolve(root, "web/index.html"), resolve(root, "web/office.html")] }, outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
+  plugins: lazyPlugins(() => [devCompression(), react(), companionAssets()]),
+  resolve: { alias: { "@": `${root}native-viewers/src` } },
+  build: { rolldownOptions: { input: [resolve(root, "native-viewers/pdf-preview.html"), resolve(root, "native-viewers/office.html")] }, outDir: output, emptyOutDir: true, assetsDir: "static", chunkSizeWarningLimit: 1000 },
   server: {
     port: 5173,
-    // Lets a Tailscale Serve HTTPS address reach the dev server; the native chat needs a secure context.
+    // Let viewer development proxy the signed local host in a Tailscale browser session.
     allowedHosts: [".ts.net"],
     proxy: {
       "/api/desktop-browser/socket": { ...toBackend, ws: true },
@@ -266,8 +216,6 @@ export default defineConfig({
       "/api/device-hub": { ...toBackend, ws: true },
       "/api": toBackend,
       "/auth": toBackend,
-      "/theme-init.js": toBackend,
-      // Tot's direct conversation uses the existing authenticated backend routes.
       // Keep /code forwarding for old bookmarks; no second client is built.
       "/code": toBackend,
       "/.well-known": toBackend,

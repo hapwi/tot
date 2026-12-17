@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { PendingInput } from "../web/src/lib/api.ts";
+import type { PendingInput } from "../native-viewers/src/lib/api.ts";
 import type { ReadStore, Store } from "./store.ts";
 import { taskAcceptanceScope, taskHasLiveWorker, taskRows, userTaskDismissal } from "./task-acceptance.ts";
 import { brief, humanText, sameText } from "./work-labels.ts";

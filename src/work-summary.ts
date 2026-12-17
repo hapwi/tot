@@ -36,7 +36,7 @@ import type {
   WorkSummaryState,
   PendingInput,
   PullRequest,
-} from "../web/src/lib/api.ts";
+} from "../native-viewers/src/lib/api.ts";
 import { isRecord } from "./shared/json.ts";
 import { workerReasoning } from "./shared/reasoning-effort.ts";
 import { researchTasks } from "./chat/research-tasks.ts";

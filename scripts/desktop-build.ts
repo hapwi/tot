@@ -433,11 +433,11 @@ export async function packageDesktop({
       const plistPath = join(bundle, "Contents/Info.plist");
       await writeFile(plistPath, macInfoPlist(version, displayName));
       await writeFile(join(bundle, "Contents/PkgInfo"), "APPL????");
-      await icnsFromPng(join(root, "desktop/icon.png"), join(resources, "Tot.icns"));
+      await icnsFromPng(join(root, "apps/rune/assets/icon.png"), join(resources, "Tot.icns"));
     } else {
       await mkdir(join(directory, "resources/app"), { recursive: true });
       await cp(
-        join(root, "desktop/assets/tot-linux-icon.png"),
+        join(root, "apps/rune/assets/tot-linux-icon.png"),
         join(directory, "resources/app/icon.png"),
       );
     }
@@ -481,7 +481,7 @@ export async function packageDesktop({
     }
 
     await cp(join(root, "LICENSE"), join(resources, "Tot-LICENSE.txt"));
-    await cp(join(root, "desktop/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
+    await cp(join(root, "apps/rune/assets/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
     await writeNotices(root, rust, resources);
 
     if (platform === "darwin") {
@@ -489,8 +489,8 @@ export async function packageDesktop({
         bundle,
         hostDirectory,
         identity: macIdentity,
-        entitlements: join(root, "desktop/entitlements.mac.app.plist"),
-        hostEntitlements: join(root, "desktop/entitlements.mac.plist"),
+        entitlements: join(root, "apps/rune/assets/entitlements.mac.app.plist"),
+        hostEntitlements: join(root, "apps/rune/assets/entitlements.mac.plist"),
         notary,
         artifacts,
       });

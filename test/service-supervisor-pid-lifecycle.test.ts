@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate, setTimeout } from "node:timers/promises";
-import { ServiceSupervisor } from "../desktop/service-supervisor.ts";
+import { ServiceSupervisor } from "./fixtures/desktop-contracts/service-supervisor.ts";
 import { supervisorSpecText } from "../src/host-service.ts";
 
 const unit = "tot-chat.service";

@@ -1,10 +1,6 @@
 // Tot is the default. T3 Code and T3 Chat are adapted from T3 Code's
 // packages/shared/src/themePalettes.ts (MIT, see backend/LICENSE) at
 // commit c48825322d and reduced to the colour roles Tot maps onto its own tokens.
-//
-// The server validates saved choices against this list, src/theme-init.ts paints the first frame from
-// it, and web/src/themes.css is rendered from it by appThemeCss(); test/app-themes.test.ts keeps all
-// three in step.
 
 export const appThemeRoles = [
   "canvas",
@@ -245,54 +241,3 @@ export function themeBackground(id: AppThemeId, dark: boolean, phone: boolean): 
 }
 
 /** Tot's tokens and the theme role each takes, following T3 Code's role-to-token mapping. */
-const tokenRoles: [token: string, role: AppThemeRole][] = [
-  ["--background", "canvas"],
-  ["--foreground", "text"],
-  ["--card", "surface"],
-  ["--card-foreground", "text"],
-  ["--tot-floating-surface", "surfaceOverlay"],
-  ["--tot-floating-hover", "accentSurface"],
-  ["--tot-floating-border", "border"],
-  ["--tot-floating-border-hover", "input"],
-  ["--tot-card-border-hover", "input"],
-  ["--popover", "surfaceOverlay"],
-  ["--popover-foreground", "text"],
-  ["--primary", "messageAction"],
-  ["--primary-foreground", "messageActionForeground"],
-  ["--secondary", "secondary"],
-  ["--secondary-foreground", "secondaryForeground"],
-  ["--muted", "muted"],
-  ["--muted-foreground", "mutedForeground"],
-  ["--accent", "accentSurface"],
-  ["--accent-foreground", "accentSurfaceForeground"],
-  ["--message-surface", "messageSurface"],
-  ["--destructive", "error"],
-  ["--border", "border"],
-  ["--input", "input"],
-  ["--ring", "focus"],
-  ["--sidebar", "sidebar"],
-  ["--sidebar-foreground", "sidebarForeground"],
-  ["--sidebar-primary", "messageAction"],
-  ["--sidebar-primary-foreground", "messageActionForeground"],
-  ["--sidebar-accent", "sidebarRowSelected"],
-  ["--sidebar-accent-foreground", "sidebarForeground"],
-  ["--sidebar-border", "sidebarBorder"],
-  ["--sidebar-ring", "focus"],
-];
-
-/**
- * The contents of web/src/themes.css. Each selector has the specificity of one class, the same as
- * :root and .dark in index.css: this sheet loads after index.css, so a theme replaces the base
- * tokens. The saved /customize sheet is adopted after both, so its overrides win.
- */
-export function appThemeCss(): string {
-  const block = (selector: string, colors: AppThemeColors) =>
-    `${selector} {\n${tokenRoles.map(([token, role]) => `  ${token}: ${colors[role]};`).join("\n")}\n}\n`;
-  return [
-    "/* Generated from src/shared/app-themes.ts by appThemeCss(); test/app-themes.test.ts checks it. */\n",
-    ...Object.entries(bundledThemes).flatMap(([id, theme]) => [
-      block(`:where(html:not(.dark))[data-tot-light-theme="${id}"]`, theme.light),
-      block(`:where(html.dark)[data-tot-dark-theme="${id}"]`, theme.dark),
-    ]),
-  ].join("\n");
-}

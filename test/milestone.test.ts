@@ -2,7 +2,7 @@ import { isRecord } from "../src/shared/json.ts";
 import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import type { DiscoveryRecord } from "../src/shared/settings.ts";
-import type { Model } from "../web/src/lib/api.ts";
+import type { Model } from "../native-viewers/src/lib/api.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

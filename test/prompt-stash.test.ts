@@ -8,7 +8,7 @@ import { PromptStash } from "../src/prompt-stash.ts";
 import {
   createPromptStashSync,
   type PromptStashSyncEntry,
-} from "../web/src/lib/chat/stash-sync.ts";
+} from "./fixtures/legacy-client-stash-sync.ts";
 
 type Entry = PromptStashSyncEntry & { prompt: string; attachments: []; droppedImageNames: [] };
 const entry = (id: string, minute: number, extra: Partial<Entry> = {}): Entry => ({

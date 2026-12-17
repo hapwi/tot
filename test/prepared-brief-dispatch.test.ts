@@ -25,7 +25,7 @@ import {
   applyThreadFrame,
   EMPTY_LIVE_THREAD,
   liveReplyMessage,
-} from "../web/src/lib/live-thread.ts";
+} from "./fixtures/legacy-client-live-thread.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { McpResult } from "../src/shared/worker-mcp.ts";
 

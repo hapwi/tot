@@ -1,4 +1,4 @@
-import { appImageLauncher, LINUX_DESKTOP_ID } from "../desktop/appimage-launcher.ts";
+import { appImageLauncher, LINUX_DESKTOP_ID } from "../src/desktop-support/appimage-launcher.ts";
 import { isRecord } from "../src/shared/json.ts";
 import type { DesktopServiceOptions } from "./desktop-service.ts";
 import { cp, mkdir, readFile, writeFile, rename, chmod, access } from "node:fs/promises";
@@ -131,7 +131,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
 
 Supported install: Linux x64 with a logged-in systemd user manager and Node 24+.
 Keep this complete checkout and its selected Node executable available after installation.
-Prepare the frontend and desktop artifact with vp run build and vp run desktop:build.
+Prepare the document viewers and desktop artifact with vp run build and vp run desktop:build.
 This command installs the shell and a durable per-user tot-local.service, without starting,
 restarting or enabling it at login. Opening Tot starts that same service after reboot.
 The Tot backend owns its coordinator provider session. Configure its pinned existing CLI

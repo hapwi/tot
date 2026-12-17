@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { CoordinatorBinding, SourceAuthority } from "./provider/coordinator-base.ts";
 import type { ReadStore, Store } from "./store.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
-import type { WorkSummaryItem, WorkSummaryState } from "../web/src/lib/api.ts";
+import type { WorkSummaryItem, WorkSummaryState } from "../native-viewers/src/lib/api.ts";
 
 const labels: Record<WorkSummaryState, string> = {
   "needs-input": "Waiting for you",

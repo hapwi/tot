@@ -4,7 +4,7 @@ import { listMcpTools } from "../src/t3.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
-import type { PendingInput } from "../web/src/lib/api.ts";
+import type { PendingInput } from "../native-viewers/src/lib/api.ts";
 import type { PendingInputConnections } from "../src/pending-input.ts";
 import { journalEntry, memoryProfile, rememberFact } from "../src/personal-memory.ts";
 

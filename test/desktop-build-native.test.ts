@@ -24,7 +24,7 @@ import {
   verifyArchiveEntries,
   verifyBundleTree,
   verifyManifest,
-} from "../desktop/mac-update.ts";
+} from "../src/desktop-support/mac-update.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -35,17 +35,17 @@ const sha256 = (data: string | Buffer) => createHash("sha256").update(data).dige
 async function createIsolatedRepo(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "tot-native-build-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "desktop/assets"), { recursive: true });
+  await mkdir(join(root, "apps/rune/assets"), { recursive: true });
   await mkdir(join(root, "scripts"), { recursive: true });
   await writeFile(join(root, "package.json"), JSON.stringify({ version: VERSION }) + "\n");
   await writeFile(join(root, "LICENSE"), "MIT Fixture License\n");
-  await writeFile(join(root, "desktop/T3-LICENSE.txt"), "T3 Fixture License\n");
+  await writeFile(join(root, "apps/rune/assets/T3-LICENSE.txt"), "T3 Fixture License\n");
   for (const entitlements of ["entitlements.mac.plist", "entitlements.mac.app.plist"])
-    await cp(join(REPO_ROOT, "desktop", entitlements), join(root, "desktop", entitlements));
-  await cp(join(REPO_ROOT, "desktop/icon.png"), join(root, "desktop/icon.png"));
+    await cp(join(REPO_ROOT, "apps/rune/assets", entitlements), join(root, "apps/rune/assets", entitlements));
+  await cp(join(REPO_ROOT, "apps/rune/assets/icon.png"), join(root, "apps/rune/assets/icon.png"));
   await cp(
-    join(REPO_ROOT, "desktop/assets/tot-linux-icon.png"),
-    join(root, "desktop/assets/tot-linux-icon.png"),
+    join(REPO_ROOT, "apps/rune/assets/tot-linux-icon.png"),
+    join(root, "apps/rune/assets/tot-linux-icon.png"),
   );
   await cp(join(REPO_ROOT, "scripts/install.sh"), join(root, "scripts/install.sh"));
   return root;

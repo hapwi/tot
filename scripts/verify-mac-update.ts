@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { Readable } from "node:stream";
-import { stageMacUpdate } from "../desktop/mac-update.ts";
+import { stageMacUpdate } from "../src/desktop-support/mac-update.ts";
 
 const [version, directory] = process.argv.slice(2);
 if (

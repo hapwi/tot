@@ -1,5 +1,5 @@
 import { isRecord } from "../shared/json.ts";
-import type { ModelOption, ModelOptionChoice, Selection } from "../../web/src/lib/api.ts";
+import type { ModelOption, ModelOptionChoice, Selection } from "../../native-viewers/src/lib/api.ts";
 import type { Model } from "./generated/v2/Model.ts";
 export type Capabilities = { optionDescriptors: ModelOption[] };
 export type ModelSource = string | Record<string, unknown> | null;

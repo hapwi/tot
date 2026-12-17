@@ -1,4 +1,4 @@
-import type { PendingInput } from "../../web/src/lib/api.ts";
+import type { PendingInput } from "../../native-viewers/src/lib/api.ts";
 export type PendingInputRecord = Omit<PendingInput, "status"> & {
   status: "pending" | "unverified" | "answered" | "resolved";
   projectId?: string;
