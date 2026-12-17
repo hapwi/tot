@@ -3887,6 +3887,81 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("batch-loads only missing fork origins for a scoped shell snapshot", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const { projectId, forkThreadId } = yield* assertProjectScopedShells("fork-shell-batch");
+      const fork = yield* store.getThread(forkThreadId);
+      if (fork.forkedFrom?.type !== "run") throw new Error("Expected a run fork fixture");
+      const source = yield* store.getThreadProjection(fork.forkedFrom.threadId);
+      const previousRun = source.runs[0]!;
+      const previousItem = source.turnItems[0]!;
+      const now = yield* DateTime.now;
+      const addThread = Effect.fn(function* (
+        name: string, parent: { threadId: ThreadId; runId: RunId } | null, origin: boolean,
+      ) {
+        const threadId = ThreadId.make(`thread:fork-shell-batch:${name}`);
+        const runId = RunId.make(`run:fork-shell-batch:${name}`);
+        yield* store.apply({
+          id: EventId.make(`event:${threadId}:created`),
+          type: "thread.created", threadId, occurredAt: now,
+          payload: {
+            ...source.thread,
+            id: threadId,
+            projectId: origin ? source.thread.projectId : projectId,
+            archivedAt: origin ? now : null,
+            lineage: parent === null
+              ? { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId }
+              : { parentThreadId: parent.threadId, relationshipToParent: "fork", rootThreadId: parent.threadId },
+            forkedFrom: parent === null ? null : { type: "run", ...parent },
+          },
+        });
+        if (origin) {
+          const nodeId = NodeId.make(`node:${threadId}`);
+          yield* store.apply({
+            id: EventId.make(`event:${threadId}:run`),
+            type: "run.created", threadId, runId, nodeId, driver, occurredAt: now,
+            payload: { ...previousRun, id: runId, threadId, rootNodeId: nodeId },
+          });
+          yield* store.apply({
+            id: EventId.make(`event:${threadId}:item`),
+            type: "turn-item.updated", threadId, runId, occurredAt: now,
+            payload: { ...previousItem, id: TurnItemId.make(`item:${threadId}`), threadId, runId },
+          });
+        }
+        return { threadId, runId };
+      });
+      const visibleForks: ThreadId[] = [];
+      for (let i = 0; i < 12; i++) {
+        const ancestor = yield* addThread(`root-${i}`, null, true);
+        const parent = yield* addThread(`middle-${i}`, ancestor, true);
+        visibleForks.push((yield* addThread(`tip-${i}`, parent, false)).threadId);
+        if (i === 0) visibleForks.push((yield* addThread("same-origin", parent, false)).threadId);
+      }
+      const missing = yield* addThread("missing-origin", {
+        threadId: ThreadId.make("thread:fork-shell-batch:missing"),
+        runId: RunId.make("run:fork-shell-batch:missing"),
+      }, false);
+      const options = { projectId, location: "active" } as const;
+      const full = yield* store.getShellSnapshot();
+      const { statements, tracer } = traceSqlStatements();
+      const read = store.getShellSnapshot(options);
+      const scoped = yield* read.pipe(Effect.withTracer(tracer));
+      const deferred = yield* sql.withTransaction(store.readShellSnapshot(options));
+      assert.deepEqual(yield* deferred, scoped);
+      assert.deepEqual(scoped.threads, full.threads.filter((thread) => thread.projectId === projectId));
+      assert.deepEqual(scoped.archivedThreads, []);
+      assert.equal(scoped.snapshotSequence, full.snapshotSequence);
+      for (const id of visibleForks) {
+        assert.equal(scoped.threads.find((thread) => thread.id === id)?.visibleItemCount, 4);
+      }
+      assert.equal(scoped.threads.find((thread) => thread.id === missing.threadId)?.visibleItemCount, 0);
+      const shellQueries = statements.filter((query) => query.includes("AS forked_from_run_source_thread_id"));
+      assert.lengthOf(shellQueries, 3, "one target read and one batched lookup per missing ancestor level");
+    }),
+  );
+
   it.effect("does not treat visited or marked-unread state as thread activity", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
