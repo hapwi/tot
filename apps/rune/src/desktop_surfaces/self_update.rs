@@ -1269,7 +1269,7 @@ fn download_asset_to_file(
                 name: asset.name.clone(),
                 size: asset.size,
                 digest: Some(format!("sha256:{}", asset.sha256)),
-                url: snapshot.url(name)?.into(),
+                url: snapshot.download_url(&cdn, name, Duration::from_secs(12))?.into(),
             }
         } else {
             client.resolve_desktop_update_ticket(version, name)?

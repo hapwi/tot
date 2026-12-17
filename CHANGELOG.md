@@ -1,7 +1,13 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.30.1
+Candidate: 2.30.2
+
+### Fixed
+
+- Desktop Latest can read Tot’s signed GitHub update feed. Stable is still the default.
+
+## 2.30.1 — 2026-12-14
 
 ### Improved
 

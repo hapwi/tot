@@ -1,13 +1,13 @@
 use super::self_update::{
     AssetNames, MAX_ARCHIVE_BYTES, MAX_METADATA_BYTES, TargetPlatform, appimage_asset_name,
-    asset_names, direct_cdn_client, is_sha256_hex, parse_stable_version,
+    asset_names, direct_cdn_client, is_sha256_hex, parse_stable_version, validate_release_download_url,
 };
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use ed25519_dalek::{Signature, VerifyingKey};
-use reqwest::Url;
+use reqwest::{StatusCode, Url, blocking::Client, header::LOCATION};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -15,6 +15,9 @@ use std::{
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+const GITHUB_FEED_BASE: &str = "https://raw.githubusercontent.com/hapwi/tot-releases/latest-feed/";
+const GITHUB_ASSETS_BASE: &str = "https://github.com/hapwi/tot-releases/releases/download/";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UpdateChannel {
@@ -190,17 +193,85 @@ pub fn now_seconds() -> u64 {
         .as_secs()
 }
 
+fn safe_asset_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.starts_with('.')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn official_github_asset_url(url: &Url) -> bool {
+    let Some(path) = url.as_str().strip_prefix(GITHUB_ASSETS_BASE) else { return false };
+    let Some((tag, name)) = path.split_once('/') else { return false };
+    let Some((sequence, identity)) = tag.strip_prefix("snapshot-").and_then(|tag| tag.split_once('-')) else {
+        return false;
+    };
+    let Some((commit, target)) = identity.split_once('-') else { return false };
+    sequence.parse::<u64>().is_ok_and(|number| number > 0 && number.to_string() == sequence)
+        && is_commit(commit)
+        && matches!(target, "linux-x64" | "darwin-arm64")
+        && safe_asset_name(name)
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn github_asset_redirect(base: &Url, from: &Url, location: &str) -> Result<Url, String> {
+    if base.as_str() != GITHUB_FEED_BASE || !official_github_asset_url(from) {
+        return Err("The Latest package attempted an unexpected redirect.".into());
+    }
+    let url = validate_release_download_url(location, None)?;
+    if url.fragment().is_some() {
+        return Err("Invalid GitHub release download URL.".into());
+    }
+    Ok(url)
+}
+
 impl Snapshot {
-    pub fn url(&self, name: &str) -> Result<Url, String> {
-        self.asset_url(&feed_base()?, name)
+    fn asset_url(&self, base: &Url, name: &str) -> Result<Url, String> {
+        if !safe_asset_name(name) {
+            return Err("Invalid Latest snapshot asset name.".into());
+        }
+        if base.as_str() == GITHUB_FEED_BASE {
+            let url = Url::parse(&format!(
+                "{GITHUB_ASSETS_BASE}snapshot-{}-{}-{}/{name}",
+                self.sequence, self.source_commit, self.target
+            ))
+            .map_err(|_| "Could not resolve the GitHub Latest snapshot asset.".to_owned())?;
+            return official_github_asset_url(&url)
+                .then_some(url)
+                .ok_or_else(|| "Invalid GitHub Latest snapshot asset.".into());
+        }
+        base.join(&format!("snapshots/{}-{}/{name}", self.sequence, self.source_commit))
+            .map_err(|_| "Could not resolve the Latest snapshot asset.".into())
     }
 
-    pub(super) fn asset_url(&self, base: &Url, name: &str) -> Result<Url, String> {
-        base.join(&format!(
-            "snapshots/{}-{}/{name}",
-            self.sequence, self.source_commit
-        ))
-        .map_err(|_| "Could not resolve the Latest snapshot asset.".into())
+    pub(super) fn download_url(
+        &self, http: &Client, name: &str, timeout: Duration,
+    ) -> Result<Url, String> {
+        self.resolve_asset_url(&feed_base()?, http, name, timeout)
+    }
+
+    fn resolve_asset_url(
+        &self, base: &Url, http: &Client, name: &str, timeout: Duration,
+    ) -> Result<Url, String> {
+        let url = self.asset_url(base, name)?;
+        if base.as_str() != GITHUB_FEED_BASE {
+            // The legacy transport still requires every response to come directly from its base.
+            return Ok(url);
+        }
+        let response = http.head(url.clone()).timeout(timeout)
+            .header("cache-control", "no-store")
+            .header("Accept-Encoding", "identity")
+            .send()
+            .map_err(|_| "Could not reach the GitHub Latest release.")?;
+        match response.status() {
+            StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT => {
+                let location = response.headers().get(LOCATION).and_then(|value| value.to_str().ok())
+                    .ok_or("GitHub did not return a Latest release download URL.")?;
+                github_asset_redirect(base, &url, location)
+            }
+            status if status.is_success() => Ok(url),
+            _ => Err("GitHub does not have this verified Latest package.".into()),
+        }
     }
 
     pub fn asset(&self, name: &str) -> Option<&SnapshotAsset> {
@@ -393,9 +464,10 @@ fn check_feed(
     };
     for asset in [&snapshot.assets.manifest, payload] {
         let response = http
-            .head(snapshot.asset_url(base, &asset.name)?)
+            .head(snapshot.resolve_asset_url(base, &http, &asset.name, Duration::from_secs(12))?)
             .timeout(Duration::from_secs(12))
             .header("cache-control", "no-store")
+            .header("Accept-Encoding", "identity")
             .send()
             .map_err(|_| "Could not confirm that the Latest package is available.")?;
         if !response.status().is_success()
@@ -441,6 +513,77 @@ mod tests {
             "signature": STANDARD.encode(key.sign(&bytes).to_bytes()),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn github_latest_derives_immutable_target_asset_urls_from_the_signed_snapshot() {
+        let key = SigningKey::from_bytes(&[23; 32]);
+        let linux = payload(1_000);
+        let mut mac = linux.clone();
+        mac["target"] = json!("darwin-arm64");
+        mac["assets"]["manifest"]["name"] = json!("Tot-1.11.4-darwin-arm64.manifest.json");
+        mac["assets"]["archive"]["name"] = json!("Tot-1.11.4-darwin-arm64.zip");
+        mac["assets"].as_object_mut().unwrap().remove("appImage");
+        let base = Url::parse(GITHUB_FEED_BASE).unwrap();
+        let legacy = Url::parse("https://updates.example.test/").unwrap();
+        for (target, platform, value) in [
+            ("linux-x64", TargetPlatform::LinuxX64, linux),
+            ("darwin-arm64", TargetPlatform::DarwinArm64, mac),
+        ] {
+            let snapshot = verify(&signed(&value, &key), &key.verifying_key(), platform, 1_020).unwrap();
+            let name = &snapshot.assets.archive.name;
+            assert_eq!(
+                base.join(&format!("latest-{target}.json")).unwrap().as_str(),
+                format!("{GITHUB_FEED_BASE}latest-{target}.json"),
+            );
+            assert_eq!(
+                snapshot.asset_url(&base, name).unwrap().as_str(),
+                format!("{GITHUB_ASSETS_BASE}snapshot-50-{}-{target}/{name}", "a".repeat(40)),
+            );
+            assert_eq!(
+                snapshot.asset_url(&legacy, name).unwrap().as_str(),
+                format!("https://updates.example.test/snapshots/50-{}/{name}", "a".repeat(40)),
+            );
+            for name in ["../setup", "nested/file.zip", "file.zip?download=1", "file%2F.zip", "file.zip#next"] {
+                assert!(snapshot.asset_url(&base, name).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn github_latest_hop_allows_only_exact_repo_assets_and_official_https_cdn() {
+        let base = Url::parse(GITHUB_FEED_BASE).unwrap();
+        let tag = format!("snapshot-50-{}-linux-x64", "a".repeat(40));
+        let src = Url::parse(&format!("{GITHUB_ASSETS_BASE}{tag}/Tot-1.11.4-linux-x64.zip")).unwrap();
+        let good = "https://release-assets.githubusercontent.com/assets/tot.zip?se=fixture";
+        let delegated = github_asset_redirect(&base, &src, good).unwrap();
+        assert_eq!(delegated.as_str(), good);
+        assert!(github_asset_redirect(&base, &src, "https://objects.githubusercontent.com/tot.zip").is_ok());
+
+        for target in [
+            "/redirect/tot.zip",
+            "http://release-assets.githubusercontent.com/asset.zip",
+            "https://objects.githubusercontent.com:8042/asset.zip",
+            "https://objects.githubusercontent.com.evil.invalid/asset.zip",
+            "https://apitoken@release-assets.githubusercontent.com/asset.zip",
+            "https://objects.githubusercontent.com/asset.zip#fragment",
+            "https://github.com/hapwi/tot-releases/other/path",
+            "https://api.github.com/repos/hapwi/tot-releases/releases/assets/123",
+        ] {
+            assert!(github_asset_redirect(&base, &src, target).is_err(), "accepted {target}");
+        }
+        for source in [
+            format!("{GITHUB_FEED_BASE}latest-linux-x64.json"),
+            format!("https://github.com/unrelated/tot-releases/releases/download/{tag}/asset.zip"),
+            format!("https://github.com/hapwi/tot-releases/releases/download/{tag}/asset.zip?redirect=1"),
+            format!("https://github.com/hapwi/tot-releases/releases/download/other-tag/asset.zip"),
+            format!("{GITHUB_ASSETS_BASE}{tag}/nested/file.zip"),
+            delegated.into(),
+        ] {
+            assert!(github_asset_redirect(&base, &Url::parse(&source).unwrap(), good).is_err(), "accepted {source}");
+        }
+        let legacy = Url::parse("https://updates.example.test/").unwrap();
+        assert!(github_asset_redirect(&legacy, &src, good).is_err());
     }
 
     #[test]
