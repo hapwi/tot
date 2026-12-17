@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
-import { StateProjector } from "../src/state-feed.ts";
+import { StateFeed, StateProjector } from "../src/state-feed.ts";
 
 test("live work updates reuse unchanged records and invalidate their saved dependencies", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-feed-cache-"));
@@ -199,4 +199,67 @@ test("queue setting updates invalidate every cached work record, not only the fi
   assert.deepEqual(readOutcome("second"), { workId: "second", summary: "updated" });
   store.set("queue", []);
   assert.equal(readOutcome("second"), null);
+});
+
+test("worker provider details publish when only route acceptance and discovery change", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-feed-worker-provider-"));
+  const store = new Store(directory);
+  store.put("work", {
+    id: "assignment",
+    project_id: "__workspace__",
+    coordinator_id: "coordinator",
+    request: "verify a worker",
+    prompt: "",
+    status: "running",
+    activity: "[]",
+    created_at: "2026-12-17T00:00:00Z",
+    updated_at: "2026-12-17T00:00:00Z",
+  });
+  store.set("workers:assignment", [{ threadId: "worker", status: "running" }]);
+  const projector = new StateProjector({ store } as never);
+  const readWork = () => projector.read(["work"]);
+  const frames: string[][] = [];
+  const feed = new StateFeed(
+    {
+      store,
+      read: (topics: string[] = ["work"]) => (topics.includes("work") ? readWork() : {}),
+    } as never,
+    ({ topics }) => frames.push(topics),
+  );
+  t.after(() => {
+    feed.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  type Work = { id: string; workers: { providerName?: string; model?: string }[] };
+  const initialRevision = feed.rev;
+  const routeKey = "project-route:assignment:dispatch";
+  store.set(routeKey, {
+    phase: "accepted",
+    accepted: {
+      threadId: "worker",
+      modelSelection: { instanceId: "provider-one", model: "model-one" },
+    },
+  });
+  assert.equal((readWork().work as Work[])[0]?.workers[0]?.model, "model-one");
+  const afterRoute = feed.delta(initialRevision).work as { upsert: Work[] };
+  assert.deepEqual(frames, [["work"]]);
+  assert.equal(afterRoute?.upsert[0]?.workers[0]?.providerName, "Configured provider");
+
+  const routeRevision = feed.rev;
+  store.set("discovery", {
+    projects: [],
+    providers: [
+      {
+        providerInstanceId: "provider-one",
+        driverKind: "codex",
+        displayName: "Provider one",
+        models: [{ id: "model-one", label: "Model one" }],
+      },
+    ],
+  });
+  const afterDiscovery = feed.delta(routeRevision).work as { upsert: Work[] };
+  assert.deepEqual(frames, [["work"], ["work"]]);
+  assert.equal(afterDiscovery?.upsert[0]?.workers[0]?.providerName, "Provider one");
+  assert.equal(afterDiscovery?.upsert[0]?.workers[0]?.model, "Model one");
 });
