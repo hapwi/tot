@@ -18,6 +18,7 @@ Candidate: 2.30.2
 
 ### Improved
 
+- Switching conversations promptly closes the previous live connection, even on slow links.
 - The host loads live-voice code only when a call starts.
 - Conversation search does less work when many long messages match.
 - The desktop browser does less repeated work while keeping multiple tabs open.
