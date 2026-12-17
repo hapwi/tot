@@ -792,18 +792,19 @@ fn worker_settings_reconcile_host_status_and_actions_after_refresh() {
         (1120., 1100.),
         Env::new(false, 1.),
     );
-    let settle = |rt: &mut Runtime<HarnessState>| {
+    let settle = |rt: &mut Runtime<HarnessState>, done: &dyn Fn(&DesktopSurfacesState) -> bool| {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while rt.state.surfaces.mutation.is_pending() || rt.state.surfaces.host_devices_load.is_pending() {
-            assert!(std::time::Instant::now() < deadline);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "host state: {:?}", rt.state.surfaces.host_devices_data);
             thread::sleep(Duration::from_millis(5));
             rt.update(|s, _| { s.surfaces.poll(-1.); });
             rt.frame(1. / 60.);
+            if done(&rt.state.surfaces) { break; }
         }
     };
     rt.frame(0.);
     click_key(&mut rt, "settings-tab-host-devices");
-    settle(&mut rt);
+    settle(&mut rt, &|s| s.host_devices_data.is_some());
     let elements = rt.elements();
     for label in ["Approval expired", "Not connected", "Connected", "Couldn’t load paired devices. Refresh to retry."] {
         assert!(elements.iter().any(|el| el.text.as_deref() == Some(label)), "missing {label}");
@@ -815,13 +816,14 @@ fn worker_settings_reconcile_host_status_and_actions_after_refresh() {
     assert!(rt.state.surfaces.env_confirm_remove_key.is_some());
     click_key(&mut rt, "host-devices-refresh");
     assert!(rt.state.surfaces.env_confirm_remove_key.is_none());
-    settle(&mut rt);
+    settle(&mut rt, &|s| !s.host_devices_load.is_pending());
     click_key(&mut rt, "env-enable-env-1234567890");
-    settle(&mut rt);
+    settle(&mut rt, &|s| s.host_devices_data.as_ref().and_then(|d| d.environments.as_ref())
+        .is_some_and(|envs| !envs.environments[1].enabled));
     assert_eq!(writes.load(Ordering::SeqCst), 1);
     assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Off")));
     click_key(&mut rt, "envs-discover");
-    settle(&mut rt);
+    settle(&mut rt, &|s| s.settings_error.is_some() && !s.host_devices_load.is_pending());
     assert_eq!(rt.state.surfaces.settings_error.as_deref(), Some("One worker couldn’t refresh its project list."));
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
     server.join().unwrap();
