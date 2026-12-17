@@ -1137,7 +1137,6 @@ mod tests {
         assert_eq!(store.effective().mode, AppearanceMode::Light);
         assert_eq!(store.effective().palettes.light, "t3-code");
 
-        // Save device-local override.
         store
             .set_device_override(Some(AppearancePreference {
                 mode: AppearanceMode::Dark,
@@ -1151,14 +1150,12 @@ mod tests {
         assert_eq!(store.resolve_palette(false).0, true);
         assert_eq!(store.resolve_palette(false).1.id, "t3-chat");
 
-        // Reload from disk verifies persistence.
         let reloaded = AppearanceStore::new(Some(path.clone()));
         assert!(reloaded.has_device_override());
         assert_eq!(reloaded.effective().mode, AppearanceMode::Dark);
         assert_eq!(reloaded.effective().palettes.light, "tot-bot");
         assert_eq!(reloaded.effective().palettes.dark, "t3-chat");
 
-        // Clearing removes file and falls back to host.
         store.set_device_override(None).unwrap();
         assert!(!path.exists());
         let cold = AppearanceStore::new(Some(path.clone()));
