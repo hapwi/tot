@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import test from "node:test";
 import { signSnapshot } from "../scripts/desktop-snapshot.ts";
-import { planLatestSnapshots, planPublicLatest } from "../scripts/plan-latest-snapshots.ts";
+import { planLatestSnapshots, planPublicLatest, publishedStableSource, sameStableTree } from "../scripts/plan-latest-snapshots.ts";
 import { assertSnapshotConfig, snapshotIdentity } from "../scripts/snapshot-identity.ts";
 
 test("scheduled and manual snapshots use the clean exact main commit and first-parent order", () => {
@@ -208,4 +208,46 @@ test("public Latest retries publication using the exact retained package rather 
     { target, mode: "reuse", runId: 19, artifactId: 99 },
     { target: "darwin-arm64", mode: "build" },
   ]);
+});
+
+test("the Stable skip requires both verified public manifests to agree on source", async () => {
+  const stable = "a".repeat(40);
+  const version = "2.30.1";
+  const tag_name = `v${version}`;
+  const files = new Map<string, Buffer>();
+  const add = (platform: string, arch: string, sourceCommit: string) => {
+    const name = `Tot-${version}-${platform}-${arch}.manifest.json`;
+    const browser_download_url = `https://github.com/hapwi/tot-releases/releases/download/${tag_name}/${name}`;
+    const bytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1, version, channel: "release", sourceRepository: "hapwi/tot",
+      platform, arch, sourceCommit,
+    }));
+    files.set(browser_download_url, bytes);
+    return { name, browser_download_url, size: bytes.length, digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` };
+  };
+  const linux = add("linux", "x64", stable);
+  const mac = add("darwin", "arm64", stable);
+  const release = { tag_name, draft: false, prerelease: false, published_at: "2026-12-14T00:00:00Z", assets: [linux, mac] };
+  const get = async (url: string) => files.get(url) ?? assert.fail("unexpected URL");
+  assert.equal(await publishedStableSource(release, get), stable);
+  assert.equal(await publishedStableSource({ ...release, prerelease: true }, get), undefined);
+  assert.equal(await publishedStableSource({ ...release, assets: [linux] }, get), undefined);
+  assert.equal(await publishedStableSource({ ...release, assets: [linux, { ...mac, digest: `sha256:${"0".repeat(64)}` }] }, get), undefined);
+  assert.equal(await publishedStableSource({ ...release, assets: [linux, add("darwin", "arm64", "b".repeat(40))] }, get), undefined);
+});
+
+test("only an identical released Git tree skips Latest, including matching trees at different commits", () => {
+  const stable = "a".repeat(40);
+  const identical = "b".repeat(40);
+  const changed = "c".repeat(40);
+  const tree = "d".repeat(40);
+  const git = (...args: string[]) => {
+    assert.deepEqual(args.slice(0, 2), ["rev-parse", "--verify"]);
+    return args[2] === `${changed}^{tree}` ? "e".repeat(40) : tree;
+  };
+  assert.equal(sameStableTree(stable, stable, git), true);
+  assert.equal(sameStableTree(identical, stable, git), true);
+  assert.equal(sameStableTree(changed, stable, git), false);
+  assert.equal(sameStableTree(changed, undefined, git), false);
+  assert.equal(sameStableTree(identical, stable, () => { throw new Error("unknown commit"); }), false);
 });

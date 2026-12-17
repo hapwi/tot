@@ -148,6 +148,11 @@ A queued run whose commit is no longer the tip skips packaging. Runs serialize
 with each other, not with Stable. Use **Run workflow** on `main` only when
 authorized to check sooner. Do not build Latest locally.
 
+Scheduled and ordinary manual runs skip both platforms when both published Stable
+manifests verify against GitHub metadata, agree on the released source, and that
+source has the same Git tree as the selected main commit. If that cannot be
+proven, normal Latest planning continues. Signing-only checks bypass the skip.
+
 For private staging, each platform skips an unchanged commit when GitHub records
 a successful job and upload for that exact commit and target. On the public
 GitHub feed, a successful signed pointer determines what is already delivered. A failed, canceled

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
@@ -161,6 +161,77 @@ async function readPublicPointer(target: string) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+const stableManifestLimit = 128 * 1024;
+
+export async function publishedStableSource(
+  releaseValue: unknown,
+  getManifest: (url: string) => Promise<Buffer>,
+): Promise<string | undefined> {
+  const release = releaseValue as {
+    tag_name?: string; draft?: boolean; prerelease?: boolean; published_at?: string;
+    assets?: { name: string; size: number; digest: string; browser_download_url: string }[];
+  } | null;
+  if (!release || release.draft !== false || release.prerelease !== false ||
+      !release.published_at || typeof release.tag_name !== "string" ||
+      !/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(release.tag_name) || !Array.isArray(release.assets))
+    return undefined;
+  const version = release.tag_name.slice(1);
+  const commits = await Promise.all(platforms.map(async ({ target }) => {
+    const [platform, arch] = target.split("-");
+    const name = `Tot-${version}-${target}.manifest.json`;
+    const [asset, duplicate] = release.assets!.filter((entry) => entry?.name === name);
+    const url = `https://github.com/hapwi/tot-releases/releases/download/${release.tag_name}/${name}`;
+    if (duplicate || !asset || asset.browser_download_url !== url ||
+        !positiveInteger(asset.size) || asset.size > stableManifestLimit ||
+        !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "")) return undefined;
+    const bytes = await getManifest(url);
+    if (bytes.length !== asset.size || `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== asset.digest)
+      return undefined;
+    const manifest = JSON.parse(bytes.toString("utf8"));
+    if (manifest?.schemaVersion !== 1 || manifest.version !== version ||
+        manifest.channel !== "release" || manifest.sourceRepository !== SNAPSHOT_REPOSITORY ||
+        manifest.platform !== platform || manifest.arch !== arch ||
+        typeof manifest.sourceCommit !== "string" || !/^[a-f0-9]{40}$/.test(manifest.sourceCommit))
+      return undefined;
+    return manifest.sourceCommit as string;
+  }));
+  return commits[0] && commits.every(commit => commit === commits[0]) ? commits[0] : undefined;
+}
+
+export function sameStableTree(main: string, stable: string | undefined, git: (...args: string[]) => string) {
+  if (!stable || !/^[a-f0-9]{40}$/.test(stable) || !/^[a-f0-9]{40}$/.test(main)) return false;
+  if (main === stable) return true;
+  try {
+    const mainTree = git("rev-parse", "--verify", `${main}^{tree}`);
+    return /^[a-f0-9]{40}$/.test(mainTree) &&
+      mainTree === git("rev-parse", "--verify", `${stable}^{tree}`);
+  } catch {
+    return false;
+  }
+}
+
+export async function readStableManifest(url: string) {
+  const signal = AbortSignal.timeout(12000);
+  let response = await fetch(url, { redirect: "manual", signal });
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    const location = new URL(response.headers.get("location") ?? "");
+    if (location.protocol !== "https:" || location.port || location.username || location.password ||
+        location.hash || !["release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(location.hostname))
+      throw new Error("Unexpected Stable manifest destination.");
+    await response.body?.cancel();
+    response = await fetch(location, { redirect: "error", signal });
+  }
+  if (!response.ok || !response.body) throw new Error("Stable manifest is unavailable.");
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.byteLength;
+    if (length > stableManifestLimit) throw new Error("Stable manifest exceeds its size limit.");
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
 function readGitHub(path: string, paginate = false) {
   try {
     return JSON.parse(execFileSync("gh", ["api", path, ...(paginate ? ["--paginate", "--slurp"] : [])], {
@@ -189,6 +260,16 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
         process.env.TOT_LATEST_VERIFY_ONLY === "true") {
       appendFileSync(process.env.GITHUB_OUTPUT!, `matrix=${JSON.stringify({ include: platforms })}\n`);
       note("Verifying signed packages only. This run does not upload artifacts or publish.");
+      process.exit(0);
+    }
+    let stableSource: string | undefined;
+    try {
+      stableSource = await publishedStableSource(readGitHub(`${latestRepo}/releases/latest`), readStableManifest);
+    } catch {
+      note("Could not prove the published Stable source; continuing normal Latest checks.");
+    }
+    if (sameStableTree(sha, stableSource, git)) {
+      note(`Stable already ships the exact source tree on main (${stableSource}). No Latest build or promotion is needed.`);
       process.exit(0);
     }
     const repository = readGitHub(repo) as { private: boolean; default_branch: string };
