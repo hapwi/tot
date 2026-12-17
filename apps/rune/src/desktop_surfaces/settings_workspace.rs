@@ -922,7 +922,10 @@ pub fn settings_routines_body<S: 'static>(
                 "Edit", is_editing, !can_edit || busy || is_editing, c,
                 |_: &mut S| {},
             ).press_on_return().on_press_tx(move |root: &mut S, tx| {
-                write(root).begin_routine_edit(r_edit.clone());
+                if !can_edit || busy || is_editing { return; }
+                let state = write(root);
+                if !state.scopes().can_write_settings || state.mutation.is_pending() { return; }
+                state.begin_routine_edit(r_edit.clone());
                 let field = format!("routine-edit-title-{}", r_edit.id);
                 tx.scroll_into_view_in("settings-scroll", &field);
                 tx.focus_when_shown(field, true);
@@ -971,7 +974,9 @@ pub fn settings_routines_body<S: 'static>(
                         editor_actions()
                             .child(secondary_button(format!("routine-edit-cancel-{}", routine.id), "Cancel", false, busy, c,
                                 |_: &mut S| {}).press_on_return().on_press_tx(move |root: &mut S, tx| {
-                                write(root).routine_editing_id = None;
+                                let state = write(root);
+                                if state.mutation.is_pending() { return; }
+                                state.routine_editing_id = None;
                                 tx.scroll_into_view_in("settings-scroll", &edit_button);
                                 tx.focus_when_shown(edit_button.clone(), true);
                             }))
