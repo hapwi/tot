@@ -182,7 +182,8 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
             .child(face.a11y_hidden())
     };
     Some(row().key("composer-voice-row").w_full().h(44.).pl(16.).pr(4.).items_center()
-        .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description)
+        .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+        .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description).instant_changes()
             .children((!status.is_empty()).then(|| el().size(7., 7.).radius(3.5).fill(c.secondary).a11y_hidden()))
             .children((!status.is_empty()).then(|| label(status, META, c.text).min_w(0.).shrink().truncate().a11y_hidden()))
             .children(matches!(phase, Phase::Recording | Phase::Recorded).then(|| waveform(s, c))))
@@ -351,6 +352,14 @@ mod tests {
                     s.dictation = recording;
                     tx.focus_when_shown(focus_key(s), true);
                 });
+                rt.frame(1. / 60.);
+                assert!(find(&rt, "composer-input-row").is_none());
+                assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
+                for key in ["dictation-cancel", "dictation-finish"] {
+                    let [x, y, w, h] = find(&rt, key).unwrap();
+                    let hit = rt.element_at_with(x + w / 2., y + h / 2., rune::Pick::new().interactive(true));
+                    assert_eq!(hit.as_ref().and_then(|element| element.key()), Some(key));
+                }
                 settle(&mut rt);
                 assert!(find(&rt, "message").is_none() && find(&rt, "send-button").is_none());
                 assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
@@ -481,6 +490,7 @@ mod tests {
             rt.frame(0.);
             assert_eq!(rt.state.editor.text, "Original draft.");
             assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
+            assert!(find(&rt, "dictation-waveform").is_none());
             assert_eq!(find(&rt, "composer-voice-row").unwrap(), voice_row);
             assert_eq!(find(&rt, "attachment-strip").unwrap(), attachments);
             assert!(
@@ -490,6 +500,9 @@ mod tests {
             );
             complete(Ok("Dictated words.".into()));
             rt.update(|s, tx| assert!(poll(s, tx)));
+            rt.frame(1. / 60.);
+            assert!(find(&rt, "composer-voice-row").is_none());
+            assert_eq!(rt.presented_focus_key(), Some("message"));
             settle(&mut rt);
             assert_eq!(rt.state.editor.text, "Original draft. Dictated words.");
             assert!(!rt.state.outbox.is_sending(&Page::Main));

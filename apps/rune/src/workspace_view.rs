@@ -3609,6 +3609,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let suggestion = composer_suggestion::current(s);
             let input_row = row()
                 .key("composer-input-row")
+                .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
                 .w_full()
                 .items_center()
                 .gap(8.)

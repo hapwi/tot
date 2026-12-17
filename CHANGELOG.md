@@ -19,6 +19,7 @@ Candidate: 2.30.2
 
 ### Improved
 
+- The composer no longer shows a previous dictation state over recording, transcription or the draft.
 - The microphone and Send controls no longer cross over while typing or clearing a draft.
 - Worker status stays aligned as its label changes.
 - Settings and its backdrop fade together, and switching Work menus no longer leaves the previous menu on-screen. With Reduce Motion, full-width Work swaps immediately.
