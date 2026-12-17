@@ -164,9 +164,16 @@ impl DesktopClient {
     }
 
     fn execute<T: serde::de::DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
+        self.execute_json(request, false)
+    }
+
+    fn execute_json<T: serde::de::DeserializeOwned>(&self, request: RequestBuilder, gzip: bool) -> Result<T, String> {
         let mut request = request
             .header("accept", "application/json")
             .header("origin", &self.request_origin);
+        if gzip {
+            request = request.header(reqwest::header::ACCEPT_ENCODING, "gzip");
+        }
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
         }
@@ -178,8 +185,7 @@ impl DesktopClient {
             .map_err(|_| "Could not reach the Tot host.")?;
         if !response.status().is_success() {
             let status = response.status();
-            let detail = response
-                .json::<Value>()
+            let detail = Self::response_json::<Value>(response, gzip)
                 .ok()
                 .and_then(|v| {
                     v.get("error")?
@@ -199,9 +205,34 @@ impl DesktopClient {
         {
             return Err("The host identity changed. Reconnect to Tot.".into());
         }
-        response
-            .json()
+        Self::response_json(response, gzip)
             .map_err(|_| "The host returned an unreadable response.".into())
+    }
+
+    fn response_json<T: serde::de::DeserializeOwned>(
+        response: reqwest::blocking::Response, gzip: bool,
+    ) -> Result<T, ()> {
+        use std::io::Read;
+        if gzip && response.headers().get(reqwest::header::CONTENT_ENCODING)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"gzip"))
+        {
+            const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            flate2::read::MultiGzDecoder::new(response).take(MAX_STATE_BYTES + 1)
+                .read_to_end(&mut bytes).map_err(|_| ())?;
+            if bytes.len() as u64 > MAX_STATE_BYTES { return Err(()); }
+            serde_json::from_slice(&bytes).map_err(|_| ())
+        } else {
+            response.json().map_err(|_| ())
+        }
+    }
+
+    fn get_state<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
+        let request = self.client
+            .get(self.origin.join("/api/state").unwrap())
+            .query(&[("native", "1"), ("messages", "1")]);
+        // Compress only paired state reads; local traffic does not benefit from gzip.
+        self.execute_json(request, !self.token.is_empty() && !self.is_loopback())
     }
 
     pub(super) fn post_json<T: serde::de::DeserializeOwned>(
@@ -229,11 +260,7 @@ impl DesktopClient {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
-        let state: StateEnvelope = self.execute(
-            self.client
-                .get(self.origin.join("/api/state").unwrap())
-                .query(&[("native", "1"), ("messages", "1")]),
-        )?;
+        let state: StateEnvelope = self.get_state()?;
         let owner_name = self
             .get_json::<ProfileNameEnvelope>("/api/profile/name")
             .ok()
@@ -718,7 +745,7 @@ impl DesktopClient {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
-        let state: Value = self.get_json("/api/state?native=1&messages=1")?;
+        let state: Value = self.get_state()?;
         Ok(LeadModelSnapshot::from_state_json(&state))
     }
 
@@ -1261,4 +1288,57 @@ impl DesktopClient {
             }),
         )
     }
+}
+
+#[test]
+fn paired_settings_and_model_state_negotiate_gzip_without_changing_identity_checks() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut client = DesktopClient::new(
+        &format!("https://tot.fixture.invalid:{}", address.port()),
+        "fixture-instance", "fixture-token", None, Some(&["read".to_owned()]),
+    ).unwrap();
+    // Exercise the paired HTTP wire path over a disposable loopback socket without test TLS.
+    client.origin.set_scheme("http").unwrap();
+    client.client = Client::builder().redirect(Policy::none()).no_proxy()
+        .resolve("tot.fixture.invalid", address).timeout(Duration::from_secs(2)).build().unwrap();
+    let pack = |raw: &[u8]| {
+        let mut bytes = GzEncoder::new(Vec::new(), Compression::default());
+        bytes.write_all(raw).unwrap();
+        bytes.finish().unwrap()
+    };
+    let fixture = std::thread::spawn(move || {
+        let state = "/api/state?native=1&messages=1";
+        let plain = br#"{"coordinator":{"backend":"tot-t3"},"preferences":{"theme":"dark"}}"#;
+        let gzip_state = pack(plain);
+        for (path, code, encoding, instance, body) in [
+            (state, "200 OK", Some("Gzip"), "fixture-instance", gzip_state.clone()),
+            ("/api/profile/name", "200 OK", None, "fixture-instance", br#"{"name":"Fixture Owner"}"#.to_vec()),
+            (state, "200 OK", None, "fixture-instance", plain.to_vec()),
+            (state, "200 OK", Some("gzip"), "different-instance", gzip_state),
+            (state, "200 OK", Some("gzip"), "fixture-instance", vec![0, 1, 2]),
+            (state, "403 Forbidden", Some("gzip"), "fixture-instance", pack(br#"{"error":"Read access expired."}"#)),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = BufReader::new(&stream).lines();
+            assert_eq!(request.next().unwrap().unwrap(), format!("GET {path} HTTP/1.1"));
+            let headers: Vec<_> = request.map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+            assert!(headers.iter().any(|line| line == "authorization: Bearer fixture-token"));
+            assert!(headers.iter().any(|line| line == "x-tot-instance: fixture-instance"));
+            assert_eq!(headers.iter().any(|line| line == "accept-encoding: gzip"), path == state);
+            let coding = encoding.map_or(String::new(), |value| format!("content-encoding: {value}\r\n"));
+            write!(stream, "HTTP/1.1 {code}\r\ncontent-type: application/json\r\n{coding}x-tot-instance: {instance}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    assert_eq!(client.fetch_settings().unwrap().owner_name.as_deref(), Some("Fixture Owner"));
+    assert!(client.fetch_lead_model_state().unwrap().is_tot_t3());
+    assert_eq!(client.get_state::<Value>().unwrap_err(), "The host identity changed. Reconnect to Tot.");
+    assert_eq!(client.get_state::<Value>().unwrap_err(), "The host returned an unreadable response.");
+    assert_eq!(client.get_state::<Value>().unwrap_err(), "Read access expired.");
+    fixture.join().unwrap();
 }
