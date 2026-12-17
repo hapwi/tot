@@ -81,6 +81,10 @@ impl HistoryPage {
     pub(crate) fn from_thread_event(data: &str, project: bool) -> serde_json::Result<Self> {
         serde_json::from_str::<ThreadWindow>(data).map(|window| window.present(project))
     }
+
+    pub(crate) fn from_thread_value(value: &serde_json::Value, project: bool) -> serde_json::Result<Self> {
+        ThreadWindow::deserialize(value).map(|window| window.present(project))
+    }
 }
 
 async fn history_json<T: DeserializeOwned>(response: Response) -> Result<T, HistoryError> {

@@ -870,15 +870,18 @@ impl Host {
         };
         let client = Client::builder()
             .redirect(Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15));
+        let client = if local { client.no_proxy() } else { client }
+            .build().map_err(|e| e.to_string())?;
         let sse_client = reqwest::Client::builder()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(65))
-            .build()
-            .map_err(|e| e.to_string())?;
+            .tcp_keepalive(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(65));
+        let sse_client = if local { sse_client.no_proxy() } else { sse_client }
+            .build().map_err(|e| e.to_string())?;
         // Opening a conversation waits on this client. A pooled connection that went stale
         // while the computer slept or changed networks would otherwise hang until the timeout
         // before the retry: drop idle connections soon, probe live ones, and fail fast on connect.
@@ -887,9 +890,9 @@ impl Host {
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(20))
             .tcp_keepalive(Duration::from_secs(10))
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
+            .timeout(Duration::from_secs(15));
+        let history_client = if local { history_client.no_proxy() } else { history_client }
+            .build().map_err(|e| e.to_string())?;
         // Keep cached sidebar data local to the endpoint and pairing that supplied it.
         let cache_identity = format!("{}\n{}\n{}", origin.origin().ascii_serialization(),
             connection.instance_id, sha2::Sha256::digest(connection.access_token.as_bytes()).iter()
