@@ -57,11 +57,11 @@ export function TotTurn({
               <PersonaSpeaker id={mark.persona} />
             ) : (
               <>
-                <Companion
-                  className="size-5 shrink-0"
-                  mood={work?.running ? "working" : "idle"}
-                  label={name}
-                />
+                {work?.running ? (
+                  <Companion className="size-5 shrink-0" mood="working" />
+                ) : (
+                  <img src="/assets/tot-marble.png" alt="" className="size-5 shrink-0" />
+                )}
                 <span className="text-ui font-medium">{name}</span>
               </>
             )}
