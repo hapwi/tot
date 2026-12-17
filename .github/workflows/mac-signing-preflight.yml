@@ -1,0 +1,50 @@
+name: Tot Mac signing preflight
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  credentials:
+    name: Verify Mac signing credentials
+    if: github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main'
+    environment: release-signing
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Load the Developer ID signing identity and notarization key
+        env:
+          CERTIFICATE_P12: ${{ secrets.TOT_MAC_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.TOT_MAC_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.TOT_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.TOT_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.TOT_NOTARY_ISSUER }}
+          PASSKEY_PROFILE: ${{ secrets.TOT_MAC_PROVISIONING_PROFILE_BASE64 }}
+        shell: bash
+        run: bash scripts/ci-mac-signing.sh load
+      - name: Sign and verify a temporary executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'int main(void) { return 0; }\n' |
+            /usr/bin/clang -x c - -o "$RUNNER_TEMP/tot-signing-probe"
+          /usr/bin/codesign --force --sign "$TOT_MAC_SIGN_IDENTITY" \
+            --keychain "$RUNNER_TEMP/tot-signing.keychain-db" --options runtime \
+            --timestamp=none "$RUNNER_TEMP/tot-signing-probe"
+          /usr/bin/codesign --verify --strict "$RUNNER_TEMP/tot-signing-probe"
+      - name: Authenticate to Apple notarization without submitting
+        shell: bash
+        run: |
+          /usr/bin/xcrun notarytool history --key "$TOT_NOTARY_KEY" \
+            --key-id "$TOT_NOTARY_KEY_ID" --issuer "$TOT_NOTARY_ISSUER" >/dev/null
+      - name: Remove signing material and the executable
+        if: always()
+        shell: bash
+        run: |
+          bash scripts/ci-mac-signing.sh cleanup
+          rm -f "$RUNNER_TEMP/tot-signing-probe"
