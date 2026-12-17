@@ -179,6 +179,36 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     }),
   );
 
+  it.effect("breaks ties before limiting and returns the winning message body", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:search-ties");
+      yield* createProject(project);
+      const first = ThreadId.make("thread:ties-a");
+      const second = ThreadId.make("thread:ties-b");
+      const assistant = ThreadId.make("thread:ties-assistant");
+      yield* Effect.forEach(
+        [
+          thread(assistant, project),
+          message(assistant, "ties-assistant", "assistant", "tie-match answer", { minute: 4 }),
+          thread(second, project),
+          message(second, "ties-second", "user", "tie-match second"),
+          thread(first, project),
+          message(first, "ties-z", "user", "tie-match wrong"),
+          message(first, "ties-a", "user", `${"x".repeat(4096)} tie-match winner`),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+
+      const { matches } = yield* search.search({ query: "tie-match", limit: 2 });
+      assert.deepEqual(matches.map((match) => match.threadId), [first, second]);
+      assert.isTrue(matches[0]?.snippet.endsWith("tie-match winner"));
+      assert.equal(matches[1]?.snippet, "tie-match second");
+    }),
+  );
+
   it.effect("reports an unreadable match as a decode failure", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

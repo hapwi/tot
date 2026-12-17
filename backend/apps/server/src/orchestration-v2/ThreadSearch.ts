@@ -89,7 +89,6 @@ export const make = Effect.gen(function* () {
           threads.thread_id,
           threads.project_id,
           messages.role,
-          json_extract(messages.payload_json, '$.text') AS match_text,
           messages.created_at AS message_created_at,
           messages.message_id,
           threads.updated_at AS thread_updated_at
@@ -112,7 +111,7 @@ export const make = Effect.gen(function* () {
           thread_id,
           project_id,
           role AS source,
-          match_text,
+          message_id,
           message_created_at,
           CASE role WHEN 'user' THEN 0 ELSE 1 END AS match_rank,
           thread_updated_at,
@@ -124,17 +123,23 @@ export const make = Effect.gen(function* () {
               message_id ASC
           ) AS thread_match_rank
         FROM candidate
+      ),
+      winners AS (
+        SELECT thread_id, project_id, source, message_id, message_created_at, match_rank, thread_updated_at
+        FROM ranked
+        WHERE thread_match_rank = 1
+        ORDER BY match_rank ASC, thread_updated_at DESC, thread_id ASC
+        LIMIT ${limit}
       )
       SELECT
-        thread_id AS "threadId",
-        project_id AS "projectId",
-        source,
-        match_text AS "matchText",
-        message_created_at AS "messageCreatedAt"
-      FROM ranked
-      WHERE thread_match_rank = 1
-      ORDER BY match_rank ASC, thread_updated_at DESC, thread_id ASC
-      LIMIT ${limit}
+        winners.thread_id AS "threadId",
+        winners.project_id AS "projectId",
+        winners.source,
+        json_extract(messages.payload_json, '$.text') AS "matchText",
+        winners.message_created_at AS "messageCreatedAt"
+      FROM winners
+      JOIN orchestration_v2_projection_messages AS messages ON messages.message_id = winners.message_id
+      ORDER BY winners.match_rank ASC, winners.thread_updated_at DESC, winners.thread_id ASC
     `,
   });
 

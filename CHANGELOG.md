@@ -3,6 +3,10 @@
 ## Unreleased
 Candidate: 2.30.2
 
+### Improved
+
+- Conversation search does less work when many long messages match.
+
 ### Fixed
 
 - Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.
