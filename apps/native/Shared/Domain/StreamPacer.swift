@@ -54,6 +54,11 @@ final class StreamPacer {
     /// Whether `text` holds more than shows, so frames are still needed.
     func behind(_ text: String) -> Bool { shown < (text as NSString).length }
 
+    /// The latest text (including its final fade) has not finished appearing.
+    func revealPending(_ text: String, now: TimeInterval) -> Bool {
+        behind(text) || reveals.last.map { now < $0.at + Self.fade } == true
+    }
+
     /// True once a finished reply shows in full.
     func done(live: Bool) -> Bool { !live && !behind }
 

@@ -123,9 +123,19 @@ export class DevTot {
     return row ? (JSON.parse(String(row.value)) as string) : null;
   }
 
+  async projectLeads() {
+    const prefix = "act-as-thread-project:";
+    const rows = this.db.prepare("SELECT key FROM settings WHERE key LIKE 'act-as-thread-project:tot-project-bot:%'").all();
+    return Promise.all(rows.map(async row => {
+      const lane = String(row.key).slice(prefix.length);
+      return { lane, ...await this.projection(lane) };
+    }));
+  }
+
   projection(threadId = this.threadId) {
     return this.rpc.request("orchestration.getThreadProjection", { threadId } as never) as Promise<{
       thread: { modelSelection: unknown };
+      subagents?: { origin: string; status: string }[];
       runs: { id: string; status: string; createdAt?: string }[];
       messages: { id: string; role: string; text: string; createdAt: string }[];
       turnItems: Record<string, unknown>[];

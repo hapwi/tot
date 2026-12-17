@@ -8,6 +8,7 @@ use crate::browser_engine::PageAppearance;
 use crate::icons;
 use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::time::Instant;
 
 mod controls;
@@ -162,9 +163,13 @@ pub(crate) struct Tab {
     floating: bool,
     zoom: usize,
     viewport: Viewport,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    cursor: Cursor,
     artifact: Option<(String, String)>,
     opener: Option<TabId>,
     private_sign_in: bool,
+    // In-memory only. Never reconstruct a destination from an OAuth query or callback.
+    last_site_origin: Option<String>,
     local_id: uuid::Uuid,
     binding: Option<device::Binding>,
     human_at: Option<std::time::Instant>,
@@ -206,21 +211,25 @@ pub(crate) fn host_of(url: &str) -> &str {
 
 /// A detected dev server the start page offers as a live page.
 pub struct LivePage {
+    pub project: Option<String>,
+    pub image: Option<rune::Image>,
     pub title: String,
     pub url: String,
 }
 
-struct PendingAnnotation {
+pub(crate) struct PendingAnnotation {
     request: u64,
     tab: TabId,
-    target: crate::Page,
-    context: String,
+    pub(crate) target: crate::Page,
+    pub(crate) context: String,
+    from_panel: bool,
 }
 
 type Presentation = (TabId, [i32; 4], ViewportCuts);
 
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
+    pub(crate) office_tab: Option<TabId>,
     pub(crate) active: usize,
     pub address: TextEdit,
     start_address: TextEdit,
@@ -238,8 +247,9 @@ pub struct Browser {
     panel_rect: Option<[f32; 4]>,
     scale: f32,
     shown: std::cell::Cell<Option<Presentation>>,
+    shown_size: Cell<Option<(f32, f32)>>,
     route_visible: bool,
-    opened: Vec<TabId>,
+    opened: HashSet<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
     pending_page_input: Option<Instant>,
     composer_focused_at: Option<Instant>,
@@ -252,10 +262,11 @@ pub struct Browser {
     annotation_target: Option<crate::Page>,
     annotation_comment: TextEdit,
     annotation_pending: Option<PendingAnnotation>,
-    annotation_image: Option<(crate::Page, Vec<u8>, String)>,
+    annotation_image: Option<(PendingAnnotation, Vec<u8>)>,
     favorite_name: TextEdit,
     find_text: TextEdit,
     find_query: String,
+    viewport_drag: Option<(TabId, Viewport, f32)>,
     viewport_width: TextEdit,
     viewport_height: TextEdit,
     engine_progress: Option<String>,
@@ -344,6 +355,7 @@ impl Browser {
     pub fn new() -> Self {
         Self {
             tabs: vec![],
+            office_tab: None,
             active: 0,
             address: TextEdit::new(""),
             start_address: TextEdit::new(""),
@@ -359,8 +371,9 @@ impl Browser {
             panel_rect: None,
             scale: 1.,
             shown: Default::default(),
+            shown_size: Default::default(),
             route_visible: false,
-            opened: vec![],
+            opened: HashSet::new(),
             pending_shortcuts: Default::default(),
             pending_page_input: None,
             composer_focused_at: None,
@@ -377,6 +390,7 @@ impl Browser {
             favorite_name: TextEdit::new(""),
             find_text: TextEdit::new(""),
             find_query: String::new(),
+            viewport_drag: None,
             viewport_width: TextEdit::new(""),
             viewport_height: TextEdit::new(""),
             engine_progress: None,
@@ -427,7 +441,9 @@ impl Browser {
         self.tabs.push(Tab {
             id, url, title: String::new(), loading: true, committed: false, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
-            artifact: None, opener: None, private_sign_in: false, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            cursor: Cursor::Default,
+            artifact: None, opener: None, private_sign_in: false, last_site_origin: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
         });
@@ -449,7 +465,7 @@ impl Browser {
         }
         let tab = self.tabs.remove(index);
         self.device.tab_closed(&tab);
-        self.opened.retain(|id| *id != tab.id);
+        self.opened.remove(&tab.id);
         self.send(Cmd::Close { id: tab.id });
         let opener = tab.opener.filter(|_| was_active)
             .and_then(|id| self.tabs.iter().position(|tab| tab.id == id));
@@ -481,7 +497,34 @@ impl Browser {
     pub(crate) fn set_annotation_target(&mut self, target: Option<crate::Page>) {
         self.annotation_target = target;
     }
-    pub(crate) fn take_annotation_image(&mut self) -> Option<(crate::Page, Vec<u8>, String)> { self.annotation_image.take() }
+    pub(crate) fn take_annotation_image(&mut self) -> Option<(PendingAnnotation, Vec<u8>)> {
+        self.annotation_image.take()
+    }
+
+    // Wait for the draft to accept the PNG before removing the page overlay.
+    // A later annotation session or a newly edited comment must survive.
+    pub(crate) fn finish_annotation(&mut self, capture: &PendingAnnotation) -> bool {
+        if !capture.from_panel || self.panel != Some(Panel::Annotate)
+            || self.tab().map(|t| t.id) != Some(capture.tab)
+            || self.annotation_comment.text.trim() != capture.context {
+            return false;
+        }
+        self.dismiss_panel();
+        self.annotation_comment = TextEdit::new("");
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_annotation(&mut self, bytes: Vec<u8>) {
+        self.new_tab("https://example.com");
+        self.panel = Some(Panel::Annotate);
+        self.annotation_comment = TextEdit::new("Check the heading");
+        self.set_annotation_target(Some(crate::Page::Main));
+        self.attach_annotation();
+        let request = self.annotation_pending.as_ref().unwrap().request;
+        self.apply(Event::AnnotationImage { request, bytes: Ok(bytes) });
+    }
+
     pub fn select(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
             self.park();
@@ -492,9 +535,8 @@ impl Browser {
         }
     }
     pub fn navigate(&mut self, input: &str) {
-        if let Some(tab) = self.tab() {
-            if tab.artifact.is_some() || !self.can_navigate() { return; }
-        }
+        if let Some(tab) = self.tab()
+            && (tab.artifact.is_some() || !self.can_navigate()) { return; }
         let input = input.trim();
         let unsupported = reqwest::Url::parse(input).is_ok_and(|url| match url.scheme() {
             "http" | "https" => false,
@@ -512,6 +554,7 @@ impl Browser {
         }
         if self.active_blank() { self.park(); }
         let tab = &mut self.tabs[self.active];
+        tab.last_site_origin = None;
         tab.url = url.clone();
         tab.title.clear();
         tab.loading = true;
@@ -676,7 +719,7 @@ impl Browser {
                     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
                     if tab.private_sign_in && crate::browser_engine::chromium_requested() {
                         self.engine.as_ref().unwrap().private_open(tab.id,tab.url.clone());
-                        self.opened.push(tab.id);
+                        self.opened.insert(tab.id);
                         continue;
                     }
                     self.send(Cmd::Open { id: tab.id, url: tab.url.clone() });
@@ -692,7 +735,7 @@ impl Browser {
                 if tab.appearance != PageAppearance::System {
                     self.send(Cmd::Appearance { id: tab.id, appearance: tab.appearance });
                 }
-                self.opened.push(tab.id);
+                self.opened.insert(tab.id);
             }
         }
         if self.panel == Some(Panel::Find) && self.find_query != self.find_text.text {
@@ -707,6 +750,11 @@ impl Browser {
         if !crate::browser_engine::chromium_requested() {
             self.present_at_scale(self.scale);
         }
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(crate) fn connect_frames(&self, hz: Option<f64>, wake: impl FnOnce() -> rune::Waker) {
+        if let Some(engine) = &self.engine { engine.connect_frames(hz, wake); }
     }
 
     #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "chromium")))]
@@ -749,7 +797,9 @@ impl Browser {
     fn presentation_target_at_scale(&self, visible: bool, scale: f32) -> Option<Presentation> {
         let drawn = Some(self.drawn.get()).filter(|[_, _, w, h]| *w >= 1. && *h >= 1.);
         match (visible, drawn, self.tab()) {
-            (true, Some(rect), Some(t)) if t.committed && !t.blank() && !t.floating && t.error.is_none() => {
+            // CEF paints and accepts input before the final load event. Waiting for all
+            // subresources parks a visible surface and drops clicks on slow pages.
+            (true, Some(rect), Some(t)) if (t.committed || crate::browser_engine::chromium_requested()) && !t.blank() && !t.floating && t.error.is_none() => {
                 let s = scale;
                 let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
                     let menu = (self.panel == Some(Panel::Menu)).then_some(self.menu_rect).flatten();
@@ -776,10 +826,13 @@ impl Browser {
     /// Preserve the last native presentation across tab changes so selecting a Rune start
     /// page parks the previous webview, even when the new tab has no viewport to lay out.
     fn presentation_change(&self, target: Option<Presentation>) -> Option<Cmd> {
-        if target == self.shown.replace(target) { return None; }
+        // Two different device sizes can fit to the same on-screen rectangle.
+        let viewport = target.and_then(|_| self.tab()?.viewport.dimensions());
+        let size_changed = self.shown_size.replace(viewport) != viewport;
+        if target == self.shown.replace(target) && !size_changed { return None; }
         Some(match target {
-            Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
-            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5] },
+            Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts, viewport },
+            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None },
         })
     }
 
@@ -797,6 +850,9 @@ impl Browser {
         match event {
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::CopyText(text) => { self.copied = Some(text); true }
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            Event::ChromiumCursor { id, cursor } =>
+                find(&mut self.tabs, id).is_some_and(|tab| update(&mut tab.cursor, cursor)),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::ChromiumPointer { id, point } => {
                 if active != Some(id) { return false; }
@@ -833,7 +889,10 @@ impl Browser {
                     false
                 }
             }
-            Event::Committed { id } => find(&mut self.tabs, id).is_some_and(|t| update(&mut t.committed, true)),
+            Event::Committed { id } => find(&mut self.tabs, id).is_some_and(|t| {
+                t.remember_sign_in_site();
+                update(&mut t.committed, true)
+            }),
             Event::Loading { id, loading } => {
                 let changed = find(&mut self.tabs, id).is_some_and(|t| {
                     update(&mut t.loading, loading) | (loading && t.error.take().is_some())
@@ -859,11 +918,13 @@ impl Browser {
                 })
             }
             Event::OpenTab { id, opener, url } => {
-                let private = self.tabs.iter().find(|tab| tab.id == opener)
-                    .is_none_or(|tab| tab.private_sign_in);
-                self.opened.push(id);
+                let parent = self.tabs.iter().find(|tab| tab.id == opener);
+                let private = parent.is_none_or(|tab| tab.private_sign_in);
+                let site = parent.and_then(|tab| tab.last_site_origin.clone());
+                self.opened.insert(id);
                 self.insert_tab(id, url);
                 self.tabs[self.active].opener = Some(opener);
+                self.tabs[self.active].last_site_origin = site;
                 self.tabs[self.active].private_sign_in = private;
                 true
             }
@@ -898,14 +959,7 @@ impl Browser {
                     let pending = self.annotation_pending.take().unwrap();
                     match bytes {
                         Ok(bytes) if bytes.len() <= 20 * 1024 * 1024 => {
-                            if active == Some(pending.tab) && self.panel == Some(Panel::Annotate) {
-                                if !crate::browser_engine::chromium_requested() {
-                                    self.dismiss_panel();
-                                } else if self.annotation_comment.text.trim() == pending.context {
-                                    self.annotation_comment = TextEdit::new("");
-                                }
-                            }
-                            self.annotation_image = Some((pending.target, bytes, pending.context));
+                            self.annotation_image = Some((pending, bytes));
                         }
                         Ok(_) => self.notice = Some("The annotated screenshot is too large to attach.".into()),
                         Err(error) => self.notice = Some(format!("Couldn’t attach the annotated screenshot. {error}")),
@@ -925,15 +979,14 @@ impl Browser {
                 false
             }
             Event::HumanInput { id, at } => {
-                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
-                    if self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id)
+                    && self.user_input(index) && (active == Some(id) || self.tabs[index].floating) {
                         self.pending_page_input = self.pending_page_input.max(Some(at));
                         if self.panel == Some(Panel::Menu) {
                             self.dismiss_panel();
                             return true;
                         }
                     }
-                }
                 false
             }
             Event::DeviceAction { request, result } => {
@@ -1230,7 +1283,7 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
             let url = page.url.clone();
             list = list.child(
                 row()
-                    .key(&format!("browser-live-{}", page.url))
+                    .key(format!("browser-live-{}", page.url))
                     .w_full()
                     .min_h(44.)
                     .px(12.)
@@ -1245,10 +1298,12 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
                     .hover_fill(c.well_hover)
                     .on_press(move |s: &mut S| get(s).navigate(&url))
                     .child(
-                        el().size(16., 16.)
+                        el().size(22., 22.)
                             .center()
-                            .child(icon(&GLOBE, 14.).color(c.muted))
-                            .child(el().size(6., 6.).radius(3.).fill(c.working).absolute(11., 11.)),
+                            .child(if page.project.is_some() {
+                                crate::workspace_view::identity_mark(&page.title, page.image.as_ref(), None, 21., c)
+                            } else { icon(&GLOBE, 14.).color(c.muted) })
+                            .child(el().size(7., 7.).radius(4.).fill(c.working).absolute(16., 16.)),
                     )
                     .child(controls::page_identity(&page.title, &page.url, c))
                     .child(icon(&GO, 13.).color(c.muted)),
@@ -1321,7 +1376,14 @@ fn floating_view(s:&crate::State,cx:&mut rune::Cx<crate::State>)->El {
 fn chromium_surface<S: 'static>(
     mut view: El, browser: &Browser, id: TabId, get: fn(&mut S) -> &mut Browser, c: &ThemeColors,
 ) -> El {
-    use serde_json::json;
+    use crate::browser_engine::chromium::Input;
+    let tab = browser.tabs.iter().find(|t| t.id == id);
+    let fixed = tab.filter(|t| !t.floating).and_then(|t| t.viewport.dimensions());
+    if let Some(t) = tab.filter(|t| !t.bot_controlled()) { view = view.cursor(t.cursor); }
+    let page_scale = move |b: &Browser| {
+        let [_, _, w, h] = b.drawn.get();
+        fixed.map_or((1., 1.), |(width, height)| (width / w.max(1.), height / h.max(1.)))
+    };
     #[cfg(target_os = "linux")]
     let appearance = browser.library.appearance;
     #[cfg(target_os = "macos")]
@@ -1334,16 +1396,14 @@ fn chromium_surface<S: 'static>(
     if let Some(engine) = &browser.engine {
         engine.chromium_scheme(dark);
     }
-    if let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
+    if tab.is_some_and(|t| t.error.is_none()) && browser.error.is_none() && let Some(surface) = browser.engine.as_ref().and_then(|engine| engine.chromium_surface(id)) {
         // Rune composites the browser mailbox independently of the rest of the UI.
-        if browser.tabs.iter().find(|t|t.id==id).is_some_and(|tab| tab.committed && tab.error.is_none()) {
-            // Avoid flashing a white strip in dark mode while CEF paints the wider frame.
-            view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
-        }
-        view = surface.draw(view).surface_unscaled(!surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
+        view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
+        view = surface.draw(view).surface_unscaled(fixed.is_none() && !surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
     }
     if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
-        view = view.child(el().absolute(x - 3., y - 2.).size(21., 21.)
+        let (sx, sy) = page_scale(browser);
+        view = view.child(el().absolute(x / sx - 3., y / sy - 2.).size(21., 21.)
             .child(icon(&AGENT_POINTER, 21.).color(agent_blue(c))).inert().a11y_hidden());
     }
     let send = move |s: &mut S, value| {
@@ -1354,55 +1414,70 @@ fn chromium_surface<S: 'static>(
         .frame_motion(rune::Anim::INSTANT)
         .focusable(true)
         .on_focus_change(move |s: &mut S, focused, _| {
-            send(s, json!({"kind":"focus","active":focused}));
+            if focused { send(s, Input::Focus); }
         })
-        .on_key(move |s: &mut S, ev, tx| {
+        // The focused page owns Return and Tab before Rune tries a default button
+        // or moves focus to another desktop control.
+        .on_key_preview(move |s: &mut S, ev, tx| {
             let b = get(s);
             if b.tab().is_some_and(|t|t.id==id) && b.on_key(ev, tx) { return true; }
             if b.tabs.iter().find(|t|t.id==id).is_none_or(|tab| tab.bot_controlled()) { return false; }
             if ev.is_command('v') && !ev.mods.alt && !ev.mods.shift {
                 tx.read_clipboard(move |s: &mut S, content, tx| {
                     if tx.focused() == Some("browser-viewport") && !content.text().is_empty() {
-                        send(s, json!({"kind":"text","text":content.text()}));
+                        send(s, Input::Paste(content.text().to_owned()));
                     }
                 });
                 return true;
             }
-            if !b.tabs.iter().position(|t|t.id==id).is_some_and(|i|b.user_input(i)) || !b.engine.as_ref().is_some_and(|e|e.chromium_key(id,ev)) { return false; }
+            if !b.tabs.iter().position(|t|t.id==id).is_some_and(|i|b.user_input(i)) || !b.engine.as_ref().is_some_and(|e|e.chromium_key(id,ev,true)) { return false; }
             tx.live_only();
             true
         })
+        .on_key_up(move |s: &mut S, ev, tx| {
+            let b = get(s);
+            if !b.engine.as_ref().is_some_and(|e| e.chromium_key(id, ev, false)) { return false; }
+            tx.live_only();
+            true
+        })
+        .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle])
         .on_drag(move |s: &mut S, d, tx| {
             if d.phase == rune::Phase::Down {
                 tx.focus("browser-viewport", false);
-                send(s, json!({"kind":"focus","active":true}));
             }
-            let phase = match d.phase {
-                rune::Phase::Down => "down", rune::Phase::Move => "move", rune::Phase::Up => "up",
-            };
-            send(s, json!({"kind":"mouse","phase":phase,"x":d.x.round() as i32,
-                "y":d.y.round() as i32,"drag":d.phase == rune::Phase::Move}));
+            let (sx, sy) = page_scale(get(s));
+            let (x, y, mods) = (d.x * sx, d.y * sy, tx.mods());
+            send(s, match d.phase {
+                rune::Phase::Move => Input::Move { x, y, mods, leave: false },
+                _ => Input::Button {
+                    x, y, button: tx.button(), up: d.phase == rune::Phase::Up, clicks: d.clicks, mods,
+                },
+            });
             tx.live_only();
         })
         .drag_threshold(0.)
         .on_hover_change(move |s: &mut S, inside, tx| {
-            // Clear the element preview when the pointer moves to Attach.
             if !inside && let Some(engine) = &get(s).engine {
-                engine.chromium_input(id, json!({"kind":"mouse","phase":"leave"}));
+                engine.chromium_input(id, Input::Move { x: -1., y: -1., mods: tx.mods(), leave: true });
             }
             tx.live_only();
         })
         .on_pointer_move_local(move |s: &mut S, point, tx| {
-            if !point.pressing && let Some(engine) = &get(s).engine {
-                engine.chromium_input(id, json!({"kind":"mouse","phase":"move",
-                    "x":point.x.round() as i32,"y":point.y.round() as i32}));
+            let b = get(s);
+            if !point.pressing && let Some(engine) = &b.engine {
+                let (sx, sy) = page_scale(b);
+                engine.chromium_input(id, Input::Move {
+                    x: point.x * sx, y: point.y * sy, mods: tx.mods(), leave: false,
+                });
             }
             tx.live_only();
         })
         .on_wheel(move |s: &mut S, wheel, tx| {
-            // CEF, like Rune, takes content movement (not the DOM scroll offset).
-            send(s, json!({"kind":"wheel","x":wheel.x.round() as i32,"y":wheel.y.round() as i32,
-                "dx":wheel.dx.round() as i32,"dy":wheel.dy.round() as i32}));
+            let (sx, sy) = page_scale(get(s));
+            send(s, Input::Wheel {
+                x: wheel.x * sx, y: wheel.y * sy,
+                dx: wheel.dx * sx, dy: wheel.dy * sy, mods: wheel.mods,
+            });
             tx.live_only();
             true
         })
@@ -1418,10 +1493,25 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     let loading = active.is_some_and(|t| t.loading && !t.blank());
     let has = active.is_some();
     let toolbar = row().key("browser-toolbar").w_full().min_h(44.).px(8.).py(6.)
-        .gap(4.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft).instant_changes();
+        .gap(4.).items_center().border_sides([0., 0., 1., 0.], if loading { c.working } else { c.edge_soft }).instant_changes();
     // Switch tools in place. Changing the viewport height reflows responsive
     // pages underneath the marks and forces Chromium to replace its surface.
-    let toolbar = if b.panel == Some(Panel::Annotate) {
+    let toolbar = if let Some(tab) = active.filter(|tab| b.office_tab == Some(tab.id) && !tab.bot_controlled()) {
+        let (name, status) = tab.title.rsplit_once(" · ").unwrap_or(("Document", "Opening…"));
+        let working = matches!(status, "Tot is editing" | "Just updated");
+        let id = tab.id;
+        row().key("office-toolbar").w_full().min_h(44.).px(12.).gap(8.).items_center()
+            .border_sides([0., 0., 1., 0.], if working { c.working } else { c.edge_soft })
+            .child(text(name).font(ROW).color(c.text).single_line().grow(1.).min_w(0.))
+            .children(working.then(|| el().size(6., 6.).radius(3.).fill(c.working)))
+            .child(text(status).font(META).color(if working { c.working } else { c.muted }).role("status").single_line())
+            .child(controls::button("office-ask", "Ask Tot", matches!(status, "View only" | "Just updated" | "Tot is editing"), c, move |s: &mut S, _| {
+                #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+                if let Some(engine) = &get(s).engine {
+                    engine.chromium_input(id, crate::browser_engine::chromium::Input::OfficeSelection);
+                }
+            }).fill(c.pill).help("Add selected text, cells or a slide to your message"))
+    } else if b.panel == Some(Panel::Annotate) {
         controls::annotation_toolbar(toolbar, b, get, c)
     } else {
         let history = row()
@@ -1491,7 +1581,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                     .child(controls::button("browser-retry", "Try again", true, c, move |s: &mut S, _| get(s).retry())),
             );
         } else if active.is_some_and(|t| !t.committed) {
-            viewport = viewport.center().child(text("Loading page…").font(NOTE).color(c.muted).role("status"));
+            viewport = viewport.fill(c.panel).role("status").label("Loading page");
         } else if capability() == Capability::NativeWindow {
             viewport = viewport.center().padding(16.).child(
                 text("Page open in Tot Browser.")
@@ -1502,6 +1592,8 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             viewport = chromium_surface(viewport, b, active.unwrap().id, get, c);
         }
         let body = match (width, height) {
+            (Some(width), Some(height)) if crate::browser_engine::chromium_requested() =>
+                controls::device_frame(active.unwrap(), viewport, width, height, get, c),
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
                 .child(col().w_full().max_w(width).grow(1.).max_h(height).min_h(0.).child(viewport)),
             // Inset 1pt from the panel's left, right, and bottom edges so the native web view sits
@@ -1519,8 +1611,11 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport)) {
         shell = shell.child(controls::inline_panel(b, get, c));
     }
+    if let Some(help) = controls::google_sign_in_help(b, get, c) {
+        shell = shell.child(help);
+    }
     if active.is_some_and(|tab| tab.private_sign_in) {
-        shell = shell.child(controls::private_sign_in_status(c));
+        shell = shell.child(controls::private_sign_in_status(b, get, c));
     }
     if let Some(progress) = &b.engine_progress {
         shell = shell.child(text(progress).font(NOTE).color(c.secondary).single_line().px(8.).py(5.));
@@ -1586,7 +1681,7 @@ mod tests {
         const TITLE: &str = "Sleeper - Fantasy Football, Basketball, Esports, and Daily Fantasy Sports";
         fn view(browser: &Browser, _: &mut rune::Cx<Browser>) -> rune::El {
             start_page(browser, |b| b, &[LivePage {
-                title: format!("Active {TITLE}"),
+                title: format!("Active {TITLE}"), project: None, image: None,
                 url: format!("https://live.{HOST}/"),
             }], &ThemeColors::new(true))
         }
@@ -1623,6 +1718,28 @@ mod tests {
     }
 
     #[test]
+    fn opened_popups_follow_tab_ids_across_closes_and_engine_reset() {
+        use super::{Browser, Event, next_tab_id};
+        let mut browser = Browser::new();
+        browser.new_tab("https://example.com/");
+        let opener = browser.tab().unwrap().id;
+        let first = next_tab_id();
+        let second = next_tab_id();
+        for id in [first, second] {
+            browser.apply(Event::OpenTab { id, opener, url: "https://example.com/popup".into() });
+            assert!(browser.opened.contains(&id));
+        }
+        browser.apply(Event::CloseTab { id: first });
+        assert!(!browser.opened.contains(&first));
+        assert!(browser.opened.contains(&second));
+        assert_eq!(browser.tab().unwrap().id, second);
+        browser.generation = browser.generation.wrapping_add(1);
+        browser.pump(false, None);
+        assert!(browser.opened.is_empty());
+        assert_eq!(browser.tab().unwrap().id, second);
+    }
+
+    #[test]
     fn switching_to_a_blank_tab_parks_the_previous_native_page() {
         use super::{Browser, Cmd, HOME};
         let mut browser = Browser::new();
@@ -1640,6 +1757,16 @@ mod tests {
         browser.close_tab(0);
         assert!(browser.active_blank());
         assert!(browser.shown.get().is_none());
+    }
+
+    #[test]
+    fn chromium_accepts_input_on_a_visible_page_while_resources_are_loading() {
+        let mut browser = super::Browser::new();
+        browser.new_tab("https://example.com/");
+        browser.drawn.set([0., 0., 640., 480.]);
+        assert!(browser.tab().unwrap().loading);
+        assert_eq!(browser.presentation_target(true).is_some(), crate::browser_engine::chromium_requested());
+        assert!(browser.presentation_target(false).is_none());
     }
 
     #[test]
@@ -1838,9 +1965,19 @@ mod tests {
             assert_eq!(rt.state.tab().unwrap().id, id);
             assert!(rt.state.tab().unwrap().private_sign_in);
             assert!(rt.elements().iter().any(|el| el.text.as_deref()
-                == Some("Private sign-in. Hidden from Tot’s browser tools. Close this tab when you’re done.")));
+                == Some("Sign in here. Agents can’t see this page.")));
+            assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("browser-private-external")));
+            assert!(rt.take_url_requests().is_empty());
             rt.state.shortcut(Shortcut::AttachScreenshot(Some(id)), &mut Tx::default());
             assert!(rt.state.annotation_pending.is_none());
+            let [x, y, w, h] = rt.elements().iter()
+                .find(|el| el.key.as_deref() == Some("browser-finish-sign-in")).unwrap().rect;
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            rt.frame(1. / 60.);
+            assert_eq!(rt.state.tab().unwrap().id, id);
+            assert!(rt.state.tab().unwrap().shareable());
+            assert!(!rt.state.tab().unwrap().bot_controlled());
         }
     }
 
@@ -1867,11 +2004,59 @@ mod tests {
         assert_eq!(browser.annotation_pending.as_ref().unwrap().request, request);
         browser.set_annotation_target(Some(crate::Page::Main));
         browser.apply(Event::AnnotationImage { request, bytes: Ok(vec![1, 2]) });
-        assert_eq!(browser.take_annotation_image(), Some((target, vec![1, 2], String::new())));
+        let (capture, bytes) = browser.take_annotation_image().unwrap();
+        assert!(!browser.finish_annotation(&capture));
+        assert_eq!((capture.target, bytes, capture.context), (target, vec![1, 2], String::new()));
 
         browser.set_annotation_target(None);
         browser.shortcut(Shortcut::AttachScreenshot(Some(tab)), &mut tx);
         assert!(browser.annotation_pending.is_none());
+    }
+
+    #[cfg(all(feature = "chromium", any(target_os = "macos", target_os = "linux")))]
+    #[test]
+    fn device_preview_preserves_page_size_and_drags_in_page_coordinates() {
+        use super::{Browser, Cmd, Event, ThemeColors, Viewport, view};
+        use rune::{Env, Runtime};
+
+        let mut b = Browser::new();
+        b.new_tab("https://example.com");
+        let id = b.tab().unwrap().id;
+        b.apply(Event::Committed { id });
+        b.apply(Event::Loading { id, loading: false });
+        let mut rt = Runtime::new(b, |b, _| view(b, |b| b, &[], &ThemeColors::new(true)),
+            (500., 600.), Env::new(true, 1.));
+        let rect = |rt: &Runtime<Browser>, key: &str| rt.elements().iter()
+            .find(|el| el.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+        for size in [Viewport::Phone, Viewport::Tablet, Viewport::Desktop, Viewport::Custom(1600, 1000)] {
+            let (width, height) = size.dimensions().unwrap();
+            let active = rt.state.active;
+            rt.state.tabs[active].viewport = size;
+            rt.invalidate();
+            rt.frame(0.);
+            rt.frame(0.5);
+            let [x, y, w, h] = rect(&rt, "browser-viewport");
+            assert!(w > 100. && h > 100. && x >= 13. && y >= 13. && x + w <= 487. && y + h <= 587., "{x} {y} {w} {h}");
+            assert!((w - h * width / height).abs() < 2., "{w} × {h}");
+            rt.state.layout([x, y, w, h], 1.);
+            let target = rt.state.presentation_target(true);
+            assert!(matches!(rt.state.presentation_change(target),
+                Some(Cmd::Show { viewport, .. }) if viewport == Some((width, height))));
+        }
+        let [x, y, w, h] = rect(&rt, "browser-resize-right");
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 20., y);
+        rt.frame(0.02);
+        rt.pointer_up(x - 20., y);
+        rt.frame(0.02);
+        assert!(matches!(rt.state.tab().unwrap().viewport, Viewport::Custom(1462..=1468, 1000)));
+        let [x, y, w, h] = rect(&rt, "browser-viewport-fit");
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(0.02);
+        assert!(rt.state.tab().unwrap().viewport == Viewport::Fit);
+        assert!(!rt.elements().iter().any(|el| el.key.as_deref() == Some("browser-resize-right")));
     }
 
     #[test]
@@ -1909,16 +2094,82 @@ mod tests {
     }
 
     #[test]
+    fn annotation_only_closes_when_the_current_capture_is_accepted() {
+        let mut browser = super::Browser::new();
+        browser.fixture_annotation(vec![1]);
+        let (capture, _) = browser.take_annotation_image().unwrap();
+        assert!(browser.panel == Some(super::Panel::Annotate));
+        assert!(browser.finish_annotation(&capture));
+        assert!(browser.panel.is_none());
+        assert!(browser.annotation_comment.text.is_empty());
+        assert!(browser.take_annotation_image().is_none());
+
+        browser.fixture_annotation(vec![2]);
+        let (capture, _) = browser.take_annotation_image().unwrap();
+        browser.annotation_comment = super::TextEdit::new("Another comment");
+        assert!(!browser.finish_annotation(&capture));
+        assert!(browser.panel == Some(super::Panel::Annotate));
+        browser.attach_annotation();
+        let request = browser.annotation_pending.as_ref().unwrap().request;
+        browser.apply(super::Event::AnnotationImage { request, bytes: Err("failed".into()) });
+        assert!(browser.panel == Some(super::Panel::Annotate));
+        assert!(browser.take_annotation_image().is_none());
+    }
+
+    #[test]
     fn an_annotation_waits_for_its_capture_and_keeps_the_original_draft() {
         use super::{Browser, Event};
         let mut browser = Browser::new();
         let original = crate::Page::Project("project-annotation".into());
-        browser.annotation_pending = Some(super::PendingAnnotation { request: 7, tab: 5, target: original.clone(), context: "Comment".into() });
+        browser.annotation_pending = Some(super::PendingAnnotation { request: 7, tab: 5, from_panel: true, target: original.clone(), context: "Comment".into() });
         browser.set_annotation_target(Some(crate::Page::Main));
         browser.apply(Event::AnnotationImage { request: 8, bytes: Ok(vec![1]) });
         assert!(browser.take_annotation_image().is_none());
         browser.apply(Event::AnnotationImage { request: 7, bytes: Ok(vec![2, 3]) });
-        assert_eq!(browser.take_annotation_image(), Some((original, vec![2, 3], "Comment".into())));
+        let (capture, bytes) = browser.take_annotation_image().unwrap();
+        assert_eq!((capture.target, bytes, capture.context), (original, vec![2, 3], "Comment".into()));
         assert!(browser.take_annotation_image().is_none());
     }
+}
+
+#[cfg(all(test, feature = "chromium", any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn scaled_page_input(engine: Engine, id: TabId) {
+    use rune::{Runtime, Env};
+    let mut b = Browser::new();
+    b.insert_tab(id, "http://127.0.0.1/".into());
+    b.engine = Some(engine);
+    b.route_visible = true;
+    b.tabs[0].viewport = Viewport::Desktop;
+    b.tabs[0].committed = true;
+    let mut rt = Runtime::new(b, |b, _| view(b, |b| b, &[], &ThemeColors::new(true)),
+        (500., 600.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.frame(0.5);
+    rt.state.present_drawn_frame(1.);
+    let [x, y, w, h] = rt.state.native_rect();
+    let (x, y) = (x + w * 930. / 1280., y + h * 360. / 800.);
+    let start = Instant::now();
+    while !rt.state.engine.as_ref().unwrap().chromium_surface(id).unwrap().latest()
+        .is_some_and(|f| f.size == [1280,800]) {
+        rt.state.poll_native_events(None);
+        assert!(start.elapsed().as_secs() < 5, "waiting for {w} x {h}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rt.pointer_move(x, y);
+    rt.frame(0.02);
+    let clicked = Instant::now();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.frame(0.04);
+        rt.pointer_up(x, y);
+        rt.frame(0.06);
+    }
+    while rt.state.tabs[0].title != "Selected hello" {
+        rt.state.poll_native_events(None);
+        assert!(clicked.elapsed().as_secs() < 3, "selection: {}", rt.state.tabs[0].title);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    eprintln!("Rune scaled selection: {:?}", clicked.elapsed());
+    rt.state.close_tab(0);
+    assert!(rt.state.engine.as_ref().unwrap().chromium_surface(id).is_none());
 }

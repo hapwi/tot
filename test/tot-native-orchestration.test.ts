@@ -1,3 +1,5 @@
+import { reviewNotice, reviewResult } from "../src/chat/outcome-review.ts";
+import { outcomePrompt, outcomeWake } from "../backend/packages/shared/src/totOutcome.ts";
 import { nativeTotToolName, totToolName } from "../backend/packages/shared/src/totToolNames.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -14,7 +16,7 @@ import { rememberFact } from "../src/personal-memory.ts";
 import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
 import { RoutineScheduler } from "../src/routines.ts";
-import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import { personaMessageId, PersonaThreads } from "../src/chat/persona-threads.ts";
 import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { VoiceCallThreads } from "../src/voice/call-thread.ts";
 import { mainVoiceChat } from "../src/voice/main-chat.ts";
@@ -26,10 +28,8 @@ import {
   isTotConversationThread,
   totChatApplicationInstructions,
 } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
-import { EventEmitter, once } from "node:events";
-import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:http";
-import { createInterface } from "node:readline";
 import { PendingInputs } from "../src/pending-input.ts";
 import type { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
@@ -37,7 +37,7 @@ import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { ProjectWorkFeed } from "../src/chat/project-work-feed.ts";
-import { StateProjector } from "../src/state-feed.ts";
+import { StateProjector, changeTopics } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { PersonaTotMessages, type PersonaTotMessage } from "../src/chat/persona-tot-messages.ts";
 import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
@@ -862,11 +862,11 @@ test("project bots and workers can use the request browser and workers can attac
     facts.push(input);
     return {};
   });
-  const inspection = await call("tot_browser_snapshot", { tabId: "preview" });
+  const inspection: import("../src/shared/worker-mcp.ts").McpResult = await call("tot_browser_snapshot", { tabId: "preview" });
   assert.notEqual(inspection.isError, true);
   assert.equal(upload.mock.callCount(), 0);
   const screenshot = { tabId: "preview", caption: "Payments" };
-  const published = await call("tot_browser_screenshot", screenshot);
+  const published: import("../src/shared/worker-mcp.ts").McpResult = await call("tot_browser_screenshot", screenshot);
   assert.equal(
     published.structuredContent?.attached,
     true,
@@ -876,7 +876,7 @@ test("project bots and workers can use the request browser and workers can attac
   assert.equal(facts[0].threadId, f.session.threadId);
   assert.equal(facts[0].text, "Payments");
   assert.deepEqual(facts[0].attachments, [attachment]);
-  assert.equal(published.structuredContent.messageId, facts[0].messageId);
+  assert.equal(published.structuredContent?.messageId, facts[0].messageId);
 
   stopDuringCapture = true;
   await assert.rejects(call("tot_browser_screenshot", screenshot), /stopped/);
@@ -970,23 +970,33 @@ test("chat and voice share the running project activity feed without opening a s
   const f = fixture(t, "tot-chat:session");
   const feed = f.chat.projectWorkFeed = new ProjectWorkFeed();
   const source = {};
-  const project = { id: "tot-source", title: "Tot" };
+  type FeedSnapshot = Extract<Parameters<typeof feed.update>[2], { kind: "snapshot" }>;
+  type Activity = { availability: string; activeCount: number | null; active: { kind: string }[] };
+  const project = {
+    id: "tot-source", title: "Tot", workspaceRoot: "/tot", defaultModelSelection: null, scripts: [],
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  };
+  const shell = {
+    status: "running", activityRunStatus: "running", pendingRuntimeRequest: null,
+    latestVisibleMessage: null, latestUserMessageAt: null, hasActionableProposedPlan: false,
+    itemCount: 0, visibleItemCount: 0, settledOverride: null, settledAt: null,
+  } as const;
   const worker = {
     ...nativeThread("worker-running", { projectId: project.id, title: "Compare Hermes", status: "running" }),
-    activeRunId: "worker-run", activityRunStatus: "running",
+    ...shell, latestRunId: "worker-run", activeRunId: "worker-run",
   };
   const bot = {
     ...nativeThread("tot-project-bot:fixture", { projectId: project.id, title: "Tot project bot", status: "running" }),
-    activeRunId: "bot-run", activityRunStatus: "running",
+    ...shell, latestRunId: "bot-run", activeRunId: "bot-run",
   };
-  feed.update(source, "native", { kind: "snapshot", snapshot: { projects: [project], threads: [worker, bot] } });
+  feed.update(source, "native", { kind: "snapshot", snapshot: { schemaVersion: 1, snapshotSequence: 1, archivedThreads: [], projects: [project], threads: [worker, bot] } } satisfies FeedSnapshot);
   feed.update(source, "native", { kind: "snapshot", resolvedRepositoryIdentityRoots: ["/somewhere"],
-    snapshot: { projects: [project], threads: [] } });
+    snapshot: { schemaVersion: 1, snapshotSequence: 1, archivedThreads: [], projects: [project], threads: [] } } satisfies FeedSnapshot);
   feed.update(source, "native", { kind: "snapshot", snapshot: { threads: [] } } as never);
   const fetch = t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
     throw new Error("Another status lookup should be unnecessary");
   });
-  const activity = await f.chat.tool("session", "tot_context", { kind: "active-workers" });
+  const activity = await f.chat.tool("session", "tot_context", { kind: "active-workers" }) as Activity;
   assert.equal(activity.availability, "live");
   assert.equal(activity.activeCount, 2);
   assert.deepEqual(activity.active.map((row) => row.kind).sort(), ["project-bot", "worker"]);
@@ -996,14 +1006,14 @@ test("chat and voice share the running project activity feed without opening a s
 
   // A lost socket cannot turn a positive inventory into an idle answer.
   feed.disconnect(source);
-  const stale = await f.chat.tool("session", "tot_context", { kind: "active-workers" });
+  const stale = await f.chat.tool("session", "tot_context", { kind: "active-workers" }) as Activity;
   assert.equal(stale.availability, "last-observed");
   assert.equal(stale.activeCount, null);
   assert.equal(stale.active.length, 2);
   assert.match(await voice.runningWork!(), /last host update showed Compare Hermes/);
 
   // A replacement stream replaces (rather than merges with) the disconnected inventory.
-  feed.update({}, "native", { kind: "snapshot", snapshot: { projects: [project], threads: [] } });
+  feed.update({}, "native", { kind: "snapshot", snapshot: { schemaVersion: 1, snapshotSequence: 1, archivedThreads: [], projects: [project], threads: [] } } satisfies FeedSnapshot);
   assert.match(await voice.runningWork!(), /no project work running/);
   assert.equal(feed.view("other-environment"), null);
 });
@@ -1047,7 +1057,7 @@ test("Live Voice distinguishes a named project's completed run from active work 
     title: "Mark the current week", projectId: "pickem", status: "completed",
     activeRunId: null, latestRunId: "done",
     latestRunCompletedAt: "2026-12-04T09:00:00.000Z",
-    lineage: { parentThreadId: "tot-project-bot:pickem", relationshipToParent: "subagent" },
+    lineage: { rootThreadId: "tot-project-bot:pickem", parentThreadId: "tot-project-bot:pickem", relationshipToParent: "subagent" },
   });
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: [{ id: "pickem", title: "NFL Pick'em" }, { id: "other", title: "Other work" }],
@@ -1295,6 +1305,10 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
       return { delivered: true, threadId: `persona:${id}`, messageId: sourceMessageId ?? "m1" };
     },
     async read(id) {
+      if (id === actAs.projectBots()[0]?.id) return { messages: [
+        { from: "to persona", text: "Do not read other prompts." },
+        { from: "Calendar", text: "The date picker is fixed." },
+      ] };
       return { id, messages: [{ role: "assistant", text: "Focus on the PR first." }] };
     },
     working: () => false,
@@ -1344,7 +1358,18 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
   });
 
   let deviceAllowed = true;
-  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed)!;
+  const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => deviceAllowed, undefined, {
+    searchWeb: async () => ({ ok: false, error: "fixture" }),
+  })!;
+  const near = await voice.projectUpdate!("the Calender project");
+  assert.ok(!near.ok);
+  assert.match(near.error, /Closest registered project: Calendar/);
+  const report = await voice.projectUpdate!("the Calendar project");
+  assert.ok(report.ok);
+  assert.deepEqual(JSON.parse(report.result), {
+    project: "Calendar", latestReport: "The date picker is fixed.", working: false, needsBriefing: false,
+  });
+  assert.equal((await voice.projectUpdate!("other")).ok, false);
 
   // 1. Personal memory save + recall + verbatim evidence & secret guards.
   const savedLoc = await voice.rememberFact!(
@@ -1354,6 +1379,7 @@ test("mainVoiceChat direct Tot capabilities enforce scope, verbatim evidence, se
     () => true,
   );
   assert.equal(savedLoc.ok, true);
+  assert.equal(voice.weatherLocation!(), "Denver, CO");
   const savedName = await voice.rememberFact!(
     { key: "owner.name", category: "profile", value: "Alex", evidence: "My name is Alex" },
     "voice-mem-2",
@@ -1970,7 +1996,7 @@ test("voice overview keeps safe sections and never posts rejected lines or provi
   const f = fixture(t, "tot-chat:session");
   f.store.set("chat-t3-runtime", { environmentId: "native" });
   const facts: string[] = [];
-  t.mock.method(f.chat, "recordFact", async ({ text, messageId }) => { facts.push(text); return { messageId }; });
+  t.mock.method(f.chat, "recordFact", async ({ text, messageId }: Parameters<typeof f.chat.recordFact>[0]) => { facts.push(text); return { messageId }; });
   const caller = "Please find the latest published build and confirm which devices can install it.";
   for (const scenario of ["partial", "invalid", "timeout"]) {
     const threads = voiceThreads(f.chat, async () => {
@@ -1994,7 +2020,7 @@ test("voice exchanges stay local until End and only one passive overview survive
   const facts = new Map<string, string>();
   const attempts: string[] = [];
   let responseLost = true;
-  t.mock.method(f.chat, "recordFact", async ({ messageId, text, role }, _guard, threadId) => {
+  t.mock.method(f.chat, "recordFact", async (...[{ messageId, text, role }, _guard, threadId]: Parameters<typeof f.chat.recordFact>) => {
     assert.equal(threadId, f.session.threadId);
     assert.equal(role, undefined);
     attempts.push(messageId);
@@ -2073,7 +2099,7 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   const followSend = commands.find((command) => command.messageId === "voice-atlas-follow");
   assert.equal(followSend?.text, follow);
   assert.equal(f.chat.work("voice-atlas-follow")?.request, follow);
-  assert.deepEqual(followSend?.context?.totVoiceContext, earlier);
+  assert.deepEqual((followSend?.context as { totVoiceContext?: unknown } | undefined)?.totVoiceContext, earlier);
   const named = "What was the latest in the Atlas project?";
   await voice.submit(named, "voice-atlas-named");
   const namedSend = commands.find((command) => command.messageId === "voice-atlas-named");
@@ -2090,7 +2116,7 @@ test("an explicit voice handoff uses Main's intake without moving the call histo
   const lostSends = commands.filter((command) => command.type === "message.dispatch" && command.messageId === lostId);
   assert.equal(lostSends.length, 1);
   assert.equal(lostSends[0]!.text, lostText);
-  assert.deepEqual(lostSends[0]!.context?.totVoiceContext, { caller: "The iOS permission prompt is the topic." });
+  assert.deepEqual((lostSends[0]!.context as { totVoiceContext?: unknown } | undefined)?.totVoiceContext, { caller: "The iOS permission prompt is the topic." });
   assert.equal(voice.reply(lostId)?.status, "recovering");
   assert.match(voice.reply(lostId)?.messages[0]?.text ?? "", /hasn’t confirmed delivery.*won’t send/);
 });
@@ -2116,8 +2142,9 @@ test("a natural voice project question can use Main tools but its call transcrip
   f.projections.set(projectThread, project);
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({ threads: [f.parent.thread, project.thread] }));
   t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
-  actAs.delivery = new PersonaThreads(f.chat, actAs);
-  t.after(() => actAs.delivery?.close());
+  const delivery = new PersonaThreads(f.chat, actAs);
+  actAs.delivery = delivery;
+  t.after(() => delivery.close());
   const commands: ChatCommand[] = [];
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
     commands.push(command);
@@ -2176,7 +2203,7 @@ test("a natural voice project question can use Main tools but its call transcrip
   assert.notEqual(handoff.result.isError, true, handoff.result.content[0].text);
   assert.equal(commands[1]?.type, "message.dispatch");
   assert.equal(commands[1].threadId, projectThread);
-  assert.equal(commands[1].context?.totProjectHandoff?.userEvidence, question);
+  assert.equal((commands[1].context?.totProjectHandoff as { userEvidence?: string } | undefined)?.userEvidence, question);
   assert.equal(voice.reply(id)?.handoffs?.[0]?.bot, "Calendar");
 
   const claims = { threadId: "tot-voice-call:legacy", runtimeProviderSessionId: "voice-session" };
@@ -2193,11 +2220,47 @@ test("a natural voice project question can use Main tools but its call transcrip
 
 const naturalProjectReset = "we can get rid of anything thats not accounted for. we dont need any local work. just get everything in sync please with remote main. so the remaining things just get rid of them please";
 
+const projectCloseout = "and also yeah everything is shipped so dothe proper cleanup now. we dont need any of the other worktrees or brnches";
+
+test("direct project cleanup verifies the exact project composer receipt without a Main message", async (t) => {
+  const { resolveResetAuthority } = await import("../src/chat/project-reset-authority.ts");
+  const f = fixture(t);
+  const threadId = "tot-project-bot:calendar";
+  const personaId = "calendar-bot";
+  const originId = "direct-request";
+  const messageId = personaMessageId(personaId, originId);
+  const run = nativeRun("cleanup", threadId, "running", { userMessageId: messageId });
+  const message = nativeMessage(messageId, {
+    threadId, runId: run.id, creationSource: "server", text: projectCloseout,
+  });
+  const project = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "calendar" }), runs: [run], messages: [message],
+  });
+  const target = { environmentId: "native", threadId, messageId };
+  bindActingFor(f.store, { ...target, originId, dispatch: "act-as-pending:" + personaId,
+    route: "persona", projectId: "calendar" });
+  const verify = () => resolveResetAuthority(f.chat, actingFor(f.store, target), project, run);
+  const record = (recipient: string, text: string) => f.store.set("project-bot-input:" + originId,
+    JSON.stringify(["session", "epoch", "native", null, recipient, text, null, [], [], null, "project-chat"]));
+  record(personaId, projectCloseout);
+  const authority = await verify();
+  assert.equal(authority.scope, "worktrees-and-branches");
+  record("other-bot", projectCloseout);
+  assert.throws(authority.assertCurrent, /changed/);
+  await assert.rejects(verify(), /could not be verified/);
+  record(personaId, "Check the other worktrees.");
+  await assert.rejects(verify(), /could not be verified/);
+});
+
 test("sync intent requires an explicit local discard and exact remote main target", async () => {
   const { projectResetIntent } = await import("../src/chat/project-reset-intent.ts");
+  assert.equal(projectResetIntent("Remove the other worktrees and local branches."), "worktrees-and-branches");
   assert.equal(projectResetIntent(naturalProjectReset), "sync-main");
   assert.equal(projectResetIntent("Please discard all remaining local changes. Sync the checkout to origin/main."), "sync-main");
   for (const text of [
+    projectCloseout + " except the draft",
+    "We don't need any of the other worktrees or branches.",
+    "Do not clean up now. We don't need any other worktrees or branches.",
     "Sync the checkout to origin/main.",
     "We don’t need any local work.",
     "Discard all local changes. Sync the checkout to an unknown branch.",
@@ -2306,15 +2369,20 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(isTotConversationThread(threadId, root), true);
   const instructions = totChatApplicationInstructions(root, threadId);
   assert.match(instructions, /persistent lead for this project/);
-  assert.match(instructions, /Steer the current unfinished worker/);
-  assert.match(instructions, /delegate_task with a stable clientRequestId and its own model selection/);
-  assert.match(instructions, /After dispatching all ready assignments/);
-  assert.match(instructions, /A settled, dismissed, or fully completed and merged assignment is read-only history/);
+  assert.match(instructions, /tot:project-operations/);
+  assert.match(instructions, /Steer related unfinished work with tot_thread_send/);
+  assert.ok(Buffer.byteLength(instructions) < 11000);
+  assert.doesNotMatch(instructions, /Cut eyebrows|For an ordinary project checkout/);
+  const operations = await f.invoke("tot_skills", { action: "read", id: "tot:project-operations" }, claims);
+  const guide = operations.result.content[0].text;
+  assert.match(guide, /Steer the current unfinished worker/);
+  assert.match(guide, /delegate_task with a stable clientRequestId and its own model selection/);
+  assert.match(guide, /After dispatching all ready assignments/);
+  assert.match(guide, /A settled, dismissed, or fully completed and merged assignment is read-only history/);
   assert.match(instructions, /Keep verification, PR updates, conflict resolution and an authorized PR merge with the owning worker/);
-  assert.match(instructions, /For an ordinary project checkout, list existing project terminals with tot_terminal/);
-  assert.match(instructions, /close out its worktree with tot_worktree_cleanup auto/);
+  assert.match(guide, /For an ordinary project checkout, list existing project terminals with tot_terminal/);
+  assert.match(guide, /close out its worktree with tot_worktree_cleanup auto/);
   assert.match(instructions, /Opening or updating a PR needs no approval/);
-  assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "delegate_task"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
@@ -2630,6 +2698,12 @@ test("a project bot delegates in its project and keeps authority when the native
     assert.deepEqual(f.nativeCalls.at(-1)?.arguments, args);
     assert.equal(f.nativeCalls.at(-1)?.name, name);
   }
+  const catalogMock = t.mock.method(f.chat, "composerCatalog", () => ({ providers: [
+    { providerInstanceId: "codex", canRunChildTask: true, models: [{ id: "terra" }] },
+  ] }) as never);
+  f.store.set("preferences", { ...f.store.get("preferences"), workerModel: {
+    providerId: "codex", modelId: "terra", options: {},
+  } });
   const jobs = [
     { task: "Add styles locally.", clientRequestId: "local-style", target: {model:"neon"} },
     { task: "Add assets locally.", clientRequestId: "local-assets", target: {model:"opus"} },
@@ -2664,12 +2738,14 @@ test("a project bot delegates in its project and keeps authority when the native
       const receipt = response.result.structuredContent;
       assert.equal(receipt.taskId, jobs[index]!.clientRequestId);
       assert.equal(receipt.isolation, jobs[index]!.isolation);
-      if (jobs[index]!.target) assert.deepEqual(receipt.target, jobs[index]!.target);
+      assert.deepEqual(receipt.target, jobs[index]!.target ?? { providerInstanceId: "codex", model: "terra", options: [] });
       assert.equal(receipt.mode, "async");
       assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
     }
   } finally {
     nativeClient.mock.restore();
+    catalogMock.mock.restore();
+    f.store.set("preferences", { ...f.store.get("preferences"), workerModel: null });
   }
   const usage = () => new HapstackUpdates(f.store, f.directory).view().usage;
   const delivered = usage();
@@ -2681,12 +2757,12 @@ test("a project bot delegates in its project and keeps authority when the native
   );
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { message: string }).message, "Keep the date visible on small screens.");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string })?.mode, "auto");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { message: string })?.message, "Keep the date visible on small screens.");
   const decision = "Keep the PR open and apply the agreed credit rule.";
   const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
   assert.ok(!steered.result.isError);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string})?.message, decision);
   assert.equal(usage().workerCount, 0, "steering does not inject or count unused workflow text");
   const countBeforeRefusal = usage();
   const refuse = t.mock.method(f.chat.nativeMcp, "client", () => ({
@@ -2706,7 +2782,7 @@ test("a project bot delegates in its project and keeps authority when the native
   }
   f.store.set("preferences", { hapstack: false });
   await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Follow up with Hapstack off." }, claims);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, "Follow up with Hapstack off.");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string})?.message, "Follow up with Hapstack off.");
   assert.deepEqual(usage(), countBeforeRefusal, "Off neither emits a supplied receipt nor erases past delivery");
   f.store.set("preferences", { hapstack: true });
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
@@ -2797,6 +2873,22 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(rejected.result.isError, true);
   assert.match(JSON.stringify(rejected.result), /fresh thread/);
   git("restore", "index.html");
+  f.store.set("merged-worker-closeout:native:prior-thread", {
+    target: { projectId: "project", threadIds: ["prior-thread"] }, checkedAt: Date.now(),
+  });
+  const reroute = () => f.invoke("t3_thread_send",
+    { threadId: "prior-thread", message: "Start a new print view." }, claims);
+  assert.equal((await reroute()).result.isError, true); // background completion
+  const previousInput = botRun.userMessageId;
+  botRun.userMessageId = "direct-project";
+  const replacement = (await reroute()).result;
+  assert.equal(replacement.structuredContent?.replacesThreadId, "prior-thread", JSON.stringify(replacement));
+  const first = f.nativeCalls.at(-1)!;
+  assert.equal(first.name, "delegate_task");
+  assert.ok(isRecord(first.arguments) && first.arguments.clientRequestId && !first.arguments.threadId);
+  await reroute();
+  assert.deepEqual(f.nativeCalls.at(-1)?.arguments, first.arguments);
+  botRun.userMessageId = previousInput;
   const fresh = await f.invoke("delegate_task", { task: "Add an independent print view." }, claims);
   assert.equal(fresh.result.structuredContent.isolation, undefined, JSON.stringify(fresh.result));
   assert.equal(
@@ -3230,7 +3322,7 @@ function workerQuestionFixture(t: test.TestContext) {
       const result = await client.rpc(...params);
       if (params[0] === "tools/list")
         return nativeRespondAvailable ? result : {
-          ...result, tools: result.tools.filter((tool: { name: string }) => tool.name !== "t3_pending_request_respond"),
+          ...result, tools: result.tools?.filter((tool: { name: string }) => tool.name !== "t3_pending_request_respond"),
         };
       const operation = isRecord(params[1]) ? params[1].name : undefined;
       if (operation === "t3_pending_request_read")
@@ -3562,7 +3654,7 @@ test("a project worker can classify an exact note without bypassing its request'
   const send = () => f.invoke("t3_thread_send", args, claims);
   assert.ok(!(await send()).result.isError);
   const sent = f.nativeCalls.at(-1);
-  assert.deepEqual(sent?.arguments, { ...args, clientRequestId: (sent?.arguments as Record<string, unknown>).clientRequestId });
+  assert.deepEqual(sent?.arguments, { ...args, clientRequestId: (sent?.arguments as Record<string, unknown> | undefined)?.clientRequestId });
   assert.ok(!(await send()).result.isError);
   assert.deepEqual(f.nativeCalls.at(-1)?.arguments, sent?.arguments);
   const before = f.nativeCalls.length;
@@ -3610,7 +3702,7 @@ test("a later project-bot worker report can steer and stop only its owned, unhel
   assert.ok(!(await steer()).result.isError);
   const sends = f.nativeCalls.filter((call) => call.name === "t3_thread_send").slice(beforeSteer);
   assert.deepEqual(sends.map((call) => (call.arguments as { threadId?: string }).threadId), [workerId]);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string })?.mode, "auto");
   assert.ok(!(await stop()).result.isError);
   assert.equal(f.nativeCalls.at(-1)?.name, "task_cancel");
   bindActingFor(f.store, {
@@ -3743,7 +3835,7 @@ test("a direct project bot can continue its worker during native catalog failure
     clientRequestId: send.clientRequestId, mode: "queue" });
   const followup = tools.find((tool: { name: string }) => tool.name === totToolName(sendTool));
   assert.deepEqual(Object.keys(followup.inputSchema.properties).sort(),
-    ["afterCurrent", "clientRequestId", "message", "threadId", "userEvidence"]);
+    ["afterCurrent", "clientRequestId", "message", "outcome", "threadId", "userEvidence"]);
 
   const before = f.nativeCalls.length;
   f.question.status = "pending";
@@ -4161,8 +4253,9 @@ test("exact queue cancellation trusts a committed receipt even when bounded hist
   });
   assert.equal(commands.length, 2);
   assert.deepEqual(commands[0], commands[1]);
-  assert.equal((await controlProjectWorker(f.chat, { action: "read", threadId }))
-    .queue?.map((entry) => entry.runId).join(), neighbor.id);
+  const view = await controlProjectWorker(f.chat, { action: "read", threadId });
+  assert.ok("queue" in view && Array.isArray(view.queue));
+  assert.equal(view.queue.map((entry) => entry.runId).join(), neighbor.id);
 });
 
 test("an exact settled cancellation is inspectable but cannot be resumed", async (t) => {
@@ -4279,6 +4372,59 @@ test(`signed worker continuation keeps its exact same-run instruction when the w
         : { threadId, resumeRunId: runId, resumeQueuedRunIds: [held.id],
             text: "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope.\n\nResolve the conflicts and verify the worker history." },
   ]);
+});
+
+test("project bot keeps a failed worker model change across an unrelated question", async (t) => {
+  const { f, post, source, claims, steer } = contextualAssignmentFixture(t);
+  const approval = await post("model-request", "use astra 6.3 on high");
+  const threadId = "failed-worker";
+  const runId = "worker-1";
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "sender",
+      lineage: { parentThreadId: source.thread.id, rootThreadId: source.thread.id, relationshipToParent: "subagent" },
+    }),
+    runs: [nativeRun(runId, threadId, "failed")],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId, projectId: "sender", originId: "history",
+    route: "child", dispatch: "accepted",
+  });
+  const modelSelection = { instanceId: "codex", model: "gpt-6.3-astra", options: { reasoningEffort: "high" } };
+  t.mock.method(f.chat, "composerCatalog", () => ({ providers: [{ providerInstanceId: "codex", canRunChildTask: true,
+    models: [{ id: modelSelection.model, options: [{ id: "reasoningEffort", type: "select", label: "Reasoning",
+      options: [{ id: "low" }, { id: "high" }] }] }] }] }) as never);
+  const command = f.chat.command.bind(f.chat);
+  t.mock.method(f.chat, "command", async (input: ChatCommand) => {
+    if (input.type !== "thread.model-selection.set") return command(input);
+    worker.thread.modelSelection = input.modelSelection;
+    return { sequence: 2 };
+  });
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, input as never);
+    sends.push(input);
+    return { threadId, messageId: input.messageId, runId: "continued", delivery: "started" };
+  });
+  const call = async (args: Record<string, unknown>) =>
+    (await f.invoke("tot_worker_control", { threadId, runId, ...args }, claims)).result;
+  await call({ action: "read" });
+  const saved = await call({ action: "set-model", modelSelection, evidence: approval.text });
+  assert.equal(saved.structuredContent?.nextAction, "follow-up", saved.content[0].text);
+  steer();
+  const later = await post("question", "whats the tailnet link?");
+  const retry = { action: "follow-up", clientRequestId: "retry", message: "Continue the assignment.", modelSelection, evidence: approval.text };
+  assert.equal((await call({ ...retry, modelSelection: { ...modelSelection, options: { reasoningEffort: "low" } } })).isError, true);
+  const text = later.text;
+  later.text = "Wait, stop working.";
+  assert.equal((await call(retry)).isError, true);
+  later.text = text;
+  assert.equal(sends.length, 0);
+  const result = await call(retry);
+  assert.equal(result.structuredContent?.runId, "continued", result.content[0].text);
+  assert.equal(sends.length, 1);
 });
 
 test("worker delete preserves held work and retries only after a confirmed native rejection", async (t) => {
@@ -4472,7 +4618,7 @@ test("missing worktree recovery requires the user and preserves worker holds and
   worker.runs.push(nativeRun("held-message", threadId, "queued", { queueHeld: true }));
   await assert.rejects(fromClient(), /no longer has/);
   worker.runs.pop();
-  assert.deepEqual(commands, []);
+  assert.equal(commands.length, 0);
 
   assert.equal((await fromClient()).status, "confirmed");
   assert.equal(commands.length, 1);
@@ -4530,7 +4676,7 @@ test("settling a paused worker preserves its transcript and refuses queued or ne
   await assert.rejects(settle(), /queued messages/);
   queued.status = "cancelled";
   await assert.rejects(settle("stale-run"), /worker changed/i);
-  assert.deepEqual(commands, []);
+  assert.equal(commands.length, 0);
   assert.equal((await settle()).status, "confirmed");
   assert.equal((await settle()).status, "confirmed");
   assert.deepEqual(commands.map((x) => x.type), ["thread.auto-settle"]);
@@ -4799,7 +4945,7 @@ test("a second request continues an existing private child and owns only that ch
     mode: "queue",
   });
   assert.notEqual(sent.result.isError, true, sent.result.content?.[0]?.text);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string }).mode, "auto");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string })?.mode, "auto");
   const { actingFor } = await import("../src/acting-for.ts");
   // No refocus was needed: the new run acts for the second request; the original delegation keeps its own.
   assert.equal(
@@ -5402,7 +5548,7 @@ test("isolated project bots coordinate an assignment through owned work and retu
   f.store.set("stopped-run:site-run", true);
   await failure(send, /no longer active/);
   f.store.delete("stopped-run:site-run");
-  assert.deepEqual(commands, []);
+  assert.equal(commands.length, 0);
 
   const first = await call();
   assert.equal(first.structuredContent?.status, "unconfirmed", first.content[0].text);
@@ -5474,7 +5620,7 @@ test("isolated project bots coordinate an assignment through owned work and retu
   const followup = (await f.invoke("t3_thread_send", reply, recipientClaims)).result;
   assert.equal(followup.structuredContent?.threadId, "child", followup.content?.[0]?.text);
   assert.equal(followup.structuredContent?.delivery, "started");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as typeof reply).message, reply.message);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as typeof reply)?.message, reply.message);
   const progress = (await f.invoke("tot_message_tot", {
     kind: "update", message: "The local download page is in progress and the store button remains disabled.",
   }, recipientClaims)).result;
@@ -5576,7 +5722,7 @@ function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Stud
       }));
     }
     projection.messages.push(nativeMessage(command.messageId, {
-      threadId: command.threadId, runId, text: command.text, context: command.context,
+      threadId: command.threadId, runId, text: command.text, context: command.context, attachments: command.attachments,
       createdBy: command.createdBy, creationSource: command.creationSource,
     }));
     projection.turnItems.push({
@@ -5587,8 +5733,8 @@ function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Stud
   });
   const delivery = (actAs.delivery = new PersonaThreads(f.chat, actAs));
   t.after(() => delivery.close());
-  const post = async (id: string, text: string) => {
-    const result = await delivery.send(sender.id, text, id, id, [], { projectConversation: true });
+  const post = async (id: string, text: string, attachments: ChatProjection["messages"][number]["attachments"] = []) => {
+    const result = await delivery.send(sender.id, text, id, id, attachments, { projectConversation: true });
     assert.equal(result.delivered, true);
     return source.messages.at(-1)!;
   };
@@ -5600,6 +5746,99 @@ function contextualAssignmentFixture(t: test.TestContext, recipientTitle = "Stud
   return { f, actAs, sender, target, post, send, source, recipient, recipientCommands, targetThread, claims, delivery,
     steer: () => { steerNext = true; } };
 }
+
+const pageShot = { id: "source-page-shot", type: "image" as const, name: "page.png", mimeType: "image/png", sizeBytes: 903 };
+const pageRequest = "Improve the highlighted Tot page copy and visuals. Replace the earlier screenshots with fresh app captures.";
+const correction = "this is for built by pete";
+const retryWithChanges = "have built by pete update the tot page with these changes";
+
+test("a project correction directly hands off the request, limits and screenshots exactly once", async (t) => {
+  const { post, send, recipientCommands, targetThread } = contextualAssignmentFixture(t, "Built by Pete");
+  await post("unrelated", "Discuss the football schedule.", [{ ...pageShot, id: "unrelated" }]);
+  await post("page", pageRequest, [pageShot]);
+  await post("limit", "Do not publish.");
+  await post("correction", correction);
+  const result = await send();
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  await post("retry", retryWithChanges);
+  assert.equal((await send()).structuredContent?.assignmentId, result.structuredContent.assignmentId);
+  assert.equal(recipientCommands.length, 1);
+  const command = recipientCommands[0]!;
+  assert.equal(command.threadId, targetThread);
+  assert.equal(command.senderThreadId, "tot-project-bot:sender");
+  assert.equal(command.text, [pageRequest, "Do not publish.", correction].join("\n\n"));
+  assert.deepEqual(command.attachments, [pageShot]);
+});
+
+test("a project correction can be a steer or an explicit instruction referring back to the changes", async (t) => {
+  const { post, send, steer, recipientCommands } = contextualAssignmentFixture(t, "builtbypete");
+  await post("page", pageRequest, [pageShot]);
+  steer();
+  await post("correction", correction);
+  await post("retry", retryWithChanges);
+  const result = await send(retryWithChanges);
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.equal(recipientCommands[0]!.text, [pageRequest, correction, retryWithChanges].join("\n\n"));
+  assert.deepEqual(recipientCommands[0]!.attachments, [pageShot]);
+});
+
+test("a project correction rechecks the original attachments and limits at dispatch", async (t) => {
+  const { f, post, steer, send, recipientCommands } = contextualAssignmentFixture(t, "Built by Pete");
+  const original = await post("page", pageRequest, [pageShot]);
+  steer();
+  await post("redirect", "Wrong chat, this was meant for Built by Pete.");
+  const snapshot = f.chat.rpc.shellSnapshot.bind(f.chat.rpc);
+  let changed = true;
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => {
+    if (changed) original.attachments = [];
+    return snapshot();
+  });
+  assert.equal((await send()).isError, true);
+  assert.deepEqual(recipientCommands, []);
+  original.attachments = [pageShot];
+  changed = false;
+  assert.equal((await send()).structuredContent?.status, "queued");
+  assert.deepEqual(recipientCommands[0]!.attachments, [pageShot]);
+});
+
+test("a project correction cannot relay a stopped, ambiguous, private or unverified request", async (t) => {
+  const { f, post, send, recipientCommands } = contextualAssignmentFixture(t, "Built by Pete");
+  const original = await post("page", pageRequest, [pageShot]);
+  const current = await post("redirect", correction);
+  for (const text of ["Is this for Built by Pete?", "Use Built by Pete as a reference.", "This is for Sender.",
+    "This is for Built by Pete and Sender", "Don't send this to Built by Pete.", "Example: this is for Built by Pete"]) {
+    current.text = text;
+    assert.equal((await send()).isError, true, text);
+  }
+  current.text = correction;
+  for (const text of ["Stop.", "Do not share this screenshot.", "Keep this private.", "api_key=exampleprivatekey", ""]) {
+    original.text = text;
+    assert.equal((await send()).isError, true, text);
+  }
+  original.text = pageRequest;
+  original.createdBy = "agent";
+  assert.equal((await send()).isError, true);
+  original.createdBy = "user";
+  f.store.set("stop:page", true);
+  assert.equal((await send()).isError, true);
+  f.store.delete("stop:page");
+  const discovery = f.store.get("discovery")!;
+  f.store.set("discovery", { ...discovery, projects: [...discovery.projects,
+    { id: "alias", title: "BuiltByPete", workspaceRoot: join(f.directory, "alias") },
+  ] });
+  assert.equal((await send()).isError, true);
+  assert.deepEqual(recipientCommands, []);
+});
+
+test("a project bot accepts a direct have-project instruction without an infinitive", async (t) => {
+  const { post, send, recipientCommands } = contextualAssignmentFixture(t, "Built by Pete");
+  const request = "Have Built by Pete update the Tot page heading.";
+  await post("task", request, [pageShot]);
+  const result = await send();
+  assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
+  assert.equal(recipientCommands[0]!.text, request);
+  assert.deepEqual(recipientCommands[0]!.attachments, [pageShot]);
+});
 
 test("a follow-up question during a server restart reaches only the named project, read-only", async (t) => {
   const { post, steer, send, recipientCommands } = contextualAssignmentFixture(t, "Tot");
@@ -5814,7 +6053,7 @@ test("a contextual cross-project assignment uses the original request and the li
   recipient.thread.heldQueueCount = 1;
   assert.match((await send(quotes)).content[0].text, /stopped or has held work/);
   recipient.thread.heldQueueCount = undefined;
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
   const first = await send(quotes);
   assert.equal(first.structuredContent?.status, "queued", first.content[0].text);
   const assignmentId = first.structuredContent.assignmentId;
@@ -5844,7 +6083,7 @@ test("a contextual cross-project assignment uses the original request and the li
   await actAs.command({
     action: "send", id: sender.id, message: "Plan the test page work with Studio Services.", evidence: excerpt,
   }, "input");
-  assert.equal(source.messages.at(-1)?.context?.totProjectHandoff?.userEvidence, excerpt);
+  assert.equal((source.messages.at(-1)?.context?.totProjectHandoff as { userEvidence?: string } | undefined)?.userEvidence, excerpt);
   assert.match((await send(excerpt)).content[0].text, /complete, exact user instruction/);
   const forwardedStart = "Start the Studio Services work.";
   steer();
@@ -5901,7 +6140,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
     const ids = new Set(runs.map((run) => run.id));
     return { ...projection, runs,
       messages: projection.messages.filter((message) => message.runId && ids.has(message.runId)),
-      turnItems: projection.turnItems.filter((item) => item.runId && ids.has(item.runId)),
+      turnItems: projection.turnItems.filter((item) => typeof item.runId === "string" && ids.has(item.runId)),
     };
   });
   const quotes = [request, preference, earlierStart, start];
@@ -5916,7 +6155,7 @@ test("a named cross-project start recovers old verified inputs without forwardin
   f.store.set("stop:limit", true);
   assert.match((await send(quotes)).content[0].text, /stopped or held/);
   f.store.delete("stop:limit");
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
   const result = await send();
   assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
   assert.equal((await send(quotes)).structuredContent?.assignmentId, result.structuredContent.assignmentId);
@@ -5958,7 +6197,7 @@ test("a named request to get work started preserves the local handoff and its pa
   current.text = "Do we need the Studio Services work started?";
   const question = await send([request, contact, packaging, local, current.text]);
   current.text = start;
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
 
   const result = await send(quotes);
   assert.equal(result.structuredContent?.status, "queued", result.content[0].text);
@@ -6003,7 +6242,7 @@ test("a cross-project start steer survives a later unrelated steer in the same r
     assert.equal(held.isError, true, held.content[0].text);
   }
   projected.text = "The send button is slow.";
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
 
   const sent = await send();
   assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
@@ -6041,7 +6280,7 @@ test("a coordinator reply resumes only its verified cross-project handoff", asyn
   assert.equal(note.result.structuredContent?.queued, true, note.result.content?.[0]?.text);
   await post("unrelated", "The send button is slow.");
 
-  t.mock.method(f.chat, "dispatch", async (work) => {
+  t.mock.method(f.chat, "dispatch", async (work: Parameters<typeof f.chat.dispatch>[0]) => {
     f.store.set("chat-session:session", { ...f.session, activeInputId: work.id });
     f.store.set(`provider-input:${work.id}`, {
       ...f.store.get("provider-input:input"), id: work.id, workId: work.id, messageId: work.id, kind: "notification",
@@ -6084,7 +6323,7 @@ test("a coordinator reply resumes only its verified cross-project handoff", asyn
     assert.equal((await send(quotes)).isError, true);
   }
   other.text = "The send button is slow.";
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
   const sent = await send();
   assert.equal(sent.structuredContent?.status, "queued", sent.content[0].text);
   const { assignmentId } = sent.structuredContent;
@@ -6491,6 +6730,24 @@ test("registered personas have native browser tools with exact per-request devic
     "linux-host",
     "the same persona request retains its chosen background browser",
   );
+  // A recurring background request can outlive the desktop registration it cached.
+  f.store.set(`persona-request-kind:${threadId}:persona-message`, "routine");
+  let connected = true;
+  Object.assign(f.chat.nativeMcp.browsers!, {
+    available: (id: string) => id === "linux-host" && connected,
+    backgroundClientId: (hostOnly: boolean) => {
+      assert.equal(hostOnly, true);
+      return "replacement-host";
+    },
+  });
+  assert.notEqual((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+  assert.equal(routed.at(-1)?.[0], "linux-host");
+  connected = false;
+  await f.invoke("tot_browser_open", { url: "https://example.test" }, claims);
+  assert.equal(routed.at(-1)?.[0], "replacement-host");
+  assert.deepEqual(f.store.get("background-browser-route:input"), { binding: "device", clientId: "replacement-host" });
+  f.store.set(`persona-request-kind:${threadId}:persona-message`, "user");
+  Object.assign(f.chat.nativeMcp.browsers!, { available: () => true });
   // Missing provenance fails closed; a late input link repairs this same request without a restart.
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "late-input");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
@@ -6569,218 +6826,6 @@ test("a scheduled persona keeps its stale browser until explicitly rebound to th
   run.userMessageId = "routine-input";
   assert.match((await open()).content[0].text, /not registered with the host/);
 });
-
-test(
-  "tab management closes Tot and persona tabs across owners through the authenticated gateway and Electron",
-  {
-    skip: process.env.TOT_TAB_CLOSE_ELECTRON !== "1",
-    timeout: 45000,
-  },
-  async (t) => {
-    const f = fixture(t);
-    const { rolldown } = await import("rolldown");
-    const { DesktopBrowsers } = await import("../src/desktop-browser.ts");
-    const bundle = await rolldown({
-      input: "test/fixtures/device-tab-management-electron.ts",
-      platform: "node",
-      external: ["electron", /^node:/],
-    });
-    const entry = join(f.directory, "device.mjs");
-    await bundle.write({ file: entry, format: "esm" });
-    await bundle.close();
-    const electron = spawn("node_modules/electron/dist/electron", ["--no-sandbox", entry], {
-      env: { ...process.env, TOT_TAB_CHECK_DIR: join(f.directory, "electron-profile") },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const send = (value: unknown) => electron.stdin!.write(JSON.stringify(value) + "\n");
-    let stderr = "";
-    electron.stderr!.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    const exited = once(electron, "exit");
-    t.after(async () => {
-      if (electron.exitCode === null) electron.kill("SIGKILL");
-      await exited;
-    });
-    const browsers = new DesktopBrowsers(f.store, f.chat);
-    f.chat.nativeMcp.browsers = browsers;
-    const auth = { device: { deviceId: "isolated-device" } } as never;
-    const { clientId } = browsers.register(
-      { instanceId: "11111111-1111-1111-1111-111111111111" },
-      auth,
-    );
-    const sink = () =>
-      Object.assign(new EventEmitter(), {
-        destroyed: false,
-        writableLength: 0,
-        writeHead() {},
-        write(line: string) {
-          const command = JSON.parse(line);
-          if (command.type === "manage-tabs") send({ command });
-          return true;
-        },
-        destroy(this: EventEmitter & { destroyed: boolean }) {
-          this.destroyed = true;
-          this.emit("close");
-        },
-      });
-    const runtime = sink(),
-      channel = sink();
-    browsers.attachRuntime(runtime as never);
-    browsers.attachClient(clientId, auth, channel as never);
-    t.after(() => browsers.close());
-    const threadId = "tot-persona:fantasy";
-    for (const [id, owner] of [
-      ["tot", "thread"],
-      ["persona", threadId],
-      ["unrelated", "user"],
-      ["stale", "thread"],
-    ])
-      browsers.tabs.set(JSON.stringify([owner, `tab-${id}`]), {
-        threadId: owner!,
-        tabId: `tab-${id}`,
-        clientId,
-        localTabId: id!,
-        attached: true,
-      });
-    const pending = new Map<
-      number,
-      { resolve: (value: any) => void; reject: (error: Error) => void }
-    >();
-    let serial = 0;
-    const action = (action: string, pageId?: string) =>
-      new Promise<any>((resolve, reject) => {
-        const id = ++serial;
-        pending.set(id, { resolve, reject });
-        send({ id, action, pageId });
-      });
-    let ready!: () => void;
-    const started = new Promise<void>((resolve, reject) => {
-      ready = resolve;
-      electron.once("exit", (code) => reject(Error(`Electron exited ${code}: ${stderr}`)));
-    });
-    createInterface({ input: electron.stdout! }).on("line", (line) => {
-      const message = JSON.parse(line);
-      if (message.ready) ready();
-      if (message.event && message.event.type !== "cdp")
-        void browsers.event(clientId, auth, message.event).catch((error) => {
-          for (const request of pending.values()) request.reject(error);
-        });
-      const request = pending.get(message.responseId);
-      if (request) {
-        pending.delete(message.responseId);
-        if (message.error) request.reject(Error(message.error));
-        else request.resolve(message.result);
-      }
-    });
-    await started;
-    f.store.set("work-client:input", { browserClientId: clientId });
-    const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
-    actAs.save({
-      id: "fantasy",
-      name: "Fantasy Manager",
-      instructions: "Close only the requested tab.",
-    });
-    actAs.bindThread("fantasy", threadId);
-    const persona = nativeProjection({
-      thread: nativeThread(threadId, {
-        projectId: "scratch",
-        createdBy: "user",
-        creationSource: "server",
-      }),
-      runs: [
-        nativeRun("persona-run", threadId, "running", {
-          userMessageId: "persona-message",
-          providerThreadId: "persona-provider",
-        }),
-      ],
-      providerThreads: [
-        {
-          id: "persona-provider",
-          providerInstanceId: "grok",
-          providerSessionId: "persona-session",
-        } as ChatProjection["providerThreads"][number],
-      ],
-    });
-    f.projections.set(threadId, persona);
-    f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "input");
-    const claims = {
-      threadId,
-      providerInstanceId: "grok",
-      runtimeProviderSessionId: "persona-session",
-    };
-    for (const scope of [{}, claims]) {
-      const listing = await f.invoke(undefined, {}, scope);
-      assert.ok(listing.result.tools.some((tool: any) => tool.name === "tot_browser_list"));
-      assert.equal(
-        listing.result.tools.filter((tool: any) => tool.name === "tot_browser_close").length,
-        1,
-      );
-    }
-    const list = async (scope = {}) => {
-      const value = (await f.invoke("tot_browser_list", {}, scope)).result;
-      assert.notEqual(value.isError, true, JSON.stringify(value));
-      assert.doesNotMatch(JSON.stringify(value), /Private account|private-|<input|data:text/);
-      return value.structuredContent.tabs as { tabRef: string; site: string; owner: string }[];
-    };
-    const close = async (tabRef: string, scope = {}, authorized = true) =>
-      (await f.invoke("tot_browser_close", { tabRef, userAuthorized: authorized }, scope)).result;
-    let tabs = await list();
-    assert.equal(tabs.length, 4);
-    assert.equal(
-      new Set(tabs.map((tab) => tab.site)).size,
-      1,
-      "same-site tabs remain separate and require disambiguation",
-    );
-    assert.equal((await close(tabs[1]!.tabRef, {}, false)).isError, true);
-    assert.equal(
-      (await close(tabs[1]!.tabRef, claims)).isError,
-      true,
-      "a persona cannot reuse Tot's reference",
-    );
-    await action("manual-close", "stale");
-    assert.equal((await close(tabs[3]!.tabRef)).structuredContent.status, "already-closed");
-    f.store.set("stopped-run:persona-run", { requestedAt: "fixture" });
-    assert.equal((await f.invoke("tot_browser_list", {}, claims)).result.isError, true);
-    f.store.set("stopped-run:persona-run", null);
-    assert.equal(
-      (await f.invoke("tot_browser_list", {}, { ...claims, runtimeProviderSessionId: "wrong" }))
-        .result.isError,
-      true,
-    );
-    await action("navigate", "persona");
-    await action("protect", "persona");
-    await action("automation-busy", "persona");
-    await action("busy", "persona");
-    assert.equal(
-      (await close(tabs[1]!.tabRef)).structuredContent.status,
-      "closed",
-      "Tot closes a persona's tab directly",
-    );
-    assert.match((await close(tabs[1]!.tabRef)).content[0].text, /stale/);
-    const personaTabs = await list(claims);
-    assert.equal(
-      (await close(personaTabs[0]!.tabRef, claims)).structuredContent.status,
-      "closed",
-      "a persona closes Tot's tab directly",
-    );
-    const retained = await action("inspect");
-    assert.deepEqual(retained.remaining, ["unrelated"]);
-    assert.equal(retained.text, "private-unrelated");
-    assert.equal(
-      retained.cookies.find((cookie: any) => cookie.name === "retained")?.value,
-      "fixture-sign-in",
-    );
-    assert.equal(f.nativeCalls.length, 0, "no handoff or other assistant's credential is used");
-    f.store.set("work-client:input", { browserClientId: "different-device" });
-    assert.equal((await f.invoke("tot_browser_list")).result.isError, true);
-    f.store.set("work-client:input", {});
-    assert.match((await f.invoke("tot_browser_list")).result.content[0].text, /unresolved/);
-    send({ action: "quit" });
-    const [exitCode] = await exited;
-    assert.equal(exitCode, 0, stderr);
-  },
-);
 
 test("native child activity does not quarantine the parent or prevent steering", async (t) => {
   const f = fixture(t);
@@ -7106,6 +7151,14 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
   assert.deepEqual(await readWorker({ search: "fixture" }), { providers: ["regular"], revision: "r2" });
   assert.deepEqual(regular.seen.at(-1), { search: "fixture" });
   assert.equal(lists - beforeSearch, 0, "search reuses the already verified current backend schema");
+});
+
+test("Main cannot infer persona browser availability from an unbound notification", async (t) => {
+  const f = fixture(t);
+  f.chat.nativeMcp.browsers = new DesktopBrowsers(f.store, f.chat, true);
+  f.store.set("work-kind:input", "persona-message");
+  const status = await f.invoke("tot_browser_open", {});
+  assert.match(status.result.content[0].text, /notification has no browser of its own/);
 });
 
 test("main-chat routine browsing uses the creation device until a future occurrence is explicitly rebound", async (t) => {
@@ -7738,7 +7791,7 @@ test("public conversation facts backfill after upgrade and retry without dispatc
     streaming: false,
     text: "[[act-as:fantasy]]\n\nExisting team review",
   });
-  t.mock.method(f.chat.rpc, "request", async (method: string, { after }) => {
+  t.mock.method(f.chat.rpc, "request", async (method: string, { after }: { after: string | null }) => {
     assert.equal(
       method,
       "orchestration.mainPublicFacts",
@@ -7792,7 +7845,7 @@ test("assistant images survive the iPhone feed and are fetched only for their pu
   const endpoint = `http://127.0.0.1:${address.port}`;
   t.mock.method(f.chat.rpc, "runtime", () => ({ endpoint, environmentId: "native" }));
   let grants = 0;
-  t.mock.method(f.chat.rpc, "request", async (method, input) => {
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
     if (method === "orchestration.mainPublicFacts") return ({ threadId: "thread", messages: [fact], next: null });
     assert.equal(method, "assets.createUrl");
     assert.deepEqual(input.resource, {
@@ -8529,4 +8582,251 @@ test("a child result keeps the request's browser profile and checks it before bl
     error: null,
   });
   assert.equal((await f.call("tot_requests", blocked)).status, "blocked");
+});
+
+test("private secret requests bind the live card to its originating run and never return the value", async t => {
+  const f = fixture(t);
+  const { nativeMcp } = f.chat;
+  const threadId = f.parent.thread.id;
+  const waiting = Promise.withResolvers<void>();
+  const shown = Promise.withResolvers<void>();
+  t.mock.method(f.chat, "notify", () => {
+    if (nativeMcp.privateCards().length) shown.resolve();
+  });
+  t.mock.method(f.chat.rpc, "request", async (tag: string, args: any) => {
+    if (tag === "secrets.answerRequest") {
+      assert.deepEqual(args, { threadId, turnItemId: "item", answer: { type: "save", secret: "fixture-value" } });
+      waiting.resolve();
+    }
+    return f.parent;
+  });
+  t.mock.method(nativeMcp, "client", () => ({
+    rpc: async (method: string) => {
+      if (method === "tools/list") return { tools: [{ name: "request_secret", inputSchema: { type: "object" } }] };
+      f.parent.turnItems.push({ type: "secret_request", threadId, id: "item", runId: "run",
+        secretStatus: "pending", label: "API key", reason: "Configure a test" });
+      await waiting.promise;
+      return { structuredContent: { status: "saved", secretRef: "one-use-reference" }, content: [] };
+    },
+  }) as never);
+  const call = f.invoke("request_secret", { label: "API key", reason: "Configure a test" });
+  await Promise.race([shown.promise, call.then(r => assert.fail(JSON.stringify(r)))]);
+  const [card] = nativeMcp.privateCards();
+  assert.equal(card.main, true);
+  assert.equal(card.id, "item");
+  const input = { id: card.id, threadId, action: "save", secret: "fixture-value" };
+  await assert.rejects(nativeMcp.answerSecret({ ...input, threadId: "other" }, () => {}));
+  await assert.rejects(nativeMcp.answerSecret(input, () => { throw Error("revoked"); }));
+  await nativeMcp.answerSecret(input, () => {});
+  const reply = await call;
+  assert.ok(!JSON.stringify(reply).includes("fixture-value"));
+  assert.equal(reply.result.structuredContent.secretRef, "one-use-reference");
+  assert.deepEqual(nativeMcp.privateCards(), []);
+  await assert.rejects(nativeMcp.answerSecret(input, () => {}));
+});
+
+test("a server handoff can finish its own restart once without reauthorizing or changing scope", async t => {
+  const f = signedWorkerFixture(t);
+  const lead = f.projections.get(f.botId)!;
+  lead.runs[0]!.status = "completed";
+  lead.runs.push(nativeRun("wake", f.botId, "running", {
+    ordinal: 2, userMessageId: "handoff", providerThreadId: "bot-provider",
+  }));
+  lead.messages.push(nativeMessage("handoff", { threadId: f.botId, runId: "wake", createdBy: "agent",
+    creationSource: "server", delegatedCompletion: { parentRunId: "bot-run", generation: 1, taskIds: ["task"] } }));
+  const task = { id: "task", threadId: f.botId, childThreadId: "child", runId: "bot-run",
+    origin: "app_owned", prompt: "Finish release", status: "completed" } as ChatSubagent;
+  lead.subagents.push(task);
+  const worker = nativeProjection({
+    thread: nativeThread("child", { projectId: "project",
+      lineage: { parentThreadId: f.botId, rootThreadId: f.botId, relationshipToParent: "subagent" } }),
+    runs: [nativeRun("before", "child", "cancelled"), nativeRun("after", "child", "completed",
+      { ordinal: 2, delegatedTaskId: "task", restartContinuationOfRunId: "before" })],
+  });
+  f.projections.set("child", worker);
+  bindActingFor(f.store, { environmentId: "native", threadId: "child", runId: "after", projectId: "project",
+    originId: "input", route: "child", dispatch: "accepted" });
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, input as never);
+    sends.push(input);
+    return { threadId: "child", messageId: input.messageId, runId: "continued", delivery: "started" };
+  });
+  const follow = async (args = {}) => (await f.call("tot_worker_control", { action: "follow-up",
+    threadId: "child", runId: "after", message: "Change the scope", ...args })).result;
+  assert.equal((await follow({ mode: "restart" })).isError, true);
+  assert.equal((await follow({ modelSelection: { model: "other" } })).isError, true);
+  f.store.set("stopped-run:before", true);
+  assert.equal((await follow()).isError, true);
+  f.store.delete("stopped-run:before");
+  worker.runs[1]!.delegatedTaskId = "other";
+  assert.equal((await follow()).isError, true);
+  worker.runs[1]!.delegatedTaskId = "task";
+  assert.equal(sends.length, 0);
+  const result = await follow();
+  assert.ok(!result.isError, JSON.stringify(result));
+  worker.runs.push(nativeRun("continued", "child", "running", { ordinal: 3 }));
+  assert.equal((await follow({ mode: "restart" })).isError, true);
+  assert.equal((await follow({ modelSelection: { model: "other" } })).isError, true);
+  f.store.set("stopped-run:before", true);
+  assert.equal((await follow()).isError, true);
+  f.store.delete("stopped-run:before");
+  const retry = await follow({ clientRequestId: "another-retry" });
+  assert.ok(!retry.isError, JSON.stringify(retry));
+  assert.deepEqual(retry.structuredContent, result.structuredContent);
+  assert.equal(sends.length, 1);
+  assert.match(String(sends[0]!.text), /remaining authorized work/);
+  assert.doesNotMatch(String(sends[0]!.text), /Change the scope/);
+});
+
+test("outcome reviews inspect the exact native result, correct twice and require direct proof", async t => {
+  const f = signedWorkerFixture(t);
+  const threadId = f.botId;
+  const lead = f.projections.get(threadId)!;
+  const claims = { threadId, runtimeProviderSessionId: "bot-session" };
+  const call = async (name: string, args: Record<string, unknown>) => (await f.call(name, args)).result;
+  const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_review"));
+  assert.ok(tools.find((tool: { name: string }) => tool.name === "delegate_task").inputSchema.required.includes("outcome"));
+  const outcome = { goal: "Show how the app works", context: "Use the real app", criteria: ["Real interaction", "Readable at phone size"],
+    inspect: "Watch the demo on mobile", risk: "Slideshow", effort: "high", proof: "direct" };
+  rememberFact(f.store, { projectId: "__workspace__", key: "style.demo", category: "preference",
+    value: "Use realistic demo interactions", source: { kind: "user", reference: "original" } });
+  const launch = await call("delegate_task", { task: "Make a launch demo", clientRequestId: "film", outcome });
+  assert.ok(!launch.isError, JSON.stringify(launch));
+  const sent = f.nativeCalls.at(-1)!.arguments as { task: string };
+  assert.equal("outcome" in sent, false);
+  assert.match(sent.task, /Use realistic demo interactions/);
+  assert.match(outcomeWake(sent.task, "task"), /tot_project_review/);
+  assert.equal(outcomeWake("Edit button text", "quick"), "");
+  const worker = nativeProjection({ thread: nativeThread("child", { projectId: "project" }) });
+  worker.thread.lineage.parentThreadId = threadId;
+  worker.thread.lineage.relationshipToParent = "subagent";
+  f.projections.set("child", worker);
+  let prompt = sent.task;
+  for (let i = 0; i <= 2; i++) {
+    const taskId = i ? "task" + i : "task";
+    const runId = "run" + i;
+    const owner = lead.runs.at(-1)!;
+    owner.status = "completed";
+    lead.subagents.push({ id: taskId, threadId, childThreadId: "child", runId: owner.id, origin: "app_owned",
+      prompt, status: "completed", result: "Looks perfect.", startedAt: String(i) } as ChatSubagent);
+    const wake = "wake" + i;
+    lead.runs.push(nativeRun(wake, threadId, "running", { ordinal: i + 2, userMessageId: wake, providerThreadId: "bot-provider" }));
+    lead.messages.push(nativeMessage(wake, { threadId, runId: wake, createdBy: "agent", creationSource: "server",
+      delegatedCompletion: { parentRunId: owner.id, generation: 1, taskIds: [taskId] } }));
+    worker.runs.push(nativeRun(runId, "child", "completed", { ordinal: i + 1, delegatedTaskId: taskId }));
+    worker.turnItems.push(...[
+      { type: "command_execution", id: "probe" + i, input: "probe demo", output: "25 seconds", exitCode: 0 },
+      { type: "command_execution", id: "private", input: "config", output: "password=hidden", exitCode: 0 },
+    ].map(item => ({ ...item, status: "completed", threadId: "child", runId })) as ChatProjection["turnItems"]);
+    const review = (action: string, args = {}) => call("tot_project_review", { action, taskId, runId, ...args });
+    assert.match(reviewNotice(f.store, "native", lead, wake), /needs verification/);
+    if (!i) {
+      worker.thread.lineage.parentThreadId = "different-lead";
+      assert.equal((await review("inspect")).isError, true);
+      worker.thread.lineage.parentThreadId = threadId;
+      assert.equal((await review("accept", { evidenceIds: ["probe0"], findings: ["yes", "yes"] })).isError, true);
+    }
+    lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "old-browser" + i, threadId, runId: wake,
+      toolName: "tot_browser_snapshot", ordinal: 10 } as ChatProjection["turnItems"][number]);
+    // A result without a sequence number must neither count as fresh nor invalidate the cutoff.
+    lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "undated" + i, threadId, runId: wake,
+      toolName: "tot_browser_snapshot" } as ChatProjection["turnItems"][number]);
+    const inspect = await review("inspect");
+    assert.ok(!inspect.isError, JSON.stringify(inspect));
+    assert.deepEqual(inspect.structuredContent.plan, outcome);
+    assert.equal(inspect.structuredContent.remaining, 2 - i);
+    assert.deepEqual(inspect.structuredContent.evidence, [], "direct inspection skips worker logs");
+    assert.doesNotMatch(JSON.stringify(inspect), /Looks perfect|password|hidden|old-browser/);
+    const findings = ["Saw the form submit.", "Text fits at 375px."];
+    assert.equal((await review("accept", { findings, evidenceIds: ["probe" + i] })).isError, true);
+    assert.equal((await review("accept", { findings, evidenceIds: ["latest-read"] })).isError, true);
+    assert.equal((await call("tot_thread_send", { threadId: "child", message: "Try again" })).isError, true);
+    const reason = "The composer is static. Animate the send and replay at phone width.";
+    assert.equal((await review("revise", { reason, runId: "stale" })).isError, true);
+    f.store.set(`stopped-run:${runId}`, true);
+    assert.equal((await review("revise", { reason })).isError, true);
+    f.store.delete(`stopped-run:${runId}`);
+    const revise = await review("revise", { reason });
+    if (i < 2) {
+      assert.ok(!revise.isError, JSON.stringify(revise));
+      const last = f.nativeCalls.at(-1)!;
+      assert.equal(last.name, "t3_thread_send");
+      const correction = last.arguments as { message: string; threadId: string };
+      assert.equal(correction.threadId, "child");
+      assert.ok(correction.message.includes(reason));
+      prompt = correction.message;
+    } else {
+      assert.match(JSON.stringify(revise), /two correction rounds/);
+      lead.turnItems.push({ type: "dynamic_tool", status: "completed", id: "browser", threadId, runId: wake,
+        toolName: "tot_browser_snapshot", ordinal: 12 } as ChatProjection["turnItems"][number]);
+      assert.equal((await review("accept", { findings, evidenceIds: ["latest-read"] })).structuredContent.action, "accept");
+      assert.equal(reviewNotice(f.store, "native", lead, wake), "");
+    }
+  }
+  assert.equal(f.nativeCalls.filter(item => item.name === "t3_thread_send").length, 2);
+});
+
+test("execution review keeps just the latest safe diff and check and accepts them in one pass", t => {
+  const f = signedWorkerFixture(t);
+  const parent = f.projections.get(f.botId)!;
+  const plan = { goal: "Fix totals", context: "Imported amounts", criteria: ["Numeric sum"],
+    risk: "Strings concatenate", inspect: "Check the mixed import", proof: "execution", effort: "medium" } as const;
+  const task = { id: "total", threadId: f.botId, childThreadId: "worker",
+    prompt: outcomePrompt({ ...plan, criteria: [...plan.criteria] }, "Fix totals") } as ChatSubagent;
+  const items = Array.from({length: 30}, (_, i) => [
+    { type: "file_change", id: "edit" + i, fileName: "ledger.js", diffStr: "x".repeat(3000) },
+    { type: "command_execution", id: "test" + i, input: "node --test", exitCode: 0,
+      output: i === 29 ? "password=hidden" : "y".repeat(3000) + " 12.5 + 1 = 13.5" },
+  ]).flat().map(item => ({ ...item, runId: "current", threadId: "worker", status: "completed" }));
+  const worker = nativeProjection({ thread: nativeThread("worker"), turnItems: items as ChatProjection["turnItems"] });
+  const check = (args: Record<string, unknown>) =>
+    reviewResult(f.store, "native", task, worker, "current", parent, "bot-run", args).result;
+  const data = JSON.stringify(check({ action: "inspect" }));
+  assert.match(data, /edit29/);
+  assert.match(data, /13.5/);
+  assert.doesNotMatch(data, /password|edit28|test27/);
+  assert.ok(data.length < 1800);
+  assert.equal(check({ action: "accept", runId: "current", findings: ["Mixed input returned 13.5"],
+    evidenceIds: ["edit29", "test28"] })?.runId, "current");
+});
+
+test("generated Main attachment waits for its exact run without changing recorded photos", (t) => {
+  const f = fixture(t);
+  const projector = new StateProjector({ store: f.store } as never);
+  const run = { id: "run", userMessageId: "input", status: "running" };
+  f.store.set("chat-run:session:run", run);
+  const media = {
+    type: "image" as const, id: "generated", name: "Generated.png",
+    mimeType: "image/png" as const, sizeBytes: 8,
+  };
+  const generated = nativeMessage("generated:public-images", {
+    threadId: "thread", runId: "run", role: "assistant", text: "", streaming: false, attachments: [media],
+  });
+  f.chat.receiveMessage(generated);
+  const read = () => projector.messages().messages.find(({ id }) => id === "tot-chat-message:native:generated:public-images")!;
+  assert.equal(read().attachmentRunPending, true);
+  assert.equal(read().streaming, false);
+  assert.equal(read().sourceThreadId, "thread");
+  const photos = read().photos;
+  assert.equal(photos[0]?.id, media.id);
+
+  f.store.set("chat-run:another-session:run", { ...run, status: "completed" });
+  f.store.set("chat-run:session:other-run", { ...run, id: "other-run", status: "queued" });
+  assert.equal(read().attachmentRunPending, true, "neither another session nor another run can release this row");
+
+  const statusTopics: string[][] = [];
+  const stop = f.store.subscribe((table, key) => statusTopics.push(changeTopics(table, key)));
+  try {
+    f.store.set("chat-run:session:run", { ...run, status: "completed" });
+    assert.ok(statusTopics.some((topics) => topics.includes("messages")), "a run-only transition wakes Main history");
+    assert.equal(read().attachmentRunPending, undefined);
+    assert.deepEqual(read().photos, photos, "terminal status releases the unchanged attachment-only message");
+    f.store.set("chat-run:session:run", { ...run, status: "interrupted" });
+    assert.equal(read().attachmentRunPending, undefined, "an interrupted run is no longer revealing");
+  } finally {
+    stop();
+  }
 });

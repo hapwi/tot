@@ -103,7 +103,7 @@ fn scope_checks_block_unauthorized_settings_and_usage_without_network() {
     assert!(settings_only.update_provider("codex", "1.0.0").is_err());
     assert!(settings_only.start_host_update("inst-1", "0.5.0").is_err());
 
-    // Full control grants settings:write, t3:connect, and deviceControls, but paired token is still not hostControls.
+    // An approved device has the same settings controls as the host.
     let full = DesktopClient::new(
         "https://tot.example",
         "inst-1",
@@ -115,23 +115,13 @@ fn scope_checks_block_unauthorized_settings_and_usage_without_network() {
     assert!(full.scopes().can_write_settings);
     assert!(full.scopes().can_t3_connect);
     assert!(full.scopes().can_manage_limits);
-    assert!(!full.scopes().can_host_control);
-    // Paired full-control clients still cannot edit host-local provider paths, create providers, or change host Tailscale.
-    assert!(full.create_provider("codex", "codex_work", None).is_err());
-    assert!(
-        full.configure_provider("codex", None, Some("/usr/local/bin/codex"), None, None)
-            .is_err()
-    );
-    assert!(
-        full.configure_provider("codex", None, None, Some("/tmp/codex-home"), None)
-            .is_err()
-    );
-    assert!(
-        full.configure_private_network(true, NetworkMode::System, 8443, None)
-            .is_err()
-    );
-    assert!(!full.scopes().can_host_control);
-    assert!(full.remove_provider("codex").is_err());
+    assert!(full.scopes().can_host_control);
+    assert!(!settings_only.scopes().can_host_control);
+    assert!(settings_only.create_provider("codex", "codex_work", None).is_err());
+    assert!(settings_only.configure_provider("codex", None, Some("/usr/local/bin/codex"), None, None).is_err());
+    assert!(settings_only.configure_provider("codex", None, None, Some("/tmp/codex-home"), None).is_err());
+    assert!(settings_only.configure_private_network(true, NetworkMode::System, 8443, None).is_err());
+    assert!(settings_only.remove_provider("codex").is_err());
 }
 
 #[test]
@@ -596,11 +586,9 @@ fn populated_settings() -> DesktopSurfacesState {
             title: "About you".into(),
         }],
         total: 1,
-        page: 0,
         page_size: 20,
     });
     surfaces.projects_data = Some(ProjectsSnapshot {
-        ready: true,
         error: None,
         projects: vec![ProjectEntry {
             id: "p1".into(),
@@ -646,10 +634,13 @@ fn populated_settings() -> DesktopSurfacesState {
         ..ProvidersSnapshot::default()
     });
     surfaces.app_connections_data = Some(AppConnectionsView {
+        discovered: vec![DiscoveredServer {
+            id: "found-example".into(), name: "Local notes".into(), detail: "notes · Local command".into(),
+            source: "Codex".into(), available: true, local: true,
+        }],
         connections: vec![AppConnectionView {
             id: "c1".into(),
             name: "Linear".into(),
-            url: "https://mcp.linear.app".into(),
             status: "connected".into(),
             detail: "Connected".into(),
             ..AppConnectionView::default()
@@ -766,7 +757,6 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
     surfaces.active = Some(DesktopSurface::Settings);
     surfaces.settings_tab = SettingsTab::Projects;
     surfaces.projects_data = Some(ProjectsSnapshot {
-        ready: true,
         error: None,
         projects: vec![ProjectEntry {
             id: "p1".into(),
@@ -813,14 +803,12 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
         machines: None,
         environments: None,
         host_links: Some(HostLinksSnapshot {
-            origin: "https://tot.example".into(),
             hosts: vec![TotHostLinkEntry {
                 id: "hl-1".into(),
                 label: "Mac Studio".into(),
                 endpoint: "https://mac.tailnet.ts.net".into(),
                 control: true,
                 available: true,
-                expires_at: None,
             }],
         }),
     });
@@ -1073,6 +1061,7 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
             display_name: Some("Codex".into()),
             can_run_child_task: true,
             models: vec![LeadModelOption {
+                supports_audio_input: false,
                 id: "gpt-5".into(),
                 label: Some("GPT-5".into()),
                 options: vec![],
@@ -1173,6 +1162,8 @@ fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker
     };
     let texts: Vec<&str> = elements.iter().filter_map(|el| el.text.as_deref()).collect();
 
+    // Claude can be pinned before the first usage snapshot arrives.
+    assert!(find_rect("provider-pin-claude")[2] > 0.);
     // Confusing old "In use" badge is gone; distinct Lead model & Active worker labels appear.
     assert!(!texts.contains(&"In use"), "old 'In use' badge must not render: {texts:?}");
     assert!(texts.contains(&"Lead model"));
@@ -1638,6 +1629,7 @@ fn live_voice_model_picker_saves_on_the_host() {
 fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
     let path = std::env::temp_dir().join(format!("tot-dictation-settings-{}", uuid::Uuid::new_v4()));
     let mut surfaces = populated_settings();
+    surfaces.record_audio = false;
     surfaces.dictation_settings = Some(settings_personal::DictationSettings::at(path.clone()));
     let mut rt = Runtime::new(
         HarnessState { surfaces },
@@ -1653,14 +1645,28 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
     );
     rt.frame(0.);
     assert!(rt.elements().iter().any(|el| {
-        el.text.as_deref() == Some("The whisper-cli runtime is missing.")
+        el.key.as_deref() == Some("settings-dictation-download")
     }));
+    click_key(&mut rt, "settings-record-audio");
+    assert!(crate::dictation::local::record_audio(&path));
+    click_key(&mut rt, "settings-record-audio");
+    assert!(!crate::dictation::local::record_audio(&path));
     assert!(!crate::dictation::local::cleanup_enabled(&path));
     click_key(&mut rt, "settings-dictation-cleanup");
     assert!(crate::dictation::local::cleanup_enabled(&path));
     click_key(&mut rt, "settings-dictation-cleanup");
     assert!(!crate::dictation::local::cleanup_enabled(&path));
-    std::fs::remove_dir(path).unwrap();
+    for loaded in [true, false, true] {
+        crate::dictation::model::fixture_model(&path, loaded);
+        rt.update(|s, _| {
+            s.surfaces.dictation_settings = Some(settings_personal::DictationSettings::at(path.clone()));
+        });
+        rt.frame(1.);
+        assert_eq!(rt.elements().iter().any(|el| {
+            el.key.as_deref() == Some("settings-dictation-download")
+        }), !loaded);
+    }
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1791,8 +1797,10 @@ fn settings_visual_fixture() {
                 provider_instance_id: "codex-main".into(), driver_kind: "codex".into(),
                 display_name: Some("Codex".into()), can_run_child_task: true,
                 models: vec![LeadModelOption {
+                    supports_audio_input: false,
                     id: "default".into(), label: Some("Default model".into()), options: vec![],
                 }, LeadModelOption {
+                    supports_audio_input: false,
                     id: "extended".into(), label: Some("Extended reasoning model".into()), options: vec![],
                 }],
                 ..LeadModelProvider::default()
@@ -2236,6 +2244,8 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         });
         inspect(&mut rt, "verifying");
         assert!(has_text(&rt, "Verifying update"));
+        std::fs::create_dir_all(env.work_dir.join("stage")).unwrap();
+        std::fs::write(env.work_dir.join("stage/Tot.AppImage"), b"fixture").unwrap();
         rt.update(|s, _| {
             s.surfaces.client_update_phase = ClientUpdatePhase::Ready {
                 offer,
@@ -2522,7 +2532,15 @@ fn a_background_check_downloads_a_regular_release_but_leaves_a_return_to_stable_
     assert!(surfaces.sidebar_update_capsule().is_none(), "the background download stays quiet");
 
     let mut surfaces = populated_settings();
-    surfaces.fleet.coordinates_local_host_override = Some(false);
+    surfaces.desktop_update_channel = snapshot_updates::UpdateChannel::Stable;
+    surfaces.client_update_env.manual_reason = None;
+    surfaces.client_update_phase = ClientUpdatePhase::Idle;
+    surfaces.fleet.coordinates_local_host_override = Some(true);
+    surfaces.apply_background_desktop_check(Ok(Some(offer(false))));
+    assert!(matches!(surfaces.client_update_phase, ClientUpdatePhase::Downloading { .. }));
+    assert!(surfaces.client_update_background && surfaces.fleet.run.is_none());
+    let mut surfaces = populated_settings();
+    surfaces.fleet.coordinates_local_host_override = Some(true);
     surfaces.desktop_update_channel = snapshot_updates::UpdateChannel::Stable;
     surfaces.client_update_env.manual_reason = None;
     surfaces.client_update_phase = ClientUpdatePhase::Idle;

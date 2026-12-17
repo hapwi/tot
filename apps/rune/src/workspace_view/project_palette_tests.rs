@@ -38,12 +38,12 @@ fn focused(rt: &Runtime<State>, key: &str) -> bool {
 }
 
 #[test]
-fn workspace_navigation_keeps_conversations_without_groups() {
+fn workspace_navigation_keeps_chats_projects_and_personas_available() {
     for width in [1280., 390.] {
         let mut rt = runtime((width, 760.));
         rt.update(|s, _| s.sidebar = true);
         settle(&mut rt);
-        assert!(find(&rt, "open-groups").is_none());
+        assert!(find(&rt, "open-groups").is_some());
         press(&mut rt, "open-personas");
         settle(&mut rt);
         assert!(rt.state.show_personas);
@@ -132,6 +132,8 @@ fn settled_project_worker_opens_the_exact_read_only_thread() {
         });
         settle(&mut rt);
         assert!(find(&rt, "team-settled").is_some());
+        press(&mut rt, "team-settled-toggle");
+        settle(&mut rt);
         press(&mut rt, "team-settled/settled-layout");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Worker { project: "notes".into(), thread: "settled-layout".into() });

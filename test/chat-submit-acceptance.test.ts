@@ -158,7 +158,7 @@ for (const state of ["child snapshot", "unconfirmed input"] as const) {
     T3ChatCoordinator.prototype.recover.call(chat);
     assert.equal(command.mock.callCount(), 1);
     const sent = command.mock.calls[0]!.arguments[0];
-    assert.ok(sent.type === "message.dispatch");
+    assert.ok(sent?.type === "message.dispatch");
     assert.equal(sent.messageId, next);
     assert.deepEqual(sent.dispatchMode, { type: "steer_active", targetRunId: "run" });
     assert.equal(store.get(`provider-input:${first}`)?.phase, "uncertain");
@@ -280,7 +280,7 @@ test("a lost user acknowledgement does not replay the first command or hold the 
   await chat.submit("A separate request", next);
   assert.equal(command.mock.callCount(), 1);
   const sent = command.mock.calls[0]!.arguments[0];
-  assert.ok(sent.type === "message.dispatch");
+  assert.ok(sent?.type === "message.dispatch");
   assert.equal(sent.messageId, next);
   assert.deepEqual(sent.dispatchMode, { type: "queue_after_active" });
   assert.deepEqual(store.get(`provider-input:${id}`), previous);
@@ -298,7 +298,7 @@ test("a waiting worker turn accepts a queued message and still honors pending de
   await chat.submit("Also consider this", id);
   await chat.submit("Also consider this", id);
   const sent = command.mock.calls[0]!.arguments[0];
-  assert.ok(sent.type === "message.dispatch");
+  assert.ok(sent?.type === "message.dispatch");
   assert.deepEqual(sent.dispatchMode, { type: "queue_after_active" });
 
   const decision = t.mock.method(chat, "blockingPending", () => [{ blocking: true }] as never);

@@ -1,3 +1,5 @@
+import { isProjectWorkerThread } from "@t3tools/shared/projectWorkerQuestion";
+import { resumeWorkerAssignment } from "../../../../packages/shared/src/totOutcome.ts";
 import { prepareTotConversationOutcomes, totConversationInput } from "../totConversationContext.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -17,7 +19,7 @@ import {
   missingWorkspaceMessage,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Cause from "effect/Cause";
+
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,7 +28,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -113,8 +114,8 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const serverConfig = yield* ServerConfig.ServerConfig;
-    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    yield* ServerConfig.ServerConfig;
+    yield* ServerSettings.ServerSettingsService;
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const projects = yield* ProjectService.ProjectService;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
@@ -630,6 +631,7 @@ export const layer: Layer.Layer<
           });
           return undefined;
         });
+      const measuredContext = latestNativeContextUsage(projection, providerThread);
       let effectiveHandoffs = handoffs;
       const loadedProviderThread = yield* Effect.gen(function* () {
         if (nativeForkTransfer !== undefined) {
@@ -705,6 +707,10 @@ export const layer: Layer.Layer<
               )
             : session.resumeThread({
                 providerThread,
+                ...(measuredContext?.usage.maxTokens &&
+                  modelSelectionsEqual(measuredContext.modelSelection, run.modelSelection)
+                  ? { measuredWindow: measuredContext.usage.maxTokens }
+                  : {}),
                 threadId: projection.thread.id,
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
@@ -809,7 +815,6 @@ export const layer: Layer.Layer<
         return;
       }
       const now = yield* DateTime.now;
-      const measuredContext = latestNativeContextUsage(projection, providerThread);
       const previousSelection =
         measuredContext?.modelSelection ??
         projection.runs.findLast(
@@ -976,6 +981,10 @@ export const layer: Layer.Layer<
         projection.providerTurns,
         projection.attempts,
       );
+      // Codex resumes with empty input by default. Give interrupted workers an
+      // explicit task on the same session, preserving any background loss note.
+      const workerRestart = run.restartContinuationOfRunId !== undefined &&
+        !noteContinuation && isProjectWorkerThread(projection.thread);
       const outcomes = run.restartContinuationOfRunId !== undefined && !noteContinuation
         ? undefined
         : yield* prepareTotConversationOutcomes(
@@ -985,7 +994,7 @@ export const layer: Layer.Layer<
               Effect.as(undefined),
             ),
           ));
-      const userText = yield* totConversationInput(
+      const userText = workerRestart ? resumeWorkerAssignment : yield* totConversationInput(
         projectionStore, input.threadId, message, undefined, outcomes?.prefix,
       );
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
@@ -1221,7 +1230,7 @@ export const layer: Layer.Layer<
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           yield* start({
-            ...(noteContinuation ? promptedInput : turnInput),
+            ...(noteContinuation || workerRestart ? promptedInput : turnInput),
             message: {
               ...turnInput.message,
               text: context === "" ? userText : `${context}\n\nUser message:\n${userText}`,
@@ -1268,7 +1277,7 @@ export const layer: Layer.Layer<
         effectiveHandoffs.length === 0 &&
         missedItems.length === 0 &&
         restartNote === "" &&
-        !noteContinuation
+        !noteContinuation && !workerRestart
           ? session
           : makeDeliverySession(session, startWithHandoffs);
       return runExecution.startRootRun({
@@ -1305,12 +1314,14 @@ export const layer: Layer.Layer<
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         ...(outcomes ? { acknowledgeContext: outcomes.acknowledge } : {}),
+        ...(message.attachments.length ? { attachmentPrompt: message.text } : {}),
         message: {
           messageId: message.id,
           text: userText,
           attachments: message.attachments,
           createdBy: message.createdBy,
           creationSource: message.creationSource,
+          ...(message.context?.totDirectChat ? { totDirectChat: true as const } : {}),
           ...(message.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: message.scheduledTaskId }),

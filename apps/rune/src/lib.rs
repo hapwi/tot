@@ -1,6 +1,7 @@
 mod activity;
 mod attachments;
 mod appearance;
+pub mod performance;
 mod browser;
 mod browser_engine;
 #[cfg(target_os = "linux")]
@@ -26,11 +27,13 @@ mod provider_icons;
 mod transcript;
 #[cfg(not(target_os = "ios"))]
 mod voice;
+#[cfg(not(target_os = "ios"))]
 mod echo;
 mod work_area;
 mod work_area_client;
 mod work_window;
 mod work_area_project;
+mod work_area_context;
 mod work_area_record;
 mod work_area_simulator;
 mod work_area_view;
@@ -81,6 +84,7 @@ const MAIN_REPLY_WAIT: Duration = Duration::from_secs(120);
 fn quiet_with_live_feed(s: &State) -> bool {
     s.chat_updates.as_ref().is_some_and(|updates| updates.connected())
         && s.catalog_error.is_none()
+        && s.catalog.activity_workers_current != Some(false)
         && !activity::main_bot_is_working(s)
         && s.send_started.is_empty()
         && !s.catalog.generating_image
@@ -151,6 +155,7 @@ struct CachedHistory {
     worker_segments: Vec<worker_history::ActivitySegment>,
     cursor: Option<HistoryCursor>,
     job: Latest<Result<HistoryPage, HistoryError>>,
+    foreground: Option<(Instant, worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>)>,
     prefetch_started_at: Option<Arc<OnceLock<Instant>>>,
     loaded: bool,
     position: Option<TranscriptPosition>,
@@ -244,6 +249,7 @@ struct State {
     next_history_read: f64,
     chat_updates: Option<host::chat_updates::ChatUpdates>,
     thread_updates: Option<(History, host::chat_updates::ChatUpdates)>,
+    dismissed_suggestions: std::collections::VecDeque<(String, String)>,
     next_chat_update: f64,
     next_main_chat_update: f64,
     reply_changed: bool,
@@ -344,6 +350,8 @@ struct State {
     /// The native Work area (project tools, launcher, simulator & browser).
     work_area: bool,
     work_area_state: work_area::WorkAreaState,
+    rail_reveal: work_area::Reveal,
+    context_meter: work_area_context::Meter,
     browser: browser::Browser,
     window_actions: work_window::WindowActions,
     /// The Live Voice call with the main chat and the state last drawn for it.
@@ -700,7 +708,7 @@ impl State {
             earlier_conversation: None,
             worker_page_seams: HashSet::new(),
             worker_segments: Vec::new(),
-            position: None, expanded: HashSet::new(), job,
+            position: None, expanded: HashSet::new(), job, foreground: None,
             prefetch_started_at: Some(prefetch_started_at),
         });
     }
@@ -773,6 +781,7 @@ impl State {
         }
         for (id, reply) in self.catalog.project_bots.iter().map(|p| (&p.id, &p.latest_reply_id))
             .chain(self.catalog.personas.iter().map(|p| (&p.id, &p.latest_reply_id)))
+            .chain(self.catalog.groups.iter().map(|g| (&g.id, &g.latest_reply_id)))
         {
             if let Some(reply) = reply {
                 baseline.entry(id.clone()).or_insert_with(|| reply.clone());
@@ -1094,11 +1103,15 @@ impl State {
         }
         let (key, last) = (key.into_owned(), last.to_owned());
         self.post_persona_read(&last);
-        if let Some(store) = &self.read_receipt_store {
-            match store.record_if_current(&key, self.read_receipts.get(&key).map(String::as_str), &last) {
-                Ok(Some(receipts)) => { self.read_receipts = receipts; return true; }
-                Ok(None) | Err(_) => {}
-            }
+        self.record_reply_read(key, last)
+    }
+
+    fn record_reply_read(&mut self, key: String, last: String) -> bool {
+        if let Some(store) = &self.read_receipt_store
+            && let Ok(Some(receipts)) = store.record_if_current(&key, self.read_receipts.get(&key).map(String::as_str), &last)
+        {
+            self.read_receipts = receipts;
+            return true;
         }
         self.read_receipts.insert(key, last);
         if let Some(cache) = &self.startup_cache { cache.write_receipts(&self.read_receipts); }
@@ -1381,6 +1394,7 @@ impl State {
         })
     }
 
+    #[cfg(test)]
     fn jump_to_latest(&mut self, tx: &mut Tx) {
         self.away_from_latest = false;
         if let Some(mut scroll) = self.transcript_scroll.get() {
@@ -1427,7 +1441,16 @@ impl State {
                 .unwrap_or_else(|| "Worker".into());
         }
         if matches!(self.target(), History::Main | History::Thread(_) | History::OwnedWorker { .. } | History::WorkerReference(..)) {
+            // Keep at most one cold project read across a quick switch. A pending
+            // send receipt or a worker read always stays on its original path.
+            let foreground = if matches!(self.target(), History::Thread(_)) && !self.history_loaded
+                && self.worker_history.is_pending() && self.history_tracking().is_none()
+            {
+                for slot in &mut self.recent { slot.foreground = None; }
+                Some((Instant::now(), std::mem::take(&mut self.worker_history)))
+            } else { None };
             self.recent.push_back(CachedHistory {
+                foreground,
                 target: self.target(),
                 messages: std::mem::take(&mut self.messages),
                 earlier: std::mem::take(&mut self.older_messages),
@@ -1473,6 +1496,11 @@ impl State {
         self.worker_history_cached = false;
         if let Some(cached) = cached {
             self.history = cached.job;
+            if let Some((left, read)) = cached.foreground
+                && left.elapsed() < Duration::from_secs(2) && self.history_tracking().is_none()
+            {
+                self.worker_history = read;
+            }
             self.away_from_latest = cached.position.is_some();
             let mut opening = TranscriptOpening::new(cached.position, true);
             opening.cached = cached.loaded;
@@ -1491,7 +1519,9 @@ impl State {
         // A project may have finished loading while another tab was in front.
         // Consume that result before the first frame of this conversation.
         let prefetch_running = fresh_prefetch && self.history.is_pending();
-        let prefetched = self.history.take();
+        let resumed = self.worker_history.take(|| Err(HistoryError::Other("The project read stopped.".into())));
+        let resumed_ok = matches!(resumed, Some(Ok(_)));
+        let prefetched = resumed.or_else(|| self.history.take());
         let awaiting_prefetch = prefetch_running && prefetched.is_none();
         let used_prefetch = if let Some(Ok(page)) = prefetched {
             self.recent_loaded(page);
@@ -1502,7 +1532,7 @@ impl State {
         if matches!(target, History::Thread(_)) && !awaiting_prefetch {
             self.history.cancel();
         }
-        if !awaiting_prefetch && !(used_prefetch && fresh_prefetch) && !self.history_pending() { self.load(); }
+        if !awaiting_prefetch && !(used_prefetch && (fresh_prefetch || resumed_ok)) && !self.history_pending() { self.load(); }
     }
     fn composed_text(&self) -> String {
         std::iter::once(self.editor.text.trim())
@@ -1643,6 +1673,8 @@ impl State {
     }
     fn deliver(&mut self, mut text: String) -> bool {
         if !self.can_chat { return false; }
+        #[cfg(not(target_os = "ios"))]
+        if workspace_view::composer_dictation::recording_error(self, Some(&text)).is_some() { return false; }
         let with_files = self.accepts_attachments() && !self.attachments.entries(&self.page).is_empty();
         // A file still uploading or failed holds the whole message, so nothing goes without it.
         if with_files && !self.attachments.all_ready(&self.page) {
@@ -1655,17 +1687,8 @@ impl State {
         }
         let target = match &self.page {
             Page::Main => {
-                let to = if let Some((to, body)) = workspace_view::composer_commands::leading_address(&text, &self.catalog) {
-                    text = body;
-                    Some(to)
-                } else {
-                    self.composer_commands.selected.clone().or_else(|| {
-                        let id = self.reply_drafts.get(&self.page)?.recipient.as_deref()?;
-                        Some(workspace_view::composer_commands::Recipient::lookup(&self.catalog, id).unwrap_or_else(|| workspace_view::composer_commands::Recipient {
-                            id: id.to_owned(), name: id.to_owned(), project: id.starts_with("project-bot-"),
-                        }))
-                    })
-                };
+                let (to, body) = workspace_view::composer_commands::delivery_address(self, &text);
+                if let Some(body) = body { text = body; }
                 if text.is_empty() && !with_files { return false; }
                 to.map_or(outbox::DeliveryTarget::Main, outbox::DeliveryTarget::Addressed)
             }
@@ -1794,10 +1817,7 @@ impl State {
         }
         let send = self.send_started.get(&Page::Main)?;
         let entry = self.outbox.entries(&Page::Main).iter().find(|entry| entry.id == send.id);
-        match entry.map(|entry| &entry.status) {
-            Some(EntryStatus::Failed(_) | EntryStatus::Queued | EntryStatus::Held) => return None,
-            _ => {}
-        }
+        if let Some(EntryStatus::Failed(_) | EntryStatus::Queued | EntryStatus::Held) = entry.map(|entry| &entry.status) { return None }
         if send.receipt_phase == Some(SendPhase::Unconfirmed) {
             return Some(SendPhase::Unconfirmed);
         }
@@ -1869,7 +1889,7 @@ impl State {
             return persona_working;
         }
         if self.show_groups {
-            return self.catalog.groups.iter().any(|g| !g.working.is_empty());
+            return self.catalog.groups.iter().any(|g| g.routing || !g.working.is_empty());
         }
         if self.show_review {
             return false;
@@ -2079,8 +2099,8 @@ impl State {
             self.terminals_menu.open = false;
         } else if self.changes_menu.open {
             self.changes_menu.open = false;
-        } else if self.pins.close_menu() {
-        } else if self.surfaces.close() {
+        } else if self.pins.close_menu() || self.surfaces.close() {
+            // Escape was consumed by the topmost menu.
         } else if self.narrow.get() && self.sidebar {
             self.sidebar = false;
         } else if self.show_team {
@@ -2191,6 +2211,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.surfaces.appearance.take_font_change() {
+        let (ui, mono) = desktop_families(s.surfaces.appearance.uses_inter());
+        tx.set_font_families(ui, mono);
+    }
     if let Some(startup) = &mut s.local_startup {
         return match startup.take() {
             Some(Ok(())) => {
@@ -2208,11 +2232,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         };
     }
     let mut changed = false;
-    if s.phone_host.as_ref().is_some_and(|phone| (phone.take_channels_request)()) {
-        s.sidebar = true;
-        s.pins.close_menu();
-        changed = true;
-    }
     let mut unread_inputs_changed = false;
     let sends = s.send_started.len();
     let main_pending = s.send_started.get(&Page::Main).is_some_and(|send| s.main_reply_pending(send));
@@ -2229,11 +2248,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = s.refresh.take(|| Err("The channel read could not start.".into())) {
         changed |= s.refreshed(result);
+        // A ready feed can precede the first worker inventory after a restart.
+        // Don't inherit a 30-second idle deadline if the ready event raced a read.
+        if s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false) {
+            s.next_read = s.next_read.min(now + 5.);
+        }
         unread_inputs_changed = true;
     }
     changed |= in_flight::poll(s, now);
     changed |= s.project_context.poll();
-    changed |= workspace_view::group_chat::poll(s);
+    changed |= workspace_view::group_chat::poll(s, tx);
     changed |= workspace_view::review::poll(s);
     let (pins_changed, pin_needs_refresh) =
         s.pins.poll(&mut s.catalog.project_bots, &s.visits);
@@ -2245,6 +2269,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let worker_page = s.worker_history.take(|| Err(HistoryError::Other("The conversation read could not start.".into())));
     let mut fetched = worker_page.or_else(|| s.history.take());
+    changed |= s.thread_updates.as_ref().is_some_and(|(_, feed)| feed.take(host::chat_updates::SUGGESTION));
     let (streamed, reset) = s.thread_updates.as_ref()
         .filter(|(scope, _)| *scope == s.target() && workspace_view::conversation_shown(s))
         .map(|(_, feed)| feed.history()).unwrap_or_default();
@@ -2464,11 +2489,23 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
+    if s.can_chat && s.history_loaded && s.catalog_error.is_none() {
+        let scope = s.target();
+        changed |= s.context_meter.poll(scope, s.messages.last(), &s.host, s.wake.as_ref());
+    } else {
+        changed |= s.context_meter.clear();
+    }
+    if s.work_area && matches!(s.work_area_state.active_tab().map(|t| &t.kind), Some(work_area::WorkTabKind::Context(_))) {
+        let target = s.target();
+        let last = s.messages.last();
+        changed |= s.work_area_state.poll_context(target, last.and_then(|m| m.id.as_deref()), last.is_some_and(|m| m.streaming));
+    }
     if s.work_area_state.take_close_request() {
         s.close_work_area();
         changed = true;
     }
     changed |= s.poll_work_area_reveal(now, tx);
+    changed |= s.rail_reveal.poll(s.rail_hidden, now, tx);
     for project_id in s.work_area_state.take_project_visits() {
         changed |= s.visit_work_area_project(&project_id);
     }
@@ -2540,8 +2577,38 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     browser_changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     changed |= s.browser.release_composer_focus(tx);
-    if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
+    let address = s.browser.tabs.get(s.browser.active)
+        .filter(|_| browser_visible && s.accepts_attachments())
+        .map(|tab| tab.url.as_str()).unwrap_or_default();
+    s.browser.office_tab = s.browser.tabs.get(s.browser.active)
+        .filter(|tab| s.work_area_state.native_document(&tab.url)).map(|tab| tab.id);
+    if let Some((page, result)) = s.work_area_state.document_selection(address, &s.page) {
+        match result {
+            Ok(text) if s.page == page => {
+                let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
+                s.editor.set_caret(s.editor.text.len());
+                s.editor.insert(&format!("{prefix}{text}\n"));
+                if s.work_area_state.bench.overlay() && !s.narrow.get() {
+                    s.work_area_state.mini_chat.open = true;
+                } else if s.narrow.get() {
+                    s.close_work_area();
+                }
+                tx.focus_when_shown("message", false);
+            }
+            Ok(text) => {
+                let draft = s.drafts.entry(page).or_default();
+                if !draft.trim().is_empty() { draft.push_str("\n\n"); }
+                draft.push_str(&text);
+            }
+            Err(message) => s.attachment_note = Some((page, message)),
+        }
+        changed = true;
+    }
+    if let Some((capture, bytes)) = s.browser.take_annotation_image() {
+        let page = capture.target.clone();
+        let context = &capture.context;
         let note = s.attachments.add_png(page.clone(), "Annotation.png", bytes, &s.host, s.wake.as_ref());
+        let finished = note.is_none() && s.browser.finish_annotation(&capture);
         if note.is_none() && !context.trim().is_empty() {
             if s.page == page {
                 let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
@@ -2550,11 +2617,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             } else {
                 let draft = s.drafts.entry(page.clone()).or_default();
                 if !draft.trim().is_empty() { draft.push_str("\n\n"); }
-                draft.push_str(&context);
+                draft.push_str(context);
             }
         }
         s.attachment_note = note.map(|note| (page.clone(), note));
-        if s.page == page && !browser_engine::chromium_requested() {
+        if s.page == page && (finished || !browser_engine::chromium_requested()) {
             if s.work_area_state.bench.overlay() && !s.narrow.get() {
                 s.work_area_state.mini_chat.open = true;
             } else if s.narrow.get() {
@@ -2570,14 +2637,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if let Some(ev) = s.browser.take_workspace_shortcut() {
             changed |= on_key(s, &ev, tx);
         }
-        if let Some(forward) = s.browser.take_cycle() {
-            if work_area::cycle(&mut s.work_area_state, &mut s.browser, forward) {
+        if let Some(forward) = s.browser.take_cycle()
+            && work_area::cycle(&mut s.work_area_state, &mut s.browser, forward) {
                 changed = true;
                 if let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
                     tx.scroll_into_view_in("work-area-strip", key);
                 }
             }
-        }
     }
     changed |= workspace_view::voice_strip::poll(s, tx);
     #[cfg(not(target_os = "ios"))]
@@ -2802,17 +2868,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let colors = s.surfaces.colors(s.last_system_dark.get());
-    let was_animating = s.activity.is_animating();
     let (activity_changed, activity_wake) = s.activity.poll(
         now,
         s.has_visible_working_indicator(),
         s.surfaces.motion_enabled(),
         &colors,
     );
-    // The host update ring is still rasterized in the sidebar view. Chat spinners use live Pixels.
-    changed |= activity_changed || (s.surfaces.sidebar_update_animating()
-        && (if s.narrow.get() { s.sidebar } else { !s.rail_hidden })
-        && (was_animating || activity_wake.is_some()));
+    changed |= activity_changed;
     let evidence = orb::OrbEvidence::from_workspace(
         &s.catalog,
         &s.decisions,
@@ -2941,16 +3003,25 @@ fn setup_workspace(s: &mut State, w: rune::Waker) {
     }
 }
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-struct ChromiumCompositor;
+struct ChromiumCompositor(std::rc::Rc<std::cell::Cell<Option<f64>>>);
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 impl rune::Compositor<State> for ChromiumCompositor {
     fn render(&mut self, frame: &mut rune::Frame<'_, State>) {
+        performance::draw(frame.rt.state.browser.pages().0.len());
+        frame.rt.state.browser.connect_frames(self.0.get(), || frame.rt.surface_waker());
         frame.rt.state.browser.present_drawn_frame(frame.rt.input_scale());
         frame.draw_ui();
     }
 
     fn draws_own(&self) -> bool { false }
+}
+
+struct WorkspaceAccess {
+    can_chat: bool,
+    can_operate: bool,
+    desktop_navigation: bool,
+    hosting_here: bool,
 }
 
 fn workspace(
@@ -2959,16 +3030,13 @@ fn workspace(
     work_area_client: work_area_client::WorkAreaClient,
     can_answer: bool,
     phone_host: Option<PhoneHost>,
-    can_chat: bool,
-    can_operate: bool,
-    desktop_navigation: bool,
-    hosting_here: bool,
+    WorkspaceAccess { can_chat, can_operate, desktop_navigation, hosting_here }: WorkspaceAccess,
     startup: Option<local_startup::Startup>,
 ) -> App<State> {
     let embedded = phone_host.is_some();
     let spec = AppSpec {
         fonts: APP_FONTS,
-        families: APP_FAMILIES,
+        families: if embedded { ("Inter", "OpenMono") } else { device_families() },
         setup: Some(|s: &mut State, wake| {
             s.wake = Some(wake.clone());
             if let Some(startup) = &s.local_startup {
@@ -3008,6 +3076,22 @@ fn workspace(
         state.work_area_state.set_client(work_area_client);
         state.decisions.can_answer = can_answer;
         state.can_operate = can_operate;
+        // Paired iPhone sheets enter the requested surface before the first frame.
+        match state.phone_host.as_ref().map(|phone| phone.initial_page) {
+            Some(1) => state.open_groups(),
+            Some(2) => state.open_review(),
+            Some(page @ 3..=6) => {
+                use desktop_surfaces::{DesktopSurface, SettingsTab};
+                state.open_surface(DesktopSurface::Settings);
+                state.surfaces.select_settings_tab(match page {
+                    3 => SettingsTab::Providers,
+                    4 => SettingsTab::Apps,
+                    5 => SettingsTab::HostDevices,
+                    _ => SettingsTab::Projects,
+                });
+            }
+            _ => {}
+        }
         state.desktop_navigation = desktop_navigation;
         state.window_actions.enabled = !embedded && can_chat;
         state.window_actions.hosting = state.surfaces.scopes().can_control_browser.then_some(hosting_here);
@@ -3031,7 +3115,12 @@ fn workspace(
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     let app = if browser_engine::chromium_requested() {
         let mut fetch = Some(browser_engine::chromium::prefetch);
-        app.compositor(ChromiumCompositor).on_frame_drawn(move |_| {
+        let refresh = std::rc::Rc::new(std::cell::Cell::new(None));
+        app.compositor(ChromiumCompositor(refresh.clone()))
+        .on_frame_encoded(move |frame| {
+            if let Some(hz) = frame.refresh_hz() { refresh.set(Some(hz)); }
+        })
+        .on_frame_drawn(move |_| {
             if let Some(start) = fetch.take() {
                 start();
             }
@@ -3089,6 +3178,7 @@ impl State {
             next_history_read: 0.,
             chat_updates: None,
             thread_updates: None,
+            dismissed_suggestions: Default::default(),
             next_chat_update: 0.,
             next_main_chat_update: 0.,
             reply_changed: false,
@@ -3180,6 +3270,8 @@ impl State {
             update_decision_focus: None,
             work_area: false,
             work_area_state,
+            rail_reveal: Default::default(),
+            context_meter: Default::default(),
             browser: browser::Browser::new(),
             window_actions: Default::default(),
             voice: None,
@@ -3206,7 +3298,12 @@ pub fn run(connection: Connection) -> Result<(), String> {
         None,
     )?;
     let can_answer = decisions::can_answer_from_scopes(None, !connection.access_token.is_empty());
-    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, None, true, true, false, false, None).run();
+    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, None, WorkspaceAccess {
+            can_chat: true,
+            can_operate: true,
+            desktop_navigation: false,
+            hosting_here: false,
+        }, None).run();
     Ok(())
 }
 
@@ -3314,7 +3411,7 @@ fn run_desktop_window(
     if let Some(startup) = &mut startup {
         startup.start();
     }
-    let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here, startup);
+    let app = workspace(host, client, work_area_client, can_answer, None, WorkspaceAccess { can_chat, can_operate, desktop_navigation: navigation, hosting_here }, startup);
     if hosting_here && !rune::is_headless() {
         run_hosting_window(app, quit)
     } else {
@@ -3387,7 +3484,15 @@ pub const APP_FONTS: &[&[u8]] = &[
     include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Regular.ttf"),
     include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Medium.ttf"),
 ];
-pub const APP_FAMILIES: (&str, &str) = ("Inter", "OpenMono");
+pub const APP_FAMILIES: (&str, &str) = ("OpenMono, Inter", "OpenMono");
+
+fn desktop_families(inter: bool) -> (&'static str, &'static str) {
+    if inter { ("Inter", "OpenMono") } else { APP_FAMILIES }
+}
+
+pub fn device_families() -> (&'static str, &'static str) {
+    desktop_families(appearance::default_device_storage_path().as_deref().is_none_or(appearance::read_inter))
+}
 
 pub use appearance::ThemeColors;
 
@@ -3403,12 +3508,8 @@ pub fn device_theme_colors(system_dark: bool) -> ThemeColors {
 /// Tot's canonical animated orb for a window without a workspace (the setup window). It
 /// follows the same reduced-motion and active-window rules, and shows work only while the
 /// window is doing some.
+#[derive(Default)]
 pub struct SetupOrb(orb::OrbController);
-impl Default for SetupOrb {
-    fn default() -> Self {
-        Self(orb::OrbController::new())
-    }
-}
 impl SetupOrb {
     /// Call at the start of the view with Rune's system reduced-motion setting.
     pub fn begin_view(&self, system_reduced_motion: bool) {
@@ -3448,7 +3549,7 @@ enum PhoneDestination {
 struct PhoneHost {
     visible: Box<dyn Fn() -> bool>,
     open: Box<dyn Fn(PhoneDestination)>,
-    take_channels_request: Box<dyn Fn() -> bool>,
+    initial_page: u8,
 }
 
 /// Share Rune's exact palette with the native iPhone activity drawers, without mounting
@@ -3476,7 +3577,7 @@ pub unsafe extern "C" fn tot_rune_activity_palette(
 pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
     context: *const std::ffi::c_void, is_visible: extern "C" fn(*const std::ffi::c_void) -> u8,
     open_destination: extern "C" fn(*const std::ffi::c_void, u8),
-    take_channels_request: extern "C" fn(*const std::ffi::c_void) -> u8) -> *mut std::ffi::c_void {
+    initial_page: u8) -> *mut std::ffi::c_void {
     if data.is_null() || len == 0 || len > 65536 {
         return std::ptr::null_mut();
     }
@@ -3489,9 +3590,9 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
             let phone = PhoneHost {
                 visible: Box::new(move || is_visible(context) != 0),
                 open: Box::new(move |destination| open_destination(context, destination as u8)),
-                take_channels_request: Box::new(move || take_channels_request(context) != 0),
+                initial_page,
             };
-            workspace(host, client, work_area_client, can_answer, Some(phone), can_chat, can_operate, false, false, None)
+            workspace(host, client, work_area_client, can_answer, Some(phone), WorkspaceAccess { can_chat, can_operate, desktop_navigation: false, hosting_here: false }, None)
         })
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())

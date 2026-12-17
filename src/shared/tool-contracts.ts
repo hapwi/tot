@@ -389,7 +389,7 @@ type ChatRecord27 = {
 export type TotToolArguments = {
   tot_routine: ChatRecord2;
   tot_act_as: ChatRecord3;
-  tot_groups: { action: "list" | "read" | "post" | "create"; id?: string; text?: string; name?: string; members?: string[]; project?: string };
+  tot_groups: { action: "list" | "read" | "post" | "create"; id?: string; text?: string; name?: string; members?: string[]; project?: string; goal?: string };
   tot_ui_theme: {
     action: "read" | "append" | "set" | "undo" | "reset";
     offset?: number;
@@ -412,6 +412,15 @@ export type TotToolArguments = {
   tot_wake: ChatRecord6;
   tot_attach_proof: ChatRecord7;
   tot_attach_image: { paths: Array<string>; caption?: string };
+  tot_office: {
+    action: "open" | "schema" | "call" | "save" | "close" | "delete" | "restore";
+    path: string;
+    attachment?: boolean;
+    operation?: string;
+    params?: string;
+    revision?: string;
+    restoreKey?: string;
+  };
   tot_attach_file: { paths: Array<string>; caption?: string };
   tot_task_pr: { action: "link" | "unlink" | "read"; taskId?: string; url?: string };
   tot_lifecycle: ChatRecord10;

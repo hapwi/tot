@@ -43,7 +43,7 @@ test("remote T3 project and media paths do not read colliding files on the Tot h
     { itemId: "visual", type: "dynamic_tool", status: "completed", text: JSON.stringify(tool) },
   ]);
   const ref = store.get("artifacts:work")![0];
-  assert.equal(store.get(`artifact:${ref.id}`)!.html, `<img src="${image}">`);
+  assert.equal(store.get<{ html: string }>(`artifact:${ref.id}`)!.html, `<img src="${image}">`);
   store.set("connection", { endpoint: "http://127.0.0.1:3773", environmentId: "remote" });
   const file = await projectFile(store, "project", "README.md");
   assert.ok("text" in file);

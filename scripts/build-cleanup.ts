@@ -218,6 +218,8 @@ export function cleanupPublishedInstallers(
     target === "linux-x64"
       ? [`${base}.zip`, `${base}.AppImage`]
       : [`${base}.zip`, `${base}.zip.blockmap`];
+  if (target === "darwin-arm64" && proof.assets.some((a: { name: string }) => a.name === `${base}.dmg`))
+    names.push(`${base}.dmg`);
   const paths: string[] = [];
   for (const name of names) {
     const path = outputPath(root, join(directory, name));

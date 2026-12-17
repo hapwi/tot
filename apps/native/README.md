@@ -12,15 +12,15 @@ Run `python3 apps/native/Tools/generate-project.py` after adding Swift files. Co
 
 The shared iPhone simulator uses the same `dev.tot.native` app identity for every revision so installing a new build replaces the old one without clearing its data. Use build numbers to distinguish revisions. Use the [simulator QA runner](../../docs/build-storage.md#iphone-simulator-qa) for repeat tests on a dedicated simulator. Only override `TOT_IOS_SIMULATOR_BUNDLE_ID` on a dedicated simulator when a test explicitly needs isolated app data.
 
-The main conversation keeps its native Liquid Glass composer and dictation. Channels and project conversations render on the iPhone in Rune at the device display scale, with the same host state. On the build Mac, install Rust and the iPhone and simulator targets with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. Intel simulators additionally need `x86_64-apple-ios`. Xcode builds the locked crate as a target dependency.
+The main conversation keeps its native Liquid Glass composer and dictation. Project and persona conversations use SwiftUI. Chats and Review use native SwiftUI lists and detail screens. Advanced host settings editors open in a separate full-screen Rune workspace. The iOS target excludes desktop Chromium and desktop microphone processing. On the build Mac, install Rust and the iPhone and simulator targets with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. Intel simulators additionally need `x86_64-apple-ios`. Xcode builds the locked crate as a target dependency.
 
-Xcode’s “Bundle native resources” phase builds the shared orb, limits, thread and composer logic and theme palette using Node and the repository’s locked JavaScript dependencies. When Xcode runs on a separate Mac, build the resources in the checkout with `apps/native/Tools/build-panels.sh /absolute/output/directory`, copy that directory to the Mac, and pass `TOT_IOS_PREBUILT_PANELS=/absolute/copied/directory` to xcodebuild.
+The shared orb, limits, thread, composer, theme palette and brand assets are generated with Node and the repository’s locked dependencies before Xcode starts. The wrapper below builds those inputs locally, then Xcode’s sandboxed “Bundle native resources” phase packages only the generated files. For Xcode’s GUI or a separate Mac, run `apps/native/Tools/build-panels.sh /absolute/output/directory` in the checkout and copy the entire result if needed. Set `TOT_IOS_PREBUILT_PANELS` to that absolute path in `Config/Local.xcconfig` for the GUI or pass it as an Xcode command-line build setting.
 
 On the Mac, from this directory:
 
 ```sh
 Tests/run-protocol-checks.sh
-xcodebuild -project Tot.xcodeproj -scheme 'Tot iOS' -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+Tools/xcodebuild.sh -project Tot.xcodeproj -scheme 'Tot iOS' -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
 ```
 
 From the repository root, `node apps/native/Tests/check-contract.mjs .` checks the client calls against current Tot route/scopes and companion tables. This is a source contract check, not live acceptance.

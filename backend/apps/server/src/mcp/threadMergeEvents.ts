@@ -35,7 +35,7 @@ function mergeInWindow(link: ThreadPullRequestLink, since: number, until: number
 
 export function mergedPullRequests(
   notice: MergeNotice,
-  thread: OrchestrationV2ThreadShell,
+  thread: Pick<OrchestrationV2ThreadShell, "id" | "pullRequests" | "linkedPullRequest">,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
   workers: ReadonlyMap<ThreadId, OrchestrationV2AppThread>,
 ): OrchestratorMcpMergedPullRequest[] {

@@ -63,7 +63,7 @@ function generatedOverview(call: CallEnd, source: CallSource[], result: unknown)
     const phrase = normalized(text);
     if (phrase.length >= 40 && utterances.some((utterance) => utterance.includes(phrase)))
       throw new Error(unavailable);
-    return text.replace(/[\\`*_~\[\]<>!]/g, "\\$&");
+    return text.replace(/[\\`*_~[\]<>!]/g, "\\$&");
   };
   const section = (label: string, value: unknown) => {
     if (!Array.isArray(value)) return [];
@@ -170,7 +170,7 @@ export class VoiceCallThreads {
       }
       this.save(id, receipt);
       await this.flush();
-      return receipt.failed ? "failed" : this.pending.has(id) ? "queued" : "posted";
+      return receipt.state === "ready" && receipt.failed ? "failed" : this.pending.has(id) ? "queued" : "posted";
     };
     return {
       id,

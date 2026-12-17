@@ -1,5 +1,5 @@
 import { isRecord, errorMessage } from "./shared/json.ts";
-import type { InputQuestion } from "../web/src/lib/api.ts";
+import type { InputQuestion } from "../native-viewers/src/lib/api.ts";
 import type { CoordinatorRow, WorkRow } from "./shared/records.ts";
 import type { PendingInputRecord, PendingAnswerInput } from "./shared/pending-input.ts";
 /**

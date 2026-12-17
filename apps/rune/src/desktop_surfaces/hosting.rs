@@ -346,15 +346,14 @@ pub fn start_host_update_controller(
         let mut prepared: Option<(String, PreparedHost)> = None;
         let mut last_error: Option<(String, String)> = None;
         loop {
-            if let Ok(result) = rx.try_recv() {
-                if let Some((id, _)) = active.take() {
+            if let Ok(result) = rx.try_recv()
+                && let Some((id, _)) = active.take() {
                     match result {
                         Ok(Some(stage)) => prepared = Some((id, stage)),
                         Ok(None) => {}
                         Err(error) => last_error = Some((id, error)),
                     }
                 }
-            }
             let report = if let Some((id, error)) = &last_error {
                 json!({"requestId":id,"phase":"error","error":error})
             } else if let Some((id, _)) = &prepared {

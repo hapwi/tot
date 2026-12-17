@@ -3,6 +3,8 @@
     "target": "ES2023",
     "lib": [
       "ES2024",
+      "ESNext.Array",
+      "ESNext.Iterator",
       "DOM",
       "DOM.Iterable"
     ],
@@ -20,10 +22,10 @@
     ],
     "paths": {
       "@/*": [
-        "./web/src/*"
+        "./native-viewers/src/*"
       ],
       "@tot/*": [
-        "./web/src/*"
+        "./native-viewers/src/*"
       ]
     }
   },
@@ -31,9 +33,7 @@
     "src",
     "scripts",
     "test",
-    "desktop",
-    "public",
-    "web/src",
+    "native-viewers/src",
     "vite.config.ts"
   ],
   // Backend test sources, type-checked inside the backend package.

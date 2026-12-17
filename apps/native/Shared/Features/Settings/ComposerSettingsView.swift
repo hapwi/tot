@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ComposerSettingsView: View {
     var showsDone = true
+    var worker = false
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -14,20 +15,29 @@ struct ComposerSettingsView: View {
 
     private struct ProviderRoute: Hashable { let id: String }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var blocked: Bool { saving || store.modelSettingsBlocker != nil }
+    private var selection: ComposerConfiguration.Selection? {
+        worker ? store.state?.preferences.workerModel : store.state?.selection
+    }
+    private var selectedModel: ComposerConfiguration.Model? {
+        store.composerProviders.first { $0.id == selection?.providerId }?.models.first { $0.id == selection?.modelId }
+    }
+    private var blocker: String? { worker ? store.workerSettingsBlocker : store.modelSettingsBlocker }
+    private var favorites: [ComposerConfiguration.Selection] { store.state?.preferences.favoriteModels ?? [] }
+    private var blocked: Bool { saving || blocker != nil }
     private var connectedProviders: [ComposerConfiguration.Provider] {
         ComposerConfiguration.connectedProviders(store.composerProviders, access: store.state?.coordinator?.providerAccess)
+            .filter { !worker || $0.canRunChildTask != false }
     }
 
     var body: some View {
         Form {
             Section("Selected model") {
-                if let selection = store.state?.selection {
+                if let selection = selection {
                     let provider = store.composerProviders.first { $0.id == selection.providerId }
                     HStack(spacing: 12) {
-                        ProviderMark(driver: store.selectedDriver ?? selection.providerId, size: 24)
+                        ProviderMark(driver: provider?.driverKind ?? selection.providerId, size: 24)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(store.modelLabel).font(.tot(.body, weight: .medium))
+                            Text(selectedModel?.label ?? selection.modelTitle ?? selection.modelId).font(.tot(.body, weight: .medium))
                             Text(provider?.displayName ?? selection.providerId).font(.tot(.footnote)).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -36,9 +46,19 @@ struct ComposerSettingsView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("tot.models.selected")
                 } else {
-                    Text("No model selected").foregroundStyle(.secondary)
+                    Text(worker ? "Follow Tot" : "No model selected").foregroundStyle(.secondary)
                 }
             }.listRowBackground(theme.card)
+            if worker, selection != nil {
+                Button("Follow Tot") {
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do { try await store.saveWorkerModel(nil); error = nil }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(blocked)
+            }
             notices
             if !connectedProviders.isEmpty {
                 Section {
@@ -58,19 +78,28 @@ struct ComposerSettingsView: View {
                 }.listRowBackground(theme.card)
             }
             if search.isEmpty {
+                if !favorites.isEmpty {
+                    Section("Favorites") {
+                        ForEach(connectedProviders) { provider in
+                            ForEach(provider.models.filter { isFavorite(provider.id, $0.id) }) { model in
+                                modelRow(model, provider: provider.id)
+                            }
+                        }
+                    }.listRowBackground(theme.card)
+                }
                 providers
             } else {
                 searchResults
             }
-            if search.isEmpty, let selected = store.state?.selection, let model = store.composerModel,
+            if search.isEmpty, let selected = selection, let model = selectedModel,
                !(model.options ?? []).isEmpty || selected.runtimeMode != nil {
                 Section("Model settings") {
                     ForEach(model.options ?? []) { option in
                         if option.type == "boolean" {
                             PhoneToggle(option.label, isOn: Binding(
-                                get: { pendingBoolean[option.id] ?? ((store.state?.selection?.options?[option.id] ?? option.currentValue) == .flag(true)) },
+                                get: { pendingBoolean[option.id] ?? ((selection?.options?[option.id] ?? option.currentValue) == .flag(true)) },
                                 set: { value in change(provider: selected.providerId, model: selected.modelId, option: (option.id, .flag(value))) }
-                            )).disabled(saving || store.modelSettingsBlocker != nil)
+                            )).disabled(saving || blocker != nil)
                         } else {
                             Menu {
                                 ForEach(option.options ?? []) { choice in
@@ -105,7 +134,7 @@ struct ComposerSettingsView: View {
         }
         .phoneListSurface()
         .scrollDismissesKeyboard(.immediately)
-        .navigationTitle("Model & options").inlineNavigationTitle()
+        .navigationTitle(worker ? "Worker model" : "Model & options").inlineNavigationTitle()
         .toolbar { if showsDone { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
         .navigationDestination(item: $providerRoute) { route in providerModels(route) }
     }
@@ -113,7 +142,7 @@ struct ComposerSettingsView: View {
     @ViewBuilder
     private var notices: some View {
         if let error { Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card) }
-        if let reason = store.modelSettingsBlocker {
+        if let reason = blocker {
             Section { Text(reason).font(.callout).foregroundStyle(.secondary) }.listRowBackground(theme.card)
         }
     }
@@ -180,24 +209,47 @@ struct ComposerSettingsView: View {
     }
 
     private func modelRow(_ model: ComposerConfiguration.Model, provider: String) -> some View {
-        let selected = provider == store.state?.selection?.providerId && model.id == store.state?.selection?.modelId
-        return Button { change(provider: provider, model: model.id) } label: {
-            HStack {
-                Text(model.label ?? model.id).multilineTextAlignment(.leading)
-                Spacer()
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+        let selected = provider == selection?.providerId && model.id == selection?.modelId
+        let starred = isFavorite(provider, model.id)
+        return HStack(spacing: 8) {
+            Button { change(provider: provider, model: model.id) } label: {
+                HStack {
+                    Text(model.label ?? model.id).multilineTextAlignment(.leading)
+                    Spacer()
+                    if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                }
+                .foregroundStyle(theme.foreground)
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .contentShape(.rect)
             }
-            .foregroundStyle(theme.foreground)
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-            .contentShape(.rect)
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .disabled(blocked)
+            Button {
+                var rows = favorites.filter { $0.providerId != provider || $0.modelId != model.id }
+                    .map { ["providerId": $0.providerId, "modelId": $0.modelId] }
+                if !starred { rows.append(["providerId": provider, "modelId": model.id]) }
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do { try await store.preferences(["favoriteModels": rows]); error = nil }
+                    catch { self.error = error.localizedDescription }
+                }
+            } label: {
+                Image(systemName: starred ? "star.fill" : "star").frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(starred ? "Remove from favorites" : "Add to favorites")
+            .disabled(saving || store.connection?.fullControl != true || store.phase != "Connected")
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(blocked)
+    }
+
+    private func isFavorite(_ provider: String, _ model: String) -> Bool {
+        favorites.contains { $0.providerId == provider && $0.modelId == model }
     }
 
     private func valueLabel(_ option: ComposerConfiguration.Option) -> String {
-        let value = store.state?.selection?.options?[option.id] ?? option.currentValue
+        let value = selection?.options?[option.id] ?? option.currentValue
         if case .some(.text(let id)) = value, let choice = option.options?.first(where: { $0.id == id }) { return choice.label }
         return value?.label ?? "Default"
     }
@@ -207,7 +259,7 @@ struct ComposerSettingsView: View {
         Task {
             defer { saving = false; if let (id, _) = option { pendingBoolean[id] = nil } }
             do {
-                try await store.selectModel(providerID: provider, modelID: model, option: option)
+                try await store.selectModel(providerID: provider, modelID: model, worker: worker, option: option)
                 error = nil
                 if option == nil { searchFocused = false; providerRoute = nil; query = "" }
             }

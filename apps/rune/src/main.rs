@@ -32,6 +32,8 @@ fn main() -> std::process::ExitCode {
     // Normal quit waits for shutdown. Pipe EOF also reaches the supervisor on a hard exit.
     rune::fast_exit(local_host::shutdown);
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    tot_rune::performance::start();
     exit(entry::run(&args))
 }
 

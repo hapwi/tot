@@ -27,7 +27,7 @@ import type {
   ReleaseEvent,
   PullRequest,
   VisualArtifact,
-} from "../../web/src/lib/api.ts";
+} from "../../native-viewers/src/lib/api.ts";
 import type { T3ToolOutput } from "./t3-contracts.ts";
 import type {
   OrderedPlan,

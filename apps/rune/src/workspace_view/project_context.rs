@@ -144,7 +144,7 @@ pub(super) fn button(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     let id = project.project_id.clone()?;
     let selected = s.project_context.project.as_ref() == Some(&id);
     let name = if selected { "Hide project knowledge" } else { "Project knowledge" };
-    let compact = s.embedded || s.narrow.get();
+    let compact = s.embedded;
     let button = row().key("project-context-open").h(if compact { 44. } else { 28. })
         .px(if compact { 12. } else { 8. }).gap(6.).items_center().radius(8.).continuous_corners()
         .hover_fill(c.hover).role("button").label(name)
@@ -284,12 +284,12 @@ fn memory_section(s: &State, project: &str, hit: f32, c: &Colors) -> El {
     section
 }
 
-pub(super) fn view(s: &State, c: &Colors, docked: bool) -> El {
+pub(super) fn view(s: &State, c: &Colors) -> El {
     let panel = &s.project_context;
     let busy = panel.job.is_pending();
     let hit = if s.embedded || s.narrow.get() { 44. } else { 28. };
     let header = panel_header(c)
-        .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 14. }).pr(10.)
+        .pl(14.).pr(10.)
         .gap(7.)
         .child(glyph(&BOOK_OPEN, 16., c.secondary))
         .child(label("Project knowledge", TITLE, c.text).grow(1.).min_w(0.).max_lines(1))

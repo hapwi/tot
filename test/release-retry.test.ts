@@ -12,7 +12,8 @@ const fakeGithub = String.raw`#!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-const file = process.env.RELEASE_FIXTURE;
+const isPublic = process.argv.some(a=>a.includes("repos/hapwi/tot-releases"));
+const file = process.env.RELEASE_FIXTURE + (isPublic ? ".public" : "");
 const state = JSON.parse(fs.readFileSync(file, 'utf8'));
 const args = process.argv.slice(2);
 const option = name => args[args.indexOf(name) + 1];
@@ -24,7 +25,9 @@ try {
     const method = args.includes('--method') ? option('--method') : 'GET';
     if (method !== 'GET') state.writes.push({method, endpoint});
     if (state.lookupFailure && method === 'GET') throw Error('GitHub unavailable');
-    if (endpoint.includes('/git/matching-refs/')) {
+    if (endpoint === 'repos/hapwi/tot-releases') result = {full_name:'hapwi/tot-releases',private:false,permissions:{push:true}};
+    else if (endpoint.endsWith('/git/ref/heads/main')) result = {object:{sha:'a'.repeat(40)}};
+    else if (endpoint.includes('/git/matching-refs/')) {
       result = state.tag ? [{ref: 'refs/tags/v1.2.3', object: state.tag}] : [];
     } else if (endpoint.includes('/git/tags/')) {
       result = {object: state.tagObject};
@@ -34,12 +37,13 @@ try {
       result = {object: state.tag};
     } else if (/\/releases\?/.test(endpoint)) {
       result = [[...(state.history ?? []), ...(state.release ? [state.release] : [])]];
+      if (isPublic) result = result.flat();
     } else if (endpoint.endsWith('/releases') && method === 'POST') {
       state.release = {...input(), id: 42, created_at: '2026-11-01', published_at: null, assets: []};
       result = state.release;
     } else if (endpoint.includes('/releases/assets/') && method === 'GET') {
       const asset = state.release.assets.find(a => a.id === Number(endpoint.split('/').at(-1)));
-      result = JSON.parse(Buffer.from(asset.bytes, 'base64').toString());
+      process.stdout.write(Buffer.from(asset.bytes, 'base64'));
     } else if (endpoint.includes('/releases/assets/') && method === 'DELETE') {
       const id = Number(endpoint.split('/').at(-1));
       state.release.assets = state.release.assets.filter(a => a.id !== id);
@@ -55,6 +59,7 @@ try {
           const patch = input();
           if (!patch.tag_name) state.release.tag_name = 'untagged-placeholder';
           Object.assign(state.release, patch);
+          if (patch.draft === false) state.release.published_at = "2026-11-01";
         }
         else {
           if (state.failPublication) {
@@ -94,6 +99,7 @@ function fixture(t: test.TestContext) {
   const statePath = join(root, "github.json");
   const save = (state: object) => writeFileSync(statePath, JSON.stringify(state));
   save({ release: null, tag: null, assetId: 0, writes: [] });
+  writeFileSync(statePath + ".public", readFileSync(statePath));
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -138,13 +144,16 @@ function fixture(t: test.TestContext) {
         `${base}.sha256`,
         ...(target === "linux-x64"
           ? [`${base}.AppImage`, "latest-linux.yml"]
-          : [`${base}.zip.blockmap`]),
+          : [`${base}.zip.blockmap`, `${base}.dmg`]),
       ])
         writeFileSync(join(dir, name), "package");
       writeFileSync(
         join(dir, `${base}.manifest.json`),
         JSON.stringify({
           version: "1.2.3",
+          hostProgram: "javascript-v1",
+          signing: "Developer ID Application: Fixture (0123456789)",
+          notarization: "Notarized and stapled",
           sourceCommit: sha,
           sourceTag: "v1.2.3",
           platform: target.split("-")[0],
@@ -152,7 +161,7 @@ function fixture(t: test.TestContext) {
           sha256: digest,
           ...(target === "linux-x64"
             ? { appImage: `${base}.AppImage`, appImageSha256: digest }
-            : { blockmap: `${base}.zip.blockmap`, blockmapSha256: digest }),
+            : { dmg: `${base}.dmg`, dmgSha256: digest, blockmap: `${base}.zip.blockmap`, blockmapSha256: digest }),
         }),
       );
     }
@@ -195,7 +204,17 @@ test("unpublished failed attempts retain their version, replace stale draft asse
   assert.equal(published.release.draft, false);
   assert.equal(published.release.prerelease, false);
   assert.equal(published.release.latest, true);
-  assert.equal(published.release.assets.length, 10);
+  assert.equal(published.release.assets.length, 11);
+  const mirror = JSON.parse(readFileSync(join(f.root, "github.json.public"), "utf8"));
+  assert.equal(mirror.tag.sha, "a".repeat(40));
+  assert.equal(mirror.release.tag_name, "v1.2.3");
+  assert.equal(mirror.release.draft, false);
+  assert.equal(mirror.release.assets.length, 10);
+  assert.ok(mirror.release.assets.some((a: {name: string}) => a.name === "Tot-1.2.3-darwin-arm64.dmg"));
+  assert.doesNotMatch(mirror.release.body, /Attempt:/);
+  assert.deepEqual(mirror.release.assets.map((a: {digest:string}) => a.digest).sort(),
+    published.release.assets.filter((a: {name:string}) => a.name !== "install.sh")
+      .map((a: {digest:string}) => a.digest).sort());
   for (const action of ["prepare", "upload", "publish"]) {
     const result = f.run(action, corrected, action === "upload" ? "linux-x64" : undefined);
     assert.notEqual(result.status, 0);

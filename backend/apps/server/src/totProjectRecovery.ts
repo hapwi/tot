@@ -1,4 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The Promise-based recovery hook reads a local key and signs exact bytes via Node.
 import { createHmac } from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The Promise-based recovery hook reads a local key and signs exact bytes via Node.
 import { readFile } from "node:fs/promises";
 
 export type ProjectRecoveryClaim = {
@@ -19,6 +21,7 @@ export async function checkTotProjectRecovery(claim: ProjectRecoveryClaim): Prom
   if (!gateway || !keyFile) return false;
   const body = JSON.stringify(claim);
   const key = (await readFile(keyFile, "utf8")).trim();
+  // @effect-diagnostics-next-line globalFetch:off -- Recovery uses the host Fetch implementation with an AbortSignal deadline.
   const response = await fetch(new URL("/chat/project-limit-recovery", gateway), {
     method: "POST",
     headers: { authorization: `Bearer ${projectRecoveryProof(key, body)}`, "content-type": "application/json" },

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { createServer } from "node:net";
 import { createServer as httpServer } from "node:http";
-import { spawn } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdir, writeFile, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openTerminalPreviewRelay } from "../src/chat/terminal-preview-relay.ts";
 import { once } from "node:events";
-import { AgentTerminals } from "../src/chat/agent-terminals.ts";
+import { AgentTerminals, previewEnvironment } from "../src/chat/agent-terminals.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatMethods } from "../src/shared/chat-contracts.ts";
 import { previewRoutes } from "../src/private-network.ts";
@@ -442,11 +442,15 @@ test("a project bot can directly start its checkout server and manage same-proje
     /full-access/,
   );
   const first = invoke(start);
+  await assert.rejects(invoke({ ...start, name: "Another title", command: "vp run dev --host 0.0.0.0" }), /starting/);
   await assert.rejects(invoke(start), /starting/);
   await first;
   await invoke(start);
   assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
   assert.equal(rows[0]?.cwd, "/checkout");
+  const renamed = await invoke({ ...start, name: "Daily Golf 3D preview", command: "vp run dev --host example.ts.net --port 5174" });
+  assert.deepEqual(renamed, { threadId: "worker", terminalId: rows[0]?.terminalId, status: "running", reused: true });
+  assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
   rows.push({ terminalId: "user-shell", status: "running" }, { ...rows[0], status: "exited" });
   assert.equal(await service.runningCount(), 1);
   rows.splice(1);
@@ -471,6 +475,8 @@ test("a project bot can directly start its checkout server and manage same-proje
   await assert.rejects(invoke(read, "Tot", true), /matches more than one thread/);
   const fromBot = (args: Record<string, unknown>) =>
     service.call(session("project-bot"), args, false, () => {}, "project");
+  assert.deepEqual(await fromBot({ ...start, name: "Shared app" }), renamed);
+  assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
   const bot = session("project-bot");
   bot.thread.worktreePath = null;
   const direct = await service.call(bot, { ...start, name: "Project app" }, false, () => {}, "project");
@@ -555,4 +561,196 @@ test("a saved script starts in the exact worker checkout and Plan never runs it"
   assert.equal(stdout, "ok:" + worktree);
   thread.interactionMode = "plan";
   await assert.rejects(terminal.call(projection, { action: "start", scriptId: "check" }, false, () => {}), /full-access execution/);
+});
+
+test("preview environment fills missing development settings only in the same repo", async t => {
+  const root = await mkdtemp(join(tmpdir(), "tot-env-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  const cwd = join(root, "preview");
+  await mkdir(cwd);
+  await writeFile(join(root, ".env.local"), "CONVEX_DEPLOYMENT=dev:test\nNEXT_PUBLIC_CONVEX_URL=https://test\nPATH=bad\nCONVEX_DEPLOY_KEY=private");
+  await writeFile(join(cwd, ".env.local"), "NEXT_PUBLIC_CONVEX_URL=https://override");
+  for (const command of ["cvx", "npm run dev", "npx convex dev"])
+    assert.deepEqual(await previewEnvironment(root, cwd, command), { env: { CONVEX_DEPLOYMENT: "dev:test" } });
+  assert.deepEqual(await previewEnvironment(root, cwd, "cvx && env"), {});
+  execFileSync("git", ["init", "-q", cwd]);
+  assert.deepEqual(await previewEnvironment(root, cwd, "cvx"), {});
+});
+
+test("passive live-page polling shares work and failures do not poison the cache", async (t) => {
+  const service = new AgentTerminals({} as T3ChatClient);
+  let scans = 0;
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(service, "pages", async () => {
+    if (++scans === 1) throw new Error("offline");
+    return [];
+  });
+  await assert.rejects(service.livePages(), /offline/);
+  await Promise.all([service.livePages(), service.livePages()]);
+  await service.livePages();
+  assert.equal(scans, 2);
+  await service.pages("worker");
+  assert.equal(scans, 3);
+  now += 10_000;
+  await service.livePages();
+  assert.equal(scans, 4);
+});
+
+const idlePlatform = { skip: !["linux", "darwin"].includes(process.platform) };
+
+async function previewFixture(t: TestContext, web = true) {
+  const root = await mkdtemp(join(tmpdir(), "tot-idle-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const child = spawn(process.execPath, ["-e", `
+    const s = ${web
+      ? 'require("node:http").createServer((req, res) => res.end("preview"))'
+      : 'require("node:net").createServer(socket => socket.end("queue"))'};
+    s.listen(0, "127.0.0.1", () => console.log(s.address().port));
+  `]);
+  t.after(() => { child.kill(); });
+  const port = Number((await once(child.stdout, "data"))[0]);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const project = { active: false, queued: false, wakeAfterSnapshot: false };
+  const rows: Record<string, unknown>[] = [];
+  const closed: Record<string, unknown>[] = [];
+  let starts = 0;
+  const owner = { id: "worker", projectId: "p", runtimeMode: "full-access", interactionMode: "default" };
+  const rpc = {
+    shellSnapshot: async () => {
+      const threads = [
+        { ...owner, activeRunId: project.active ? "run" : null },
+        { id: "sibling", projectId: "p", status: project.queued ? "queued" : "completed" },
+      ];
+      if (project.wakeAfterSnapshot) project.active = true;
+      return { threads };
+    },
+    projectSnapshot: async () => [{ id: "p", workspaceRoot: root }],
+    request: async (name: string, arg: Record<string, unknown>,
+      opts: { onItem: (v: unknown) => void; signal: AbortSignal }) => {
+      if (name === "subscribeTerminalMetadata") {
+        opts.onItem({ type: "snapshot", terminals: rows });
+        return new Promise<void>(resolve => opts.signal.addEventListener("abort", () => resolve()));
+      }
+      if (name === "terminal.open") {
+        starts++;
+        rows.push({ ...arg, status: "running", pid: child.pid, updatedAt: new Date().toISOString() });
+      }
+      if (name === "terminal.close") {
+        closed.push(arg);
+        rows.length = 0;
+      }
+    },
+  };
+  const terminals = new AgentTerminals(rpc as unknown as T3ChatClient);
+  t.after(terminals.watch(() => {}));
+  const start = (command = "vite", keepAlive = false) =>
+    terminals.call({ thread: owner } as ChatMethods["orchestration.getThreadProjection"]["output"],
+      { action: "start", name: "dev", command, keepAlive }, false, () => {});
+  const sweep = async (minutes: number) => {
+    t.mock.timers.tick(minutes * 60_000);
+    await terminals.suspendIdlePreviews();
+  };
+  return { start, sweep, closed, project, port, root, now, pid: child.pid, get starts() { return starts; } };
+}
+
+test("idle previews require a quiet listener and project, keep logs and restart on demand", idlePlatform, async (t) => {
+  const fixture = await previewFixture(t);
+  const { start, sweep, closed, project, port, now, pid } = fixture;
+  await start();
+  await sweep(2);
+  await sweep(44);
+  assert.equal(closed.length, 0);
+  project.active = true;
+  await sweep(2);
+  project.active = false;
+  project.queued = true;
+  await sweep(46);
+  assert.equal(closed.length, 0);
+  project.queued = false;
+  const { connect } = await import("node:net");
+  const client = connect(port, "127.0.0.1");
+  t.after(() => { client.destroy(); });
+  await once(client, "connect");
+  await sweep(46);
+  assert.equal(closed.length, 0);
+  client.destroy();
+  await once(client, "close");
+  await sweep(46);
+  assert.equal(closed.length, 0);
+  await sweep(45);
+  assert.deepEqual(closed, [{ threadId: "worker", terminalId: closed[0]?.terminalId,
+    ifPid: pid, ifUpdatedAt: new Date(now).toISOString(), deleteHistory: false }]);
+  await start("vite", true);
+  assert.equal(fixture.starts, 2);
+  await sweep(2);
+  await sweep(60);
+  assert.equal(closed.length, 1);
+});
+
+test("idle previews leave a non-web dev script running even with a single quiet TCP listener", idlePlatform, async (t) => {
+  const { root, start, sweep, closed } = await previewFixture(t, false);
+  await writeFile(join(root, "package.json"), JSON.stringify({ scripts: { dev: "node queue.js" } }));
+  await start("npm run dev");
+  await sweep(2);
+  await sweep(46);
+  assert.equal(closed.length, 0);
+});
+
+test("idle previews recheck project work after inspecting the listener", idlePlatform, async (t) => {
+  const { start, sweep, closed, project } = await previewFixture(t);
+  await start();
+  await sweep(2);
+  project.wakeAfterSnapshot = true;
+  await sweep(45);
+  assert.equal(project.active, true);
+  assert.equal(closed.length, 0);
+  project.active = project.wakeAfterSnapshot = false;
+  await sweep(45);
+  assert.equal(closed.length, 1);
+});
+
+test("idle previews give completed HTTP traffic a new quiet window", idlePlatform, async (t) => {
+  const { start, sweep, closed, root, port } = await previewFixture(t);
+  await writeFile(join(root, "package.json"), JSON.stringify({ scripts: { dev: "vite --host" } }));
+  await start("npm run dev");
+  await sweep(2);
+  await sweep(44);
+  const response = await fetch("http://127.0.0.1:" + port, { headers: { Connection: "close" } });
+  assert.equal(await response.text(), "preview");
+  await sweep(1);
+  assert.equal(closed.length, 0);
+  await sweep(44);
+  assert.equal(closed.length, 0);
+  await sweep(1);
+  assert.equal(closed.length, 1);
+});
+
+test("a terminal change during discovery queues one fresh scan for all later callers", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let scans = 0;
+  const service = new AgentTerminals({
+    request: async (method: string, _: unknown, options: { onItem: (event: unknown) => void }) => {
+      if (method === "subscribeTerminalMetadata") options.onItem({ type: "snapshot", terminals: [] });
+    },
+  } as unknown as T3ChatClient, {
+    previewRoutes: async () => {
+      if (++scans === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return null;
+    },
+  });
+  const original = service.livePages();
+  await started.promise;
+  await service.stop("worker", "tot-agent:Web:00000000-0000-0000-0000-000000000000");
+  const later = [service.livePages(), service.livePages(), service.pages("worker")];
+  release.resolve();
+  await Promise.all([original, ...later]);
+  await service.livePages();
+  assert.equal(scans, 2);
 });

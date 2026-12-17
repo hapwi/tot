@@ -16,6 +16,7 @@ use rune::{
 };
 
 mod chrome;
+mod context;
 mod launcher;
 mod simulator;
 #[cfg(test)]
@@ -195,7 +196,7 @@ pub fn view<S: 'static>(
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
     let wa = get(state);
-    let tab_bar = (!chrome_tabs).then(|| top_tab_bar(wa, get_browser(state), c, narrow, false, get_mut, get_browser_mut));
+    let tab_bar = (!chrome_tabs).then(|| top_tab_bar(wa, get_browser(state), c, TabPlacement { narrow, chrome: false }, project_marks, get_mut, get_browser_mut));
 
     let body = if let Some(picker) = wa.picker {
         picker_view(wa, picker, c, narrow, get_mut)
@@ -204,11 +205,12 @@ pub fn view<S: 'static>(
             None => launcher_view(wa, project_marks, c, narrow, get_mut),
             Some(tab) => match &tab.kind {
                 WorkTabKind::Browser => {
-                    browser::view(get_browser(state), get_browser_mut, &live_pages(wa), c)
+                    browser::view(get_browser(state), get_browser_mut, &live_pages(wa, project_marks), c)
                 }
                 WorkTabKind::Project(project) => {
                     project_view(wa, tab.id, project, c, compact_pane(wa, narrow), get_mut)
                 }
+                WorkTabKind::Context(tab) => context::view(tab, c, narrow || BODY_W.with(|w| w.get()) < 460., get_mut),
                 WorkTabKind::Record(record) => record_view(tab.id, record, wa, c, get_mut),
                 WorkTabKind::File(file) => file_viewer_pane(tab.id, file, c, false, true, get_mut),
                 WorkTabKind::Simulator(sim) => simulator_view(tab.id, sim, c, narrow, get_mut),
@@ -240,10 +242,12 @@ pub fn mini_chat_shown(wa: &WorkAreaState, narrow: bool) -> bool {
 }
 
 /// Dev servers detected for open projects, offered on a blank browser page.
-fn live_pages(wa: &WorkAreaState) -> Vec<browser::LivePage> {
+type ProjectMarks = std::collections::HashMap<String, Option<rune::Image>>;
+fn live_pages(wa: &WorkAreaState, marks: &ProjectMarks) -> Vec<browser::LivePage> {
     let mut pages: Vec<browser::LivePage> = wa.project_jobs.live_pages.iter()
         .filter(|page| reqwest::Url::parse(&page.url).ok().is_some_and(|url| matches!(url.scheme(), "http" | "https")))
-        .map(|page| browser::LivePage { title: page.name.clone(), url: page.url.clone() })
+        .map(|page| browser::LivePage { title: page.name.clone(), url: page.url.clone(),
+            project: page.project_id.clone(), image: page.project_id.as_ref().and_then(|id| marks.get(id)).cloned().flatten() })
         .collect();
     for tab in &wa.tabs {
         if let WorkTabKind::Project(p) = &tab.kind {
@@ -254,7 +258,7 @@ fn live_pages(wa: &WorkAreaState) -> Vec<browser::LivePage> {
                     } else {
                         srv.title.clone()
                     };
-                    pages.push(browser::LivePage { title, url: srv.url.clone() });
+                    pages.push(browser::LivePage { title, url: srv.url.clone(), project: Some(p.project_id.clone()), image: marks.get(&p.project_id).cloned().flatten() });
                 }
             }
         }
@@ -273,6 +277,7 @@ fn strip_tab<S: 'static>(
     key: String,
     title: &str,
     glyph: &'static Icon,
+    project: Option<&browser::LivePage>,
     selected: bool,
     busy: bool,
     agent: bool,
@@ -286,6 +291,8 @@ fn strip_tab<S: 'static>(
     let accessible = if agent { format!("{title}, agent controlled") } else { title.to_owned() };
     let marker = if agent {
         icon(&AGENT_TAB, 16.).key(format!("{key}-agent")).color(browser::agent_blue(c))
+    } else if let Some(page) = project {
+        crate::workspace_view::identity_mark(&page.title, page.image.as_ref(), None, 15., c)
     } else {
         icon(glyph, 13.).color(if busy { c.working } else if selected { c.text } else { c.muted })
     };
@@ -320,7 +327,7 @@ fn strip_tab<S: 'static>(
         .child(el().size(16., 16.).center().child(marker))
         .child(txt(title, TAB_FONT, fg).truncate().grow(1.).shrink().min_w(0.))
         .child(
-            el().key(&format!("{key}-close"))
+            el().key(format!("{key}-close"))
                 .size(20., 20.)
                 .center()
                 .radius(6.)
@@ -332,7 +339,7 @@ fn strip_tab<S: 'static>(
                 .child(icon(&icons::CLEAR, 10.).color(c.muted)),
         );
     if selected {
-        pill.fill(c.raised).border_gradient(1., c.edge_top, c.edge_soft)
+        crate::desktop_surfaces::ui::lifted(pill, c)
     } else {
         pill.hover_fill(c.hover)
     }
@@ -371,18 +378,28 @@ fn header_action<S: 'static>(
     if on { b.fill(c.active) } else { b.hover_fill(c.hover) }
 }
 
+pub struct TabAccess<S> {
+    pub get: fn(&S) -> &WorkAreaState,
+    pub get_mut: fn(&mut S) -> &mut WorkAreaState,
+    pub get_browser: fn(&S) -> &browser::Browser,
+    pub get_browser_mut: fn(&mut S) -> &mut browser::Browser,
+}
+
 /// The Work area's tab bar sized for the window's chrome band, where it shares the traffic
 /// lights' centreline; the workspace frame places it and passes `chrome_tabs` to [`view`].
 pub fn chrome_tab_bar<S: 'static>(
     state: &S,
+    project_marks: &ProjectMarks,
     c: &ThemeColors,
     narrow: bool,
-    get: fn(&S) -> &WorkAreaState,
-    get_mut: fn(&mut S) -> &mut WorkAreaState,
-    get_browser: fn(&S) -> &browser::Browser,
-    get_browser_mut: fn(&mut S) -> &mut browser::Browser,
+    TabAccess { get, get_mut, get_browser, get_browser_mut }: TabAccess<S>,
 ) -> El {
-    top_tab_bar(get(state), get_browser(state), c, narrow, true, get_mut, get_browser_mut)
+    top_tab_bar(get(state), get_browser(state), c, TabPlacement { narrow, chrome: true }, project_marks, get_mut, get_browser_mut)
+}
+
+struct TabPlacement {
+    narrow: bool,
+    chrome: bool,
 }
 
 /// One chronological strip for both pages and tools, with a dedicated trailing browser add button.
@@ -390,8 +407,8 @@ fn top_tab_bar<S: 'static>(
     wa: &WorkAreaState,
     b: &browser::Browser,
     c: &ThemeColors,
-    narrow: bool,
-    chrome: bool,
+    TabPlacement { narrow, chrome }: TabPlacement,
+    project_marks: &ProjectMarks,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
@@ -402,6 +419,7 @@ fn top_tab_bar<S: 'static>(
         .gap(2.)
         .items_center();
     let stops = super::work_area::stops(wa, b);
+    let live = live_pages(wa, project_marks);
     let tab_count = stops.len();
     let tab_w = strip_tab_max_w(tab_count, narrow);
     for stop in stops {
@@ -411,8 +429,10 @@ fn top_tab_bar<S: 'static>(
                 if let Some(page) = pages.get(p) {
                     strip = strip.child(strip_tab(
                         format!("work-area-page-{}", page.id),
-                        &page.label(),
+                        &if b.office_tab == Some(page.id) { page.title.rsplit_once(" · ").map(|(name,_)| name.to_owned()).unwrap_or_else(|| "Document".into()) } else { page.label() },
                         &browser::GLOBE,
+                        live.iter().find(|item| item.project.is_some() && page.url.strip_prefix(item.url.trim_end_matches('/'))
+                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['/', '?', '#']))),
                         wa.active == Some(i) && wa.picker.is_none() && p == active,
                         page.loading && !page.blank(),
                         page.bot_controlled(),
@@ -442,11 +462,12 @@ fn top_tab_bar<S: 'static>(
                 let glyph = match &tab.kind {
                     WorkTabKind::Project(_) => &ICON_FOLDER,
                     WorkTabKind::File(_) | WorkTabKind::Record(_) => &ICON_FILE,
+                    WorkTabKind::Context(_) => &icons::USAGE,
                     WorkTabKind::Simulator(_) => &ICON_PHONE,
                     WorkTabKind::Browser => continue,
                 };
                 strip = strip.child(strip_tab(
-                    format!("work-area-tab-{}", tab.id), &tab.title(), glyph,
+                    format!("work-area-tab-{}", tab.id), &tab.title(), glyph, None,
                     wa.active == Some(i) && wa.picker.is_none(), false, false, tab_w, pill_height, c,
                     move |s: &mut S| get_mut(s).select_tab(i),
                     move |s: &mut S| get_mut(s).close_tab(i),
@@ -487,8 +508,8 @@ fn top_tab_bar<S: 'static>(
     let well = if tab_count == 0 {
         add
     } else {
-        row().h(height).min_w(0.).shrink().padding(2.).gap(2.).items_center().radius(10.)
-            .continuous_corners().fill(c.well).border_gradient(1., c.well_top, c.well_rim)
+        crate::workspace_view::list_well(row(), c, 10.)
+            .h(height).min_w(0.).shrink().padding(2.).gap(2.).items_center()
             .child(el().key("work-area-strip").h(pill_height).min_w(0.).shrink().scroll_x().scroll_edge_fade(12.)
                 .child(strip).children(reveal))
             .child(add)
@@ -503,7 +524,7 @@ fn top_tab_bar<S: 'static>(
         bar.min_h(44.).px(8.).py(7.).border_sides([0., 0., 1., 0.], c.edge_soft)
     };
     let mut actions = row().key("work-area-actions").gap(2.).items_center();
-    actions = actions.child(header_action("work-area-tools", "Open tools", "Open Project or Simulator".into(),
+    actions = actions.child(header_action("work-area-tools", "Open tools", "Open Context, a project or Simulator".into(),
         &ICON_TOOLS, Some(launcher_selected), height, c, move |s: &mut S, _| get_mut(s).show_launcher()));
     // Shown while the Work area fills the panel, as the web header's message toggle.
     if !narrow && wa.bench.overlay() {
@@ -648,7 +669,7 @@ fn picker_view<S: 'static>(
                     let press_title = title.clone();
                     list = list.child(
                         row()
-                            .key(&format!("pick-project-{}", p.id))
+                            .key(format!("pick-project-{}", p.id))
                             .w_full()
                             .min_h(40.)
                             .px(10.)
@@ -735,7 +756,7 @@ fn picker_view<S: 'static>(
                             "Project checkout".into()
                         };
                         let mut item = row()
-                            .key(&format!("pick-target-{}", t.id))
+                            .key(format!("pick-target-{}", t.id))
                             .w_full()
                             .min_h(42.)
                             .px(10.)
@@ -794,7 +815,7 @@ pub(crate) fn project_tabs<S: 'static, T: Copy + Eq + 'static, const N: usize>(
         let face = row().min_h(28.).px(8.).center().radius(7.).cursor(Cursor::Pointer)
             .child(txt(name, TAB_FONT, if selected { c.text } else { c.secondary }).key(id.clone()));
         tabs = tabs.tab(TabItem::new(id.clone(), name.clone()).trigger(if selected {
-            face.fill(c.active).border_gradient(1., c.edge_top, c.edge)
+            crate::desktop_surfaces::ui::lifted(face, c)
         } else { face.hover_fill(c.hover) }));
     }
     tabs.on_select(move |s: &mut S, index, _| select(s, choices[index].0)).build_parts().0
@@ -857,7 +878,7 @@ fn project_view<S: 'static>(
     };
 
     col()
-        .key(&format!("project-surface-{}", p.project_id))
+        .key(format!("project-surface-{}", p.project_id))
         .padding(if narrow { 6. } else { 12. }).gap(6.)
         .w_full()
         .h_full()
@@ -992,7 +1013,7 @@ fn files_list_pane<S: 'static>(
             let selected = p.selected_file.as_deref() == Some(entry.path.as_str());
             let target_path = entry.path.clone();
             let mut item = row()
-                .key(&format!("file-entry-{}", entry.path))
+                .key(format!("file-entry-{}", entry.path))
                 .w_full()
                 .min_h(30.)
                 .px(8.)
@@ -1348,7 +1369,7 @@ fn changes_list_pane<S: 'static>(
             };
             let path = ch.path.clone();
             let mut item = row()
-                .key(&format!("change-entry-{}", ch.path))
+                .key(format!("change-entry-{}", ch.path))
                 .w_full()
                 .min_h(32.)
                 .px(8.)
@@ -1698,7 +1719,7 @@ fn record_view<S: 'static>(
                 .gap(2.)
                 .child(txt(&event.title, BODY, c.text))
                 .child(txt(
-                    &[event.status.as_deref(), event.created_at.as_deref()]
+                    [event.status.as_deref(), event.created_at.as_deref()]
                         .into_iter()
                         .flatten()
                         .collect::<Vec<_>>()
@@ -1849,7 +1870,7 @@ fn simulator_view<S: 'static>(
                 let selected = sim.selected_device_id.as_deref() == Some(did.as_str());
                 let meta = format!("{} · {}", dev.runtime, dev.state);
                 let mut item = row()
-                    .key(&format!("sim-device-{}", dev.id))
+                    .key(format!("sim-device-{}", dev.id))
                     .w_full()
                     .min_h(38.)
                     .px(10.)

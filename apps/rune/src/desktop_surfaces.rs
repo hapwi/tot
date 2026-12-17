@@ -36,7 +36,6 @@ pub use models::DesktopSurface;
 pub(crate) use models::{LeadModelOption, LeadModelProvider, LeadModelSnapshot};
 pub(crate) use models::HostUpdateDecision;
 pub(crate) use models::{MemoryEntry, MemoryViewTab};
-#[cfg(test)]
 pub(crate) use models::SettingsTab;
 
 use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};
@@ -61,6 +60,7 @@ pub(crate) enum MutationOutcome {
     ProjectProfile(ProjectProfile, bool),
     ProjectStorage(ProjectStorageCleanupResult, bool),
     ProjectImportAuth(Option<String>),
+    AppConnectionAdded,
     AppConnectionAuth {
         id: String,
         url: Option<String>,
@@ -69,12 +69,12 @@ pub(crate) enum MutationOutcome {
     VoiceKey(VoiceKeyStatus, String),
     VoiceSettings(VoiceSettings),
     LeadModelSelected(String, Option<LeadModelSelection>),
+    WorkerModelSelected(Option<crate::host::ProjectModel>),
     ModelPreferencesUpdated,
     PairingCreated(ActivePairingCode),
     PairingCancelled,
     NetworkConfigured(String),
     HostLinks(HostLinksSnapshot, String),
-    HostUpdate(HostUpdateView, String),
     HostUpdatePolicy(HostUpdatePolicy, String),
 }
 
@@ -107,6 +107,10 @@ pub struct DesktopSurfacesState {
     pub(crate) host_prefs: HostPreferences,
     #[cfg(not(target_os = "ios"))]
     dictation_settings: Option<settings_personal::DictationSettings>,
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) record_audio: bool,
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) speech_download: crate::dictation::model::Download,
     pub(crate) owner_name_saved: Option<String>,
     pub(crate) host_version: Option<String>,
     pub(crate) hapstack: Option<HapstackInfo>,
@@ -187,6 +191,7 @@ pub struct DesktopSurfacesState {
     pub(crate) voice_key_input: TextEdit,
     pub(crate) lead_model_data: Option<LeadModelSnapshot>,
     pub(crate) lead_model_picker_open: bool,
+    pub(crate) worker_model_picker_open: bool,
     // The main conversation composer's picker over the same lead model state.
     pub(crate) composer_model_open: bool,
     pub(crate) composer_model_search: TextEdit,
@@ -215,6 +220,7 @@ pub struct DesktopSurfacesState {
     pub(crate) apps_provider_id: Option<String>,
     pub(crate) plugins_data: Option<PluginManagerView>,
     pub(crate) app_connections_data: Option<AppConnectionsView>,
+    pub(crate) app_conn_local: bool,
     pub(crate) app_conn_name: TextEdit,
     pub(crate) app_conn_url: TextEdit,
     pub(crate) app_conn_signin_url: Option<(String, String)>,
@@ -249,11 +255,10 @@ pub struct DesktopSurfacesState {
     fleet: fleet::Fleet,
     pub(crate) updates_data: Option<UpdatesSnapshot>,
     update_policy: Option<HostUpdatePolicy>,
-    pub(crate) updates_confirm_install: bool,
     pub(super) desktop_update_channel: snapshot_updates::UpdateChannel,
     pub(crate) client_update_env: self_update::ClientUpdateEnvironment,
     pub(crate) client_update_phase: self_update::ClientUpdatePhase,
-    client_update_install: Latest<Result<(), self_update::ClientUpdatePhase>>,
+    client_update_install: Latest<Result<(), Box<self_update::ClientUpdatePhase>>>,
     pub(crate) client_update_confirm_install: bool,
     pub(crate) client_update_last_notice: Option<String>,
     pub(crate) client_update_progress: self_update::DownloadProgressTracker,
@@ -364,6 +369,10 @@ impl DesktopSurfacesState {
             host_prefs: HostPreferences::default(),
             #[cfg(not(target_os = "ios"))]
             dictation_settings: None,
+            #[cfg(not(target_os = "ios"))]
+            record_audio: crate::dictation::local::directory().is_ok_and(|dir| crate::dictation::local::record_audio(&dir)),
+            #[cfg(not(target_os = "ios"))]
+            speech_download: Default::default(),
             owner_name_saved: None,
             host_version: None,
             hapstack: None,
@@ -429,6 +438,7 @@ impl DesktopSurfacesState {
             voice_key_input: TextEdit::new("").secure(),
             lead_model_data: None,
             lead_model_picker_open: false,
+            worker_model_picker_open: false,
             composer_model_open: false,
             composer_model_search: TextEdit::new(""),
             composer_model_error: None,
@@ -453,6 +463,7 @@ impl DesktopSurfacesState {
             apps_provider_id: None,
             plugins_data: None,
             app_connections_data: None,
+            app_conn_local: false,
             app_conn_name: TextEdit::new(""),
             app_conn_url: TextEdit::new(""),
             app_conn_signin_url: None,
@@ -482,7 +493,6 @@ impl DesktopSurfacesState {
             fleet,
             updates_data: None,
             update_policy: None,
-            updates_confirm_install: false,
             desktop_update_channel: snapshot_updates::UpdateChannel::load(&client_update_env.channel_state_dir()),
             client_update_env,
             client_update_phase,
@@ -584,6 +594,7 @@ impl DesktopSurfacesState {
         self.client.scopes()
     }
 
+    #[cfg(test)]
     pub fn appearance(&self) -> &AppearanceStore {
         &self.appearance
     }
@@ -725,6 +736,13 @@ impl DesktopSurfacesState {
 
     pub fn poll(&mut self, now: f64) -> bool {
         let mut changed = false;
+        #[cfg(not(target_os = "ios"))]
+        if self.speech_download.poll() {
+            changed = true;
+            if !self.speech_download.active() {
+                self.dictation_settings = Some(settings_personal::DictationSettings::load());
+            }
+        }
 
         if self.appearance_toast_until.is_some_and(|deadline| now >= deadline) {
             self.appearance_toast_until = None;
@@ -1113,14 +1131,9 @@ impl DesktopSurfacesState {
                     };
                 }
                 Ok(Some(offer)) => {
-                    let already_ready = match &self.client_update_phase {
-                        self_update::ClientUpdatePhase::Ready { offer: staged, .. }
-                            if staged.same_target(&offer) =>
-                        {
-                            true
-                        }
-                        _ => false,
-                    };
+                    let already_ready = matches!(&self.client_update_phase,
+                        self_update::ClientUpdatePhase::Ready { offer: staged, .. } if staged.same_target(&offer)
+                    );
                     if !already_ready {
                         self.client_update_confirm_install = false;
                         self.client_update_phase = self_update::ClientUpdatePhase::Available {
@@ -1161,7 +1174,7 @@ impl DesktopSurfacesState {
         if let Some(result) = self.client_update_install.take() {
             match result {
                 Ok(()) => self.pending_quit = true,
-                Err(phase) => self.client_update_phase = phase,
+                Err(phase) => self.client_update_phase = *phase,
             }
             changed = true;
         }
@@ -1258,6 +1271,13 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                     self.request_projects_load();
                 }
+                Ok(MutationOutcome::AppConnectionAdded) => {
+                    self.app_conn_name = TextEdit::new("");
+                    self.app_conn_url = TextEdit::new("");
+                    self.settings_notice = Some("Server added. Connect it and choose which sessions can use it.".into());
+                    self.settings_error = None;
+                    self.request_apps_load();
+                }
                 Ok(MutationOutcome::AppConnectionAuth { id, url }) => {
                     self.app_conn_signin_url = url.map(|u| (id, u));
                     self.settings_notice = Some("Connection check started.".into());
@@ -1291,6 +1311,20 @@ impl DesktopSurfacesState {
                     self.composer_model_switching = false;
                     self.composer_model_error = None;
                     self.request_lead_model_load();
+                }
+                Ok(MutationOutcome::WorkerModelSelected(model)) => {
+                    self.settings_error = None;
+                    self.settings_notice = None;
+                    if self.worker_model_picker_open && model.is_none() {
+                        self.close_composer_model_picker();
+                    }
+                    if let Some(lm) = self.lead_model_data.as_mut() {
+                        self.lead_model_load.cancel();
+                        lm.worker_model = model;
+                        lm.worker_model_automatic = false;
+                    } else {
+                        self.request_lead_model_load();
+                    }
                 }
                 Ok(MutationOutcome::LeadModelSelected(msg, selection)) => {
                     self.lead_model_picker_open = false;
@@ -1340,14 +1374,6 @@ impl DesktopSurfacesState {
                     self.settings_notice = Some(msg);
                     self.settings_error = None;
                 }
-                Ok(MutationOutcome::HostUpdate(view, msg)) => {
-                    if let Some(data) = &mut self.updates_data {
-                        data.host_update = Some(view);
-                    }
-                    self.updates_confirm_install = false;
-                    self.settings_notice = Some(msg);
-                    self.settings_error = None;
-                }
                 Ok(MutationOutcome::HostUpdatePolicy(policy, msg)) => {
                     self.update_policy = Some(policy);
                     self.settings_notice = Some(msg);
@@ -1355,7 +1381,7 @@ impl DesktopSurfacesState {
                 }
                 Err(error) => {
                     self.pending_model = None;
-                    if self.composer_model_switching {
+                    if self.composer_model_switching || self.worker_model_picker_open {
                         self.composer_model_switching = false;
                         self.composer_model_error = Some(error.clone());
                     }
@@ -2490,7 +2516,7 @@ impl DesktopSurfacesState {
     /// Show cached choices immediately and refresh the host state in the background.
     pub(crate) fn toggle_composer_model_picker(&mut self) {
         if self.composer_model_open {
-            self.composer_model_open = false;
+            self.close_composer_model_picker();
             return;
         }
         self.composer_model_error = None;
@@ -2630,7 +2656,46 @@ impl DesktopSurfacesState {
     pub(crate) fn close_composer_model_picker(&mut self) {
         self.composer_model_open = false;
         self.lead_model_picker_open = false;
+        self.worker_model_picker_open = false;
         self.composer_model_search = TextEdit::new("");
+    }
+
+    pub(crate) fn model_picker_anchor(&self) -> &'static str {
+        if self.worker_model_picker_open { "worker-model-picker-toggle" }
+        else if self.lead_model_picker_open { "lead-model-picker-toggle" }
+        else { "message" }
+    }
+
+    pub(crate) fn worker_model_locked(&self) -> bool {
+        self.mutation.is_pending() || !self.client.scopes().can_write_settings
+    }
+
+    pub(crate) fn toggle_worker_model_picker(&mut self) {
+        if self.worker_model_picker_open || self.worker_model_locked() {
+            self.close_composer_model_picker();
+            return;
+        }
+        self.close_composer_model_picker();
+        self.toggle_composer_model_picker();
+        self.worker_model_picker_open = true;
+    }
+
+    pub(crate) fn save_worker_model(&mut self, model: Option<crate::host::ProjectModel>) {
+        if self.worker_model_locked() || !self.worker_model_picker_open { return; }
+        self.composer_model_error = None;
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let reply: serde_json::Value = client.post_json("/api/preferences", &serde_json::json!({"workerModel": model}))?;
+            let saved = reply.get("workerModel").ok_or("Update the Tot host to save a worker model.")?;
+            Ok(MutationOutcome::WorkerModelSelected(serde_json::from_value(saved.clone()).map_err(|e| e.to_string())?))
+        });
+    }
+
+    pub(crate) fn save_worker_option(&mut self, key: &str, value: serde_json::Value) {
+        if let Some(mut model) = self.lead_model_data.as_ref().and_then(|lm| lm.worker_model.clone()) {
+            model.options.insert(key.to_owned(), value);
+            self.save_worker_model(Some(model));
+        }
     }
 
     pub(crate) fn toggle_lead_model_picker(&mut self) {
@@ -2734,17 +2799,13 @@ impl DesktopSurfacesState {
     pub(crate) fn submit_create_app_connection(&mut self) {
         let name = self.app_conn_name.text.trim().to_owned();
         let url = self.app_conn_url.text.trim().to_owned();
-        self.app_conn_name = TextEdit::new("");
-        self.app_conn_url = TextEdit::new("");
+        let local = self.app_conn_local && self.client.is_loopback();
         self.settings_error = None;
-        self.settings_notice = Some("Adding connection…".into());
+        self.settings_notice = Some("Adding MCP server…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            client.create_app_connection(&name, &url)?;
-            Ok(MutationOutcome::Notice {
-                message: "Service added.".into(),
-                reload: ReloadTarget::Apps,
-            })
+            client.create_app_connection(&name, &url, local)?;
+            Ok(MutationOutcome::AppConnectionAdded)
         });
     }
 
@@ -2753,8 +2814,22 @@ impl DesktopSurfacesState {
         self.settings_notice = Some("Connecting service…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            let url = client.connect_app_connection(&id)?;
+            let (id, url) = client.connect_app_connection(&id)?;
             Ok(MutationOutcome::AppConnectionAuth { id, url })
+        });
+    }
+
+    pub(crate) fn disable_app_connection(&mut self, id: String) {
+        self.app_conn_signin_url = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Turning off server…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.disable_app_connection(&id)?;
+            Ok(MutationOutcome::Notice {
+                message: "Server turned off in Tot. Session grants cleared.".into(),
+                reload: ReloadTarget::Apps,
+            })
         });
     }
 
@@ -2953,7 +3028,7 @@ impl DesktopSurfacesState {
                 Some(n) if n.mode.as_deref() != Some("embedded") && n.port > 0 => n.port,
                 _ => 8443,
             };
-            self.network_port_edit = TextEdit::new(&port.to_string());
+            self.network_port_edit = TextEdit::new(port.to_string());
         }
     }
 
@@ -3142,20 +3217,6 @@ impl DesktopSurfacesState {
             Ok(MutationOutcome::HostLinks(
                 view,
                 "Linked Tot host removed.".into(),
-            ))
-        });
-    }
-
-    pub(crate) fn confirm_start_host_update(&mut self, instance_id: String, version: String) {
-        self.updates_confirm_install = false;
-        self.settings_error = None;
-        self.settings_notice = Some(format!("Requesting host update to v{version}…"));
-        let client = self.client.clone();
-        self.mutation.request((), move |_| {
-            let view = client.start_host_update(&instance_id, &version)?;
-            Ok(MutationOutcome::HostUpdate(
-                view,
-                format!("Host update to v{version} requested."),
             ))
         });
     }
@@ -3351,7 +3412,7 @@ impl DesktopSurfacesState {
         });
     }
 
-    pub(super) fn offer_history<'a>(&'a self, offer: &'a self_update::ClientUpdateOffer) -> Option<&'a update_notes::UpdateHistory> {
+    fn offer_history<'a>(&'a self, offer: &'a self_update::ClientUpdateOffer) -> Option<&'a update_notes::UpdateHistory> {
         if let Some(snapshot) = &offer.snapshot {
             self.latest_notes.as_ref().filter(|(saved, _)| saved == snapshot).map(|(_, history)| history)
         } else {
@@ -3446,12 +3507,12 @@ impl DesktopSurfacesState {
             };
             self.client_update_install.request((), move |_| {
                 use self_update::{ClientUpdatePhase, ErrorContext, StableSwitchScope};
-                let fail = |message| ClientUpdatePhase::Error {
+                let fail = |message| Box::new(ClientUpdatePhase::Error {
                     context: ErrorContext::Install,
                     message,
                     retained_offer: Some(offer.clone()),
                     retained_staged: Some(staged.clone()),
-                };
+                });
                 let scope = scope.map_err(fail)?;
                 if channel != snapshot_updates::UpdateChannel::Stable
                     || !staged.stable_return.as_ref().is_some_and(|target| target.scope == scope)
@@ -3461,12 +3522,12 @@ impl DesktopSurfacesState {
                 let current = self_update::check_desktop_channel(&client, &env, channel, true).map_err(fail)?;
                 if !current.is_some_and(|candidate| candidate.same_target(&offer)) {
                     let _ = std::fs::remove_dir_all(&staged.stage_dir);
-                    return Err(ClientUpdatePhase::Error {
+                    return Err(Box::new(ClientUpdatePhase::Error {
                         context: ErrorContext::Check,
                         message: "The published Stable offer changed. Check for updates again.".into(),
                         retained_offer: None,
                         retained_staged: None,
-                    });
+                    }));
                 }
                 (match scope {
                     StableSwitchScope::HostingDesktop => hosting::install_local(staged.clone()),
@@ -3491,21 +3552,21 @@ impl DesktopSurfacesState {
                 let result = self_update::check_desktop_channel(
                     &client, &env, snapshot_updates::UpdateChannel::Latest, true,
                 );
-                let fail = |message| ClientUpdatePhase::Error {
+                let fail = |message| Box::new(ClientUpdatePhase::Error {
                     context: ErrorContext::Install,
                     message,
                     retained_offer: Some(offer.clone()),
                     retained_staged: Some(staged.clone()),
-                };
+                });
                 let current = result.map_err(fail)?;
                 if !current.is_some_and(|candidate| candidate.same_target(&offer)) {
                     let _ = std::fs::remove_dir_all(&staged.stage_dir);
-                    return Err(ClientUpdatePhase::Error {
+                    return Err(Box::new(ClientUpdatePhase::Error {
                         context: ErrorContext::Check,
                         message: "The verified Latest offer changed. Check for updates again.".into(),
                         retained_offer: None,
                         retained_staged: None,
-                    });
+                    }));
                 }
                 (if local {
                     hosting::install_local(staged.clone())
@@ -3519,22 +3580,22 @@ impl DesktopSurfacesState {
             #[cfg(test)]
             if let Some(hook) = self.fleet.local_install_override.clone() {
                 self.client_update_install.request((), move |_| {
-                    hook(&staged).map_err(|message| self_update::ClientUpdatePhase::Error {
+                    hook(&staged).map_err(|message| Box::new(self_update::ClientUpdatePhase::Error {
                         context: self_update::ErrorContext::Install,
                         message,
                         retained_offer: Some(offer),
                         retained_staged: Some(staged),
-                    })
+                    }))
                 });
                 return;
             }
             self.client_update_install.request((), move |_| {
-                hosting::install_local(staged.clone()).map_err(|message| self_update::ClientUpdatePhase::Error {
+                hosting::install_local(staged.clone()).map_err(|message| Box::new(self_update::ClientUpdatePhase::Error {
                     context: self_update::ErrorContext::Install,
                     message,
                     retained_offer: Some(offer),
                     retained_staged: Some(staged),
-                })
+                }))
             });
             return;
         }

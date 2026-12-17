@@ -50,6 +50,10 @@ fn quiet_hosts_back_the_update_feed_with_a_slow_read() {
     assert!(!quiet_with_live_feed(&s));
     s.catalog.project_bots[0].workers.clear();
     assert!(quiet_with_live_feed(&s));
+    s.catalog.activity_workers_current = Some(false);
+    assert!(!quiet_with_live_feed(&s));
+    s.catalog.activity_workers_current = Some(true);
+    assert!(quiet_with_live_feed(&s));
     s.catalog.project_bots[0].working = true;
     assert!(!quiet_with_live_feed(&s));
     s.catalog.project_bots[0].working = false;
@@ -455,7 +459,7 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
             .elements()
             .into_iter()
             .find(|e| e.role == "button" && e.label.as_deref() == Some(label))
-            .unwrap();
+            .unwrap_or_else(|| panic!("no {label} in {:?}", rt.elements().iter().filter_map(|e| e.label.as_ref()).collect::<Vec<_>>()));
         let [x, y, w, h] = button.rect;
         assert!(x >= 0. && x + w <= 390.1 && h >= 44.);
         rt.pointer_down(x + w / 2., y + h / 2.);
@@ -465,11 +469,12 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
     tap(&mut rt, "Open channels");
     assert!(contains(&rt, "main"));
     assert!(!contains(&rt, "work-area"));
-    tap(&mut rt, "Open work in flight");
-    tap(
-        &mut rt,
-        "Check the panel with a long task title · Working · Codex",
-    );
+    tap(&mut rt, "Field Notes");
+    settle(&mut rt);
+    press(&mut rt, "open-team");
+    settle(&mut rt);
+    press(&mut rt, "team/child");
+    settle(&mut rt);
     assert!(matches!(rt.state.page, Page::Worker { .. }));
     assert!(!contains(&rt, "message"));
     tap(&mut rt, "Open project Field Notes");
@@ -772,11 +777,13 @@ fn conversation_column_leaves_room_for_the_sidebar_toggle_in_the_heading() {
             "{width}: message column {left} {size}, composer {x} {w}"
         );
         let [heading_x, heading_y, heading_w, heading_h] = rect("conversation-heading");
+        // Wide project headers use 16 pt margins, while messages have 28.
+        let header_extra = if width >= 720. { 12f32.min((720. - w).max(0.) / 2.) } else { 0. };
         let heading_start = find(&rt, "sidebar-toggle")
             .filter(|toggle| overlaps(*toggle, [x, heading_y, w, heading_h]))
-            .map_or(x, |[dock_x, _, dock_w, _]| dock_x + dock_w + 8.);
+            .map_or(x - header_extra, |[dock_x, _, dock_w, _]| dock_x + dock_w + 8.);
         assert!(
-            (heading_x - heading_start).abs() <= 1. && (heading_x + heading_w - x - w).abs() <= 1.,
+            (heading_x - heading_start).abs() <= 1. && (heading_x + heading_w - x - w - header_extra).abs() <= 1.,
             "{width}: heading {heading_x} {heading_w}, expected {heading_start} to {}", x + w
         );
         let [sx, sy, sw, sh] = rect(if cfg!(target_os = "ios") { "send-button" } else { "dictation-button" });
@@ -894,6 +901,15 @@ pub(crate) fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.);
 }
+pub(crate) fn capture_surface(rt: &mut Runtime<State>, name: &str, w: u32, h: u32) {
+    let Some(dir) = std::env::var_os("TOT_SURFACE_SNAPSHOTS") else { return; };
+    let gpu = rune::Gpu::headless();
+    let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+    let target = rune::render::Offscreen::new(&gpu.device, w, h);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+    rune::render::write_png(&std::path::PathBuf::from(dir).join(format!("{name}.png")), w, h, &target.read(&gpu.device)).unwrap();
+}
+
 pub(crate) fn settle(rt: &mut Runtime<State>) {
     for _ in 0..60 {
         rt.frame(1. / 60.);
@@ -931,13 +947,13 @@ fn sidebar_toggles_by_button_and_chord() {
     rt.set_titlebar_inset(76.);
     rt.frame(0.);
     let [_, y, ..] = find(&rt, "sidebar-toggle").unwrap();
-    assert!(y >= 52., "the toggle sits below the titlebar: {y}");
+    assert_eq!(y, 12.);
     assert!(find(&rt, "channels").is_some());
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     let (rail, _) = rt.presented("channels").unwrap();
     assert!(rt.state.rail_hidden && rail[0] + rail[2] <= 0.5);
-    assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [20., 62., 32., 28.]);
+    assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [86., 12., 32., 28.]);
     rt.key(chord('b'));
     settle(&mut rt);
     assert!(!rt.state.rail_hidden && find(&rt, "channels").is_some());
@@ -962,7 +978,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(titlebar.height(), 52.);
     assert_eq!(titlebar.traffic_lights_origin(), Some((16., 19.)));
 
-    // Simulate the native AppKit lights. The open control sits in the sidebar's first row.
+    // Simulate the native AppKit lights. The control follows the native lights.
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.set_titlebar_inset(76.);
@@ -973,15 +989,10 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(initial[0].role, "button");
     assert_eq!(initial[0].label.as_deref(), Some("Hide sidebar"));
     let rect = initial[0].rect;
-    let rail = find(&rt, "channels").unwrap();
-    assert!(rect[0] + rect[2] < rail[0] + rail[2], "toggle stays inside the rail");
-    for key in ["project-group", "sidebar-footer"] {
-        let edge = find(&rt, key).unwrap();
-        assert!((rect[0] + rect[2] - edge[0] - edge[2]).abs() <= 0.5, "toggle shares the {key} trailing edge: {rect:?} {edge:?}");
-    }
+    assert_eq!(rect, [86., 12., 32., 28.]);
     assert!(rect[2] >= 32. && rect[3] >= 28., "toggle hit target {:?} should stay comfortable", rect);
     let main = find(&rt, "main").unwrap();
-    assert!((rect[1] + rect[3] / 2. - main[1] - main[3] / 2.).abs() <= 1.);
+    assert_eq!(rect[1] + rect[3] / 2., titlebar.height() / 2.);
     assert!(!overlaps(rect, main), "navigation and toggle have separate hit targets");
 
     // Close sidebar on chat.
@@ -993,8 +1004,8 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(closed[0].label.as_deref(), Some("Show sidebar"));
     let pane = find(&rt, "conversation-pane").unwrap();
     assert_eq!(pane[0], 8., "the conversation reclaims the leading gutter");
-    let collapsed = [pane[0] + 12., pane[1] + 10., rect[2], rect[3]];
-    assert_eq!(closed[0].rect, collapsed, "the control docks inside the conversation");
+    let collapsed = rect;
+    assert_eq!(closed[0].rect, rect);
 
     // Open Work area with sidebar closed.
     rt.state.open_work_area();
@@ -1015,17 +1026,18 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     assert_eq!(work_open[0].label.as_deref(), Some("Hide sidebar"));
     assert_eq!(work_open[0].rect, rect, "toggle must not shift when sidebar reopens in Work area");
 
-    // The dock point is unaffected by native titlebar controls.
+    // Without traffic lights the trigger takes the leading gutter.
     let mut non_mac = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     non_mac.on_key = Some(on_key);
     non_mac.set_titlebar_inset(0.);
     settle(&mut non_mac);
-    assert_eq!(toggle_nodes(&non_mac)[0].rect, rect);
+    let no_lights = [8., 12., 32., 28.];
+    assert_eq!(toggle_nodes(&non_mac)[0].rect, no_lights);
     press(&mut non_mac, "sidebar-toggle");
     settle(&mut non_mac);
-    assert_eq!(toggle_nodes(&non_mac)[0].rect, collapsed);
+    assert_eq!(toggle_nodes(&non_mac)[0].rect, no_lights);
 
-    // Narrow desktop window: the same control leaves the titlebar for the conversation.
+    // Narrow desktop window: the same control remains in the titlebar.
     let mut narrow_rt = Runtime::new(state("http://127.0.0.1:1", false), view, (495., 760.), Env::new(true, 1.));
     narrow_rt.on_key = Some(on_key);
     narrow_rt.set_titlebar_inset(76.);
@@ -1033,8 +1045,7 @@ fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     let narrow_closed = toggle_nodes(&narrow_rt);
     assert_eq!(narrow_closed.len(), 1);
     assert_eq!(narrow_closed[0].label.as_deref(), Some("Show sidebar"));
-    let compact_pane = find(&narrow_rt, "conversation-pane").unwrap();
-    assert_eq!(narrow_closed[0].rect, [compact_pane[0] + 12., compact_pane[1] + 10., rect[2], rect[3]]);
+    assert_eq!(narrow_closed[0].rect, rect);
     press(&mut narrow_rt, "sidebar-toggle");
     settle(&mut narrow_rt);
     assert!(narrow_rt.state.sidebar);
@@ -1058,18 +1069,19 @@ fn many_projects(n: usize) -> State {
 }
 
 #[test]
-fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
+fn sidebar_rail_slides_while_the_toggle_stays_fixed() {
     for reduced in [false, true] {
         let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(true, 1.));
         rt.on_key = Some(on_key);
         rt.set_titlebar_inset(76.);
+        rt.state.surfaces.pin_usage_for_test(vec!["claudeAgent".into()]);
         if reduced {
             rt.set_system_reduced_motion(true);
         }
         settle(&mut rt);
         let toggle = find(&rt, "sidebar-toggle").unwrap();
         let pane = find(&rt, "conversation-pane").unwrap();
-        let collapsed_x = 20.;
+        let collapsed_x = toggle[0];
         let collapsed_y = toggle[1];
         let collapsed_pane_x = 8.;
         for close in [true, false] {
@@ -1094,17 +1106,19 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
                     assert!((toggle_x - toggles[0].target[0]).abs() <= 0.5);
                     assert!((toggle_y - toggles[0].target[1]).abs() <= 0.5);
                 }
-                let (rail, alpha) = rt.presented("channels").unwrap();
+                let (pins, _) = rt.presented("chrome-usage-pins").unwrap();
+                let pin_min = collapsed_x + toggle[2] + 8.;
+                let progress = (x - collapsed_pane_x) / (pane[0] - collapsed_pane_x);
+                let expected = pin_min + progress * (pane[0] - pin_min);
+                assert!((pins[0] - expected).abs() < 1.5,
+                    "usage out of sync at frame {frame}: {pins:?}, expected {expected}, pane {x}");
+                let (rail, alpha) = rt.presented("rail-slide").unwrap();
                 assert_eq!(alpha, 1., "frame {frame}: rail stays opaque for the entire slide");
                 assert_eq!(rt.presented("sidebar-toggle").unwrap().1, 1.);
                 let rail_progress = (rail[0] + rail[2]) / rail[2];
                 let seam = collapsed_pane_x + rail_progress * (pane[0] - collapsed_pane_x);
                 assert!((seam - x).abs() <= 1.5, "frame {frame}: rail and pane travel together");
-                let progress = (x - collapsed_pane_x) / (pane[0] - collapsed_pane_x);
-                let expected_toggle_x = collapsed_x + progress * (toggle[0] - collapsed_x);
-                let expected_toggle_y = collapsed_y + progress * (toggle[1] - collapsed_y);
-                assert!((toggle_x - expected_toggle_x).abs() <= 1.5, "frame {frame}: the toggle follows the rail");
-                assert!((toggle_y - expected_toggle_y).abs() <= 1.5, "frame {frame}: the toggle docks on the same spring");
+                assert_eq!([toggle_x, toggle_y], [collapsed_x, collapsed_y]);
             }
             settle(&mut rt);
             assert_eq!(rt.state.rail_hidden, close);
@@ -1116,13 +1130,41 @@ fn sidebar_rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
             press(&mut rt, "sidebar-toggle");
             for _ in 0..5 { rt.frame(1. / 60.); }
             let mid = find(&rt, "sidebar-toggle").unwrap();
-            assert!(mid[0] > collapsed_x && mid[0] < toggle[0]);
-            assert_eq!(mid[1], collapsed_y, "the aligned toggle only slides horizontally");
+            assert_eq!(mid, toggle);
+            assert_eq!(mid[1], collapsed_y, "the toggle never slides");
             press(&mut rt, "sidebar-toggle");
             let reversed = find(&rt, "sidebar-toggle").unwrap();
             assert!((reversed[0] - mid[0]).abs() <= 1. && (reversed[1] - mid[1]).abs() <= 1.);
             settle(&mut rt);
             assert_eq!(find(&rt, "sidebar-toggle").unwrap(), toggle);
+        }
+    }
+}
+
+#[test]
+fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
+    for family in [APP_FAMILIES.0, "Inter"] {
+        for (w, h) in [(1440., 960.), (1000., 750.), (780., 650.), (640., 600.), (375., 660.)] {
+            let mut s = state("http://127.0.0.1:1", false);
+            s.surfaces.select_settings_tab(desktop_surfaces::SettingsTab::Updates);
+            s.surfaces.open(desktop_surfaces::DesktopSurface::Settings);
+            let mut rt = Runtime::new(s, view, (w, h), Env::new(true, 1.));
+            for font in APP_FONTS { rt.add_font(*font); }
+            rt.set_font_families(family, APP_FAMILIES.1);
+            settle(&mut rt);
+            let [x, y, width, height] = find(&rt, "settings-dialog").unwrap();
+            assert!(x > 0. && y > 0. && x + width < w && y + height < h);
+            let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
+            assert!(bw >= 164. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
+            if w >= 780. {
+                let [_, _, tab, _] = find(&rt, "settings-tab-apps").unwrap();
+                // Reserve the icon, gap and both insets in addition to the longest label.
+                assert!(tab >= 16. + 9. + 20. + 18. * 8., "{family} at {w}: {tab}");
+                let close = find(&rt, "settings-close").unwrap();
+                assert!(bx + bw <= close[0]);
+            } else {
+                assert!(find(&rt, "settings-directory-toggle").is_some());
+            }
         }
     }
 }
@@ -1138,7 +1180,7 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     press(&mut rt, "work-area-size-toggle");
     settle(&mut rt);
 
-    // The dock sits inside the expanded panel without covering the tools or native content.
+    // The button shares the title bar with tools and leaves the expanded panel clear.
     for close in [true, false] {
         press(&mut rt, "sidebar-toggle");
         for _ in 0..40 {
@@ -1152,7 +1194,7 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
             let pane = find(&rt, "work-area-page").unwrap();
             let toggle = find(&rt, "sidebar-toggle").unwrap();
             let content = find(&rt, "work-area-content").unwrap();
-            assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 10.]);
+            assert!(toggle[1] + toggle[3] <= pane[1]);
             assert!(toggle[1] + toggle[3] < content[1]);
         }
     }
@@ -1167,13 +1209,17 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     press(&mut rt, "settings");
     settle(&mut rt);
     let [x, y, w, h] = find(&rt, "settings-dialog").unwrap();
-    assert!(x > 0. && y > 0. && (x * 2. + w - 1180.).abs() < 1. && h <= 680.);
+    assert!(x > 0. && y > 0. && (x * 2. + w - 1180.).abs() < 1. && w == 1100. && h > 680. && h <= 728.);
     assert_eq!(find(&rt, "conversation-pane"), Some(pane));
     assert!(find(&rt, "rail-space").is_some());
     // Pressing outside dismisses without triggering the control underneath.
     let [ux, uy, uw, uh] = find(&rt, "usage").unwrap();
-    assert!(ux + uw / 2. < x || uy + uh / 2. > y + h);
-    press(&mut rt, "usage");
+    // The wider dialog can cover the center of Usage. Press its exposed portion.
+    let outside = ux + uw.min(x - ux) / 2.;
+    assert!(outside > ux && outside < x);
+    rt.pointer_down(outside, uy + uh / 2.);
+    rt.pointer_up(outside, uy + uh / 2.);
+    rt.frame(0.);
     settle(&mut rt);
     assert!(!rt.state.surfaces.is_open() && !rt.state.rail_hidden);
     press(&mut rt, "settings");
@@ -1182,6 +1228,54 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
     settle(&mut rt);
     assert!(!rt.state.surfaces.is_open());
     assert_eq!(rt.state.editor.text, "Keep this draft");
+}
+
+#[test]
+fn settings_dialog_and_backdrop_share_one_fade_and_restore_focus() {
+    for reduced in [false, true] {
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_system_reduced_motion(reduced);
+        settle(&mut rt);
+        let alpha = |rt: &Runtime<State>, key| {
+            rt.elements().iter().find(|node| node.key.as_deref() == Some(key))
+                .map(|node| node.opacity * node.layer_opacity)
+        };
+        let same_alpha = |rt: &Runtime<State>| {
+            let shade = alpha(rt, "settings-overlay").expect("settings backdrop");
+            let dialog = alpha(rt, "settings-dialog").expect("settings dialog");
+            assert!((shade - dialog).abs() < 0.02, "backdrop {shade}, dialog {dialog}");
+            dialog
+        };
+
+        press(&mut rt, "settings");
+        rt.frame(0.05);
+        let opening = same_alpha(&rt);
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        if reduced {
+            assert_eq!(opening, 1.);
+        } else {
+            assert!((0.01..0.99).contains(&opening), "opening alpha {opening}");
+        }
+
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.presented_focus_key(), Some("settings"));
+        if reduced {
+            assert!(alpha(&rt, "settings-overlay").is_none());
+        }
+        // Reopen before the normal-motion fade-out could settle.
+        press(&mut rt, "settings");
+        rt.frame(0.05);
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        assert_eq!(rt.elements().iter().filter(|node| {
+            !node.exiting && node.key.as_deref() == Some("settings-dialog")
+        }).count(), 1);
+        let reopening = same_alpha(&rt);
+        assert!(reopening > 0.);
+        settle(&mut rt);
+        assert_eq!(same_alpha(&rt), 1.);
+    }
 }
 
 #[test]
@@ -1208,9 +1302,9 @@ fn persona_sidebar_dock_matches_tot_chat_without_moving_the_centered_header() {
         let toggle = find(&rt, "sidebar-toggle").unwrap();
         let pane = find(&rt, "conversation-pane").unwrap();
         assert_eq!(toggle, tot_chat, "{size:?}: the Persona dock shares Tot chat's corner");
-        assert_eq!(&toggle[..2], &[pane[0] + 12., pane[1] + 10.]);
+        assert!(toggle[1] + toggle[3] <= pane[1]);
         let heading = find(&rt, "conversation-heading").unwrap();
-        assert!((toggle[1] + toggle[3] / 2. - heading[1] - heading[3] / 2.).abs() <= 1., "{size:?}: aligned with the header");
+        assert!(toggle[1] + toggle[3] <= heading[1]);
         assert!(!overlaps(toggle, heading));
         let title = find(&rt, "conversation-title").unwrap();
         assert!(title[0] - toggle[0] - toggle[2] > 40. || size.0 < 1000., "{size:?}: no longer hangs beside the name");
@@ -1242,12 +1336,7 @@ fn sidebar_dock_stays_in_the_corner_when_project_chats_resize() {
             let toggle = find(&rt, "sidebar-toggle").unwrap();
             let split = width >= 1000.;
             assert_eq!(find(&rt, "project-team").is_some(), split, "width {width}");
-            let left_pane = find(&rt, if split { "project-team" } else { "conversation-pane" }).unwrap();
-            assert_eq!(toggle[0], left_pane[0] + 12., "width {width}: dock against the left pane");
-            if width >= 760. {
-                assert_eq!(toggle, start, "width {width}: the button must not move as the Team pane appears or disappears");
-            }
-
+            assert_eq!(toggle, start, "fixed when resizing to {width}");
             let header_key = if worker && !split { "open-project" } else { "conversation-heading" };
             let header = find(&rt, header_key).unwrap();
             assert!(!overlaps(toggle, header), "width {width}: the dock must leave the header clickable");
@@ -1259,10 +1348,8 @@ fn sidebar_dock_stays_in_the_corner_when_project_chats_resize() {
 }
 
 #[test]
-fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
-    // Beside the project team, the closed toggle leads the team's header: the window's leading
-    // corner, where Tot chat docks it too. It slides there with the rail and never reaches the
-    // team's title or the conversation, whichever way it moves.
+fn sidebar_toggle_stays_above_the_project_team_and_conversation() {
+    // Project and team panels move below one fixed title-bar button.
     for (size, reduced) in [((1440., 884.), false), ((1180., 760.), false), ((1020., 640.), false), ((1180., 760.), true)] {
         let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
         rt.on_key = Some(on_key);
@@ -1279,7 +1366,7 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
         settle(&mut rt);
         press(&mut rt, "project/project");
         settle(&mut rt);
-        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), open, "{size:?}: the open toggle stays in the rail");
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), open, "{size:?}: the open toggle stays in the title bar");
         let check = |rt: &Runtime<State>, at: &str| {
             let elements = rt.elements();
             let toggles: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect();
@@ -1289,7 +1376,7 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
             let team = find(rt, "project-team").unwrap();
             let pane = find(rt, "conversation-pane").unwrap();
             assert!(!overlaps(toggle, pane), "{size:?} {at}: {toggle:?} stays out of the conversation {pane:?}");
-            assert!(toggle[0] + toggle[2] <= team[0] + 44.5, "{size:?} {at}: {toggle:?} stays before the team's title {team:?}");
+            assert!(toggle[1] + toggle[3] <= team[1], "{size:?} {at}: {toggle:?} stays before the team's title {team:?}");
             toggle
         };
         for close in [true, false] {
@@ -1303,7 +1390,7 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
             let toggle = check(&rt, "settled");
             if close {
                 let team = find(&rt, "project-team").unwrap();
-                assert_eq!(toggle, [team[0] + 12., team[1] + 10., 32., 28.], "{size:?}: leads the team header");
+                assert!(toggle[1] + toggle[3] <= team[1]);
                 assert_eq!(toggle, tot_chat, "{size:?}: the same corner as Tot chat");
             } else {
                 assert_eq!(toggle, open);
@@ -1337,6 +1424,17 @@ fn sidebar_toggle_leads_the_project_team_and_never_sits_between_the_panes() {
             }
         }
     }
+}
+
+#[test]
+fn single_project_has_even_inset_at_each_edge() {
+    let mut s = many_projects(1);
+    s.page = Page::Project("p0".into());
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    settle(&mut rt);
+    let [x, y, w, h] = find(&rt, "project-group").unwrap();
+    let [left, top, width, height] = find(&rt, "project/p0").unwrap();
+    assert_eq!([left - x, top - y, x + w - left - width, y + h - top - height], [5.; 4]);
 }
 
 #[test]
@@ -1383,7 +1481,7 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
     state.phone_host = Some(crate::PhoneHost {
         visible: Box::new(|| true),
         open: Box::new(move |destination| capture.set(Some(destination as u8))),
-        take_channels_request: Box::new(|| false),
+        initial_page: 0,
     });
     let mut phone = Runtime::new(state, view, (390., 844.), Env::new(true, 1.));
     phone.state.sidebar = true;
@@ -1448,7 +1546,7 @@ fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
         expected_hidden = !expected_hidden;
         assert_eq!(rt.state.rail_hidden, expected_hidden, "edge click ({px}, {py}) must toggle sidebar");
         assert!(rt.take_titlebar_action().is_none(), "clicking sidebar-toggle must not trigger window drag");
-        let after_y = 62.;
+        let after_y = 12.;
         assert_eq!(&find(&rt, "sidebar-toggle").unwrap()[1..], &[after_y, w, h]);
     }
 
@@ -1537,7 +1635,7 @@ fn sent_message_shows_at_once_retries_under_its_id_and_yields_to_history() {
     let id = s.outbox.entries(&Page::Main)[0].id.clone();
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.frame(0.);
-    assert!(find(&rt, "outgoing").is_some());
+    assert!(find(&rt, &format!("entry/{id}")).is_some());
     rt.state.outbox.clear_in_flight(&Page::Main);
     rt.state.outbox.apply_result(
         &Page::Main,
@@ -1561,7 +1659,7 @@ fn sent_message_shows_at_once_retries_under_its_id_and_yields_to_history() {
     assert!(rt.state.outbox.is_empty());
     rt.invalidate();
     settle(&mut rt);
-    assert!(find(&rt, "outgoing").is_none() && find(&rt, &format!("entry/{id}")).is_some());
+    assert!(rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref() == Some(&format!("entry/{id}"))).count() == 1);
 }
 
 #[test]
@@ -1635,13 +1733,17 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
     // Finishing a read offscreen retains its result, including an empty thread.
     let start = Instant::now();
-    while s.recent.iter().any(|slot| slot.job.is_pending()) {
-        assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(s.recent.iter().any(|slot| slot.foreground.is_some()));
+    s.open(Page::Project("bot-11".into()));
+    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.position.as_ref().map(|position| position.offset)), Some(214.));
+    let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    while !rt.state.history_loaded {
+        assert!(start.elapsed() < Duration::from_secs(3), "the original server only answered once");
+        rt.update(|_, tx| tx.request_poll());
+        rt.frame(start.elapsed().as_secs_f64());
         thread::sleep(Duration::from_millis(2));
     }
-    s.open(Page::Project("bot-11".into()));
-    assert!(s.history_loaded);
-    assert_eq!(s.transcript_opening.as_ref().and_then(|opening| opening.position.as_ref().map(|position| position.offset)), Some(214.));
     server.join().unwrap();
 }
 
@@ -1860,7 +1962,7 @@ fn desktop_sidebar_has_equal_gutters_to_window_and_pane() {
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
         settle(&mut rt);
         let pane = find(&rt, "conversation-pane").unwrap();
-        for key in ["sidebar-home-controls", "project-group", "sidebar-footer"] {
+        for key in ["main", "project-group", "sidebar-footer"] {
             let [left, _, w, _] = find(&rt, key).unwrap();
             let right = pane[0] - left - w;
             assert!((left - right).abs() <= 1., "{width} {key}: left {left}, right {right}");
@@ -1875,7 +1977,7 @@ fn sidebar_destinations_share_the_project_name_column() {
     settle(&mut rt);
     let elements = rt.elements();
     let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
-    for destination in ["Tot chat", "Work area", "Usage"] {
+    for destination in ["Tot chat", "Personas", "Review", "Usage"] {
         assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
     }
 }
@@ -1914,13 +2016,15 @@ fn project_jobs_group_work_without_losing_pause_controls() {
         {"threadId":"worker-b","title":"Test delegation","status":"interrupted","paused":true,"runId":"b",
             "job":{"id":"review","title":"Review Live Voice"}},
         {"threadId":"worker-c","title":"Check billing","status":"waiting",
-            "job":{"id":"billing","title":"Check billing"}}
+            "job":{"id":"billing","title":"Please check billing for me"}}
     ])).unwrap();
     let mut rt = Runtime::new(s, view, (850., 760.), Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "open-team");
     settle(&mut rt);
     let y = |key| find(&rt, key).unwrap()[1];
+    assert!(rt.elements().iter().all(|el| !matches!(el.text.as_deref(),
+        Some("Review Live Voice" | "Please check billing for me"))));
     assert!(y("project-job/review") < y("team/worker-a"));
     assert!(y("team/worker-a") < y("team/worker-b"));
     assert!(y("team/worker-b") < y("project-job/billing"));
@@ -2052,7 +2156,7 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
             let attention = ["Needs your response", "Approval needed"];
             assert!(
                 !elements.iter().any(|e| e.text.as_deref().is_some_and(|t| attention.contains(&t))),
-                "{page:?} in_flight={in_flight}: visible attention text"
+                "{page:?} in_flight={in_flight}: {:?}", elements.iter().filter_map(|e| e.text.as_ref()).collect::<Vec<_>>()
             );
             let key = if in_flight { "worker/child" } else { "team/child" };
             if let Some(row) = elements.iter().find(|e| e.key.as_deref() == Some(key)) {
@@ -2214,6 +2318,9 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
     }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
+    if let Some([mic_x, _, mic_w, _]) = find(&rt, "dictation-button") {
+        assert!(mic_x + mic_w <= send.rect[0] + 0.5, "pending mic {mic_x} overlaps {:?}", send.rect);
+    }
     assert_eq!(send.label.as_deref(), Some(if persona_thread.is_none() {
         "Sending message"
     } else {
@@ -2275,7 +2382,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
 
     if persona_thread.is_none() {
         settle(&mut rt);
-        assert_composer_bot_status(&rt, None);
+        assert_composer_bot_status(&rt, Some("Tot is working"));
     }
 
     // Even after both are confirmed, empty history keeps both bubbles visible until history has them.
@@ -2293,7 +2400,11 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     rt.state.reconcile();
     assert!(rt.state.outbox.is_empty());
     settle(&mut rt);
-    assert!(find(&rt, "working-indicator").is_none(), "commentary does not prove native execution");
+    // Expire the optimistic cue before testing authoritative host receipts.
+    if let Some(send) = rt.state.send_started.get_mut(&Page::Main) {
+        send.optimistic_until = None;
+    }
+    assert!(!crate::activity::main_bot_is_working(&rt.state), "commentary does not prove native execution");
     let receipt = |id: &str, working: bool| HistoryPage {
         earlier_conversation: None,
         tracked_send: Some(serde_json::from_value(json!({ "id": id, "working": working })).unwrap()),
@@ -2339,6 +2450,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
     server.join().unwrap();
 }
 
+#[track_caller]
 fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
     let elements = rt.elements();
     assert!(elements.iter().all(|e| e.exiting || !matches!(
@@ -2353,6 +2465,21 @@ fn assert_composer_bot_status(rt: &Runtime<State>, expected: Option<&str>) {
             elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(expected))
         };
         assert!(shown, "{expected} is not shown");
+    }
+}
+
+#[test]
+fn long_activity_steps_leave_the_worker_control_in_place() {
+    let mut rt = Runtime::new(main_activity_fixture(), view, (390., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let control = find(&rt, "composer-activity").unwrap();
+    for step in ["Daydreaming productively…", "Thinking about a particularly long project update", "Ready"] {
+        rt.update(|s, _| s.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+            state: "running".into(), executing: Some(true), step: Some(step.into()), ..Default::default()
+        })));
+        settle(&mut rt);
+        assert!(find(&rt, "working-indicator").is_some());
+        assert_eq!(find(&rt, "composer-activity").unwrap(), control);
     }
 }
 
@@ -2583,7 +2710,7 @@ fn embedded_iphone_opens_tot_chat_with_history_send_safe_areas_and_theme() {
                 })
                 .to_string(),
                 "/api/messages" => json!({"ok": true}).to_string(),
-                "/api/state?messages=1" => json!({
+                "/api/state?native=1&messages=1" => json!({
                     "preferences": {
                         "theme": "dark",
                         "lightPalette": "tot-bot",
@@ -2723,6 +2850,7 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
         DecisionsSnapshot {
             pending_inputs: Ok(vec![]),
             coordinator: Ok(host::CoordinatorStatus {
+                prompt_suggestion: None,
                 backend: Some("tot-t3".into()),
                 session: Some(host::CoordinatorSession {
                     id: "sess-1".into(),
@@ -2807,7 +2935,7 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
         }).collect();
         let mut rt = Runtime::new(s, view, (1265., 745.), Env::new(true, 1.));
         for font in APP_FONTS { rt.add_font(*font); }
-        rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+        rt.set_font_families("Inter", "OpenMono");
         settle(&mut rt);
         if let Some(dir) = std::env::var_os("TOT_SENDER_FIXTURE_CAPTURES") {
             let gpu = rune::Gpu::headless();
@@ -2820,8 +2948,8 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
         let elements = rt.elements();
         let text_rect = |text| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(text)).unwrap().rect;
         let [left, _, width, _] = find(&rt, "entry/status").unwrap();
-        assert!((text_rect("I’ll move it.")[0] - left).abs() <= 1., "{page:?} reply should be leading");
-        assert!((text_rect("The panel is ready for review.")[0] - left).abs() <= 1., "{page:?} follow-up should be leading");
+        assert!((text_rect("I’ll move it.")[0] - left - 14.).abs() <= 1., "{page:?} reply should be leading");
+        assert!((text_rect("The panel is ready for review.")[0] - left - 14.).abs() <= 1., "{page:?} follow-up should be leading");
         for id in ["own", "reply", "followup"] {
             assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
         }
@@ -3216,7 +3344,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                 let mut h = host.lock().unwrap();
                 let scoped = path.starts_with("/api/agent?threadId=bot-thread&updates=1")
                     || path.starts_with("/api/agent?threadId=child&updates=1");
-                if path == "/api/events?chatUpdates=1" || scoped {
+                if matches!(path.as_str(), "/api/events?chatUpdates=1" | "/api/events?chatUpdates=1&live=1") || scoped {
                     let events = if scoped { h.scoped_events.take() } else { h.chat_events.take() };
                     drop(h);
                     if let Some(events) = events {
@@ -3327,7 +3455,7 @@ fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>)
                         }
                     }
                     "/api/messages" => ("200 OK", json!({"messages":h.history})),
-                    "/api/act-as" if h.catalog.is_some() => ("200 OK", h.catalog.clone().unwrap()),
+                    "/api/act-as" | "/api/act-as?settledProject=project" if h.catalog.is_some() => ("200 OK", h.catalog.clone().unwrap()),
                     "/api/agent" if h.history_access_denied => ("403 Forbidden", json!({"error":"Access was revoked."})),
                     "/api/agent" if h.interrupted_history > 0 => {
                         h.interrupted_history -= 1;
@@ -3800,7 +3928,7 @@ fn project_team_refreshes_settled_history_from_events_and_reconnects() {
     assert!(visible(&rt, "team-settled/child"));
     assert!(!visible(&rt, "team-working/child"));
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("team-settled/child")
-        && e.label.as_deref() == Some("Open settled thread Review change")));
+        && e.label.as_deref().is_some_and(|label| label.starts_with("Open Review change · "))));
     fixture.lock().unwrap().worker_history = vec![json!({
         "type":"assistant_message","itemId":"answer","text":"Verified the change."
     })];
@@ -3888,6 +4016,33 @@ fn project_history_recovers_without_claiming_the_workers_disconnected() {
     settle(&mut rt);
     assert!(find(&rt, "history-reconnecting").is_none());
     assert!(find(&rt, "project-workers-indicator").is_some());
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn finished_microphone_recording_uploads_to_the_draft_without_sending() {
+    let fixture = std::sync::Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.next_read = f64::MAX;
+    s.editor.replace_text("Keep this caption");
+    let wav = crate::dictation::local::wav(&[123; 16000]);
+    s.dictation = crate::dictation::tests::finished_audio(wav.clone());
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.update(|s, tx| { crate::workspace_view::composer_dictation::poll(s, tx); });
+    for _ in 0..100 {
+        rt.update(|s, _| { s.attachments.poll(&s.host); });
+        if rt.state.attachments.all_ready(&Page::Main) { break; }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let files = rt.state.attachments.entries(&Page::Main);
+    assert_eq!(files.len(), 1);
+    assert!(rt.state.attachments.all_ready(&Page::Main));
+    assert_eq!(rt.state.editor.text, "Keep this caption");
+    let host = fixture.lock().unwrap();
+    assert_eq!(host.uploads.len(), 1);
+    assert_eq!(host.uploads[0].2, "audio/wav");
+    assert_eq!(host.uploads[0].3, wav);
+    assert!(host.sends.is_empty());
 }
 
 #[test]
@@ -4066,8 +4221,9 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
             rt.invalidate();
             settle(rt);
         }
-        warm(&mut rt, &uploads);
+        // Drafts now use local thumbnails. The transcript cache starts on send.
         press(&mut rt, "send-button");
+        warm(&mut rt, &uploads);
         let id = rt.state.outbox.entries(&page)[0].id.clone();
         pump(&mut rt, "project enqueue", |_| fixture.lock().unwrap().sends.len() == 1);
         let slot = |rt: &Runtime<State>, item: &str| {
@@ -4182,6 +4338,36 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
             snap(s, "sent-and-composer");
         }
     }
+}
+
+#[test]
+fn annotation_png_and_comment_are_sent_once_with_the_draft() {
+    let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture.clone()), false);
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    let image = rune::clipboard::ClipboardImage::from_rgba(1, 1, &[239, 107, 0, 255]).unwrap();
+    rt.state.editor = TextEdit::new("Existing draft");
+    rt.state.browser.fixture_annotation(image.png().to_vec());
+    pump(&mut rt, "annotation upload", |s| s.attachments.entries(&Page::Main).len() == 1
+        && s.attachments.all_ready(&Page::Main));
+    settle(&mut rt);
+    assert_eq!(rt.state.editor.text, "Existing draft\n\nCheck the heading");
+    assert!(find(&rt, "draft-attachments").is_some());
+    assert!(fixture.lock().unwrap().sends.is_empty());
+    press(&mut rt, "send-button");
+    pump(&mut rt, "annotation send", |s| !s.outbox.is_sending(&Page::Main));
+    assert!(rt.state.attachments.entries(&Page::Main).is_empty());
+    let host = fixture.lock().unwrap();
+    assert_eq!(host.uploads.len(), 1);
+    let (_, name, mime, bytes) = &host.uploads[0];
+    assert_eq!((name.as_str(), mime.as_str()), ("Annotation.png", "image/png"));
+    assert_eq!(bytes, image.png());
+    assert_eq!(host.sends.len(), 1);
+    assert_eq!(host.sends[0].1["photos"], json!(["photo-1"]));
+    assert_eq!(host.sends[0].1["text"], "Existing draft\n\nCheck the heading");
 }
 
 #[test]
@@ -4401,6 +4587,17 @@ fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
             let [x, y, w, h] = find(&rt, "composer").unwrap();
             let within = |rt: &Runtime<State>| {
                 if let Some([left, top, width, height]) = find(rt, "composer-send-face") {
+                    if let Some([mx, my, mw, mh]) = find(rt, "dictation-face") {
+                        let hit = rt.element_at_with(mx + mw / 2., my + mh / 2., rune::Pick::new().interactive(true));
+                        assert_eq!(hit.as_ref().and_then(|p| p.key()), Some("dictation-button"), "Send intercepted visible mic");
+                    }
+                    if let Some([mic_x, _, mic_w, _]) = find(rt, "dictation-face")
+                        && let Some(send) = rt.elements().iter().find(|e| e.key.as_deref() == Some("send-button"))
+                        && send.opacity > 0.03
+                    {
+                        assert!(mic_x + mic_w <= left + 0.5,
+                            "{size:?} {reduced}: mic edge {} overlaps Send at {left}, opacity {}", mic_x + mic_w, send.opacity);
+                    }
                     assert!(left >= x && left + width <= x + w + 0.5
                         && top >= y && top + height <= y + h + 0.5, "{size:?} {reduced}: {left} {top}");
                 }
@@ -4423,6 +4620,15 @@ fn composer_send_motion_stays_inside_the_composer_and_respects_reduce_motion() {
                 within(&rt);
                 assert!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("send-button")).all(|e| e.exiting && e.inert));
                 rt.frame(1. / 60.);
+            }
+            assert!(find(&rt, "send-button").is_none());
+            for frames in [4, 3, 9, 2, 15, 18] {
+                let key = if rt.state.editor.text.is_empty() { Key::Text("a".into()) } else { Key::Backspace };
+                rt.key(KeyEvent { key, mods: Default::default() });
+                for _ in 0..frames {
+                    rt.frame(1. / 60.);
+                    within(&rt);
+                }
             }
             assert!(find(&rt, "send-button").is_none());
             assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("message")));
@@ -4712,9 +4918,9 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert_eq!(s.read_receipts["main"], "reply");
     s.read_receipts.clear();
     s.embedded = true;
-    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| false), open: Box::new(|_| {}), take_channels_request: Box::new(|| false) });
+    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| false), open: Box::new(|_| {}), initial_page: 0 });
     assert!(!s.mark_visible_reply_read(), "a Swift sheet covers the conversation");
-    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| true), open: Box::new(|_| {}), take_channels_request: Box::new(|| false) });
+    s.phone_host = Some(crate::PhoneHost { visible: Box::new(|| true), open: Box::new(|_| {}), initial_page: 0 });
     assert!(s.mark_visible_reply_read());
     s.catalog.latest_reply_id = Some("another".into());
     assert!(!s.mark_visible_reply_read());
@@ -5139,8 +5345,9 @@ fn empty_main_composer_offers_dictation_and_a_failed_call_keeps_recovery_in_view
         rt.frame(0.);
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
-        assert!(elements.iter().all(|e|
-            e.key.as_deref() != Some("voice-retry")));
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-retry")));
+        press(&mut rt, "voice-retry");
+        assert!(rt.state.voice.is_some());
     }
 }
 
@@ -5283,6 +5490,9 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
         s.voice = Some((call, snapshot));
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         settle(&mut rt);
+        assert!(find(&rt, "voice-transcript").is_none());
+        press(&mut rt, "voice-captions");
+        settle(&mut rt);
         let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"];
         let connecting = keys.map(|key| find(&rt, key).unwrap());
         let elements = rt.elements();
@@ -5372,7 +5582,7 @@ fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_controls() {
+fn connected_voice_docks_and_floats_without_losing_controls() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Main;
     let call = crate::voice::VoiceCall::connected_fixture();
@@ -5387,11 +5597,63 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.frame(0.);
+    if let Some(dir) = std::env::var_os("TOT_VOICE_CAPTURE") {
+        let gpu = rune::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        for dark in [true, false] {
+            let mut capture = state("http://127.0.0.1:1", false);
+            let call = crate::voice::VoiceCall::connected_fixture();
+            // Use an in-memory theme so a saved host preference cannot mask light mode.
+            capture.surfaces.appearance = crate::appearance::AppearanceStore::default();
+            capture.surfaces.appearance.set_device_override(Some(crate::appearance::AppearancePreference {
+                mode: if dark { crate::appearance::AppearanceMode::Dark } else { crate::appearance::AppearanceMode::Light },
+                ..Default::default()
+            })).unwrap();
+            let mut snapshot = call.snapshot();
+            snapshot.speaker.rotate_right(8);
+            capture.voice = Some((call, snapshot));
+            capture.history_loaded = true;
+            capture.catalog_loaded = true;
+            let mut preview = Runtime::new(capture, view, (960., 680.), Env::new(dark, 1.));
+            for font in APP_FONTS { preview.add_font(*font); }
+            preview.set_font_families("Inter", "OpenMono");
+            settle(&mut preview);
+            for (name, action) in [("docked", None), ("floating", Some("sidebar-toggle")), ("compact", Some("voice-size")), ("redocked", Some("sidebar-toggle"))] {
+                if let Some(key) = action { press(&mut preview, key); }
+                settle(&mut preview);
+                let target = rune::render::Offscreen::new(&gpu.device, 960, 680);
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut preview);
+                let path = std::path::PathBuf::from(&dir).join(format!("voice-{dark}-{name}.png"));
+                rune::render::write_png(&path, 960, 680, &target.read(&gpu.device)).unwrap();
+            }
+        }
+    }
+    assert!(find(&rt, "voice-size").is_none());
+    let timer = find(&rt, "voice-timer").unwrap();
+    let bar = find(&rt, "voice-header").unwrap();
+    assert!((timer[0] + timer[2] - bar[0] - bar[2]).abs() <= 1.);
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    press(&mut rt, "voice-size");
+    settle(&mut rt);
+    assert!(find(&rt, "voice-strip").unwrap()[3] <= 64.);
+    for key in ["voice-size", "voice-end", "voice-mute", "voice-header"] {
+        assert!(find(&rt, key).is_some());
+    }
+    for hidden in [false, true, false] {
+        press(&mut rt, "sidebar-toggle");
+        settle(&mut rt);
+        assert_eq!(find(&rt, "voice-overlay").is_some(), hidden);
+        assert_eq!(find(&rt, "voice-docked").is_some(), !hidden);
+        assert_eq!(find(&rt, "voice-size").is_some(), hidden);
+        assert_eq!(find(&rt, "voice-waveform").is_some(), !hidden);
+    }
+    press(&mut rt, "voice-captions");
+    settle(&mut rt);
     let elements = rt.elements();
     let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Live call")));
-    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Tot is speaking")));
+    assert_eq!(by_key("voice-phase").text.as_deref(), Some("Speaking"));
     let orb = by_key("voice-orb");
     assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Tot is speaking")));
     assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("The release build finished.")).count(), 1,
@@ -5419,6 +5681,8 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let rect = |rt: &Runtime<State>, key: &str| {
         find(rt, key).unwrap_or_else(|| panic!("{key} is missing from the call layout"))
     };
+    press(&mut rt, "voice-size");
+    settle(&mut rt);
     let [x, y, w, h] = rect(&rt, "voice-header");
     let [before_x, before_y, _, _] = rect(&rt, "voice-overlay");
     rt.pointer_down(x + w / 2., y + h / 2.);
@@ -5436,8 +5700,9 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
     rt.key(chord('b'));
     rt.frame(1.2);
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("voice-overlay")));
+    assert!(find(&rt, "voice-overlay").is_none());
+    assert!(find(&rt, "voice-docked").is_some());
+    assert!(find(&rt, "voice-transcript").is_some());
 }
 
 #[test]
@@ -5760,7 +6025,7 @@ fn project_chat_opens_while_background_reads_are_held() {
         thread::sleep(Duration::from_millis(5));
     }
     let edit = find(&rt, "composer");
-    let status = rt.elements().iter().any(|e| e.text.as_deref() == Some("Checking workers…"));
+    let status = rt.elements().iter().any(|e| e.key.as_deref() == Some("project-workers-indicator") && e.text.as_deref() == Some("Worker status unavailable"));
     drop(blockers);
     eprintln!("project chat visible={visible}, elapsed={} ms, composer={}, worker status pending={status}",
         start.elapsed().as_millis(), edit.is_some());
@@ -5996,9 +6261,14 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
         rune::render::write_png(&path, 1100, 734, &target.read(&gpu.device)).unwrap();
     };
     assert_eq!(status(&rt, "Check the project."), 1, "send paints before any host response");
+    rt.frame(1. / 60.);
+    capture(&mut rt, "first-frame");
+    let first_height = find(&rt, &key).unwrap()[3];
     pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
     settle(&mut rt);
     capture(&mut rt, "pending");
+    assert_eq!(first_height, find(&rt, &key).unwrap()[3], "send enters at full height");
+    assert!(rt.state.editor.focused, "composer lost focus on send");
     assert_eq!(status(&rt, "Sending…"), 0, "no text below the sending bubble");
     assert!(find(&rt, &format!("{key}/delivery-status")).is_none());
 
@@ -6043,6 +6313,7 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
         });
         settle(&mut rt);
         capture(&mut rt, if label.is_empty() { "delivered" } else { label });
+        assert!(rt.state.editor.focused, "composer lost focus on delivery");
         assert_eq!(status(&rt, "Check the project."), 1);
         assert_eq!(status(&rt, "Queued") + status(&rt, "Held"), 0);
         assert_eq!(find(&rt, &key), Some(before), "queue state must not move or resize the row");
@@ -6863,6 +7134,76 @@ fn a_streamed_reply_flows_in_steadily_between_uneven_batches() {
 }
 
 #[test]
+fn assistant_files_wait_for_the_reply_to_finish_revealing() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.window_actions.visible = true;
+    s.history_loaded = true;
+    let message = |role: &str, id: &str, text: &str, streaming| {
+        serde_json::from_value::<crate::transcript::Message>(json!({
+            "role": role, "id": id, "text": text, "streaming": streaming,
+            "photos": [{"id": id, "type": "file", "name": "notes.txt", "mimeType": "text/plain", "sizeBytes": 12}]
+        })).unwrap()
+    };
+    s.messages = vec![
+        message("assistant", "saved", "This partial reply was saved before work stopped.", false),
+        message("user", "user", "Include my independent reference.", false),
+        message("assistant", "only", "", true),
+    ];
+    super::poll_stream_reveal(&mut s, 0.);
+    let mut rt = Runtime::new(s, view, (1100., 850.), Env::new(true, 1.));
+    let update = |rt: &mut Runtime<State>, now| {
+        if super::poll_stream_reveal(&mut rt.state, now).0 { rt.invalidate(); }
+        rt.frame(1. / 60.);
+    };
+    let chip = |rt: &Runtime<State>, id| find(rt, &format!("entry/{id}/file/0")).is_some();
+    let part = "The preview is ready for the next check.";
+    rt.state.messages.push(message("assistant", "stream", "", true));
+    rt.invalidate();
+    update(&mut rt, 0.005);
+    assert!(!chip(&rt, "stream"), "an attachment must not flash before the first text token");
+    assert!(!chip(&rt, "only"), "only a finalized empty reply is known to be attachment-only");
+    for id in ["saved", "user"] {
+        assert!(chip(&rt, id), "the unrelated row {id} must show its file");
+    }
+
+    rt.state.messages[2].streaming = false;
+    *rt.state.messages.last_mut().unwrap() = message("assistant", "stream", part, true);
+    rt.invalidate();
+    update(&mut rt, 0.01);
+    assert!(chip(&rt, "only"), "a finalized file-only message must appear immediately");
+    assert!(rt.state.stream_reveal.shown("stream").is_some());
+    assert!(!chip(&rt, "stream"), "a streaming reply must not show its attachment");
+
+    let completed = format!("{part} {} The file contains the checklist.", "Review the full transcript. ".repeat(6));
+    *rt.state.messages.last_mut().unwrap() = message("assistant", "stream", &completed, false);
+    update(&mut rt, 0.03);
+    let shown = rt.state.stream_reveal.shown("stream").expect("the final batch is still draining");
+    assert!(shown < completed.len());
+    assert!(!chip(&rt, "stream"), "server completion must not overtake visible text");
+    for n in 3..20 {
+        update(&mut rt, 0.03 + f64::from(n) / 60.);
+    }
+    assert_eq!(rt.state.stream_reveal.shown("stream"), None);
+    assert!(chip(&rt, "stream"), "the final attachment must appear once the text settles");
+}
+
+#[test]
+fn pinned_usage_survives_missing_claude_reading() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.surfaces.pin_usage_for_test(vec!["claudeAgent".into()]);
+    for accounts in [json!([]), json!([{"id":"other","provider":"claudeAgent","label":"Other",
+        "windows":[{"id":"5h","label":"Session","kind":"session","usedPercent":42}]}])] {
+        s.surfaces.usage = Some(serde_json::from_value(json!({"accounts":accounts})).unwrap());
+        let meters = s.surfaces.pinned_usage_meters();
+        assert_eq!(meters[0].1, "claudeAgent");
+        assert_eq!(meters[0].2, None);
+    }
+    s.surfaces.usage = Some(serde_json::from_value(json!({"accounts":[{"id":"claudeAgent",
+        "provider":"claudeAgent","label":"Claude","windows":[{"id":"5h","label":"Session","kind":"session","usedPercent":42}]}]})).unwrap());
+    assert_eq!(s.surfaces.pinned_usage_meters()[0].2, Some(58.));
+}
+
+#[test]
 fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     let mut s = state("http://127.0.0.1:1", false);
     s.surfaces.pin_usage_for_test(Vec::new());
@@ -6905,18 +7246,20 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
     rt.state.work_area_state.show_browser();
     rt.state.browser.new_tab("https://example.com/");
     let check_panes = |rt: &Runtime<State>| {
+        let [sx, _, sw, _] = find(rt, "sidebar-toggle").unwrap();
+        let lane = sx + sw + 8.;
         let pins = find(rt, "chrome-usage-pins");
         if rt.state.work_area && !rt.state.work_area_state.bench.split() {
             assert!(pins.is_none(), "full-width Work hides the thread and its meters");
         } else {
             let [chat, _, width, _] = find(rt, "conversation-pane").unwrap();
             let [x, _, w, _] = pins.unwrap();
-            assert!((chat - x).abs() <= 1. && x + w <= chat + width, "pins {x} thread {chat}");
+            assert!((chat.max(lane) - x).abs() <= 1. && x + w <= chat + width, "pins {x} thread {chat}");
         }
         if rt.state.work_area {
             let [pane, _, _, _] = find(rt, "work-area-page").unwrap();
             let [x, _, w, _] = find(rt, "work-area-tabs").unwrap();
-            assert!((x - pane).abs() <= 1., "tabs {x} pane {pane}");
+            assert!((x - pane.max(lane)).abs() <= 1., "tabs {x} pane {pane}");
             assert!(x + w <= find(rt, "chrome-actions").unwrap()[0] - 8.);
         }
     };
@@ -7038,4 +7381,64 @@ fn a_worker_result_reads_as_a_compact_card_with_its_report_behind_a_toggle() {
     press(&mut rt, &format!("{key}/worker-result-toggle"));
     settle(&mut rt);
     assert!(visible(&rt, "The worktree was kept."), "Show report opens the full report");
+}
+
+#[test]
+fn generated_attachment_waits_for_its_exact_run_and_the_sibling_text() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.window_actions.visible = true;
+    s.history_loaded = true;
+    let finished = "Release plan keeps all of the validation and rollback steps together. The final plan includes a receipt before notifying the team.";
+    let rows = |pending, streaming, text: &str| {
+        let file = |thread: &str, run: &str, name: &str, pending: bool| json!({
+            "role": "assistant", "id": name, "text": "", "sourceThreadId": thread, "run_id": run,
+            "attachmentRunPending": pending,
+            "photos": [{"id": name, "name": name, "type": "file", "mimeType": "image/png", "sizeBytes": 123}],
+        });
+        let mut data = vec![
+            file("thread", "older", "Previous-run.png", false),
+            file("another-thread", "exact", "Other-thread.png", false),
+            file("thread", "exact", "Generated.png", pending),
+        ];
+        if !text.is_empty() {
+            data.push(json!({"role":"assistant","id":"same-run-text","text":text,
+                "sourceThreadId":"thread","run_id":"exact","streaming":streaming}));
+        }
+        data.into_iter().map(|row| serde_json::from_value(row).unwrap()).collect()
+    };
+    s.messages = rows(true, false, "");
+    let mut rt = Runtime::new(s, view, (1100., 740.), Env::new(true, 1.));
+    let file = |rt: &Runtime<State>, name: &str| {
+        rt.elements().iter().any(|node| node.text.as_deref() == Some(name))
+    };
+    let frame = |rt: &mut Runtime<State>, now| {
+        super::poll_stream_reveal(&mut rt.state, now);
+        rt.invalidate();
+        rt.frame(1. / 60.);
+    };
+    frame(&mut rt, 0.);
+    assert!(!file(&rt, "Generated.png"), "host marks the early sibling before any prose arrives");
+    assert!(file(&rt, "Previous-run.png"));
+    assert!(file(&rt, "Other-thread.png"));
+    rt.state.messages = rows(true, true, finished);
+    frame(&mut rt, 0.1);
+    assert!(!file(&rt, "Generated.png"));
+    rt.state.messages = rows(false, false, finished);
+    frame(&mut rt, 0.15);
+    assert!(rt.state.stream_reveal.shown("same-run-text").is_some());
+    assert!(!file(&rt, "Generated.png"), "terminal status alone must not bypass the visual drain");
+    for step in 10..80 {
+        frame(&mut rt, f64::from(step) / 60.);
+    }
+    assert!(file(&rt, "Generated.png"));
+    rt.state.messages = rows(false, false, "");
+    frame(&mut rt, 1.4);
+    assert!(file(&rt, "Generated.png"), "a final attachment-only run does not need a text reply");
+
+    let page = crate::host::HistoryPage::from_thread_event(r#"{"items":[{
+        "type":"assistant_message","itemId":"generated","text":"","runId":"run","sourceThreadId":"worker",
+        "attachmentRunPending":true,"photos":[{"id":"image","name":"Generated.png","type":"image"}]
+    }]}"#, false).unwrap();
+    assert!(page.messages[0].attachment_run_pending);
+    assert_eq!(page.messages[0].thread_run(), Some(("worker", "run")));
 }

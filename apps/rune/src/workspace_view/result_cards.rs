@@ -12,7 +12,12 @@ const META: TextStyle = TextStyle::new(12., 400.).lh(17.);
 const BIG: TextStyle = TextStyle::new(25., 600.).lh(32.);
 const TEMP: TextStyle = TextStyle::new(40., 600.).lh(47.);
 
-pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str, palette: &str, message: &crate::transcript::Message, streaming: bool) -> El {
+pub struct ReplyKeys<'a> {
+    pub entry: &'a str,
+    pub palette: &'a str,
+}
+
+pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, ReplyKeys { entry, palette }: ReplyKeys<'_>, message: &crate::transcript::Message, streaming: bool) -> El {
     let scope = crate::reply_body_key(entry);
     let mut expanded: Vec<&str> = state.expanded_messages.iter()
         .filter(|key| key.starts_with(&scope)).map(String::as_str).collect();

@@ -442,8 +442,12 @@ final class ViewportTests: XCTestCase {
                 XCTAssertFalse(status.exists, "Idle Main must not offer an empty In flight drawer")
                 app.totChannels.tap()
                 app.buttons["tot.channels.project.fixture"].tap()
-                let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+                let toolbarTeam = app.buttons["tot.channel.team"]
                 XCTAssertTrue(toolbarTeam.waitForExistence(timeout: 5))
+                let title = app.descendants(matching: .any)["tot.channel.title"].firstMatch
+                XCTAssertTrue(title.waitForExistence(timeout: 5))
+                XCTAssertEqual(title.frame.midX, app.frame.midX, accuracy: 1)
+                XCTAssertLessThanOrEqual(title.frame.maxX, toolbarTeam.frame.minX + 1)
                 XCTAssertFalse(status.exists, "Idle projects use the toolbar shortcut only")
                 toolbarTeam.tap()
                 let team = app.navigationBars["Project team"]
@@ -503,7 +507,7 @@ final class ViewportTests: XCTestCase {
         let projectRoute = app.buttons["tot.channels.project.fixture"]
         let mainComposer = app.textViews["tot.composer"]
         let projectComposer = app.textViews["tot.channel.composer"]
-        let teamButton = app.navigationBars.buttons["tot.channel.team"]
+        let teamButton = app.buttons["tot.channel.team"]
         func refresh(_ count: Int) {
             app.buttons["Refresh fixture activity \(count)"].tap()
             XCTAssertTrue(app.buttons["Refresh fixture activity \(count + 1)"].waitForExistence(timeout: 5))
@@ -626,7 +630,7 @@ final class ViewportTests: XCTestCase {
         project.tap()
         let card = app.buttons["tot.composer-activity"]
         XCTAssertTrue(card.waitForExistence(timeout: 5))
-        let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+        let toolbarTeam = app.buttons["tot.channel.team"]
         XCTAssertTrue(toolbarTeam.isHittable)
         toolbarTeam.tap()
         let team = app.navigationBars["Project team"]
@@ -658,7 +662,7 @@ final class ViewportTests: XCTestCase {
         let closedFrame = settled.frame
         XCTAssertEqual(settled.value as? String, "Collapsed")
         settled.tap()
-        let list = app.scrollViews["tot.activity-drawer.list"]
+        let list = app.descendants(matching: .any)["tot.activity-drawer.list"].firstMatch
         let first = app.buttons["tot.team.worker.fixture-settled-1"]
         XCTAssertTrue(first.waitForExistence(timeout: 12))
         XCTAssertEqual(settled.label, "Settled 55")
@@ -711,7 +715,7 @@ final class ViewportTests: XCTestCase {
         card.tap()
         let first = app.staticTexts["Activity poll 1"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        let list = app.scrollViews["tot.activity-drawer.list"]
+        let list = app.descendants(matching: .any)["tot.activity-drawer.list"].firstMatch
         let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         start.press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
         XCTAssertTrue(app.navigationBars["In flight"].exists, "This pull should exercise the list without dismissing the sheet")

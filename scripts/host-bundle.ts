@@ -17,12 +17,15 @@ import { migrationManifestFromSource } from "../src/host-update-compatibility.ts
 import { sourceIdentity } from "../src/source-identity.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
-import { stageShellBuild } from "./desktop-client.ts";
+import { compileHost } from "./host-program.ts";
+import { assertDistributionTree, sourceFile } from "./packaged-source-maps.ts";
+import { stageDocumentViewerBuild } from "./desktop-client.ts";
 
 export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGuidance.ts";
 
 export const bundledWorkspaceContracts = [
   bundledProjectGuidance,
+  "backend/packages/shared/src/totOutcome.ts",
   "backend/apps/server/src/totProjectRecovery.ts",
   "backend/packages/contracts/src/projectWorkerUpdate.ts",
   "backend/packages/shared/src/changeRequestUrl.ts",
@@ -40,7 +43,7 @@ export const bundledWorkspaceContracts = [
   "backend/packages/shared/src/workerActivityText.ts",
 ];
 
-/** The exact tracked source inventory copied into every released host. */
+/** Tracked inputs for the host build. Only runtime resources are copied verbatim. */
 export function hostBundleFiles(root: string) {
   return execFileSync(
     "git",
@@ -56,19 +59,13 @@ export function hostBundleFiles(root: string) {
       "scripts/routine-webhook-relay.ts",
       "scripts/runtime.ts",
       ...bundledWorkspaceContracts,
-      "desktop/guards.ts",
-      "desktop/pairing-link.ts",
-      "desktop/release-version.ts",
-      "desktop/appimage-launcher.ts",
-      "desktop/update-offer.ts",
-      "desktop/browser-address.ts",
-      "desktop/download-security.ts",
       "vendor/hapstack",
       "vendor/shadcn",
       "LICENSE",
       "package.json",
       "bun.lock",
-      "public",
+      "public/assets",
+      ":(exclude)public/assets/pwa",
     ],
     { cwd: root, encoding: "utf8" },
   )
@@ -89,14 +86,14 @@ export async function stageHostBundle(root: string, output: string) {
       "src",
       "scripts",
       ...bundledWorkspaceContracts,
-      "desktop",
       "vendor/hapstack",
       "vendor/shadcn",
       "network/tailnet",
       "LICENSE",
       "package.json",
       "bun.lock",
-      "public",
+      "public/assets",
+      ":(exclude)public/assets/pwa",
     ],
     { cwd: root, stdio: "pipe" },
   );
@@ -113,7 +110,9 @@ export async function stageHostBundle(root: string, output: string) {
     );
   const files = hostBundleFiles(root);
   await mkdir(output, { recursive: true });
+  await compileHost(root, output, files);
   for (const name of files) {
+    if (sourceFile.test(name) || name === "src/server.js") continue;
     await mkdir(dirname(join(output, name)), { recursive: true });
     await cp(join(root, name), join(output, name));
   }
@@ -131,9 +130,9 @@ export async function stageHostBundle(root: string, output: string) {
     stdio: "inherit",
   });
   await pruneHostModules(output);
-  const web = join(output, "dist");
-  const { manifest } = await stageShellBuild(root, web);
-  await writeFile(join(web, "tot-client-build.json"), manifest);
+  const viewers = join(output, "dist");
+  const { manifest } = await stageDocumentViewerBuild(root, viewers);
+  await writeFile(join(viewers, "tot-client-build.json"), manifest);
   await cp(native.distribution, join(output, "runtime/tot-chat"), {
     recursive: true,
     dereference: false,
@@ -156,6 +155,7 @@ export async function stageHostBundle(root: string, output: string) {
       2,
     ) + "\n",
   );
+  await assertDistributionTree(output);
   const migrations = migrationManifestFromSource(await readFile(
     join(root, "backend/apps/server/src/persistence/Migrations.ts"), "utf8",
   ));
@@ -184,7 +184,7 @@ export async function stageHostBundle(root: string, output: string) {
  * but the client ships prebuilt, so the host needs none of them. Apple's notary service slows with
  * the number of files it scans, and those libraries were about 39,000 of the Mac app's 43,500.
  */
-export const HOST_DEPENDENCIES = ["ws", "web-push", "@modelcontextprotocol/client"];
+export const HOST_DEPENDENCIES = ["@betteroffice/agents", "jszip", "json5", "smol-toml", "ws", "@modelcontextprotocol/client"];
 // Never loaded at runtime: type declarations, source maps and documentation.
 const UNUSED_FILE = /(?:\.d\.[cm]?ts|\.map|\.md|\.markdown)$/i;
 const KEPT_DOC = /^(?:licen[cs]e|notice|copying)/i;
@@ -253,7 +253,7 @@ export async function pruneHostModules(output: string, roots = HOST_DEPENDENCIES
   let removed = 0;
   for (const dir of keep)
     for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile() || KEPT_DOC.test(entry.name) || !UNUSED_FILE.test(entry.name)) continue;
+      if (!entry.isFile() || KEPT_DOC.test(entry.name) || (!UNUSED_FILE.test(entry.name) && !sourceFile.test(entry.name))) continue;
       if (relative(dir, entry.parentPath).split("/").includes("node_modules")) continue;
       await rm(join(entry.parentPath, entry.name));
       removed++;

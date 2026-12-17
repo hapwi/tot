@@ -958,7 +958,7 @@ it.effect("stops overview PR pages at the first update before the inclusive star
     const from = "2026-07-02T07:00:00Z";
     const older = "2026-07-02T06:59:59Z";
     const service = yield* makeService({
-      projects: [project({ id: "p1", workspaceRoot: "/a", repository: "acme/first" })],
+      projects: [project({ id: "p1", title: "First", workspaceRoot: "/a", repository: "acme/first" })],
       providers: [
         fakeProvider(SourceControlProviderKind.make("github"), {
           listChangeRequests: () =>

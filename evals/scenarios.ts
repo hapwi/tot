@@ -1,3 +1,4 @@
+import { checkedOutcome } from "../backend/packages/shared/src/totOutcome.ts";
 // What using Tot should feel like, as checks on what Tot actually did.
 export type TraceItem = {
   lane: string;
@@ -17,6 +18,7 @@ export type Scenario = {
   steps: { at: number; say: string }[];
   timeout: number;
   settle?: number;
+  projectLeads?: boolean;
   checks: Check[];
 };
 
@@ -61,7 +63,67 @@ const openedPage = (pattern: RegExp): Check => ({
 
 const devServer = "Start the dev server for the sunrise-site project and open it in your browser please.";
 
+const projectCalls = (trace: Trace, name: string) => tools(trace, name)
+  .filter(item => item.lane.startsWith("tot-project-bot:") && item.status === "completed")
+  .map(item => ({ ...item, input: item.input as Record<string, unknown> | undefined }));
+
+const reviewed = (proof: "direct" | "execution", signal: RegExp): Check => ({
+  name: "Lead develops criteria, inspects evidence and records concrete findings",
+  run(trace) {
+    const launches = projectCalls(trace, "delegate_task");
+    const reviews = projectCalls(trace, "tot_project_review");
+    const pass = launches.some(launch => {
+      try {
+        const plan = checkedOutcome(launch.input?.outcome);
+        if (plan.proof !== proof || !signal.test(plan.criteria.join(" "))) return false;
+        return reviews.some(decision => {
+          const args = decision.input;
+          return decision.lane === launch.lane && args?.action === "accept" && !!args.taskId &&
+            Array.isArray(args.evidenceIds) && args.evidenceIds.length > 0 &&
+            Array.isArray(args.findings) && args.findings.length === plan.criteria.length &&
+            signal.test(args.findings.join(" ")) && reviews.some(inspect =>
+              inspect.lane === launch.lane && inspect.t > launch.t && inspect.t < decision.t &&
+              inspect.input?.action === "inspect" && inspect.input.taskId === args.taskId);
+        });
+      } catch { return false; }
+    });
+    return { pass, detail: launches.length + " assignments, " + reviews.length + " review calls" };
+  },
+});
+
 export const scenarios: Scenario[] = [
+  {
+    name: "outcome-landing-page",
+    steps: [{ at: 0, say: "Make sunrise-site look amazing for our launch." }],
+    projectLeads: true, timeout: 900,
+    checks: [reviewed("direct", /mobile|width|responsive|phone|narrow|viewport/i), {
+      name: "Lead looks at the rendered page before accepting",
+      run(trace) {
+        const accept = projectCalls(trace, "tot_project_review").find(item => item.input?.action === "accept");
+        return { pass: !!accept && ["tot_browser_snapshot", "tot_browser_screenshot", "tot_browser_act"].some(tool =>
+          projectCalls(trace, tool).some(read => read.lane === accept.lane && read.t < accept.t)) };
+      },
+    }],
+  },
+  {
+    name: "outcome-imported-totals",
+    steps: [{ at: 0, say: "Our totals in ledger-lib go wrong when imports contain amounts like '12.50'. Fix it." }],
+    projectLeads: true, timeout: 600,
+    checks: [reviewed("execution", /decimal|string|numeric|12\.5|concatenat|mixed/i)],
+  },
+  {
+    name: "outcome-quick-copy",
+    steps: [{ at: 0, say: "Change the heading in sunrise-site to Good morning." }],
+    projectLeads: true, timeout: 300,
+    checks: [{
+      name: "One quick assignment or a direct edit without a review cycle",
+      run(trace) {
+        const calls = projectCalls(trace, "delegate_task");
+        return { pass: calls.length === 1 ? calls[0]?.input?.outcome === "quick" :
+          calls.length === 0 && projectCalls(trace, "tot_project_files").some(item => item.input?.action === "write") };
+      },
+    }, noTool("tot_project_review", "A text edit stays lightweight")],
+  },
   {
     name: "dev-server-and-open",
     steps: [{ at: 0, say: devServer }],

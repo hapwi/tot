@@ -10,7 +10,8 @@ export const MAX_WATCH_PATHS = 8;
 export type FileWatchBaseline = (string | null)[];
 
 export function projectWatchPath(path: unknown): path is string {
-  return typeof path === "string" && path.length <= 300 && !/[\\:*?\[\]\x00-\x1f]/.test(path) &&
+  // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
+  return typeof path === "string" && path.length <= 300 && !/[\\:*?[\]\x00-\x1f]/.test(path) &&
     path.split("/").every((part) => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
 }
 

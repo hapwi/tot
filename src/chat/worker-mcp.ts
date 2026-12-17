@@ -15,6 +15,7 @@ import { bindActingFor } from "../acting-for.ts";
 import { controlAgent } from "../job-control.ts";
 import {
   canIsolateProject,
+  independentWriterBase,
   existingWorktreeBinding,
   foldWorkspaceArguments,
   isLocalEnvironment,
@@ -286,7 +287,7 @@ export class WorkerMcp {
       return this.catalog.tools;
     const key = hash(clients.map(({ identity }) => identity));
     if (this.refreshing?.key === key) return this.refreshing.promise;
-    const promise: Promise<McpTool[]> = (async () => {
+    const discover = async (): Promise<McpTool[]> => {
       let failure: unknown = new Error("Regular T3 did not advertise its MCP tools.");
       for (const candidate of clients) {
         const { client, identity } = candidate;
@@ -321,7 +322,8 @@ export class WorkerMcp {
         }
       }
       throw failure;
-    })().finally(() => {
+    };
+    const promise = discover().finally(() => {
       if (this.refreshing?.promise === promise) this.refreshing = null;
     });
     this.refreshing = { key, promise };
@@ -1334,6 +1336,14 @@ export class WorkerMcp {
             : args.workspaceStrategy
               ? workspaceBinding(args.workspaceStrategy)
               : isolatedWorkspace(requestWorkId));
+        if (!existing && !args.workspaceStrategy && localRoot && !projectId?.startsWith("tot-group:") &&
+            requested.type === "worktree" && !selectedBrief?.coordination?.dependsOn?.length &&
+            !replacement) {
+          const base = await independentWriterBase(localRoot);
+          requested.baseRef = base.baseRef;
+          if (base.offline && typeof args.message === "string")
+            args.message += "\nUsing the cached origin default. Refresh and verify against the live default before integration.";
+        }
         try {
           await reserve(requested);
           args.workspaceStrategy = requested;

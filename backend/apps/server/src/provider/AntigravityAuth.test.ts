@@ -482,8 +482,7 @@ it.layer(NodeServices.layer)("AntigravityAuth", (it) => {
   it.effect("signs out after a slow packaged runtime starts", () =>
     Effect.gen(function* () {
       const entered = yield* Deferred.make<void>();
-      const loginUrl =
-  "https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=login-state";
+
 
 const initialized = yield* Deferred.make<void>();
       const harness = yield* makeHarness({

@@ -108,7 +108,7 @@ for (const target of ["linux-x64", "darwin-arm64"]) {
   test(`${target}: installer cleanup requires installation, matching publication, receipt and file bytes`, (t) => {
     const { root } = fixture(t),
       directory = join(root, "out/install", target);
-    const names = target === "linux-x64" ? ["zip", "AppImage"] : ["zip", "zip.blockmap"];
+    const names = target === "linux-x64" ? ["zip", "AppImage"] : ["zip", "zip.blockmap", "dmg"];
     const assets = names.map((suffix) => ({
       name: `Tot-${version}-${target}.${suffix}`,
       sha256: createHash("sha256").update(suffix).digest("hex"),
@@ -148,7 +148,7 @@ for (const target of ["linux-x64", "darwin-arm64"]) {
     assert.throws(() => cleanupPublishedInstallers(root, publication, target, true), /symlink/);
     rmSync(join(directory, assets[0].name));
     put(join(directory, assets[0].name), names[0]);
-    assert.equal(cleanupPublishedInstallers(root, publication, target, true).length, 2);
+    assert.equal(cleanupPublishedInstallers(root, publication, target, true).length, names.length);
     assert.deepEqual(cleanupPublishedInstallers(root, publication, target, true), []);
     for (const name of ["build.log", "manifest.json", `Tot-${version}-${target}.local-build.json`])
       assert.equal(existsSync(join(directory, name)), true);

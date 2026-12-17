@@ -208,6 +208,11 @@ it.effect(
       const layerProjection = Layer.succeed(
         ProjectionStore.ProjectionStoreV2,
         ProjectionStore.ProjectionStoreV2.of({
+        getNativeAttemptObservations: () => Effect.succeed({ total: 0, items: [] }),
+        getNativeFailureEvidence: () => Effect.succeed(undefined),
+        getContextHandoffs: () => Effect.succeed([]),
+        getUnacknowledgedTotOutcomes: () => Effect.succeed([]),
+        acknowledgeTotOutcomes: () => Effect.void,
           apply: () => Effect.void,
           getLimitRecoveryCandidates: () => Effect.die("unused getLimitRecoveryCandidates"),
           getShellSnapshot: () => Effect.die("unused getShellSnapshot"),

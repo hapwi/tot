@@ -116,7 +116,7 @@
     draft = state.mode === "draw" ? { points:[p] } : { start:p, rect:[p[0],p[1],0,0] };
     paint();
   });
-  listen(host, "pointermove", e => {
+  const updateDraft = e => {
     if (!e.isTrusted) return;
     if (state.mode === "element" && pointer === null) {
       const next = elementAt(e);
@@ -134,8 +134,14 @@
       draft.rect = [Math.min(x,p[0]),Math.min(y,p[1]),Math.abs(x-p[0]),Math.abs(y-p[1])];
     }
     schedulePaint();
+  };
+  listen(host, "pointermove", updateDraft);
+  listen(host, "pointerup", e => {
+    if (!e.isTrusted || e.pointerId !== pointer) return;
+    // Chromium can coalesce the final move into the release on a fast drag.
+    if (draft?.rect) updateDraft(e);
+    finish(true);
   });
-  listen(host, "pointerup", e => { if (e.isTrusted && e.pointerId === pointer) finish(true); });
   listen(host, "pointercancel", e => { if (e.isTrusted && e.pointerId === pointer) finish(false); });
   listen(host, "lostpointercapture", e => { if (e.pointerId === pointer) finish(true); });
   listen(host, "pointerleave", () => { if (hover) { hover = null; paint(); } });

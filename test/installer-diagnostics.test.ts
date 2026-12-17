@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { hostInstallerError, saveInstallerDiagnostic } from "../desktop/host-update-progress.ts";
+import { hostInstallerError, saveInstallerDiagnostic } from "./fixtures/desktop-contracts/host-update-progress.ts";
 
 test("coded Node errors and DOM exceptions retain the cause instead of the version footer", () => {
   for (const [line, expected] of [

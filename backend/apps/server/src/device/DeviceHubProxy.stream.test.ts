@@ -31,7 +31,7 @@ it.effect("preserves binary input and admission frames through the real socket p
       yield* Effect.promise(() => new Promise<void>((resolve) => hub.once("listening", resolve)));
     const address = hub.address();
     if (typeof address !== "object" || !address) throw new Error("Missing hub port");
-    const upstream = Promise.withResolvers<{ authorization?: string; url?: string }>();
+    const upstream = Promise.withResolvers<{ authorization: string | undefined; url: string | undefined }>();
     hub.on("connection", (socket, request) => {
       upstream.resolve({ authorization: request.headers.authorization, url: request.url });
       socket.send(Uint8Array.of(0x83));

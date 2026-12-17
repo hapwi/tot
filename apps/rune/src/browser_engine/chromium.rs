@@ -16,6 +16,17 @@ use std::{
     time::Duration,
 };
 
+// Already in the UI process. Preserve Rune's button, click sequence and fractional
+// movement all the way to the browser transport, without a JSON round trip.
+pub(crate) enum Input {
+    Focus,
+    Paste(String),
+    OfficeSelection,
+    Move { x: f32, y: f32, mods: rune::Mods, leave: bool },
+    Button { x: f32, y: f32, button: rune::PointerButton, up: bool, clicks: u32, mods: rune::Mods },
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: rune::Mods },
+}
+
 struct Tab {
     id: TabId,
     cdp: Arc<EmbeddedCdp>,
@@ -27,6 +38,7 @@ struct Tab {
     action: tokio::sync::Mutex<()>,
     url: Mutex<String>,
     native: u64,
+    waking: tokio::sync::watch::Sender<bool>,
 }
 
 #[async_trait]
@@ -54,6 +66,10 @@ impl Browser for Tab {
     }
     async fn handoff(&self, _: i64, _: &str) -> Result<HandoffResult> {
         bail!("Use Tot's browser handoff")
+    }
+    // Keep native input events without synthetic mouse paths and typing pauses.
+    async fn human_input(&self, _: i64) -> bool {
+        false
     }
     async fn read_only(&self, tab: i64) -> bool {
         tab != self.id as i64 || !super::bot_input(self.id)
@@ -90,13 +106,32 @@ enum Work {
 }
 #[derive(Default, PartialEq)]
 struct Page {
+    cursor: rune::Cursor,
     url: String,
     title: String,
     loading: bool,
     back: bool,
     forward: bool,
     error: Option<String>,
+    idle_since: Option<Instant>,
+    interacted: bool,
 }
+#[derive(Debug, PartialEq)]
+enum IdleAction {
+    Freeze,
+    Hibernate,
+}
+
+fn idle_action(elapsed: Duration, frozen: bool, disposable: bool) -> Option<IdleAction> {
+    if frozen && disposable && elapsed >= Duration::from_secs(15 * 60) {
+        Some(IdleAction::Hibernate)
+    } else if !frozen && elapsed >= Duration::from_secs(2 * 60) {
+        Some(IdleAction::Freeze)
+    } else {
+        None
+    }
+}
+
 struct State {
     host: BrowserHost,
     tabs: HashMap<TabId, Arc<Tab>>,
@@ -105,6 +140,7 @@ struct State {
     artifacts: HashMap<u64, String>,
     rx: Receiver<Work>,
     status: EngineStatus,
+    last_idle_check: Instant,
 }
 pub(super) struct Engine {
     parent: Option<rune::WindowHandle>,
@@ -114,6 +150,7 @@ pub(super) struct Engine {
     runtime: tokio::runtime::Runtime,
     shown: Cell<Option<TabId>>,
     floating: Cell<Option<TabId>>,
+    frame_wake: std::cell::OnceCell<rune::Waker>,
 }
 fn browser_dirs() -> Option<rune::dirs::AppDirs> {
     if let Some(root) = crate::development_directory() {
@@ -162,6 +199,7 @@ impl Engine {
             runtime,
             shown: Cell::new(None),
             floating: Cell::new(None),
+            frame_wake: Default::default(),
             state: RefCell::new(State {
                 host,
                 rx,
@@ -170,6 +208,7 @@ impl Engine {
                 pending: Default::default(),
                 artifacts: Default::default(),
                 status: EngineStatus::Unchecked,
+                last_idle_check: Instant::now(),
             }),
         })
     }
@@ -225,6 +264,10 @@ impl Engine {
             {
                 return Err(CdpError::TargetClosed);
             }
+            #[cfg(test)]
+            if std::env::var_os("TOT_BROWSE_BENCH").is_some() {
+                eprintln!("CDP {}", message["method"]);
+            }
             let pointer = (message["method"] == "Input.dispatchMouseEvent")
                 .then(|| {
                     Some([
@@ -235,12 +278,13 @@ impl Engine {
                 .flatten();
             tx.send(Work::Agent(id, message))
                 .map_err(|_| CdpError::Disconnected)?;
-            (out.wake)();
             if let Some(point) = pointer {
                 out.post(Event::ChromiumPointer {
                     id,
                     point: Some(point),
                 });
+            } else {
+                (out.wake)();
             }
             Ok(())
         }));
@@ -251,6 +295,7 @@ impl Engine {
             Arc::new(Tab {
                 id,
                 native,
+                waking: tokio::sync::watch::channel(false).0,
                 cdp,
                 driver,
                 guard,
@@ -260,11 +305,21 @@ impl Engine {
             }),
         );
     }
+    // Page pixels can go directly to the window's redraw path. The control
+    // channel still wakes the application for navigation, dialogs and CDP.
+    pub(super) fn connect_frames(&self, hz: Option<f64>, wake: impl FnOnce() -> rune::Waker) {
+        if let Some(hz) = hz { self.state.borrow().host.set_display_hz(hz); }
+        self.frame_wake.get_or_init(|| {
+            let wake = wake();
+            self.state.borrow_mut().host.set_waker(wake.clone());
+            wake
+        });
+    }
     pub(super) fn surface(&self, id: TabId) -> Option<browser_pane::TabSurface> {
         let s = self.state.borrow();
         Some(s.host.tab(s.tabs.get(&id)?.native)?.surface.clone())
     }
-    pub(super) fn key(&self, id: TabId, ev: &rune::KeyEvent) -> bool {
+    pub(super) fn key(&self, id: TabId, ev: &rune::KeyEvent, down: bool) -> bool {
         if !self.visible(id) || super::bot_input(id) {
             return false;
         }
@@ -272,47 +327,102 @@ impl Engine {
             return false;
         };
         let mut s = self.state.borrow_mut();
-        let result = s.host.embed_key(tab.native, ev, true);
-        s.host.embed_key(tab.native, ev, false);
+        let enter;
+        let ev = if matches!(&ev.key, rune::Key::Text(t) if t == "\r" || t == "\n") {
+            enter = rune::KeyEvent { key: rune::Key::Enter, mods: ev.mods };
+            &enter
+        } else {
+            ev
+        };
+        let result = s.host.embed_key(tab.native, ev, down);
         result == browser_pane::EmbedKeyOutcome::Handled
     }
-    pub(super) fn input(&self, id: TabId, v: Value) {
+    pub(super) fn input(&self, id: TabId, input: Input) {
         if !self.visible(id) || super::bot_input(id) {
             return;
         }
-        let Some(tab) = self.tab(id) else { return };
-        let n = tab.native;
-        let h = &mut self.state.borrow_mut().host;
-        let f = |k: &str| v[k].as_f64().unwrap_or_default() as f32;
-        let (x, y) = (f("x"), f("y"));
-        match v["kind"].as_str() {
-            Some("mouse") if v["phase"] == "move" || v["phase"] == "leave" => {
-                h.embed_mouse_move(n, x, y, Default::default(), v["phase"] == "leave")
-            }
-            Some("mouse") => h.embed_mouse_button(
-                n,
-                x,
-                y,
-                rune::PointerButton::Primary,
-                v["phase"] == "up",
-                1,
-                Default::default(),
-            ),
-            Some("wheel") => h.embed_wheel(n, x, y, f("dx"), f("dy"), Default::default()),
-            Some("focus") if v["active"] == true => h.focus_embed_tab(n),
-            Some("text") => h.paste_host_clipboard(n, v["text"].as_str().unwrap_or_default()),
-            _ => {}
+        if matches!(input, Input::OfficeSelection) {
+            self.script(id, "window.dispatchEvent(new Event('tot-office-selection'))", Reply::Control);
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        let Some(n) = state.tabs.get(&id).map(|t| t.native) else { return };
+        let host = &mut state.host;
+        match input {
+            Input::Move { x, y, mods, leave } => host.embed_mouse_move(n, x, y, mods, leave),
+            Input::Button { x, y, button, up, clicks, mods } =>
+                host.embed_mouse_button(n, x, y, button, up, clicks, mods),
+            Input::Wheel { x, y, dx, dy, mods } => host.embed_wheel(n, x, y, dx, dy, mods),
+            Input::Focus => host.focus_embed_tab(n),
+            Input::Paste(text) => host.paste_host_clipboard(n, &text),
+            Input::OfficeSelection => unreachable!(),
         }
     }
     fn visible(&self, id: TabId) -> bool {
         self.shown.get() == Some(id) || self.floating.get() == Some(id)
     }
+    // Thaw before publishing visibility. The engine drops the Frozen marker
+    // when a tab becomes visible, so reversing this order loses the wake.
+    fn awaken(s: &mut State, id: TabId, focused: bool) {
+        if let Some(page) = s.pages.get_mut(&id) {
+            page.idle_since = None;
+        }
+        if let Some(t) = s.tabs.get(&id) {
+            s.host.freeze_tab(t.native, false);
+            if s.host.wake_tab(t.native, focused) {
+                t.waking.send_replace(true);
+            }
+        }
+    }
+
+    fn trim_hidden(&self, s: &mut State) {
+        if s.last_idle_check.elapsed() < Duration::from_secs(10) || !s.host.engine_tab_hibernation() {
+            return;
+        }
+        let now = Instant::now();
+        s.last_idle_check = now;
+        for (&id, t) in &s.tabs {
+            let Some(meta) = s.pages.get_mut(&id) else { continue };
+            let n = t.native;
+            let Some(page) = s.host.tab(n) else { continue };
+            let residency = page.residency();
+            if residency.inactive_since().is_none() || self.visible(id) || page.loading
+                || !page.engine_confirmed() || page.audible || page.inspecting
+                || !matches!(page.context, ContextKind::Default) || page.prompts.waiting_on_user()
+                || !page.prompts.visit_permissions.is_empty() || page.prompts.agent_auth_required.is_some()
+                || page.files.iter().any(|f| matches!(f.state, browser_pane::protocol::DownloadState::Pending))
+                || s.host.has_download_save_requests() || s.host.has_extension_popup_for(n)
+                || s.host.tab_has_notification_grant(n) || t.action.try_lock().is_err()
+            {
+                meta.idle_since = None;
+                if residency.is_frozen() {
+                    s.host.freeze_tab(n, false);
+                }
+                continue;
+            }
+            let elapsed = now.duration_since(*meta.idle_since.get_or_insert(now));
+            // Full hibernation reloads the URL. Preserve personal tabs, navigation
+            // history and any page that might contain edits in the renderer.
+            let disposable = super::bot_input(id) && !meta.interacted && !page.prompts.doc.document_input
+                && page.prompts.user_takeovers == 0 && !page.can_go_forward
+                && (page.url.starts_with("https://") || page.url.starts_with("http://"));
+            match idle_action(elapsed, residency.is_frozen(), disposable) {
+                Some(IdleAction::Freeze) => { s.host.freeze_tab(n, true); }
+                Some(IdleAction::Hibernate) if s.host.hibernate_tab(n) => {
+                    *t.state.lock().unwrap() = Default::default();
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn visibility(&self, s: &mut State) {
         let mut ids = Vec::new();
         for id in [self.shown.get(), self.floating.get()]
             .into_iter()
             .flatten()
         {
+            Self::awaken(s, id, true);
             if let Some(t) = s.tabs.get(&id)
                 && !ids.contains(&t.native)
             {
@@ -360,12 +470,19 @@ impl Engine {
             Cmd::Show {
                 id,
                 rect: [_, _, w, h],
+                viewport,
                 ..
             } => {
                 let mut s = self.state.borrow_mut();
                 let n = id.and_then(|id| s.tabs.get(&id).map(|t| t.native));
                 if let Some(n) = n {
-                    self.resize(&mut s.host, n, w, h);
+                    if let Some((width, height)) = viewport {
+                        // Fit the backing bitmap to the display without shrinking the CSS page.
+                        let scale = (w as f32 / width).min(h as f32 / height).clamp(1., 3.);
+                        s.host.embed_resize(n, width, height, scale);
+                    } else {
+                        self.resize(&mut s.host, n, w, h);
+                    }
                 }
                 if self.shown.replace(id) != id {
                     self.visibility(&mut s);
@@ -381,7 +498,7 @@ impl Engine {
                     self.resize(&mut self.state.borrow_mut().host, t.native, w, h);
                 }
             }
-            Cmd::Focus { id } => self.input(id, json!({"kind":"focus","active":true})),
+            Cmd::Focus { id } => self.input(id, Input::Focus),
             Cmd::FocusParent => {}
             Cmd::DeviceNavigate { id, url, guard } => {
                 if guard.live() && super::bot_input(id) {
@@ -399,11 +516,24 @@ impl Engine {
                 url,
                 guard,
             } => {
+                if guard.live() && super::bot_input(id) {
+                    let mut s = self.state.borrow_mut();
+                    Self::awaken(&mut s, id, false);
+                    if !action.is_read() {
+                        s.pages.entry(id).or_default().interacted = true;
+                    }
+                }
                 let (out, tab) = (self.out.clone(), self.tab(id));
                 self.runtime.spawn(async move {
                     let result = if let Some(tab) = tab {
                         let _lock = tab.action.lock().await;
-                        let result = if guard.live() && *tab.url.lock().unwrap() == url {
+
+                        let mut waking = tab.waking.subscribe();
+                        let ready = !*waking.borrow() || matches!(
+                            tokio::time::timeout(Duration::from_secs(4), waking.wait_for(|v| !*v)).await,
+                            Ok(Ok(_))
+                        );
+                        if ready && guard.live() && *tab.url.lock().unwrap() == url {
                             *tab.guard.lock().unwrap() = Some(guard);
                             let result = tokio::time::timeout(
                                 Duration::from_secs(7),
@@ -416,8 +546,7 @@ impl Engine {
                             result
                         } else {
                             None
-                        };
-                        result
+                        }
                     } else {
                         None
                     };
@@ -440,7 +569,21 @@ impl Engine {
                     super::PageAppearance::System => return,
                 })
             }
-            Cmd::Load { id, url } => self.with_tab(id, |h, n| h.navigate(n, &url)),
+            Cmd::Load { id, url } => {
+                let mut s = self.state.borrow_mut();
+                if let Some(t) = s.tabs.get(&id).cloned() {
+                    let n = t.native;
+                    if s.host.wake_tab_to_url(n, &url, ContextKind::Default, self.visible(id)) {
+                        t.waking.send_replace(true);
+                    } else {
+                        s.host.freeze_tab(n, false);
+                        s.host.navigate(n, &url);
+                    }
+                }
+                if let Some(page) = s.pages.get_mut(&id) {
+                    page.idle_since = None;
+                }
+            }
             Cmd::Back { id } => self.with_tab(id, |h, n| h.back(n)),
             Cmd::Forward { id } => self.with_tab(id, |h, n| h.forward(n)),
             Cmd::Stop { id } => self.with_tab(id, |h, n| h.stop(n)),
@@ -512,6 +655,11 @@ impl Engine {
                     self.send(Cmd::ClearFloatVideo { id });
                     return;
                 }
+                // A floating window does not share the main window's live frame latch.
+                if let Some(surface) = self.surface(id) {
+                    let wake = if active { &self.out.wake } else { self.frame_wake.get().unwrap_or(&self.out.wake) };
+                    surface.set_waker(wake.clone());
+                }
                 self.floating.set(active.then_some(id));
                 self.visibility(&mut self.state.borrow_mut());
                 if !active {
@@ -527,7 +675,9 @@ impl Engine {
     }
     fn with_tab(&self, id: u64, f: impl FnOnce(&mut BrowserHost, u64)) {
         if let Some(t) = self.tab(id) {
-            f(&mut self.state.borrow_mut().host, t.native);
+            let mut s = self.state.borrow_mut();
+            Self::awaken(&mut s, id, self.visible(id));
+            f(&mut s.host, t.native);
         }
     }
 
@@ -671,6 +821,10 @@ impl Engine {
     pub(super) fn poll(&self) {
         let mut s = self.state.borrow_mut();
         s.host.poll();
+        let now = rune::time::Instant::now();
+        if s.host.scroll_cursor_wake_at().is_some_and(|at| at <= now) {
+            s.host.tick_prompts(now);
+        }
         for text in s.host.drain_copied_texts() {
             self.out.post(Event::CopyText(text));
         }
@@ -681,7 +835,6 @@ impl Engine {
                     .post(Event::Notice("Copied element selector".into()));
             }
         }
-        s.host.tick_extensions(rune::time::Instant::now());
         if s.host.drain_extension_integrity_failures().next().is_some() {
             self.out.post(Event::Notice(
                 "Chromium could not verify its content filter.".into(),
@@ -751,18 +904,42 @@ impl Engine {
             let n = t.native;
             let Some(page) = host.tab(n) else { continue };
             let agent = super::bot_input(id);
-            if page.prompts.agent_driven != agent {
+            let page = if page.prompts.agent_driven != agent {
                 host.set_agent_driven(n, agent);
-            }
-            let page = host.tab(n).unwrap();
+                let Some(updated) = host.tab(n) else { continue };
+                updated
+            } else {
+                page
+            };
             if !page.engine_confirmed() {
                 continue;
+            }
+            if *t.waking.borrow() {
+                // A restored renderer can report its initial blank document as loaded.
+                // It is neither the requested page nor an intervening user navigation.
+                if matches!(page.url.as_str(), "" | "about:blank")
+                    && page.load_error.is_none() && page.refusal.is_none()
+                {
+                    continue;
+                }
+                if !page.loading { t.waking.send_replace(false); }
             }
             let old = pages.entry(id).or_insert_with(|| Page {
                 loading: true,
                 ..Default::default()
             });
+            let cursor = page.cursor.to_rune();
+            if self.visible(id) && old.cursor != cursor {
+                old.cursor = cursor;
+                // Already polling on the UI thread. Do not request a second frame.
+                let _ = self.out.send.send(Event::ChromiumCursor { id, cursor });
+            }
             let changed = old.url != page.url;
+            // Chromium can report back navigation to its initial blank page.
+            // Preserve real navigation history and any past personal ownership.
+            if !agent || (changed && !old.loading && !old.url.is_empty() && old.url != "about:blank") {
+                old.interacted = true;
+            }
             if changed && !artifacts.contains_key(&n) {
                 *t.url.lock().unwrap() = page.url.clone();
                 self.out.post(Event::Url {
@@ -771,6 +948,7 @@ impl Engine {
                 });
             }
             if old.title != page.title {
+                old.title.clone_from(&page.title);
                 self.out.post(Event::Title {
                     id,
                     title: page.title.clone(),
@@ -785,6 +963,7 @@ impl Engine {
             }
             if let Some(e) = page.load_error.as_ref().or(page.refusal.as_ref()) {
                 if old.error.as_ref() != Some(e) {
+                    old.error = Some(e.clone());
                     self.out.post(Event::Failed {
                         id,
                         error: e.clone(),
@@ -800,12 +979,15 @@ impl Engine {
                     loading: page.loading,
                 });
             }
-            old.url.clone_from(&page.url);
-            old.title.clone_from(&page.title);
+            if changed {
+                old.url.clone_from(&page.url);
+            }
+            if page.load_error.is_none() && page.refusal.is_none() {
+                old.error = None;
+            }
             old.back = page.can_go_back;
             old.forward = page.can_go_forward;
             old.loading = page.loading;
-            old.error = page.load_error.clone().or_else(|| page.refusal.clone());
         }
         let mut popups = Vec::new();
         for p in host.drain_popup_opens() {
@@ -883,6 +1065,7 @@ impl Engine {
                 wake();
             });
         }
+        self.trim_hidden(&mut s);
         let work = s.rx.try_iter().take(128).collect::<Vec<_>>();
         if work.len() == 128 {
             (self.out.wake)();
@@ -944,6 +1127,7 @@ impl Drop for Engine {
     }
 }
 async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
+    let started = tokio::time::Instant::now();
     let (kind, mut args, scope) = action.browse_input();
     {
         let mut state = tab.state.lock().unwrap();
@@ -956,6 +1140,7 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     } else {
         kind
     };
+    let wants_image = args["includeImage"] == true;
     let options = args.as_object_mut().unwrap();
     if let Some(locator) = options
         .remove("locator")
@@ -976,7 +1161,26 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
     {
         options.insert("selector".into(), json!(selector));
     }
-    for ignored in ["clear", "includeImage", "confirm", "timeoutMs"] {
+    if name == "fill" {
+        if let Some(text) = options.remove("text") {
+            options.insert("value".into(), text);
+        }
+        if !options.contains_key("ref") && !options.contains_key("selector") {
+            options.insert("selector".into(), json!(":focus"));
+        }
+    }
+    // The host polls unmatched conditions. Avoid a full page query while the
+    // requested URL is still loading, and recheck it after a DOM wait.
+    let includes = options.remove("urlIncludes");
+    let needle = includes.as_ref().and_then(Value::as_str);
+    if kind == "wait_for" && let Some(part) = needle {
+        let matched = url.contains(part);
+        if !matched || !["selector", "text", "ref"].iter().any(|k| options.contains_key(*k)) {
+            return Ok(json!({"matched":matched,"url":url}));
+        }
+    }
+    let timeout = options.remove("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(4800).clamp(1, 4800);
+    for ignored in ["clear", "includeImage", "confirm"] {
         options.remove(ignored);
     }
     if kind == "snapshot" {
@@ -984,47 +1188,56 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
         options.insert("compact".into(), json!(false));
         options.insert("maxItems".into(), json!(150));
     }
-    options.insert("timeout".into(), json!(4800));
+    options.insert("timeout".into(), json!(timeout));
     options.insert("tab".into(), json!(tab.id));
-    let tool = browse_page::managed_tools()
-        .into_iter()
-        .find(|tool| tool.spec().name == name)
+    // Managed tools are stateless. Keep page and ownership state in each call's context.
+    static TOOLS: std::sync::LazyLock<HashMap<String, Arc<dyn browse_core::Tool>>> =
+        std::sync::LazyLock::new(|| {
+            browse_page::managed_tools()
+                .into_iter()
+                .map(|tool| (tool.spec().name, tool))
+                .collect()
+        });
+    let tool = TOOLS.get(name)
         .ok_or_else(|| anyhow::anyhow!("Unsupported managed browser action"))?;
     let ctx = ToolContext {
         browser: tab.clone(),
         file_roots: vec![],
     };
-    let result = tool.call(ctx.clone(), args).await?;
-    if result.is_error {
-        let reason = result.content.iter().find_map(|item| match item {
-            Content::Text { text } => Some(text.chars().take(360).collect::<String>()),
-            _ => None,
-        });
-        return Ok(
-            json!({"browserError":reason.unwrap_or_else(|| "Browse could not complete this action".into())}),
-        );
-    }
-    if let Some(value) = result.structured_content {
-        return Ok(value);
-    }
-    let text = result
-        .content
-        .into_iter()
-        .find_map(|item| match item {
-            Content::Text { text } => Some(text),
-            _ => None,
-        })
-        .unwrap_or_default();
     if kind == "snapshot" {
-        let tree = text.chars().take(10000).collect::<String>();
-        let mut result =
-            json!({"accessibilityTree":tree,"browserEngine":"chromium","automation":"tot-browse"});
-        match tokio::time::timeout(
-            Duration::from_millis(1300),
-            rendered_text(&ctx, tab.id, url),
-        )
-        .await
-        {
+        // A slow accessibility walk (or a frame detaching during a redirect) must
+        // not consume the budget for independent reads or a requested screenshot.
+        let outline = async {
+            let result = tool.call(ctx.clone(), args).await.ok()?;
+            if result.is_error { return None; }
+            result.content.into_iter().find_map(|item| match item {
+                Content::Text { text } if !text.trim().is_empty() =>
+                    Some(text.chars().take(10000).collect::<String>()),
+                _ => None,
+            })
+        };
+        let deadline = started + Duration::from_millis(4800);
+        let extra = started + Duration::from_millis(2400);
+        let (tree, rendered, tables, metrics) = tokio::join!(
+            tokio::time::timeout_at(deadline, outline),
+            tokio::time::timeout_at(extra, rendered_text(&ctx, tab.id, url)),
+            tokio::time::timeout_at(extra, browse_page::managed_tables(&ctx, tab.id as i64)),
+            tokio::time::timeout_at(extra, tab.cdp.send("Page.getLayoutMetrics", json!({}), None)),
+        );
+        if *tab.url.lock().unwrap() != url {
+            bail!("The page navigated during inspection");
+        }
+        let mut result = json!({"browserEngine":"chromium","automation":"tot-browse"});
+        if let Ok(Some(tree)) = tree {
+            result["accessibilityTree"] = json!(tree);
+        } else {
+            // The previous refs must never be used after an incomplete snapshot.
+            tab.state.lock().unwrap().1 = Arc::new(TabState::default());
+            result["accessibilityTree"] = json!("");
+            result["outlineUnavailable"] = json!(true);
+            result["inspectionNote"] = json!("No element refs. Use the current text, tables or screenshot. Take a new snapshot before using refs.");
+        }
+        match rendered {
             Ok(Ok(observation)) if observation.is_object() => {
                 result["visibleText"] = observation["text"].clone();
                 result["inspectionScope"] = json!(
@@ -1038,29 +1251,49 @@ async fn browse(tab: Arc<Tab>, action: PageAction, url: &str) -> Result<Value> {
                 ])
             }
         }
-        if let Ok(Ok(tables)) = tokio::time::timeout(
-            Duration::from_millis(1300),
-            browse_page::managed_tables(&ctx, tab.id as i64),
-        )
-        .await
+        if let Ok(Ok(tables)) = tables
             && tables["tables"]
                 .as_array()
                 .is_some_and(|tables| !tables.is_empty())
         {
             result["renderedTables"] = tables;
         }
-        if let Ok(metrics) = tab.cdp.send("Page.getLayoutMetrics", json!({}), None).await {
+        if let Ok(Ok(metrics)) = metrics {
             let viewport = &metrics["cssLayoutViewport"];
             result["layoutViewport"] = json!({"widthCssPx":viewport["clientWidth"],"heightCssPx":viewport["clientHeight"],"scrollXCssPx":viewport["pageX"],"scrollYCssPx":viewport["pageY"]});
         }
-        Ok(result)
-    } else {
-        let mut data = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
-        if kind == "wait_for" {
-            data["matched"] = json!(data["ok"] == true);
+        if result["outlineUnavailable"] == true && result["renderedTables"].is_null()
+            && result["visibleText"].as_str().is_none_or(|text| text.trim().is_empty())
+        {
+            if !wants_image { bail!("No page content was available"); }
+            result["imageOnly"] = json!(true);
         }
-        Ok(data)
+        return Ok(result);
     }
+    let result = tool.call(ctx, args).await?;
+    if result.is_error {
+        let reason = result.content.iter().find_map(|item| match item {
+            Content::Text { text } => Some(text.chars().take(360).collect::<String>()),
+            _ => None,
+        });
+        return Ok(
+            json!({"browserError":reason.unwrap_or_else(|| "Browse could not complete this action".into())}),
+        );
+    }
+    let mut data = result.structured_content.unwrap_or_else(|| result
+        .content
+        .into_iter()
+        .find_map(|item| match item {
+            Content::Text { text } => Some(text),
+            _ => None,
+        })
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({})));
+    if kind == "wait_for" {
+        let on_page = needle.is_none_or(|part| tab.url.lock().unwrap().contains(part));
+        data["matched"] = json!(data["ok"] == true && on_page);
+    }
+    Ok(data)
 }
 
 async fn rendered_text(ctx: &ToolContext, tab: TabId, url: &str) -> Result<Value> {
@@ -1076,6 +1309,17 @@ async fn rendered_text(ctx: &ToolContext, tab: TabId, url: &str) -> Result<Value
         false,
     )
     .await
+}
+
+#[cfg(test)]
+#[test]
+fn idle_browser_keeps_protected_pages_in_memory() {
+    use IdleAction::*;
+    assert_eq!(idle_action(Duration::from_secs(119), false, true), None);
+    assert_eq!(idle_action(Duration::from_secs(120), false, false), Some(Freeze));
+    assert_eq!(idle_action(Duration::from_secs(899), true, true), None);
+    assert_eq!(idle_action(Duration::from_secs(900), true, true), Some(Hibernate));
+    assert_eq!(idle_action(Duration::from_secs(3600), true, false), None);
 }
 
 #[cfg(test)]
@@ -1098,7 +1342,7 @@ fn cef_managed_smoke() {
             if stream.read(&mut b).is_err() {
                 continue;
             }
-            let _=stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<!doctype html><title>Tot fixture</title><button id='inspect' onclick=\"document.title='Inspected';this.textContent='Inspected'\">Box score</button><input id='name'><div style='height:1600px'></div><table><tr><th>Team</th><th>Yards</th></tr><tr><td>Seattle</td><td>234</td></tr></table>");
+            let _=stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<!doctype html><title>Tot fixture</title><button id='inspect' onclick=\"document.title='Inspected';this.textContent='Inspected'\">Box score</button><form onsubmit='event.preventDefault();document.title=String(++window.searches)'><input id='name'></form><script>window.searches=0</script><div style='height:1600px'></div><table><tr><th>Team</th><th>Yards</th></tr><tr><td>Seattle</td><td>234</td></tr></table>");
         }
     });
     let (send, events) = mpsc::channel();
@@ -1112,6 +1356,9 @@ fn cef_managed_smoke() {
         rune::dirs::AppDirs::rooted(root, "tot.smoke"),
     )
     .unwrap();
+    let mut rt = rune::Runtime::new((), |_, _| rune::el(), (320., 200.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    e.connect_frames(Some(60.), || rt.surface_waker());
     let id = super::next_tab_id();
     super::set_bot_input(id, true);
     e.blocker(true, vec![], None);
@@ -1121,6 +1368,7 @@ fn cef_managed_smoke() {
             id: Some(id),
             rect: [0, 0, w, 600],
             cuts: [None; 5],
+            viewport: None,
         })
     };
     show(800);
@@ -1158,6 +1406,50 @@ fn cef_managed_smoke() {
             .get(&id)
             .is_some_and(|p| p.title == "Tot fixture" && !p.loading)
     });
+    // Advance only the residency clock. Exercise the real sidecar and keep
+    // the mock URL, tab identity and browser profile across a cold wake.
+    let hide = || e.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None });
+    let advance_idle = |seconds| {
+        let mut s = e.state.borrow_mut();
+        assert!(s.host.engine_tab_hibernation(), "Engine lacks tab hibernation");
+        s.last_idle_check = Instant::now() - Duration::from_secs(11);
+        s.pages.get_mut(&id).unwrap().idle_since = Some(Instant::now() - Duration::from_secs(seconds));
+        e.trim_hidden(&mut s);
+        s.host.tab(s.tabs[&id].native).unwrap().residency()
+    };
+    hide();
+    assert!(advance_idle(125).is_frozen());
+    assert!(advance_idle(905).is_hibernated());
+    show(800);
+    until(10, &|| {
+        let state = e.state.borrow();
+        let page = state.host.tab(state.tabs[&id].native).unwrap();
+        page.engine_confirmed() && !page.loading && !*state.tabs[&id].waking.borrow()
+            && page.title == "Tot fixture"
+    });
+    // A remote read must also wake the page while it stays in the background.
+    hide();
+    assert!(advance_idle(125).is_frozen());
+    assert!(advance_idle(905).is_hibernated());
+    e.send(Cmd::DeviceAction {
+        id,
+        request: 42,
+        url: url.clone(),
+        action: PageAction::decode("snapshot", &Default::default()).unwrap(),
+        guard: DeviceCommandGuard {
+            session: Arc::new(AtomicBool::new(true)),
+            binding: Arc::new(AtomicBool::new(true)),
+        },
+    });
+    until(12, &|| events.try_iter().any(|event| match event {
+        Event::DeviceAction { request: 42, result } => {
+            assert!(result.unwrap()["visibleText"].as_str().unwrap().contains("Seattle"));
+            true
+        }
+        _ => false,
+    }));
+    assert!(!e.visible(id));
+    show(800);
     let action = |kind: &str, input: Value| {
         let tab = e.tab(id).unwrap();
         let decoded = PageAction::decode(kind, input.as_object().unwrap()).unwrap();
@@ -1165,22 +1457,67 @@ fn cef_managed_smoke() {
             session: Arc::new(AtomicBool::new(true)),
             binding: Arc::new(AtomicBool::new(true)),
         });
+        let start = Instant::now();
         let handle = e.runtime.spawn({
             let url = url.clone();
             async move { browse(tab, decoded, &url).await }
         });
         until(14, &|| handle.is_finished());
         let result = e.runtime.block_on(handle).unwrap().unwrap();
+        eprintln!("BROWSE {kind} {:.2} ms", start.elapsed().as_secs_f64() * 1000.);
         eprintln!("{kind}: {:.400}", result.to_string());
         result
     };
     let snap = action("snapshot", json!({}));
     assert_eq!(snap["automation"], "tot-browse");
     let width = snap["layoutViewport"]["widthCssPx"].as_u64().unwrap();
-    assert!(snap.to_string().contains("Seattle"));
+    assert!(snap["visibleText"].as_str().unwrap().contains("Seattle"));
+    assert!(snap["accessibilityTree"].as_str().unwrap().contains("Box score"));
     action("click", json!({"selector":"#inspect"}));
     until(5, &|| e.state.borrow().pages[&id].title == "Inspected");
+    if std::env::var_os("TOT_BROWSE_BENCH").is_some() {
+        e.script(id, r##"
+            const t = document.querySelector('table');
+            for (let i = 0; i < 240; i++) {
+                const r = t.insertRow();
+                r.insertCell().textContent = 'Team ' + i;
+                r.insertCell().textContent = i;
+            }
+            const button = document.querySelector('#inspect');
+            const other = document.createElement('button');
+            other.id = 'other';
+            other.textContent = 'Next';
+            other.style.marginLeft = '450px';
+            button.after(other);
+            window.hits = 0;
+            button.onclick = other.onclick = () => { document.querySelector("#name").value = ""; document.title = 'Hit ' + (++window.hits) };
+            document.title = 'Dense';
+        "##, Reply::Control);
+        until(5, &|| e.state.borrow().pages[&id].title == "Dense");
+        for i in 0..=20 {
+            let start = Instant::now();
+            let snap = action("snapshot", json!({}));
+            assert!(snap["visibleText"].as_str().unwrap().contains("Team 239"));
+            assert!(snap["accessibilityTree"].as_str().unwrap().contains("Inspected"));
+            assert!(!snap["renderedTables"].is_null());
+            let target = if i % 2 == 0 { "#other" } else { "#inspect" };
+            let clicked = action("click", json!({"selector":target}));
+            assert!(clicked["browserError"].is_null(), "{clicked}");
+            until(3, &|| e.state.borrow().pages[&id].title == format!("Hit {}", i + 1));
+            let typed = action("type", json!({"selector":"#name","text":format!("search {i:02}")}));
+            assert!(typed["browserError"].is_null(), "{typed}");
+            eprintln!("CYCLE {i} {:.2}", start.elapsed().as_secs_f64() * 1000.);
+        }
+        e.script(id, "document.title=document.querySelector('#name').value", Reply::Control);
+        until(3, &|| e.state.borrow().pages[&id].title == "search 20");
+    }
     action("type", json!({"selector":"#name","text":"Tot"}));
+    let filled = action("type", json!({"selector":"#name","text":"search result","clear":true}));
+    assert!(filled["browserError"].is_null(), "{filled}");
+    e.script(id, "document.title=document.querySelector('#name').value", Reply::Control);
+    until(3, &|| e.state.borrow().pages[&id].title == "search result");
+    assert_eq!(action("wait_for", json!({"urlIncludes":"127.0.0.1"}))["matched"], true);
+    assert_eq!(action("wait_for", json!({"urlIncludes":"wrong/path","text":"Seattle"}))["matched"], false);
     action("scroll", json!({"deltaY":400}));
     show(680);
     until(5, &|| e.surface(id).unwrap().latest().is_some());
@@ -1189,6 +1526,60 @@ fn cef_managed_smoke() {
     assert_eq!(snap["layoutViewport"]["widthCssPx"], width - 120);
     assert!(snap["layoutViewport"]["scrollYCssPx"].as_f64().unwrap() > 0.);
     super::set_bot_input(id, false);
+    hide();
+    assert!(advance_idle(125).is_frozen());
+    assert!(advance_idle(905).is_frozen());
+    show(680);
+    e.script(id, "document.title=document.querySelector('#name').value+' retained'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "search result retained");
+    e.input(id, Input::Focus);
+    // A narrow work area must leave the requested CSS size intact. Check that real
+    // Chromium selection uses the second press, rather than a synthetic dblclick.
+    e.send(Cmd::Show {
+        id: Some(id), rect: [0, 0, 320, 200], cuts: [None; 5], viewport: Some((1280., 800.)),
+    });
+    e.script(id, r#"
+        const field = document.querySelector('#name');
+        field.style = 'position:fixed;top:40px;left:40px;font:20px monospace';
+        field.addEventListener('dblclick', () => {
+            document.title = field.value.slice(field.selectionStart,field.selectionEnd).trim();
+        }, {once:true});
+        const ready = () => {
+            if (innerWidth === 1280 && innerHeight === 800) document.title = 'Desktop ready';
+            else requestAnimationFrame(ready);
+        };
+        ready();
+    "#, Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Desktop ready");
+    until(5, &|| e.surface(id).unwrap().latest().is_some_and(|f| f.size == [1280, 800]));
+    rt.frame(1.);
+    let input_at = Instant::now();
+    for clicks in [1, 2] {
+        for up in [false, true] {
+            e.input(id, Input::Button {
+                x: 70., y: 50., button: rune::PointerButton::Primary, up, clicks, mods: Default::default(),
+            });
+        }
+    }
+    until(5, &|| e.state.borrow().pages[&id].title == "search" && rt.live_pending());
+    eprintln!("Native selection and frame wake in {:?}", input_at.elapsed());
+    show(680);
+    e.script(id, "document.querySelector('#name').removeAttribute('style')", Reply::Control);
+    // Rune requests a reference, the document returns only a single-use selection key.
+    e.script(id, "addEventListener('tot-office-selection',()=>history.replaceState(null,'','#ask-fixture'));document.title='Selection ready'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Selection ready");
+    e.input(id, Input::OfficeSelection);
+    until(5, &|| e.state.borrow().pages[&id].url.ends_with("#ask-fixture"));
+    e.script(id, "history.replaceState(null,'',location.pathname);document.querySelector('#name').focus();document.title='Ready'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Ready");
+    let enter = rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() };
+    assert!(e.key(id, &enter, true));
+    assert!(e.key(id, &enter, false));
+    until(5, &|| e.state.borrow().pages[&id].title == "1");
+    let carriage_return = rune::KeyEvent { key: rune::Key::Text("\r".into()), mods: Default::default() };
+    assert!(e.key(id, &carriage_return, true));
+    assert!(e.key(id, &carriage_return, false));
+    until(5, &|| e.state.borrow().pages[&id].title == "2");
     e.send(Cmd::Annotate {
         id,
         mode: super::AnnotationMode::Region,
@@ -1197,15 +1588,32 @@ fn cef_managed_smoke() {
     e.script(id, "if (window.__tot_browser_annotation__?.mode === 'region') document.title = 'Marking'", Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Marking");
     for (phase, x, y) in [("down", 50, 60), ("move", 180, 140), ("up", 180, 140)] {
-        e.input(id, json!({"kind":"mouse", "phase":phase, "x":x, "y":y}));
+        let (x, y, mods) = (x as f32, y as f32, rune::Mods::default());
+        e.input(id, if phase == "move" {
+            Input::Move { x, y, mods, leave: false }
+        } else {
+            Input::Button { x, y, button: rune::PointerButton::Primary, up: phase == "up", clicks: 1, mods }
+        });
     }
-    e.script(id, "if (window.__tot_browser_annotation__.marks[0]?.rect[2] === 130) document.title = 'Marked'", Reply::Control);
+    e.script(id, r#"
+        const marked = () => {
+            if (window.__tot_browser_annotation__.marks[0]?.rect[2] === 130) document.title = 'Marked';
+            else requestAnimationFrame(marked);
+        };
+        marked();
+    "#, Reply::Control);
     until(5, &|| e.state.borrow().pages[&id].title == "Marked");
     e.capture(id, url, Some(99));
     until(10, &|| {
         events.try_iter().any(|ev| match ev {
             Event::AnnotationImage { request: 99, bytes } => {
-                assert!(bytes.unwrap().starts_with(b"\x89PNG"));
+                let png = png::Decoder::new(std::io::Cursor::new(bytes.unwrap()));
+                let mut reader = png.read_info().unwrap();
+                let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                let frame = reader.next_frame(&mut pixels).unwrap();
+                let orange = pixels[..frame.buffer_size()].chunks_exact(frame.color_type.samples())
+                    .filter(|p| p[0] > 220 && (85..135).contains(&p[1]) && p[2] < 35).count();
+                assert!(orange > 100, "The PNG is missing the marked region ({orange} orange pixels)");
                 true
             }
             Event::Notice(m) => {
@@ -1216,11 +1624,24 @@ fn cef_managed_smoke() {
             _ => false,
         })
     });
+    e.send(Cmd::Annotate { id, mode: super::AnnotationMode::Off });
+    e.script(id, "if (!window.__tot_browser_annotation__) document.title = 'Unmarked'", Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Unmarked");
     e.send(Cmd::Float { id, active: true });
     e.resize_float(id, (640., 480.), 1.);
     assert_eq!(e.floating.get(), Some(id));
     e.send(Cmd::Float { id, active: false });
     assert_eq!(e.floating.get(), None);
-    e.send(Cmd::Close { id });
-    assert!(e.tab(id).is_none());
+    // Drive the scaled page through the same Rune drag handlers used in the workspace.
+    e.script(id, r#"
+        const box = document.createElement('input');
+        box.value = 'hello browser';
+        box.style = 'position:fixed;top:350px;left:900px;font:20px monospace;z-index:100';
+        box.ondblclick = () => document.title = 'Selected ' +
+            box.value.slice(box.selectionStart, box.selectionEnd).trim();
+        document.body.appendChild(box);
+        document.title = 'Scaled input';
+    "#, Reply::Control);
+    until(5, &|| e.state.borrow().pages[&id].title == "Scaled input");
+    crate::browser::scaled_page_input(super::Engine { events, imp: None, chromium: Some(e) }, id);
 }

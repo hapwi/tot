@@ -50,9 +50,6 @@ const writes: Record<string, string> = {
   "/api/push/native": "read",
   "/api/push/native/focus": "read",
   "/api/push/native/live-activity": "read",
-  "/api/push/focus": "read",
-  "/api/push/subscribe": "settings:write",
-  "/api/push/unsubscribe": "settings:write",
   "/api/chat/bootstrap": "work:manage",
   "/api/chat/browser-session": "work:manage",
   "/api/chat/input-client": "chat:write",
@@ -63,6 +60,9 @@ const writes: Record<string, string> = {
   // Adding projects from another device: the server's full-control check still applies.
   "/api/projects/add": "settings:write",
   "/api/projects/browse": "settings:write",
+  "/api/projects/context": "settings:write",
+  "/api/projects/create-workspace": "settings:write",
+  "/api/projects/group": "settings:write",
   "/api/projects/import": "settings:write",
   "/api/projects/import/connect": "settings:write",
   "/api/projects/import/disconnect": "settings:write",
@@ -94,6 +94,7 @@ const writes: Record<string, string> = {
   "/api/provider-plugins/refresh-session": "settings:write",
   "/api/app-connections/create": "settings:write",
   "/api/app-connections/connect": "settings:write",
+  "/api/app-connections/disable": "settings:write",
   "/api/app-connections/disconnect": "settings:write",
   "/api/app-connections/grant": "settings:write",
   "/api/app-connections/callback": "settings:write",
@@ -117,6 +118,8 @@ const writes: Record<string, string> = {
   "/api/coordinator/handoff/cancel": "work:manage",
   "/api/coordinator/handoff/rollback": "work:manage",
   "/api/coordinator/handoff/resume": "work:manage",
+  "/api/workbench/office": "work:manage",
+  "/api/workbench/office-selection": "work:manage",
   "/api/workbench/client": "chat:write",
   "/api/workbench/github/pull-request/action": "work:manage",
   "/api/workbench/simulator": "work:manage",
@@ -165,12 +168,14 @@ const writes: Record<string, string> = {
   "/api/agent/native-control": "agents:operate",
   "/api/agent/dismiss": "agents:operate",
   "/api/pending-input/answer": "approvals:answer",
+  "/api/secret/answer": "approvals:answer",
   "/api/browser-sign-in/answer": "approvals:answer",
   "/api/worktree-cleanup/answer": "approvals:answer",
   "/api/connect": "t3:connect",
   "/api/discover": "t3:connect",
   "/api/reconcile": "work:manage",
   "/api/work/reference": "work:manage",
+  "/api/releases/coverage": "work:manage",
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([
@@ -247,7 +252,6 @@ const reads = new Set([
 ]);
 const readablePath = (path: string) =>
   reads.has(path) ||
-  path === "/api/push" ||
   path.startsWith("/api/desktop-updates/") ||
   /^\/api\/work\/[^/]+$/.test(path);
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>

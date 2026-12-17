@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { T3 } from "../src/t3.ts";
 import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import type { CoordinatorRow, WorkRow } from "../src/shared/records.ts";
-import type { Provider, ModelOption } from "../web/src/lib/api.ts";
+import type { Provider, ModelOption } from "../native-viewers/src/lib/api.ts";
 import { Store } from "../src/store.ts";
 import { Engine, WORKSPACE_ID } from "../src/engine.ts";
 

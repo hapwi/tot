@@ -89,18 +89,16 @@ test("update polls stay on the faster intervals", async () => {
   assert.equal(updatePlanPollMs, 1000);
   assert.equal(hostReconnectWaitMs, 500);
   const read = (path: string) => readFile(new URL(path, root), "utf8");
-  const [main, plan, client, installer] = await Promise.all([
-    read("desktop/main.ts"),
-    read("web/src/hooks/use-update-everything.ts"),
-    read("desktop/host-update-client.ts"),
+  const [client, installer] = await Promise.all([
+    read("test/fixtures/desktop-contracts/host-update-client.ts"),
     read("scripts/host-install.ts"),
   ]);
-  assert.match(main, /hostControllerPollMs/);
-  assert.doesNotMatch(main, /controlHostUpdate\(\), 10000\)/);
-  assert.match(plan, /updatePlanPollMs/);
-  assert.doesNotMatch(plan, /setInterval\(\(\) => void load\(\), 5000\)/);
   assert.match(client, /hostReconnectWaitMs/);
   assert.match(installer, /\/api\/machines\?identity=1/);
   assert.match(installer, /\/api\/host-update-boundary/);
-  assert.doesNotMatch(installer, /\/api\/state\?messages=1/);
+  // A legacy host may need one fallback after the identity route returns 404.
+  const fallback = installer.indexOf("/api/state?messages=1");
+  assert.ok(fallback > 0);
+  assert.match(installer.slice(fallback - 150, fallback), /if \(status.status === 404\)/);
+  assert.equal(installer.lastIndexOf("/api/state?messages=1"), fallback);
 });

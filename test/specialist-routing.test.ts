@@ -216,3 +216,42 @@ test("a named project resolves by exact identity, never to a similarly named pro
   assert.equal(sent.length, 1);
   assert.equal(actAs.route(store, "Review the yogi tot checker build").recipient?.projectId, "yogi");
 });
+
+test("a GitHub release feed is an input to the named website's handoff", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-feed-routing-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const actAs = new ActAs(directory, store);
+  store.set("connection", { owner: "tot", environmentId: "local" } as never);
+  store.set("chat-t3-runtime", { environmentId: "local" } as never);
+  store.set("discovery", { projects: [
+    { id: "site", title: "builtbypete", workspaceRoot: "/repo/builtbypete",
+      repositoryIdentity: { canonicalKey: "origin.cursor.com/hapwi/builtbypete" } },
+    { id: "app", title: "Tot", workspaceRoot: "/repo/tot",
+      repositoryIdentity: { canonicalKey: "github.com/hapwi/tot" } },
+    { id: "downloads", title: "Tot Releases", workspaceRoot: "/repo/tot-releases",
+      repositoryIdentity: { canonicalKey: "github.com/hapwi/tot-releases" } },
+  ] } as never);
+  const feed = "https://api.github.com/repos/hapwi/tot-releases/releases/latest";
+  const request = `Connect to the public release repository using the [latest release API](${feed}).
+Cache for five minutes without redeploying BBP.
+| [tot-releases](https://github.com/hapwi/tot-releases) | Public downloads and update files |
+| Built by Pete | Marketing page and download buttons |`;
+  const at = new Date().toISOString();
+  store.put("work", { id: "req", project_id: "__workspace__", coordinator_id: "c", request, prompt: request,
+    status: "running", thread_id: null, run_id: null, message_id: null, credential_id: null, result: null,
+    error: null, activity: "", created_at: at, updated_at: at });
+  const sent: string[] = [];
+  actAs.delivery = { send: async (id) => { sent.push(id); return "delivered"; },
+    read: async () => ({}), working: () => false };
+  const site = actAs.projectBots().find(b => b.projectId === "site")!;
+  const send = () => actAs.command({ action: "send", id: site.id, message: "Connect the download buttons" }, "req");
+  assert.equal(await send(), "delivered");
+  assert.deepEqual(sent, [site.id]);
+  assert.equal(actAs.route(store, request).recipient?.projectId, "site");
+  assert.equal(actAs.route(store, `Update Built by Pete using ${feed}`).recipient?.projectId, "site");
+  store.db.prepare("UPDATE work SET request=? WHERE id='req'").run("Review https://api.github.com/repos/other/project/pulls/2");
+  const conflict = await send() as { message: string };
+  assert.match(conflict.message, /references github.com\/other\/project,/);
+  assert.equal(sent.length, 1);
+});

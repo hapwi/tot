@@ -1,11 +1,11 @@
-import type { Model, ModelOptionValues } from "../web/src/lib/api.ts";
+import type { Model, ModelOptionValues } from "../native-viewers/src/lib/api.ts";
 import { isRecord } from "./shared/json.ts";
 
 type AvailableModel = Omit<Model, "options"> & {
   options?: Model["options"] | null;
   available?: boolean;
 };
-type ModelCatalog = {
+export type ModelCatalog = {
   providers: { providerInstanceId: string; enabled?: boolean; models: AvailableModel[] }[];
 };
 

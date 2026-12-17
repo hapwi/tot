@@ -1,6 +1,6 @@
+import { type ModelCatalog, normalizeModelSelection, optionSelections } from "../model-options.ts";
+import { isRecord } from "../shared/json.ts";
 import type { Store } from "../store.ts";
-
-import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 
 type CatalogProvider = {
   instanceId: string;
@@ -82,19 +82,51 @@ export function requestedModelSelection(store: Pick<Store, "get">, text: string)
   return { instanceId: provider.instanceId, model: model.slug };
 }
 
+type WorkerProviders = ReadonlyArray<ModelCatalog["providers"][number] & { canRunChildTask?: boolean }>;
+
+export function workerModelPreference(value: unknown, providers: WorkerProviders) {
+  if (value === null) return null;
+  if (!isRecord(value)) throw new Error("Choose a worker model or Follow Tot.");
+  const selection = normalizeModelSelection(
+    { instanceId: value.providerId, model: value.modelId, options: value.options },
+    { providers: providers.filter((p) => p.canRunChildTask !== false) },
+  );
+  return {
+    providerId: selection.instanceId,
+    modelId: selection.model,
+    options: Object.fromEntries(selection.options.map(({ id, value }) => [id, value])),
+  };
+}
+
 /** A default for this project takes precedence over the shared project-work default. */
 export function savedProjectModel(
   store: Store,
-  providers: ReadonlyArray<Pick<T3ToolOutput<"orchestrator_capabilities">["providers"][number], "providerInstanceId" | "models">>,
+  providers: WorkerProviders,
   projectId = "__workspace__",
 ) {
+  const preferenceModel = store.get("preferences")?.workerModel;
   const fact = store
     .statement(
-      `SELECT value FROM memory_facts WHERE scope IN (?, '__workspace__') AND category='preference'
+      `SELECT scope, value FROM memory_facts WHERE scope IN (?, '__workspace__') AND category='preference'
      AND status='current' AND key IN ('project-work.default-model','project-work.model')
      ORDER BY (scope=?) DESC, updated_at DESC, key ASC LIMIT 1`,
     )
     .get(projectId, projectId);
+  // An explicit Settings choice (including Follow Tot) supersedes an old
+  // workspace memory. Project-specific preferences still take priority.
+  if (preferenceModel !== undefined && (!fact || fact.scope === "__workspace__")) {
+    if (!preferenceModel) return null;
+    try {
+      const saved = workerModelPreference(preferenceModel, providers)!;
+      return {
+        instanceId: saved.providerId,
+        model: saved.modelId,
+        options: optionSelections(saved.options),
+      };
+    } catch {
+      throw new Error("The saved worker model or its options are unavailable. Choose another worker model in Settings → Providers.");
+    }
+  }
   if (!fact) return null;
   const normalize = (value: string) =>
     value
@@ -139,29 +171,18 @@ export function savedProjectModel(
   return { instanceId: chosen.provider.providerInstanceId, model: chosen.model.id, options };
 }
 
-/** Resolve user choices first, then the built-in worker model when available. */
+/** Resolve a one-off request, then project and workspace defaults, then the lead. */
 export function defaultWorkerSelection(
   store: Store,
   request: string,
-  providers: T3ToolOutput<"orchestrator_capabilities">["providers"],
+  providers: WorkerProviders,
   projectId = "__workspace__",
 ) {
   const requested = request.trim() ? requestedModelSelection(store, request) : null;
   if (requested) return { ...requested, options: [] };
   const project = savedProjectModel(store, providers, projectId);
   if (project) return project;
-  const workerProviders = providers?.filter(
-    (provider) =>
-      provider.driverKind === "codex" &&
-      provider.canRunChildTask &&
-      provider.models.some((model) => model.id === "gpt-6.2-sol"),
-  );
-  const worker =
-    workerProviders?.find((provider) => provider.providerInstanceId === "codex") ??
-    workerProviders?.[0];
-  if (worker)
-    return { instanceId: worker.providerInstanceId, model: "gpt-6.2-sol", options: [] };
-  const saved = store.get("selection");
+  const saved = store.get("chat-selection") ?? store.get("selection");
   if (!saved?.providerId || !saved.modelId) return null;
   const model = providers
     .find((provider) => provider.providerInstanceId === saved.providerId)

@@ -1,3 +1,4 @@
+import { assignedOutcome, outcomePrompt } from "../../../../packages/shared/src/totOutcome.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -940,7 +941,7 @@ const seedRestartCancelledChild = (input: {
       runId: childRunId,
       ordinal: 1,
       status: input.runStatus ?? "cancelled",
-      providerThreadId: input.providerThreadId,
+      ...(input.providerThreadId !== undefined ? { providerThreadId: input.providerThreadId } : {}),
       now: input.now,
     });
     yield* eventSink.writeWithEffects({
@@ -1026,7 +1027,10 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           threadId: child.childThreadId,
           senderThreadId: parentThreadId,
           messageId,
-          text: "Verify the iPhone layout too.",
+          text: outcomePrompt({
+            goal: "Check layout", context: "Mobile", criteria: ["Readable"],
+            inspect: "Screenshot", proof: "direct", risk: "Clipping", effort: "medium",
+          }, "Verify the iPhone layout too."),
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
         });
@@ -1038,6 +1042,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         const updated = yield* orchestrator.getThreadProjection(parentThreadId);
         assert.equal(updated.subagents.find((task) => task.id === child.taskId)?.status, "running");
         const assignment = updated.subagents.find((task) => task.id === followup.delegatedTaskId);
+        assert.equal(assignedOutcome(assignment?.prompt)?.plan.goal, "Check layout");
+        assert.equal(worker.messages.find(m => m.id === messageId)?.text, "Verify the iPhone layout too.");
         assert.equal(assignment?.runId, parentRunId);
         assert.equal(assignment?.status, "pending");
         assert.equal(assignment?.completionWake, "always");

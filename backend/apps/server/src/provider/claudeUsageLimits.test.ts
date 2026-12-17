@@ -1,3 +1,4 @@
+import { applyUsageLimitsUpdate, resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
 import { describe, expect, it } from "vite-plus/test";
 
 import { claudeRateLimitEventToUpdate, claudeUsageResponseToLimits } from "./claudeUsageLimits.ts";
@@ -84,6 +85,19 @@ describe("claudeUsageResponseToLimits", () => {
         },
       }).names,
     ).toEqual({ overageIncluded: "Fable" });
+  });
+
+  it("keeps subscription accounts eligible for live updates after a missing reading", () => {
+    const missing = claudeUsageResponseToLimits({
+      checkedAt, response: { rate_limits_available: true, rate_limits: null },
+    }).limits;
+    expect(missing.unavailable?.reason).toBe("probeFailed");
+    const update = claudeRateLimitEventToUpdate({
+      status: "allowed", rateLimitType: "five_hour", utilization: 0.42,
+    }, noNames)!;
+    const published = applyUsageLimitsUpdate({ previous: missing, checkedAt, update });
+    expect(published?.windows[0]?.usedPercent).toBe(42);
+    expect(resolveUsageLimitsAfterProbe({ published, probed: missing })).toBe(published);
   });
 
   it("reports API key and Bedrock accounts as unsupported", () => {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum TotSection: String, Identifiable {
-    case threads, limits, terminals, settings
+    case chats, review, threads, limits, terminals, settings
     var id: String { rawValue }
 }
 

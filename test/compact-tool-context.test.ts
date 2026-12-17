@@ -167,7 +167,7 @@ test("owned backend keeps bounded Tot instructions and native tool contracts", a
   assert.ok(text.length < 3000);
   assert.match(text, /discover capabilities only/i);
   assert.match(text, /Do not substitute spawn_agent/);
-  assert.match(text, /never poll running tasks/);
+  assert.match(text, /never poll running tasks/i);
   assert.match(text, /no silent device fallback/);
   for (const toolkit of [
     "attachment",

@@ -107,7 +107,7 @@ pub fn settings_providers_body<S: 'static>(
                 let key = format!("voice-model-{}", id.unwrap_or("default"));
                 let selected = settings.selection.as_deref() == id;
                 let id = id.map(str::to_owned);
-                let item = picker_row(key, label.into(), label, None, selected, disabled, false, c)
+                let item = picker_row(key, label.into(), label, None, super::ui::PickerState { selected, disabled, in_well: false }, c)
                     .on_press(move |root: &mut S| write(root).save_voice_model(id.clone()));
                 choices = choices.child(item);
             }
@@ -161,7 +161,7 @@ pub fn settings_providers_body<S: 'static>(
             .child(
                 super::ui::icon_button(
                     "providers-refresh", &crate::hugeicons::REFRESH, "Refresh providers",
-                    false, false, loading || mutating, c,
+                    super::ui::IconState { on: false, danger: false, disabled: loading || mutating }, c,
                     move |root: &mut S| {
                         let st = write(root);
                         st.request_providers_load();
@@ -543,13 +543,13 @@ fn enabled_provider_row<S: 'static>(
     }
 
     let mut controls = row().gap(6.).items_center().justify_end();
-    if let Some(account) = s.provider_usage_account(&provider.driver, provider.auth_label.as_deref()) {
-        let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
-        let account_id = account.id.clone();
+    if enabled && s.can_pin_provider(&provider.instance_id, &provider.driver) {
+        let account_id = provider.instance_id.clone();
+        let pinned = s.usage_pinned.contains(&account_id);
         let label = if pinned { format!("Unpin {display_name} usage from the top bar") } else { format!("Pin {display_name} usage to the top bar") };
         controls = controls.child(super::ui::icon_button(
             format!("provider-pin-{}", provider.instance_id), &crate::hugeicons::PIN, &label,
-            pinned, false, false, c,
+            super::ui::IconState { on: pinned, danger: false, disabled: false }, c,
             move |root: &mut S| write(root).toggle_usage_pin(&account_id),
         ));
     }
@@ -557,7 +557,7 @@ fn enabled_provider_row<S: 'static>(
         let pid_apps = pid.clone();
         controls = controls.child(super::ui::icon_button(
             format!("provider-open-apps-{}", provider.instance_id), &crate::icons::GRID,
-            &format!("Apps for {display_name}"), false, false, false, c,
+            &format!("Apps for {display_name}"), super::ui::IconState { on: false, danger: false, disabled: false }, c,
             move |root: &mut S| write(root).open_apps_for_provider(pid_apps.clone()),
         ));
     }
@@ -566,7 +566,7 @@ fn enabled_provider_row<S: 'static>(
             format!("provider-configure-{}", provider.instance_id),
             if editing { &crate::icons::CHECK } else { &crate::icons::SETTINGS },
             &format!("{} {display_name}", if editing { "Done configuring" } else { "Configure" }),
-            editing, false, false, c,
+            super::ui::IconState { on: editing, danger: false, disabled: false }, c,
         move |root: &mut S| write(root).toggle_provider_edit(row_for_edit.clone()),
     ));
     let pid_toggle = pid.clone();
@@ -690,9 +690,11 @@ fn enabled_provider_row<S: 'static>(
         let ver_go = target_ver.to_owned();
         card = card.child(confirm_bar(
             &format!("provider-update-confirm-{}", provider.instance_id),
-            &format!("Update {display_name} to {target_ver} on the Tot host?"),
-            "Update provider",
-            "Cancel",
+            super::ui::ConfirmText {
+                    prompt: &format!("Update {display_name} to {target_ver} on the Tot host?"),
+                    confirm_label: "Update provider",
+                    cancel_label: "Cancel",
+                },
             false,
             busy,
             c,
@@ -707,9 +709,11 @@ fn enabled_provider_row<S: 'static>(
         let pid_go = provider.instance_id.clone();
         card = card.child(confirm_bar(
             &format!("provider-remove-confirm-{}", provider.instance_id),
-            &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
-            "Remove",
-            "Keep",
+            super::ui::ConfirmText {
+                    prompt: &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
+                    confirm_label: "Remove",
+                    cancel_label: "Keep",
+                },
             true,
             busy,
             c,
@@ -771,7 +775,7 @@ fn disabled_provider_row<S: 'static>(
             format!("provider-configure-{}", provider.instance_id),
             if editing { &crate::icons::CHECK } else { &crate::icons::SETTINGS },
             &format!("{} {display_name}", if editing { "Done configuring" } else { "Configure" }),
-            editing, false, false, c,
+            super::ui::IconState { on: editing, danger: false, disabled: false }, c,
             move |root: &mut S| write(root).toggle_provider_edit(row_for_edit.clone()),
         ))
         .child(toggle_pill(
@@ -816,9 +820,11 @@ fn disabled_provider_row<S: 'static>(
         let pid_go = provider.instance_id.clone();
         item = item.child(confirm_bar(
             &format!("provider-remove-confirm-{}", provider.instance_id),
-            &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
-            "Remove",
-            "Keep",
+            super::ui::ConfirmText {
+                    prompt: &format!("Remove \"{display_name}\"'s settings from the host? Its login stays."),
+                    confirm_label: "Remove",
+                    cancel_label: "Keep",
+                },
             true,
             busy,
             c,
@@ -1184,7 +1190,7 @@ fn lead_model_section<S: 'static>(
     let mut section = col()
         .w_full()
         .gap(8.)
-        .child(txt("Lead model", SETTINGS_HEADING, c.text));
+        .child(txt("Models", SETTINGS_HEADING, c.text));
 
     let Some(lm) = &s.lead_model_data else {
         return section.child(settings_group(
@@ -1243,49 +1249,51 @@ fn lead_model_section<S: 'static>(
         8.,
     );
 
-    let open = s.lead_model_picker_open && !picker_disabled;
-    let model_button = super::ui::inset_control(
-        row()
-            .key("lead-model-picker-toggle")
-            .min_h(36.)
-            .pl(10.)
-            .pr(9.)
-            .gap(7.)
-            .items_center()
-            .radius(8.)
-            .continuous_corners(),
-        open,
-        picker_disabled,
-        c,
-    )
-    .role("button")
-    .expanded(open)
-    .label(format!("Lead model: {current_label}"))
-    .help(if picker_disabled { "The lead model can’t be changed right now." } else { "Choose Tot’s lead model" })
-    .focusable(true)
-    .disabled(picker_disabled)
-    .cursor(if picker_disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
-    .children(super::ui::provider_brand_mark(active_driver, 14., c))
-    .child(
-        txt(&current_label, META_ON, if picker_disabled { c.muted } else { c.text })
-            .max_lines(1)
-            .shrink()
-            .min_w(0.),
-    )
-    .child(
-        rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 11.)
-            .color(c.muted),
-    )
-    .on_press_tx(move |root: &mut S, tx| {
-        let state = write(root);
-        state.toggle_lead_model_picker();
-        if state.lead_model_picker_open {
-            tx.focus_when_shown("composer-model-search", true);
-        }
-    })
-    .max_w(300.)
-    .shrink()
-    .min_w(0.);
+    let model_button = |worker: bool, current_label: &str, active_driver: &str, picker_disabled: bool| {
+        let open = if worker { s.worker_model_picker_open } else { s.lead_model_picker_open } && !picker_disabled;
+        super::ui::inset_control(
+            row()
+                .key(if worker { "worker-model-picker-toggle" } else { "lead-model-picker-toggle" })
+                .min_h(36.)
+                .pl(10.)
+                .pr(9.)
+                .gap(7.)
+                .items_center()
+                .radius(8.)
+                .continuous_corners(),
+            open,
+            picker_disabled,
+            c,
+        )
+        .role("button")
+        .expanded(open)
+        .label(format!("{}: {current_label}", if worker { "Worker model" } else { "Lead model" }))
+        .help(if worker { "Choose the default model for new workers" } else if picker_disabled { "The lead model can’t be changed right now." } else { "Choose Tot’s lead model" })
+        .focusable(true)
+        .disabled(picker_disabled)
+        .cursor(if picker_disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
+        .children(super::ui::provider_brand_mark(active_driver, 14., c))
+        .child(
+            txt(current_label, META_ON, if picker_disabled { c.muted } else { c.text })
+                .max_lines(1)
+                .shrink()
+                .min_w(0.),
+        )
+        .child(
+            rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 11.)
+                .color(c.muted),
+        )
+        .on_press_tx(move |root: &mut S, tx| {
+            let state = write(root);
+            if worker { state.toggle_worker_model_picker(); } else { state.toggle_lead_model_picker(); }
+            if state.lead_model_picker_open || state.worker_model_picker_open {
+                tx.focus_when_shown("composer-model-search", true);
+            }
+        })
+        .max_w(300.)
+        .shrink()
+        .min_w(0.)
+    };
 
     let mut card = col()
         .key("lead-model-card")
@@ -1317,13 +1325,30 @@ fn lead_model_section<S: 'static>(
                                 .child(txt(&subtitle, META, c.secondary).w_full().wrap()),
                         ),
                 )
-                .child(model_button),
+                .child(model_button(false, &current_label, active_driver, picker_disabled)),
         );
 
     if let Some((setting, value)) = lm.current_reasoning() {
         card = card.child(lead_reasoning(s, write, c, busy || locked_reason.is_some() || s.pending_model.is_some(), setting, value));
     }
 
+    let worker = lm.worker_model.as_ref();
+    let provider = worker.and_then(|m| ready.iter().find(|p| p.provider_instance_id == m.provider_id));
+    let label = match worker {
+        None if lm.worker_model_automatic => "Automatic".to_owned(),
+        None => "Follow Tot".to_owned(),
+        Some(m) => provider.and_then(|p| p.models.iter().find(|item| item.id == m.model_id))
+            .map(|item| item.display_label().to_owned())
+            .unwrap_or_else(|| format!("{} (unavailable)", m.model_id)),
+    };
+    card = card.child(
+        row().w_full().pt(10.).gap(10.).items_center().flex_wrap()
+            .border_sides([1., 0., 0., 0.], c.edge_soft)
+            .child(col().grow(1.).shrink().min_w(160.).gap(2.)
+                .child(txt("Worker model", LABEL, c.text))
+                .child(txt("Default for new workers. Task and project choices take priority.", META, c.secondary).w_full().wrap()))
+            .child(model_button(true, &label, provider.map_or("", |p| &p.driver_kind), s.worker_model_locked())),
+    );
     section = section.child(settings_group(card, c, 10.));
     section
 }
@@ -1391,7 +1416,7 @@ pub fn settings_apps_body<S: 'static>(
         ))
         .child(segment(
             "apps-subtab-direct".into(),
-            "Direct connections",
+            "MCP servers",
             s.apps_subtab == AppsSubTab::DirectConnections,
             false,
             c,
@@ -1522,54 +1547,57 @@ pub fn settings_apps_body<S: 'static>(
             }
         }
         AppsSubTab::DirectConnections => {
-            body = body.child(txt(
-                "Connect an HTTPS MCP service.",
-                META,
-                c.secondary,
-            ));
-
-            // Add custom service form
-            let url_ok = valid_https_url(&s.app_conn_url.text).is_some();
+            if let Some(view) = &s.app_connections_data
+                && !view.discovered.is_empty() && s.client.is_loopback()
+            {
+                let mut found = col().w_full().padding(12.).gap(10.)
+                    .child(txt("Found on this host", LABEL, c.text))
+                    .child(txt("Only enable servers you trust. Local commands run with their configured environment. Access is granted separately for each session.", META, c.secondary).w_full().wrap());
+                for server in &view.discovered {
+                    let id = server.id.clone();
+                    found = found.child(row().w_full().gap(10.).items_center()
+                        .child(col().grow(1.).shrink().min_w(0.).gap(2.)
+                            .child(txt(&server.name, LABEL, c.text).w_full().wrap())
+                            .child(txt(&format!("{} · {}", server.source, server.detail), META, c.secondary).w_full().wrap()))
+                        .child(secondary_button(format!("mcp-found-{id}"),
+                            if server.local { "Run and enable" } else { "Enable" }, false,
+                            !can_write || busy || !server.available, c,
+                            move |root: &mut S| write(root).connect_app_connection(id.clone()))));
+                }
+                body = body.child(settings_group(found, c, 10.));
+            }
+            let local = s.app_conn_local && s.client.is_loopback();
+            let valid = if local { super::models::mcp_command(&s.app_conn_url.text).is_some() }
+                else { valid_https_url(&s.app_conn_url.text).is_some() };
+            let transport = segment_track("mcp-transport", c)
+                .child(segment("mcp-https".into(), "HTTPS", !local, busy, c, move |root: &mut S| {
+                    let s = write(root);
+                    if s.app_conn_local { s.app_conn_local = false; s.app_conn_url = rune::TextEdit::new(""); }
+                }))
+                .child(segment("mcp-local".into(), "Local command", local, busy || !s.client.is_loopback(), c, move |root: &mut S| {
+                    let s = write(root);
+                    if !s.app_conn_local { s.app_conn_local = true; s.app_conn_url = rune::TextEdit::new(""); }
+                }));
             body = body.child(settings_group(
-                col()
-                    .w_full()
-                    .padding(12.)
-                    .gap(8.)
-                    .child(txt("CONNECT A CUSTOM SERVICE", SETTINGS_HEADING, c.text))
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(8.)
-                            .items_center()
-                            .child(input_field(
-                                "app-conn-name",
-                                &s.app_conn_name,
-                                "Service name",
-                                "Service name",
-                                c,
-                                move |root: &mut S| &mut write(root).app_conn_name,
-                            ))
-                            .child(input_field(
-                                "app-conn-url",
-                                &s.app_conn_url,
-                                "MCP HTTPS address",
-                                "https://service.example/mcp",
-                                c,
-                                move |root: &mut S| &mut write(root).app_conn_url,
-                            ))
-                            .child(primary_button(
-                                "app-conn-add",
-                                "Add service",
-                                !can_write
-                                    || busy
-                                    || s.app_conn_name.text.trim().is_empty()
-                                    || !url_ok,
-                                c,
-                                move |root: &mut S| write(root).submit_create_app_connection(),
-                            )),
-                    ),
-                c,
-                10.,
+                col().w_full().padding(12.).gap(10.)
+                    .child(row().w_full().flex_wrap().justify_between().items_center().gap(8.)
+                        .child(txt("Add MCP server", LABEL, c.text)).child(transport))
+                    .child(input_field("app-conn-name", &s.app_conn_name, "Server name", "Server name", c,
+                        move |root: &mut S| &mut write(root).app_conn_name))
+                    .child(input_field("app-conn-url", &s.app_conn_url,
+                        if local { "Command and arguments" } else { "MCP HTTPS address" },
+                        if local { r#"["my-server", "--stdio"]"# } else { "https://service.example/mcp" }, c,
+                        move |root: &mut S| &mut write(root).app_conn_url))
+                    .child(txt(if local {
+                        "Paste an executable, JSON array or command and args object. Only run trusted software. Commands run with your host account. Keep secrets out of arguments."
+                    } else if s.client.is_loopback() {
+                        "Use a Streamable HTTP endpoint. Connect to sign in, then grant access by session."
+                    } else { "Use an HTTPS endpoint here. Add local commands from the host desktop." },
+                        META, c.secondary).w_full().wrap())
+                    .child(primary_button("app-conn-add", "Add server",
+                        !can_write || busy || s.app_conn_name.text.trim().is_empty() || !valid,
+                        c, move |root: &mut S| write(root).submit_create_app_connection())),
+                c, 10.,
             ));
 
             if let Some(view) = &s.app_connections_data {
@@ -1579,6 +1607,7 @@ pub fn settings_apps_body<S: 'static>(
                 for conn in &view.connections {
                     let cid = conn.id.clone();
                     let cid_connect = cid.clone();
+                    let enabled = conn.status == "connected";
                     let cid_remove = cid.clone();
                     let confirming_remove =
                         s.app_conn_confirm_remove_id.as_deref() == Some(cid.as_str());
@@ -1603,23 +1632,25 @@ pub fn settings_apps_body<S: 'static>(
                                             row()
                                                 .gap(6.)
                                                 .items_center()
-                                                .child(txt(&conn.name, LABEL, c.text))
+                                                .flex_wrap()
+                                                .child(txt(&conn.name, LABEL, c.text).shrink().wrap())
                                                 .child(badge_pill(&conn.status, c.pill, c.secondary)),
                                         )
-                                        .child(txt(&conn.detail, META, c.secondary).w_full().wrap()),
+                                        .child(txt(&conn.source.as_ref().map(|src| format!("{src} · {}", conn.detail)).unwrap_or_else(|| conn.detail.clone()), META, c.secondary).w_full().wrap()),
                                 )
                                 .child(secondary_button(
                                     format!("app-conn-connect-{}", conn.id),
-                                    if conn.status == "disconnected" {
-                                        "Connect"
+                                    if enabled { "Turn off" } else if conn.local { "Run and enable" } else if conn.status == "disconnected" {
+                                        "Enable"
                                     } else {
                                         "Reconnect"
                                     },
                                     false,
-                                    !can_write || busy,
+                                    !can_write || busy || (!enabled && conn.local && !s.client.is_loopback()),
                                     c,
                                     move |root: &mut S| {
-                                        write(root).connect_app_connection(cid_connect.clone());
+                                        if enabled { write(root).disable_app_connection(cid_connect.clone()); }
+                                        else { write(root).connect_app_connection(cid_connect.clone()); }
                                     },
                                 ))
                                 .child(secondary_button(
@@ -1635,6 +1666,11 @@ pub fn settings_apps_body<S: 'static>(
                                 )),
                         );
 
+                    if !conn.tool_names.is_empty() {
+                        let names = conn.tool_names.iter().take(8).cloned().collect::<Vec<_>>().join(" · ");
+                        let more = if conn.tool_names.len() > 8 { format!(" +{} more", conn.tool_names.len() - 8) } else { String::new() };
+                        card = card.child(txt(&format!("{} tools  ·  {names}{more}", conn.tool_count), META, c.secondary).w_full().wrap());
+                    }
                     if let Some((sign_id, auth_url)) = &s.app_conn_signin_url
                         && sign_id == &conn.id
                     {
@@ -1660,9 +1696,11 @@ pub fn settings_apps_body<S: 'static>(
                         let cid_go = conn.id.clone();
                         card = card.child(confirm_bar(
                             &format!("app-conn-remove-confirm-{}", conn.id),
-                            &format!("Disconnect and remove \"{}\"?", conn.name),
-                            "Remove",
-                            "Cancel",
+                            super::ui::ConfirmText {
+                                    prompt: &format!("Disconnect and remove \"{}\"?", conn.name),
+                                    confirm_label: "Remove",
+                                    cancel_label: "Cancel",
+                                },
                             true,
                             busy,
                             c,
@@ -1673,7 +1711,7 @@ pub fn settings_apps_body<S: 'static>(
                         ));
                     }
 
-                    if !view.sessions.is_empty() {
+                    if enabled && !view.sessions.is_empty() {
                         card = card.child(el().w_full().h(1.).fill(c.edge_soft));
                         for session in &view.sessions {
                             let granted = conn.grants.contains(&session.grant_key());
@@ -1753,7 +1791,7 @@ pub fn settings_browser_body<S: 'static>(
     };
 
     let sign_in_detail = if chromium {
-        "Tot does not connect to password vaults."
+        "For passkeys or saved passwords, open the site in your default browser from the browser menu. Sign-in stays in that browser. Tot has no access to its password vault."
     } else if cfg!(target_os = "linux") {
         "Tot does not connect to password vaults. This WebKit browser does not support passkeys or security keys."
     } else {

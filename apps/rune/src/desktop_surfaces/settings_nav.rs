@@ -56,7 +56,7 @@ const GROUPS: &[SettingsGroup] = &[
 ];
 
 const TITLE: TextStyle = TextStyle::new(18., 600.).lh(24.);
-const NAV_WIDTH: f32 = 202.;
+const NAV_WIDTH: f32 = 240.;
 const NARROW_SIDE: f32 = 16.;
 const NARROW_TOP: f32 = 14.;
 const WIDE_SIDE: f32 = 12.;
@@ -240,7 +240,7 @@ pub fn settings_view<S: 'static>(
         .role("heading").level(1).grow(1.).min_w(0.).wrap();
     let updates = s.settings_tab == SettingsTab::Updates;
     let header = if narrow && updates {
-        col().gap(8.).child(title).child(settings_updates_actions(s, write, c).w_full().justify_end())
+        col().gap(8.).child(title).child(settings_updates_actions(s, write, c).w_full().flex_wrap().justify_end())
     } else {
         row().gap(10.).items_center().min_h(HEADER_HEIGHT)
             .child(title)
@@ -275,7 +275,7 @@ pub fn settings_view<S: 'static>(
     };
 
     let page = col().key("settings-page").role("region").label(s.settings_tab.label())
-        .w_full().max_w(748.).grow(1.).min_h(0.).child(heading)
+        .w_full().max_w(812.).grow(1.).min_h(0.).child(heading)
         .child(col().key("settings-scroll").w_full().grow(1.).min_h(0.)
             .scroll(ScrollSpec { stick_bottom: false }).child(content));
 

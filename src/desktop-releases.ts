@@ -4,19 +4,19 @@ import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { releaseDownloadUrl, type DownloadTicket } from "../desktop/download-security.ts";
+import { releaseDownloadUrl, type DownloadTicket } from "./desktop-support/download-security.ts";
 import { downloadStallMs, writeHashedBody } from "./update-download.ts";
 
 const exec = promisify(execFile);
-const repository = "hapwi/tot";
+import { distributionRepository as repository } from "./desktop-support/release-version.ts";
 import {
   alphaVersion,
   stableVersion,
   releaseVersion,
   newerVersion,
   releaseFeedName,
-} from "../desktop/release-version.ts";
-export { alphaVersion, newerVersion } from "../desktop/release-version.ts";
+} from "./desktop-support/release-version.ts";
+export { alphaVersion, newerVersion } from "./desktop-support/release-version.ts";
 type Asset = { id: number; name: string; size: number; digest?: string };
 export type DesktopRelease = {
   id: number;
@@ -80,6 +80,7 @@ export function releaseAsset(release: DesktopRelease, name: string) {
     `Tot-${version}-linux-x64.manifest.json`,
     `Tot-${version}-linux-x64.sha256`,
     `Tot-${version}-darwin-arm64.zip`,
+    `Tot-${version}-darwin-arm64.dmg`,
     `Tot-${version}-darwin-arm64.manifest.json`,
     `Tot-${version}-darwin-arm64.sha256`,
     `Tot-${version}-darwin-arm64.zip.blockmap`,
@@ -225,7 +226,7 @@ export class DesktopReleases {
       return data;
     } catch {
       throw new Error(
-        "Tot could not read its private GitHub releases. Sign in with gh auth login on the Tot host using an account with repository access.",
+        "Tot could not check for updates. Check the connection to GitHub and try again.",
       );
     }
   }
@@ -249,7 +250,9 @@ export class DesktopReleases {
     return {
       available: newerVersion(release.tag_name.slice(1), current),
       version: release.tag_name.slice(1),
-      releaseUrl: `https://github.com/${repository}/releases/tag/${release.tag_name}`,
+      // Installed clients through 2.18.2 validate the private tag URL literally.
+      // Bytes and tickets always come from the verified public mirror.
+      releaseUrl: `https://github.com/${newerVersion(current, "2.18.2") ? repository : "hapwi/tot"}/releases/tag/${release.tag_name}`,
       releases: interveningReleases(this.releases, current, release.tag_name.slice(1)),
       // Retained for older desktop clients.
       ...releaseNotes(release),
@@ -273,7 +276,7 @@ export class DesktopReleases {
     if (!tag.startsWith("v") || !releaseVersion(tag.slice(1)))
       throw new Error("Choose an exact Tot release.");
     const release = publishedRelease([await this.api(`releases/tags/${tag}`)]);
-    if (!release) throw new Error("This Tot release is not published.");
+    if (!release || release.tag_name !== tag) throw new Error("This Tot release is not published.");
     const asset = releaseAsset(release, name);
     let download = this.downloads.get(asset.id);
     if (!download) {

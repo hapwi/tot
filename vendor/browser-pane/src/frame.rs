@@ -28,10 +28,6 @@ enum CpuBacking {
 struct CpuFrameState {
     frame_id: u64,
     next_native_id: u64,
-    shm_generation: u64,
-    shm_seq: u64,
-    width: u32,
-    height: u32,
     bytes: usize,
     backing: CpuBacking,
 }
@@ -62,14 +58,6 @@ impl CpuFrameState {
     }
 }
 
-#[cfg_attr(not(feature = "engine"), allow(dead_code))]
-struct ShmDelta<'a> {
-    generation: u64,
-    seq: u64,
-    prev_applied_seq: u64,
-    full: bool,
-    rects: &'a [[u32; 4]],
-}
 
 /// Per-tab surface handle wrapping [`rune::NativeSurface`] and a lazy [`rune::Pixels`] handle
 /// for pure Rune CPU rendering, with per-surface synchronized tracking of the last retained CPU
@@ -388,7 +376,6 @@ fn publish_cpu_frame(
     bgra: Vec<u8>,
     frame_id: u64,
     wire_downscaled: bool,
-    shm_delta: Option<ShmDelta<'_>>,
 ) -> bool {
     let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
     if width == 0 || height == 0 || bgra.len() != expected {
@@ -438,14 +425,9 @@ fn publish_cpu_frame(
                 if surface.cpu_pixels.size() != (0, 0) {
                     surface.cpu_pixels.set(0, 0, Vec::new());
                 }
-                let (shm_generation, shm_seq) = shm_delta.map_or((0, 0), |d| (d.generation, d.seq));
                 *state = CpuFrameState {
                     frame_id: native_id,
                     next_native_id: state.next_native_id,
-                    shm_generation,
-                    shm_seq,
-                    width,
-                    height,
                     bytes: cap,
                     backing: CpuBacking::Native,
                 };
@@ -477,7 +459,7 @@ pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicBool>) -> TabSurface 
                 px[3] = 255;
             }
         }
-        publish_cpu_frame(&surface, W, H, bgra, 1, false, None);
+        publish_cpu_frame(&surface, W, H, bgra, 1, false);
     } else {
         let frame = rune::native_surface::synthetic(640, 360, 0);
         let cap = frame.planes[0].capacity().saturating_add(frame.planes[1].capacity());
@@ -487,10 +469,6 @@ pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicBool>) -> TabSurface 
             *state = CpuFrameState {
                 frame_id: native_id,
                 next_native_id: state.next_native_id,
-                shm_generation: 0,
-                shm_seq: 0,
-                width: 640,
-                height: 360,
                 bytes: cap,
                 backing: CpuBacking::Native,
             };
@@ -516,13 +494,11 @@ pub(crate) fn push_bgra(
     frame_id: u64,
     downscaled: bool,
 ) -> bool {
-    publish_cpu_frame(surface, width, height, bgra, frame_id, downscaled, None)
+    publish_cpu_frame(surface, width, height, bgra, frame_id, downscaled)
 }
 
-/// Publishes a software-fallback BGRA8 SHM frame (`Arc<Vec<u8>>`) without cloning when uniquely
-/// owned (`Arc::unwrap_or_clone`), attaching [`rune::native_surface::ByteFrameDelta`] sub-rectangle
-/// upload metadata (`rune#6533`) whenever the frame continues the active SHM generation and
-/// `prev_applied_seq` at matching dimensions.
+/// This Rune integration publishes complete frames. Keep the shared memory
+/// transport signature and take unique ownership of the pixel buffer when possible.
 #[cfg(feature = "engine")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_shm_bgra(
@@ -530,11 +506,11 @@ pub(crate) fn push_shm_bgra(
     width: u32,
     height: u32,
     bgra: Arc<Vec<u8>>,
-    rects: &[[u32; 4]],
-    generation: u64,
+    _rects: &[[u32; 4]],
+    _generation: u64,
     seq: u64,
-    prev_applied_seq: u64,
-    full: bool,
+    _prev_applied_seq: u64,
+    _full: bool,
 ) -> bool {
     publish_cpu_frame(
         surface,
@@ -543,7 +519,6 @@ pub(crate) fn push_shm_bgra(
         Arc::unwrap_or_clone(bgra),
         seq,
         false,
-        Some(ShmDelta { generation, seq, prev_applied_seq, full, rects }),
     )
 }
 
@@ -648,18 +623,16 @@ pub(crate) fn push_shm_premul_bgra_downscaled(
     true
 }
 
-/// Publishes a full straight-alpha sRGB RGBA8 frame and clipped `[x, y, w, h]` dirty rectangles
-/// into `surface.cpu_pixels` via [`rune::Pixels::update_rects`], clearing any inactive
-/// `NativeSurface` backing so software mode never retains dual CPU+GPU full frames.
+/// Publish a complete software-rendered frame to the CPU pixel buffer.
 #[cfg(feature = "engine")]
 pub(crate) fn push_shm_rgba(
     surface: &TabSurface,
     width: u32,
     height: u32,
     rgba: &[u8],
-    rects: &[[u32; 4]],
+    _rects: &[[u32; 4]],
     frame_id: u64,
-    full: bool,
+    _full: bool,
 ) -> bool {
     let Some(expected) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
         return false;
@@ -687,9 +660,6 @@ pub(crate) fn push_shm_rgba(
             let cap = scaled.capacity();
             surface.cpu_pixels.set(out_w, out_h, scaled);
             cap
-        } else if full {
-            surface.cpu_pixels.set(out_w, out_h, rgba.to_vec());
-            expected
         } else {
             surface.cpu_pixels.set(out_w, out_h, rgba.to_vec());
             expected

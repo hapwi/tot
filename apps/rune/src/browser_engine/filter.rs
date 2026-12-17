@@ -1,5 +1,5 @@
 //! Native WebKit content rules from the EasyList/EasyPrivacy snapshot used by Tot 0.79.
-//! The original lists and their CC BY-SA notice are in desktop/browser-filter-lists.*.
+//! The original lists and their CC BY-SA notice are in apps/rune/assets/browser-filter-lists.*.
 //! Translate only unqualified whole-host network rules. Unsupported syntax is not broadened.
 use flate2::read::GzDecoder;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ pub(super) fn identifier(sites: &[String]) -> String {
 
 pub(super) fn packaged_rules(sites: &[String]) -> Result<String, String> {
     let mut lists = String::new();
-    GzDecoder::new(&include_bytes!("../../../../desktop/browser-filter-lists.txt.gz")[..])
+    GzDecoder::new(&include_bytes!("../../assets/browser-filter-lists.txt.gz")[..])
         .take(18 * 1024 * 1024).read_to_string(&mut lists).map_err(|err| err.to_string())?;
     rules(&lists, sites)
 }
@@ -78,9 +78,11 @@ impl<T: Clone + 'static> Cache<T> {
     }
 }
 
+type FilterState<T> = (bool, Rc<Vec<String>>, Cache<T>);
+
 /// The current native policy and at most one compiled variant per window. Updates
 /// re-resolve outstanding navigation callbacks against the newest preferences.
-pub(super) struct Preferences<T>(Rc<RefCell<(bool, Rc<Vec<String>>, Cache<T>)>>);
+pub(super) struct Preferences<T>(Rc<RefCell<FilterState<T>>>);
 impl<T> Clone for Preferences<T> {
     fn clone(&self) -> Self { Self(self.0.clone()) }
 }

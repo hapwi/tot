@@ -71,7 +71,7 @@ test("Team can keep an Antigravity limit and a historical interruption distinct 
   assert.equal(worker.run.snooze?.until, undefined);
   assert.equal(settledWorkerShell(reconnect, store, worker.run), null);
 
-  const history = { ...reconnect, settledAt: shell.latestRunCompletedAt, settledOverride: "settled" as const,
+  const history = { ...reconnect, settledAt: shell.latestRunCompletedAt ?? null, settledOverride: "settled" as const,
     status: "interrupted" as const, lastErrorClass: null };
   const interrupted = workspaceWorkerState(store, history)!;
   assert.equal(interrupted.run.snooze, undefined);

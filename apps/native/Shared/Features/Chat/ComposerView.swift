@@ -611,6 +611,7 @@ struct ComposerView: View {
             .accessibilityLabel("Choose conversation model, \(store.modelLabel)")
             .accessibilityIdentifier("tot.composer.model")
             Spacer(minLength: 0)
+            ContextButton().foregroundStyle(theme.mutedForeground)
         }
     }
 

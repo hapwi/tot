@@ -62,12 +62,14 @@ struct RootView: View {
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     .zIndex(1)
                 GeometryReader { proxy in
-                    let width = min(320, proxy.size.width * 0.84)
+                    let width = min(380, proxy.size.width - 44)
                     ChannelsDrawer(
                         close: { closeChannels() },
                         main: { navigateFromChannels { phoneChannel = nil } },
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
+                        chats: { navigateFromChannels { section = .chats } },
+                        review: { navigateFromChannels { section = .review } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
                         settings: { navigateFromChannels { section = .settings } },
                         openChannel: { channel in navigateFromChannels { selectPhoneChannel(channel) } },
@@ -137,8 +139,59 @@ struct RootView: View {
         openChannels()
     }
 
+    private var personaList: some View {
+        List {
+            ForEach(store.phonePersonas) { persona in
+                let profile = store.personaProfiles[persona.id]
+                let threads = store.phonePersonaThreads(persona.id)
+                let primary = store.phoneThread(for: persona)?.threadId
+                Section {
+                    Button {
+                        selectPhoneChannel(persona)
+                        showPhonePersonas = false
+                    } label: {
+                        HStack(spacing: 12) {
+                            PersonaTile(id: persona.id, icon: profile?.icon, color: profile?.color ?? .slate,
+                                        updatedAt: profile?.updatedAt ?? "", size: 40)
+                                .accessibilityHidden(true)
+                            Text(persona.title).font(.headline)
+                            Spacer(minLength: 0)
+                            if threads.contains(where: { $0.id == primary && $0.unread == true }) {
+                                UnreadIndicator()
+                            }
+                            if phoneChannel?.id == persona.id {
+                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                    .accessibilityLabel("Selected")
+                            }
+                        }
+                        .frame(minHeight: 48)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("tot.persona.open." + persona.id)
+                    if let environment = store.personaEnvironment {
+                        ForEach(threads.filter { $0.id != primary }) { thread in
+                            NavigationLink(value: thread.reference(title: thread.title ?? persona.title,
+                                                                   environment: environment)) {
+                                HStack {
+                                    Label(thread.title ?? "Side conversation", systemImage: "bubble.left")
+                                        .font(.subheadline)
+                                    Spacer()
+                                    if thread.unread == true { UnreadIndicator() }
+                                }
+                                .frame(minHeight: 44)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshable { await store.refreshPhoneActivity() }
+    }
+
     private var channelButton: some View {
-        Button(action: openChannels) { Label("Channels", totIcon: .sidebar) }
+        Button(action: openChannels) { Label("Channels", systemImage: "sidebar.left") }
             .accessibilityIdentifier("tot.channels")
     }
 
@@ -176,60 +229,7 @@ struct RootView: View {
         }
         .sheet(isPresented: $showPhonePersonas) {
             NavigationStack {
-                ActivityDrawerContent {
-                    if !store.phonePersonas.isEmpty {
-                        ActivityDrawerCard {
-                            ForEach(store.phonePersonas) { persona in
-                                Button {
-                                    selectPhoneChannel(persona)
-                                    showPhonePersonas = false
-                                } label: {
-                                    ActivityDrawerRow {
-                                        let profile = store.personaProfiles[persona.id]
-                                        HStack(spacing: 10) {
-                                            PersonaTile(id: persona.id, icon: profile?.icon,
-                                                        color: profile?.color ?? .slate,
-                                                        updatedAt: profile?.updatedAt ?? "", size: 32)
-                                            Text(persona.title).font(.tot(.body, weight: .medium))
-                                                .foregroundStyle(theme.foreground)
-                                            Spacer(minLength: 0)
-                                            if store.phonePersonaThreads(persona.id).first(where: {
-                                                $0.id == store.phoneThread(for: persona)?.threadId
-                                            })?.unread == true {
-                                                Circle().fill(theme.waiting).frame(width: 7, height: 7)
-                                                    .accessibilityLabel("Unread")
-                                            }
-                                        }
-                                        .padding(.vertical, 4)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("tot.persona.open." + persona.id)
-                                if let environment = store.personaEnvironment {
-                                    let mainThread = store.phoneThread(for: persona)?.threadId
-                                    ForEach(store.phonePersonaThreads(persona.id).filter { $0.id != mainThread }) { thread in
-                                        NavigationLink(value: thread.reference(title: thread.title ?? persona.title,
-                                                                                environment: environment)) {
-                                            ActivityDrawerRow {
-                                                HStack {
-                                                    Text(thread.title ?? "Side conversation")
-                                                        .font(.tot(.subheadline))
-                                                    Spacer()
-                                                    if thread.unread == true {
-                                                        Circle().fill(theme.waiting).frame(width: 7, height: 7)
-                                                            .accessibilityLabel("Unread")
-                                                    }
-                                                }
-                                                .padding(.leading, 42)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                personaList
                 .task { await store.refreshPhoneActivity() }
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
                 .overlay {
@@ -555,6 +555,13 @@ struct RootView: View {
     @ContentBuilder
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
+        case .chats, .review:
+            if let connection = store.connection, RuneWorkspaceView.canOpen(connection), let api = store.api {
+                if selected == .chats { NativeChats(api: api) }
+                else { NativeReview(api: api) }
+            } else {
+                ContentUnavailableView("Reconnect to Tot", systemImage: "network.slash")
+            }
         case .settings: SettingsView()
         case .threads:
             ThreadsView()

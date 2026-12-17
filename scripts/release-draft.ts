@@ -1,4 +1,5 @@
-import { releaseFeedName } from "../desktop/release-version.ts";
+import { publishDownloads } from "./public-release.ts";
+import { releaseFeedName, stableVersion } from "../src/desktop-support/release-version.ts";
 import { execFileSync } from "node:child_process";
 import { readFileSync, appendFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -113,7 +114,7 @@ export function releaseAssetNames(version: string, target: string) {
       releaseFeedName(version),
     ];
   if (target === "darwin-arm64")
-    return [`${base}.zip`, `${base}.manifest.json`, `${base}.sha256`, `${base}.zip.blockmap`];
+    return [`${base}.zip`, `${base}.manifest.json`, `${base}.sha256`, `${base}.zip.blockmap`, `${base}.dmg`];
   throw new Error("Unsupported release platform.");
 }
 export function releaseDraft(action: string, tag: string, sha: string, target?: string) {
@@ -211,13 +212,20 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       m.version !== version ||
       m.sourceCommit !== sha ||
       m.sourceTag !== tag ||
-      m.platform !== platform.split("-")[0]
+      m.platform !== platform.split("-")[0] ||
+      m.archive !== `Tot-${version}-${platform}.zip` ||
+      (stableVersion(version) && (m.hostProgram !== "javascript-v1" ||
+        (platform === "linux-x64" ? m.appImage !== `Tot-${version}-linux-x64.AppImage` :
+          m.dmg !== `Tot-${version}-darwin-arm64.dmg` || !/^[a-f0-9]{64}$/.test(m.dmgSha256) ||
+          m.blockmap !== m.archive + ".blockmap" || !m.signing.startsWith('Developer ID Application: ') ||
+          m.notarization !== "Notarized and stapled")))
     )
       throw new Error("Uploaded manifest source differs from this release.");
     for (const [file, digest] of [
       [m.archive, m.sha256],
       [m.appImage, m.appImageSha256],
       [m.blockmap, m.blockmapSha256],
+      [m.dmg, m.dmgSha256],
     ])
       if (
         file &&
@@ -230,6 +238,17 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
   }
   readDraft(release.id, tag, sha);
   if (!releaseTag(tag, sha)) writeApi("POST", "git/refs", { ref: `refs/tags/${tag}`, sha });
+  if (stableVersion(version)) {
+    const names = ["linux-x64", "darwin-arm64"].flatMap(platform => releaseAssetNames(version, platform));
+    const assets = names.map(name => release.assets.find(asset => asset.name === name)!);
+    const localFiles = new Map<string, string>();
+    if (!process.env.GITHUB_ACTIONS) {
+      for (const platform of ["linux-x64", "darwin-arm64"])
+        for (const name of releaseAssetNames(version, platform))
+          localFiles.set(name, join("out/install", platform, name));
+    }
+    publishDownloads(tag, sha, release.body!, assets, localFiles);
+  }
   readDraft(release.id, tag, sha);
   gh(
     "api",

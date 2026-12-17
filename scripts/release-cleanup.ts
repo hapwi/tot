@@ -1,4 +1,4 @@
-import { releaseFeedName } from "../desktop/release-version.ts";
+import { releaseFeedName } from "../src/desktop-support/release-version.ts";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";

@@ -8,14 +8,20 @@ import { currentAgents } from "./agents.ts";
 import type { agents } from "./agents.ts";
 import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
-import type { Activity } from "../web/src/lib/api.ts";
+import type { Activity } from "../native-viewers/src/lib/api.ts";
 import type { BrowserSignInCard } from "./chat/browser-sign-in.ts";
 import { updateSendUnconfirmed } from "./chat/update-pause.ts";
 import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";
 import { workerEnvironmentIds } from "./shipment-closeout.ts";
 import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
+import { terminalRunStatuses } from "./shared/live-thread.ts";
 
-type ProjectionRead = ReadStore & { selections: ReturnType<typeof acceptedSelections> | null };
+type ProjectionRead = ReadStore & {
+  selections: ReturnType<typeof acceptedSelections> | null;
+  queueByWorkId: Map<string, unknown> | null;
+  preloadMessages: (page: MessageRow[]) => void;
+  preloadWork: (rows: WorkRow[], needsProjection: (id: string) => boolean) => void;
+};
 type ProjectorOptions = {
   store: Store;
   t3: T3;
@@ -160,14 +166,74 @@ export function pageLimit(value: string | null, fallback = MESSAGE_WINDOW) {
     fail("Choose a message limit from 1 to 500.");
   return limit;
 }
-function reader(store: ReadStore): ProjectionRead {
+function reader(store: Store): ProjectionRead {
   const settings = new Map<string, unknown>();
   // One read's memo; `selections` is filled on first use.
   const get = ((key: string, fallback: unknown = null) => {
     if (!settings.has(key)) settings.set(key, store.get(key));
     return settings.get(key) ?? fallback;
   }) as Store["get"];
-  return { selections: null, db: store.db, all: store.all.bind(store), get };
+  // Resolve missing keys too. Otherwise one chat page makes over a thousand
+  // separate SQLite reads, mostly to find out that optional metadata is absent.
+  const preloadMessages = (page: MessageRow[]) => {
+    if (!page.length) return;
+    const keys: string[] = [];
+    for (const { id, role, work_id } of page) {
+      keys.push(`message-source:${id}`, `message-reply:${id}`, `message-reply-target:${id}`,
+        `message-final:${id}`, `message-photos:${id}`);
+      if (role === "assistant") {
+        keys.push(`message-thread-images:${id}`);
+        if (work_id) keys.push(`message-artifacts:${id}`);
+      } else if (role === "user" && work_id) {
+        keys.push(`work-source:${work_id}`, `send-intent:${work_id}`);
+      }
+    }
+    for (const key of keys) settings.set(key, null);
+    const rows = store.statement(`SELECT s.key, s.value FROM json_each(?) k
+      CROSS JOIN settings s ON s.key = k.value`).all(JSON.stringify(keys));
+    for (const row of rows) settings.set(String(row.key), JSON.parse(String(row.value)));
+  };
+  const preloadWork = (workRows: WorkRow[], needsProjection: (id: string) => boolean) => {
+    if (!workRows.length) return;
+    const keys = new Set<string>(["discovery", "queue", "connection"]);
+    for (const row of workRows) {
+      keys.add(`work-kind:${row.id}`);
+      if (!needsProjection(row.id)) continue;
+      keys.add(`workers:${row.id}`);
+      keys.add(`work-source:${row.id}`);
+      keys.add(`work-environment:${row.id}`);
+      keys.add(`work-worker-environment:${row.id}`);
+      keys.add(`provider-current-control:${row.id}`);
+      keys.add(`run-state:${row.id}`);
+      keys.add(`request-owner:${row.id}`);
+      keys.add(`request-association:${row.id}`);
+      keys.add(`request-progress:${row.id}`);
+      keys.add(`work-goal:${row.id}`);
+      keys.add(`goal:${row.id}`);
+      keys.add(`owner-requests:${row.id}`);
+      if (row.coordinator_id) keys.add(`runtime-retired:${row.coordinator_id}`);
+    }
+    const missing: string[] = [];
+    for (const key of keys) {
+      if (!settings.has(key)) {
+        settings.set(key, null);
+        missing.push(key);
+      }
+    }
+    if (!missing.length) return;
+    const rows = store.statement(`SELECT s.key, s.value FROM json_each(?) k
+      CROSS JOIN settings s ON s.key = k.value`).all(JSON.stringify(missing));
+    for (const row of rows) settings.set(String(row.key), JSON.parse(String(row.value)));
+  };
+  return {
+    selections: null,
+    queueByWorkId: null,
+    db: store.db,
+    all: store.all.bind(store),
+    get,
+    preloadMessages,
+    preloadWork,
+  };
 }
 const FEED_WORK_COLUMNS =
   "id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at";
@@ -229,7 +295,8 @@ export class StateProjector {
   }
   nativeBootstrap(session: ChatProviderSession) {
     const connection = this.t3.connection(),
-      selection = this.store.get("chat-selection");
+      selection = this.store.get("chat-selection"),
+      suggestion = this.store.get("chat-prompt-suggestion");
     return {
       preferences: this.preferences(),
       instanceId: this.pairing.instanceId,
@@ -260,10 +327,7 @@ export class StateProjector {
           activeRunId: session.activeRunId,
         },
         error: this.store.get("chat-connection-error"),
-        promptSuggestion:
-          this.store.get("chat-prompt-suggestion")?.threadId === session.threadId
-            ? this.store.get("chat-prompt-suggestion")
-            : null,
+        promptSuggestion: suggestion?.threadId === session.threadId ? suggestion : null,
       },
     };
   }
@@ -305,8 +369,14 @@ export class StateProjector {
       : row.role === "user" && row.work_id ? store.get(`send-intent:${row.work_id}`) : null;
     const published = row.role === "assistant" ? store.get(`message-thread-images:${row.id}`) : null;
     const threadAttachments = published?.attachments ?? published?.images.map((image) => ({ ...image, type: "image" as const })) ?? [];
+    const attachmentRun = !row.text.trim() && threadAttachments.length && source?.sessionId &&
+      source.runId && source.threadId === published?.threadId && source.environmentId === published?.environmentId
+      ? store.get(`chat-run:${source.sessionId}:${source.runId}`) : null;
     return {
       ...row,
+      ...(source?.runId && source.threadId ? { sourceThreadId: source.threadId } : {}),
+      ...(attachmentRun && attachmentRun.id === source?.runId && !terminalRunStatuses.has(attachmentRun.status)
+        ? { attachmentRunPending: true as const } : {}),
       ...(row.role === "assistant" && row.id.includes(":act-as-reply:") && {
         workerDetails: store.get(`message-worker-details:${row.id}`) ?? undefined,
       }),
@@ -341,11 +411,12 @@ export class StateProjector {
     return id;
   }
   private readLatestAssistantReplyId() {
-    return this.store.statement(`SELECT m.id FROM messages m
+    const id = this.store.statement(`SELECT m.id FROM messages m
       LEFT JOIN settings source ON source.key = 'message-source:' || m.id
       WHERE m.role = 'assistant' AND COALESCE(json_extract(source.value, '$.streaming'), 0) = 0
       AND ${visibleTranscriptRow}
-      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get()?.id ?? null;
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get()?.id;
+    return typeof id === "string" ? id : null;
   }
   messages(limit = MESSAGE_WINDOW, before: string | null = null, store = reader(this.store)) {
     let boundary: [string, number] | null = null;
@@ -365,8 +436,8 @@ export class StateProjector {
         fail("Invalid history cursor.");
       }
     }
-    const rows = this.store.db
-      .prepare(
+    const rows = this.store
+      .statement(
         `SELECT m.rowid AS position,m.* FROM messages m WHERE ${visibleTranscriptRow} ${boundary ? "AND (created_at < ? OR (created_at = ? AND rowid < ?))" : ""} ORDER BY created_at DESC,rowid DESC LIMIT ?`,
       )
       .all(
@@ -380,6 +451,7 @@ export class StateProjector {
       hasOlder && first
         ? Buffer.from(JSON.stringify([first.created_at, first.position])).toString("base64url")
         : null;
+    store.preloadMessages(page);
     const messages = page.map(({ position, ...row }) => ({
       ...this.message(row, store),
       position: position as number | null,
@@ -462,7 +534,17 @@ export class StateProjector {
         { ...row, ...(control?.run_id ? { run_id: control.run_id } : {}), workers },
         store.get(`run-state:${control?.id ?? row.id}`),
       ),
-      outcome: store.get("queue", []).find((item) => item.workId === row.id) ?? null,
+      outcome: (() => {
+        if (!store.queueByWorkId) {
+          const map = new Map<string, unknown>();
+          for (const item of store.get("queue", [])) {
+            if (item && typeof item.workId === "string" && !map.has(item.workId))
+              map.set(item.workId, item);
+          }
+          store.queueByWorkId = map;
+        }
+        return store.queueByWorkId.get(row.id) ?? null;
+      })(),
       usage: {
         availability: "unavailable",
         reason: "The supported T3 thread API does not expose per-run tokens or cost.",
@@ -479,14 +561,15 @@ export class StateProjector {
         Object.assign(result, { messages, history });
       }
       // The feed never shows a work row's saved coordinator prompt; skipping it avoids reading megabytes per update.
-      if (topic === "work")
-        result.work = (
-          this.store
-            .statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`)
-            .all() as unknown as WorkRow[]
-        )
+      if (topic === "work") {
+        const workRows = this.store
+          .statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`)
+          .all() as unknown as WorkRow[];
+        store.preloadWork(workRows, (id) => !this.workCache.has(id));
+        result.work = workRows
           .filter((row) => store.get(`work-kind:${row.id}`) !== "provider-control")
           .map((row) => this.cachedWork(row, store));
+      }
       if (topic === "agents") {
         const inventory = this.agents();
         result.agents = { ...inventory, agents: currentAgents(this.store, inventory.agents) };
@@ -595,7 +678,7 @@ export class StateProjector {
   private cachedWork(row: WorkRow, store: ProjectionRead) {
     const cached = this.workCache.get(row.id);
     if (cached) return cached.value;
-    const dependencies = new Set([`work:${row.id}`]);
+    const dependencies = new Set([`work:${row.id}`, "settings:queue"]);
     const tracked = {
       ...store,
       get: (key: string, fallback?: unknown) => {
@@ -609,6 +692,7 @@ export class StateProjector {
     } as ProjectionRead;
     const value = this.work(row, tracked);
     store.selections = tracked.selections;
+    store.queueByWorkId = tracked.queueByWorkId;
     this.workCache.set(row.id, { value, dependencies });
     return value;
   }
@@ -665,16 +749,17 @@ function entities(before: Entity[], after: Entity[], patches = false): EntityDel
   };
 }
 export function changeTopics(table: string, key = "") {
-  if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack"];
+  if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack", "work"];
   if (key === "act-as-revision") return ["personas"];
   if (table === "routines" || table === "routine-runs") return ["routines"];
   if (/^act-as-(routine|runs|outcome):/.test(key)) return ["routines"];
   if (table === "messages") return ["messages"];
   if (table === "work") return ["work", "messages", "routines"];
   if (table === "knowledge" || /^memory[-:]|^profile/.test(key)) return ["knowledge"];
+  if (key.startsWith("chat-run:")) return ["messages"];
   // Stream bookkeeping no view reads: rebuilding state for it would run on every backend event.
   if (
-    /^(chat-(cursor|run|message-work|message-input|intake|native-child|upload):|worker-stream-cursor:)/.test(
+    /^(chat-(cursor|message-work|message-input|intake|native-child|upload):|worker-stream-cursor:)/.test(
       key,
     )
   )
@@ -687,7 +772,7 @@ export function changeTopics(table: string, key = "") {
     return ["connection", "discovery", "work"];
   if (key === "connection" || key === "connectionError" || key === "selection")
     return ["connection", "agents"];
-  if (key === "discovery") return ["discovery", "connection", "agents"];
+  if (key === "discovery") return ["discovery", "connection", "agents", "work"];
   if (key === "preferences") return ["preferences", "connection"];
   if (key === "ui-theme") return ["preferences"];
   if (key.startsWith("pending-input")) return ["pendingInputs", "agents"];

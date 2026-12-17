@@ -555,6 +555,7 @@ struct PhoneTranscriptViewport<Content: View>: View {
     var horizontalInset: CGFloat = 0
     var maxContentWidth: CGFloat? = nil
     var topInset: CGFloat = 0
+    var showsTopScrollEdge = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -571,7 +572,7 @@ struct PhoneTranscriptViewport<Content: View>: View {
         .scrollBounceBehavior(.always)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectHidden(true, for: .bottom)
-        .scrollEdgeEffectHidden(true, for: .top)
+        .scrollEdgeEffectHidden(!showsTopScrollEdge, for: .top)
         .scrollPosition($position, anchor: .bottom)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .alignment)

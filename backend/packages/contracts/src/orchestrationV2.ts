@@ -3332,6 +3332,7 @@ export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   projectBotMessageIds: Schema.optionalKey(Schema.Array(MessageId).check(Schema.isMaxLength(32))),
   projectBotAssignmentRunId: Schema.optionalKey(RunId),
   recoverProjectBotCompletions: Schema.optionalKey(Schema.Boolean),
+  contextMeterOnly: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;

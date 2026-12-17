@@ -118,7 +118,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
   const encodeJsonForOperation = (
-    operation: TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation,
+    operation: TextGenerationOperations.Operation | TextGenerationOperations.IsolatedOperation,
     value: unknown,
   ): Effect.Effect<string, TextGenerationError> =>
     encodeJsonString(value).pipe(
@@ -226,7 +226,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     modelSelection,
     attachments,
     investigate,
-  }: TextGenerationOperations.Request<S, TextGenerationOperations.Operation | TextGenerationOperations.VoiceOverviewOperation>): Effect.fn.Return<
+  }: TextGenerationOperations.Request<S, TextGenerationOperations.Operation | TextGenerationOperations.IsolatedOperation>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
     S["DecodingServices"]
@@ -252,7 +252,15 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const effectiveConfig = resolved?.config ?? codexConfig;
       const effectiveEnvironment = resolved?.environment ?? resolvedEnvironment;
       const models = yield* getModels;
-      const requestedModel = modelSelection.model;
+      // Route within this provider's live catalog. Leave regular answers and
+      // providers without Luna on the user's selected model.
+      const router = operation === "groupIntent" && models.find(
+        (candidate) => !candidate.isCustom && codexModelFamily(candidate.slug) === "gpt-6-luna",
+      );
+      const researcher = operation === "voiceResearch" && models.find(
+        (candidate) => !candidate.isCustom && codexModelFamily(candidate.slug) === "gpt-6.1-terra",
+      );
+      const requestedModel = researcher ? researcher.slug : router ? router.slug : modelSelection.model;
       const model =
         models.find((candidate) => candidate.slug === requestedModel)?.slug ??
         models.find(
@@ -260,7 +268,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         )?.slug ??
         requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
-      const reasoningEffort =
+      const reasoningEffort = operation === "groupIntent" || operation === "voiceResearch" ? "low" :
         getModelSelectionStringOptionValue(modelSelection, "reasoningEffort") ??
         DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
       const serviceTier = resolved ? undefined : getCodexServiceTierOptionValue(modelSelection);
@@ -277,7 +285,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           : {}),
       };
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
-      const voiceOverview = operation === "generateVoiceOverview";
+      const isolated = operation === "generateVoiceOverview" || operation === "groupIntent" || operation === "voiceResearch";
       const enabledMcpServers = yield* listEnabledMcpServers({
         binary,
         cwd,
@@ -285,7 +293,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         // `codex mcp` rejects --strict-config; the overrides still apply.
         launchArgs: execLaunchArgs.filter((arg) => arg !== "--strict-config"),
       });
-      if (voiceOverview && enabledMcpServers === null)
+      if (isolated && enabledMcpServers === null)
         return yield* new TextGenerationError({ operation, detail: "Could not isolate Codex tools." });
       const mcpServersOff = codexMcpServersOff(enabledMcpServers ?? []);
       const spawnCommand = yield* resolveSpawnCommand(
@@ -298,8 +306,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           // prevents for Claude.
           ...CODEX_NO_PLUGIN_ARGS,
           ...(mcpServersOff ? ["--config", mcpServersOff] : []),
-          ...(voiceOverview ? [
-            "--config", 'web_search="disabled"',
+          ...(isolated ? [
+            "--config", operation === "voiceResearch" ? 'web_search="live"' : 'web_search="disabled"',
             "--disable", "shell_tool",
             "--disable", "unified_exec",
             "--disable", "multi_agent",
@@ -415,6 +423,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
   return {
     ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson),
+    voiceResearch: TextGenerationOperations.voiceResearchFromRunner(runCodexJson),
+    groupIntent: TextGenerationOperations.groupIntentFromRunner(runCodexJson),
     generateVoiceOverview: TextGenerationOperations.voiceOverviewFromRunner(runCodexJson),
   };
 });

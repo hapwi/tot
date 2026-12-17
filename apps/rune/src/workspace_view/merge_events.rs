@@ -120,7 +120,7 @@ mod tests {
                     && extra[1] < other[1]
                     && other[1] < late[1]
             );
-            assert!(related[1] - event[1] - event[3] < other[1] - extra[1] - extra[3]);
+            assert!(related[1] - event[1] - event[3] < other[1] - extra[1] - extra[3], "{event:?} {related:?} {extra:?} {other:?} {late:?}");
             assert!(extra[1] - related[1] - related[3] < late[1] - other[1] - other[3]);
             assert!(find(&rt, "entry/unverified").is_none());
             let key = "entry/merge/https://github.com/example/tot/pull/1535";

@@ -8,7 +8,7 @@ import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
 import { preparedBriefForMessage, preparedBriefForId } from "../src/chat/developer-brief.ts";
 import { ShipmentSettlement } from "../src/shipment-settlement.ts";
-import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type { ReleaseEvent } from "../native-viewers/src/lib/api.ts";
 
 function fixture(t: test.TestContext) {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
@@ -268,7 +268,7 @@ test("replaying a promoted gateway steer lets Main drain its saved messages", as
   assert.deepEqual(store.get(`stop:${stoppedId}`), stop);
   assert.deepEqual(
     submitCommand.mock.calls.map(({ arguments: [command] }) =>
-      command.type === "message.dispatch" ? command.messageId : command.type,
+      command?.type === "message.dispatch" ? command.messageId : command?.type,
     ),
     [followupId, pendingId],
     "only the eligible saved message is sent, with no second dispatch of the accepted steer",

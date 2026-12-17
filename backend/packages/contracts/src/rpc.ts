@@ -472,6 +472,8 @@ export const WS_METHODS = {
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
   serverGenerateTitle: "server.generateTitle",
+  serverVoiceResearch: "server.voiceResearch",
+  serverGroupIntent: "server.groupIntent",
   serverGenerateVoiceOverview: "server.generateVoiceOverview",
   serverRefreshProviders: "server.refreshProviders",
   serverUpdateProvider: "server.updateProvider",
@@ -614,6 +616,35 @@ const WsServerGenerateTitleRpc = Rpc.make(WS_METHODS.serverGenerateTitle, {
   }),
   success: Schema.Struct({ title: Schema.String }),
   error: Schema.Union([TextGenerationError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+export const GroupIntent = Schema.Struct({
+  intent: Schema.Literals(["answer", "quiet", "clarify", "stop"]),
+  recipients: Schema.Array(Schema.String),
+});
+
+export const VoiceResearch = Schema.Struct({ answer: Schema.String, sources: Schema.Array(Schema.String) });
+
+const WsServerVoiceResearchRpc = Rpc.make(WS_METHODS.serverVoiceResearch, {
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    messageId: Schema.String.check(Schema.isMaxLength(80)),
+    context: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+    proof: Schema.String.check(Schema.isMaxLength(64)),
+  }),
+  success: VoiceResearch,
+  error: Schema.Union([TextGenerationError, EnvironmentAuthorizationError]),
+});
+
+const WsServerGroupIntentRpc = Rpc.make(WS_METHODS.serverGroupIntent, {
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    messageId: Schema.String.check(Schema.isMaxLength(80)),
+    context: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(12_000)),
+    proof: Schema.String.check(Schema.isMaxLength(64)),
+  }),
+  success: GroupIntent,
+  error: Schema.Union([TextGenerationError, EnvironmentAuthorizationError]),
 });
 
 export const VoiceOverview = Schema.Struct({
@@ -1939,10 +1970,14 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
-export const WsRpcGroup = RpcGroup.make(
+// Keep handler inference bounded as the RPC catalog grows. All three groups use
+// the same authorization and are exposed to clients as one transport.
+export const HostRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerGenerateTitleRpc,
+  WsServerVoiceResearchRpc,
+  WsServerGroupIntentRpc,
   WsServerGenerateVoiceOverviewRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateProviderRpc,
@@ -2008,6 +2043,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetBackgroundPolicyRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
+).middleware(RpcScopeAuthorization);
+
+export const ProjectRpcGroup = RpcGroup.make(
   WsPullRequestsListRpc,
   WsPullRequestsListStatsRpc,
   WsPullRequestsSummaryRpc,
@@ -2070,6 +2108,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsUpdateModelContextRpc,
   WsProviderUploadFeedbackRpc,
   WsProviderRefreshPluginsRpc,
+).middleware(RpcScopeAuthorization);
+
+export const WorkspaceRpcGroup = RpcGroup.make(
   WsSubscribeVcsStatusRpc,
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,
@@ -2145,3 +2186,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
 ).middleware(RpcScopeAuthorization);
+
+export const WsRpcGroup = HostRpcGroup.merge(ProjectRpcGroup, WorkspaceRpcGroup);

@@ -102,7 +102,7 @@ async function readShadcnSkill(args: Record<string, unknown>) {
   )
     throw new Error("Choose a bundled shadcn skill document.");
   const [text, sourceJson] = await Promise.all([
-    readFile(new URL(document, root), "utf8"),
+    readFile(new URL(document.endsWith(".tsx") && import.meta.filename.endsWith(".js") ? document + ".txt" : document, root), "utf8"),
     readFile(new URL("SOURCE.json", root), "utf8"),
   ]);
   const source = JSON.parse(sourceJson) as { repository: string; commit: string; directory: string };

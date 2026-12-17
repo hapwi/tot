@@ -84,7 +84,7 @@ impl SettingsTab {
 
     pub fn keywords(self) -> &'static str {
         match self {
-            Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom",
+            Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom dictation record microphone audio models",
             Self::Memory => "memory learn learned remember preferences decisions facts forget direction",
             Self::Appearance => "motion animation theme themes dark light system mode palette colors colours",
             Self::Projects => "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
@@ -153,6 +153,22 @@ pub fn valid_external_url(raw: &str) -> Option<String> {
         return None;
     }
     Some(parsed.to_string())
+}
+
+pub fn mcp_command(raw: &str) -> Option<Vec<String>> {
+    let raw = raw.trim();
+    let parts: Vec<String> = if raw.starts_with('[') {
+        serde_json::from_str(raw).ok()?
+    } else if raw.starts_with('{') {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Command { command: String, #[serde(default)] args: Vec<String> }
+        let parsed: Command = serde_json::from_str(raw).ok()?;
+        std::iter::once(parsed.command).chain(parsed.args).collect()
+    } else if raw.contains(char::is_whitespace) { return None; }
+    else { vec![raw.to_owned()] };
+    if parts.first()?.trim().is_empty() || parts.len() > 128 || parts.iter().any(|arg| arg.contains('\0') || arg.len() > 4096) { return None; }
+    Some(parts)
 }
 
 /// Validates an HTTPS URL without embedded credentials (used for OAuth sign-in / MCP / remote envs).
@@ -306,8 +322,6 @@ pub struct HapstackInfo {
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
-    pub commit: Option<String>,
-    #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
     pub update: Option<HapstackUpdateInfo>,
@@ -322,16 +336,6 @@ pub struct HapstackInfo {
 pub struct HapstackUpdateInfo {
     #[serde(default)]
     pub status: Option<String>,
-    #[serde(default)]
-    pub last_checked: Option<String>,
-    #[serde(default)]
-    pub available_version: Option<String>,
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub automatic: bool,
-    #[serde(default)]
-    pub check_interval_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -339,10 +343,6 @@ pub struct HapstackUpdateInfo {
 pub struct HapstackUsageInfo {
     #[serde(default)]
     pub worker_count: u64,
-    #[serde(default)]
-    pub last_version: Option<String>,
-    #[serde(default)]
-    pub last_supplied_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -499,8 +499,6 @@ pub struct MemoryPageResponse {
     #[serde(default)]
     pub total: usize,
     #[serde(default)]
-    pub page: usize,
-    #[serde(default)]
     pub page_size: usize,
 }
 
@@ -530,8 +528,6 @@ pub struct MemoryEntry {
     pub current_value: Option<String>,
     #[serde(default)]
     pub date: Option<String>,
-    #[serde(default)]
-    pub source: Option<MemorySource>,
 }
 
 impl MemoryEntry {
@@ -548,19 +544,6 @@ impl MemoryEntry {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MemorySource {
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub reference: Option<String>,
-    #[serde(default)]
-    pub recorded_at: Option<String>,
-    #[serde(default)]
-    pub confirmed_at: Option<String>,
-}
-
 // ---------------------------------------------------------------------------
 // Projects (/api/projects, /api/projects/*)
 // ---------------------------------------------------------------------------
@@ -568,8 +551,6 @@ pub struct MemorySource {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectsSnapshot {
-    #[serde(default)]
-    pub ready: bool,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -615,10 +596,6 @@ pub struct ProjectImportSource {
     #[serde(default)]
     pub connected: bool,
     #[serde(default)]
-    pub endpoint: Option<String>,
-    #[serde(default)]
-    pub project_count: Option<usize>,
-    #[serde(default)]
     pub state: Option<String>,
 }
 
@@ -646,8 +623,6 @@ pub struct ProjectStorageCleanupResult {
     pub kept: usize,
     #[serde(default)]
     pub failed: usize,
-    #[serde(default)]
-    pub bytes_freed: u64,
     #[serde(default)]
     pub entries: Vec<StorageItem>,
 }
@@ -682,10 +657,6 @@ pub struct PersonaEntry {
     pub instructions: String,
     #[serde(default)]
     pub project_bot: Option<bool>,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub updated_at: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -733,15 +704,6 @@ pub struct RoutineEntry {
 // Providers (/api/providers, /api/state, /api/chat/catalog, /api/chat/selection)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderHostInfo {
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub environment_id: String,
-}
-
 /// Whether the host has an OpenAI API key for Live Voice. The key itself never leaves the host.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct VoiceKeyStatus {
@@ -772,15 +734,9 @@ pub struct ProvidersSnapshot {
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
-    pub refreshing: bool,
-    #[serde(default)]
     pub refresh_error: Option<String>,
     #[serde(default)]
-    pub host: Option<ProviderHostInfo>,
-    #[serde(default)]
     pub update_checks: bool,
-    #[serde(default)]
-    pub last_checked_at: Option<String>,
     #[serde(default)]
     pub drivers: Vec<String>,
     #[serde(default)]
@@ -839,8 +795,6 @@ pub struct ProviderRow {
     #[serde(default)]
     pub installation_method: Option<String>,
     #[serde(default)]
-    pub checked_at: Option<String>,
-    #[serde(default)]
     pub config: Option<ProviderConfig>,
     #[serde(default)]
     pub managed_by: Option<String>,
@@ -889,6 +843,8 @@ impl ProviderRow {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeadModelOption {
+    #[serde(default)]
+    pub supports_audio_input: bool,
     #[serde(default)]
     pub options: Vec<ModelSetting>,
     pub id: String,
@@ -1041,6 +997,9 @@ pub struct LeadModelSelection {
 
 #[derive(Clone, Debug, Default)]
 pub struct LeadModelSnapshot {
+    pub direct_audio: bool,
+    pub worker_model: Option<crate::host::ProjectModel>,
+    pub worker_model_automatic: bool,
     pub favorite_models: Vec<FavoriteModel>,
     pub access_ceiling: Option<String>,
     pub coordinator_backend: Option<String>,
@@ -1169,15 +1128,28 @@ impl LeadModelSnapshot {
             .and_then(|s| serde_json::from_value::<LeadModelSelection>(s.clone()).ok())
             .filter(|s| !s.provider_id.is_empty() && !s.model_id.is_empty());
 
-        let providers = value
+        let mut providers = value
             .get("discovery")
             .and_then(|d| d.get("providers"))
             .and_then(|p| serde_json::from_value::<Vec<LeadModelProvider>>(p.clone()).ok())
             .unwrap_or_default();
+        if let Some(catalog) = value.pointer("/coordinator/composerCatalog/providers").and_then(Value::as_array) {
+            for provider in &mut providers {
+                let models = catalog.iter().find(|p| p["providerInstanceId"] == provider.provider_instance_id)
+                    .and_then(|p| p["models"].as_array());
+                for model in &mut provider.models {
+                    model.supports_audio_input = models.is_some_and(|items| items.iter()
+                        .any(|m| m["id"] == model.id && m["supportsAudioInput"] == true));
+                }
+            }
+        }
 
         Self {
+            direct_audio: value.pointer("/coordinator/acceptsAudio").and_then(Value::as_bool).unwrap_or(false),
             coordinator_backend,
             coordinator_selection_label,
+            worker_model_automatic: value.pointer("/preferences/workerModel").is_none(),
+            worker_model: value.pointer("/preferences/workerModel").and_then(|v| serde_json::from_value(v.clone()).ok()),
             favorite_models: value.pointer("/preferences/favoriteModels").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             access_ceiling: value.pointer("/discovery/runtimeMode").and_then(Value::as_str).map(str::to_owned),
             active_work,
@@ -1230,15 +1202,9 @@ pub struct PluginManagerView {
     #[serde(default)]
     pub instance_id: String,
     #[serde(default)]
-    pub driver: String,
-    #[serde(default)]
-    pub profile: String,
-    #[serde(default)]
     pub profile_key: String,
     #[serde(default)]
     pub notice: String,
-    #[serde(default)]
-    pub warnings: Vec<String>,
     #[serde(default)]
     pub entries: Vec<ProviderExtension>,
 }
@@ -1254,11 +1220,7 @@ pub struct ProviderExtension {
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
-    pub scope: String,
-    #[serde(default)]
     pub state: String,
-    #[serde(default)]
-    pub version: Option<String>,
     #[serde(default)]
     pub actions: Vec<String>,
 }
@@ -1266,6 +1228,8 @@ pub struct ProviderExtension {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConnectionsView {
+    #[serde(default)]
+    pub discovered: Vec<DiscoveredServer>,
     #[serde(default)]
     pub connections: Vec<AppConnectionView>,
     #[serde(default)]
@@ -1276,12 +1240,27 @@ pub struct AppConnectionsView {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DiscoveredServer {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub detail: String,
+    pub available: bool,
+    pub local: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConnectionView {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub local: bool,
+    #[serde(default)]
+    pub tool_names: Vec<String>,
     pub id: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub url: String,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
@@ -1395,8 +1374,6 @@ pub struct PairedDeviceEntry {
     #[serde(default)]
     pub revoked_at: Option<u64>,
     #[serde(default)]
-    pub last_used_at: Option<u64>,
-    #[serde(default)]
     pub created_at: Option<u64>,
 }
 
@@ -1460,7 +1437,7 @@ impl ActivePairingCode {
     }
 }
 
-/// Build the exact `tot-pairing-v1` fragment link matching `desktop/pairing-link.ts`:
+/// Build the exact `tot-pairing-v1` fragment link matching `src/desktop-support/pairing-link.ts`:
 /// `<origin>/#tot-pair=<encodeURIComponent(JSON.stringify(payload))>`.
 /// Credentials stay in the URL fragment, which browsers do not send to the host.
 pub fn build_pairing_link(payload: &PairingCodePayload) -> Result<String, String> {
@@ -1548,16 +1525,12 @@ pub struct PairingInvitationEntry {
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
-    pub link: Option<String>,
-    #[serde(default)]
     pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentsSnapshot {
-    #[serde(default)]
-    pub project_execution: Option<String>,
     #[serde(default)]
     pub local: Option<LocalEnvironmentInfo>,
     #[serde(default)]
@@ -1569,8 +1542,6 @@ pub struct EnvironmentsSnapshot {
 pub struct LocalEnvironmentInfo {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
-    pub environment_id: Option<String>,
     #[serde(default)]
     pub connected: bool,
 }
@@ -1586,19 +1557,11 @@ pub struct EnvironmentEntry {
     #[serde(default)]
     pub endpoint: Option<String>,
     #[serde(default)]
-    pub version: Option<String>,
-    #[serde(default)]
     pub connected: bool,
-    #[serde(default)]
-    pub authorized: bool,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
-    pub project_count: usize,
-    #[serde(default)]
     pub work_count: usize,
-    #[serde(default)]
-    pub unavailable: Option<String>,
     #[serde(default)]
     pub historical: bool,
 }
@@ -1606,8 +1569,6 @@ pub struct EnvironmentEntry {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostLinksSnapshot {
-    #[serde(default)]
-    pub origin: String,
     #[serde(default)]
     pub hosts: Vec<TotHostLinkEntry>,
 }
@@ -1624,8 +1585,6 @@ pub struct TotHostLinkEntry {
     pub control: bool,
     #[serde(default)]
     pub available: bool,
-    #[serde(default)]
-    pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1654,8 +1613,6 @@ pub struct HostUpdateView {
     pub available: bool,
     #[serde(default)]
     pub staging: bool,
-    #[serde(default)]
-    pub reason: Option<String>,
     #[serde(default)]
     pub request: Option<HostUpdateRequestState>,
     #[serde(default)]
@@ -1799,4 +1756,14 @@ mod lead_model_lock_tests {
         });
         assert!(LeadModelSnapshot::from_state_json(&pending_decision).active_work);
     }
+}
+
+#[test]
+fn local_mcp_parses_executable_and_args_without_shell_expansion() {
+    let expected = vec!["node".to_owned(), "my file.js".to_owned()];
+    assert_eq!(mcp_command(r#"["node","my file.js"]"#).unwrap(), expected);
+    assert_eq!(mcp_command(r#"{"command":"node","args":["my file.js"]}"#).unwrap(), expected);
+    assert!(mcp_command("node my file.js").is_none());
+    assert!(mcp_command(r#"{"command":"server","env":{"TOKEN":"x"}}"#).is_none());
+    assert!(mcp_command("[]").is_none());
 }

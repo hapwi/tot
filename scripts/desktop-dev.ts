@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { serviceStart, serviceStatus, supervisorSpecText } from "../src/host-service.ts";
+import { documentViewerEntries } from "./client-build-source.ts";
 
 type Options =
   | { mode: "local" | "check" }
@@ -188,7 +189,24 @@ async function runDev(options: Options) {
       !artifact.sourceDirty &&
       artifact.platform === process.platform &&
       artifact.arch === process.arch;
+    const viewerBuild = await readFile(join(root, "dist/tot-client-build.json"), "utf8")
+      .then(JSON.parse)
+      .catch(() => null);
+    const matchingViewers =
+      viewerBuild?.sourceCommit === commit &&
+      viewerBuild.sourceDirty === false &&
+      viewerBuild.hosted === false &&
+      documentViewerEntries.every((name) => typeof viewerBuild.files?.[name] === "string");
+    const managerConfig = {
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"),
+    };
     const tasks = [
+      ...(matchingViewers || options.mode === "connect"
+        ? []
+        : [
+            launch("vp", ["run", "build"], ["inherit", "inherit", "inherit"], managerConfig)
+              .completion,
+          ]),
       launch(
         "cargo",
         [
@@ -211,9 +229,7 @@ async function runDev(options: Options) {
               process.execPath,
               ["scripts/tot-chat-build.ts"],
               ["inherit", "inherit", "inherit"],
-              {
-                XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"),
-              },
+              managerConfig,
             ).completion,
           ]),
     ];

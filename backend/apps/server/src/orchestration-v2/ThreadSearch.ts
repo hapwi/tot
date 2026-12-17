@@ -51,6 +51,10 @@ function foldAsciiCase(value: string): string {
   return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
 }
 
+function splitsSurrogatePair(text: string, offset: number): boolean {
+  return offset > 0 && /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text.slice(offset - 1, offset + 1));
+}
+
 function buildSearchSnippet(text: string, query: string): string {
   const normalizedText = text.replace(/\s+/g, " ").trim();
   if (normalizedText.length <= 240) {
@@ -59,9 +63,12 @@ function buildSearchSnippet(text: string, query: string): string {
   const normalizedQuery = foldAsciiCase(query.replace(/\s+/g, " ").trim());
   const matchIndex = foldAsciiCase(normalizedText).indexOf(normalizedQuery);
   const bodyLength = 236;
-  const idealStart = Math.max(0, matchIndex - 72);
-  const start = Math.min(idealStart, normalizedText.length - bodyLength);
-  const end = Math.min(normalizedText.length, start + bodyLength);
+  const contextBefore = Math.max(0, Math.min(72, bodyLength - normalizedQuery.length));
+  const idealStart = Math.max(0, matchIndex - contextBefore);
+  const bodyStart = Math.min(idealStart, normalizedText.length - bodyLength);
+  const bodyEnd = bodyStart + bodyLength;
+  const start = splitsSurrogatePair(normalizedText, bodyStart) ? bodyStart - 1 : bodyStart;
+  const end = splitsSurrogatePair(normalizedText, bodyEnd) ? bodyEnd + 1 : bodyEnd;
   return `${start > 0 ? "…" : ""}${normalizedText.slice(start, end)}${
     end < normalizedText.length ? "…" : ""
   }`;
@@ -89,7 +96,6 @@ export const make = Effect.gen(function* () {
           threads.thread_id,
           threads.project_id,
           messages.role,
-          json_extract(messages.payload_json, '$.text') AS match_text,
           messages.created_at AS message_created_at,
           messages.message_id,
           threads.updated_at AS thread_updated_at
@@ -112,7 +118,7 @@ export const make = Effect.gen(function* () {
           thread_id,
           project_id,
           role AS source,
-          match_text,
+          message_id,
           message_created_at,
           CASE role WHEN 'user' THEN 0 ELSE 1 END AS match_rank,
           thread_updated_at,
@@ -124,17 +130,23 @@ export const make = Effect.gen(function* () {
               message_id ASC
           ) AS thread_match_rank
         FROM candidate
+      ),
+      winners AS (
+        SELECT thread_id, project_id, source, message_id, message_created_at, match_rank, thread_updated_at
+        FROM ranked
+        WHERE thread_match_rank = 1
+        ORDER BY match_rank ASC, thread_updated_at DESC, thread_id ASC
+        LIMIT ${limit}
       )
       SELECT
-        thread_id AS "threadId",
-        project_id AS "projectId",
-        source,
-        match_text AS "matchText",
-        message_created_at AS "messageCreatedAt"
-      FROM ranked
-      WHERE thread_match_rank = 1
-      ORDER BY match_rank ASC, thread_updated_at DESC, thread_id ASC
-      LIMIT ${limit}
+        winners.thread_id AS "threadId",
+        winners.project_id AS "projectId",
+        winners.source,
+        json_extract(messages.payload_json, '$.text') AS "matchText",
+        winners.message_created_at AS "messageCreatedAt"
+      FROM winners
+      JOIN orchestration_v2_projection_messages AS messages ON messages.message_id = winners.message_id
+      ORDER BY winners.match_rank ASC, winners.thread_updated_at DESC, winners.thread_id ASC
     `,
   });
 

@@ -76,7 +76,7 @@ await withSmokeScratch(async (temporary, start) => {
   );
   if (!descriptor.environmentId || descriptor.orchestrationProtocolVersion !== 2)
     throw new Error("The packaged native backend is not usable.");
-  const server = start(node, [join(host, "src/server.ts")], {
+  const server = start(node, [join(host, "src/server.js")], {
     cwd: host,
     env: {
       ...environment,
@@ -93,16 +93,32 @@ await withSmokeScratch(async (temporary, start) => {
     machine.host.platform !== process.platform
   )
     throw new Error("The packaged Tot host identity is incorrect.");
-  const response = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
-  if (!response.ok || (await response.json()).display !== "standalone")
-    throw new Error("The release has no usable phone/PWA manifest.");
-  const legacy = await fetch(`http://127.0.0.1:${port}/code/environment/conversation`, {
-    redirect: "manual",
-  });
-  if (legacy.status !== 303 || legacy.headers.get("location") !== "/")
-    throw new Error("Old conversation links do not return to Tot.");
-  if ((await fetch(`http://127.0.0.1:${port}/code/assets/retired.js`)).status !== 404)
-    throw new Error("Retired chat client chunks must stay unavailable.");
+  const origin = `http://127.0.0.1:${port}`;
+  const rootPage = await fetch(origin + "/", { redirect: "error" });
+  if (
+    !rootPage.ok ||
+    !(rootPage.headers.get("content-type") ?? "").startsWith("text/plain") ||
+    !(await rootPage.text()).includes("Open Tot on your desktop or iPhone")
+  )
+    throw new Error("The packaged host does not direct users to native Tot.");
+  for (const retired of [
+    "/index.html",
+    "/manifest.webmanifest",
+    "/push-worker.js",
+    "/code/environment/conversation",
+    "/code/assets/retired.js",
+  ]) {
+    const response = await fetch(origin + retired, { redirect: "manual" });
+    if (response.status !== 404)
+      throw new Error(`The packaged host still serves the retired path ${retired}.`);
+    await response.body?.cancel();
+  }
+  for (const viewer of ["/office.html", "/pdf-preview.html", "/?pdf-preview"]) {
+    const response = await fetch(origin + viewer, { redirect: "error" });
+    if (!response.ok || !(response.headers.get("content-type") ?? "").startsWith("text/html"))
+      throw new Error(`The packaged host cannot serve document viewer ${viewer}.`);
+    await response.body?.cancel();
+  }
 
   // Smoke-check the packaged native Rune entry directly (no Electron runtime).
   const help = await exec(executable, ["--help"], {
@@ -167,7 +183,7 @@ await withSmokeScratch(async (temporary, start) => {
     const env = { ...environment, HOME: home, PATH: process.env.PATH };
     const cleanup = `const {serviceStop}=await import(${JSON.stringify(new URL("../src/host-service.ts", import.meta.url).href)}); await serviceStop('tot-local.service'); await serviceStop('tot-chat.service');`;
     try {
-      const first = await exec(node, [join(host, "scripts/host-install.ts")], {
+      const first = await exec(node, [join(host, "scripts/host-install.js")], {
         env,
         timeout: 180000,
         maxBuffer: 1024 * 1024,
@@ -175,7 +191,7 @@ await withSmokeScratch(async (temporary, start) => {
       const installed = JSON.parse(first.stdout.trim().split("\n").at(-1)!);
       if (installed.version !== artifact.version || !installed.instanceId || installed.reusedState)
         throw new Error("Fresh Mac host installation did not initialize its own instance.");
-      const second = await exec(node, [join(host, "scripts/host-install.ts")], {
+      const second = await exec(node, [join(host, "scripts/host-install.js")], {
         env,
         timeout: 30000,
         maxBuffer: 1024 * 1024,

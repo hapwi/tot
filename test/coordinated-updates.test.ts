@@ -11,7 +11,7 @@ import {
   sameHostUpdate,
   waitingForProviderSession,
 } from "../src/shared/host-update.ts";
-import { updateRemoteHost, type HostUpdateView } from "../desktop/host-update-client.ts";
+import { updateRemoteHost, type HostUpdateView } from "./fixtures/desktop-contracts/host-update-client.ts";
 import {
   writeUpdateIntent,
   readUpdateIntent,
@@ -19,7 +19,7 @@ import {
   matchesUpdateIntent,
   writeAppUpdateHandoff,
   consumeAppUpdateHandoff,
-} from "../desktop/update-intent.ts";
+} from "./fixtures/desktop-contracts/update-intent.ts";
 const old = "0.6.0-alpha.6",
   target = "0.6.0-alpha.7";
 async function fixture(t: test.TestContext) {
@@ -216,7 +216,7 @@ test("a replacement desktop resumes a saved download but exposes a failed app re
 });
 
 test("a relaunched app reports backend failure to web clients and the failed request can be retried", async (t) => {
-  const { hostUpdateFeedback } = await import("../desktop/host-update-progress.ts");
+  const { hostUpdateFeedback } = await import("./fixtures/desktop-contracts/host-update-progress.ts");
   const f = await fixture(t);
   f.controller();
   const id = (await f.host.request(target)).request!.id;
@@ -242,7 +242,7 @@ test("a relaunched app reports backend failure to web clients and the failed req
 });
 
 test("waiting for active work and download progress reach remote clients without completing the update", async (t) => {
-  const { hostUpdateFeedback } = await import("../desktop/host-update-progress.ts");
+  const { hostUpdateFeedback } = await import("./fixtures/desktop-contracts/host-update-progress.ts");
   const f = await fixture(t);
   f.controller();
   const id = (await f.host.request(target)).request!.id;
@@ -283,37 +283,8 @@ test("waiting for active work and download progress reach remote clients without
   assert.equal(v.request?.id, id);
 });
 
-test("PWA status distinguishes a failed or disconnected update and reloads only the exact completed pair", async () => {
-  const { hostUpdateMessage, completedHostUpdate } =
-    await import("../web/src/lib/host-update-status.ts");
-  assert.match(
-    hostUpdateMessage({ ...view("queued"), available: false }, null),
-    /Waiting for Tot on the hosting computer/,
-  );
-  // An installing host that stops answering is restarting, not broken.
-  assert.match(
-    hostUpdateMessage({ ...view("installing"), available: false }, null),
-    /Restarting Tot on the hosting computer/,
-  );
-  assert.equal(hostUpdateMessage(view("queued"), "Reconnecting"), "Reconnecting");
-  assert.match(
-    hostUpdateMessage(
-      {
-        ...view("queued"),
-        request: { id: "request", version: target, phase: "error", error: "Backend rolled back" },
-      },
-      null,
-    ),
-    /rolled back/,
-  );
-  assert.equal(completedHostUpdate(view("completed"), "request", "same-host"), true);
-  assert.equal(completedHostUpdate(view("completed", old), "request", "same-host"), false);
-  assert.equal(completedHostUpdate(view("completed"), "other-request", "same-host"), false);
-  assert.equal(completedHostUpdate(view("completed"), "request", "other-host"), false);
-});
-
 test("preparation failures on the original app reach controllers without pretending the target started", async (t) => {
-  const { hostUpdateFeedback } = await import("../desktop/host-update-progress.ts");
+  const { hostUpdateFeedback } = await import("./fixtures/desktop-contracts/host-update-progress.ts");
   const f = await fixture(t);
   f.controller();
   const id = (await f.host.request(target)).request!.id;
@@ -338,7 +309,7 @@ test("preparation failures on the original app reach controllers without pretend
 });
 
 test("installer feedback preserves the actual failure instead of the command wrapper", async () => {
-  const { hostInstallerError } = await import("../desktop/host-update-progress.ts");
+  const { hostInstallerError } = await import("./fixtures/desktop-contracts/host-update-progress.ts");
   assert.equal(
     hostInstallerError({
       message: "Command failed: /private/path/host-install.ts",
@@ -361,50 +332,6 @@ test("installer feedback preserves the actual failure instead of the command wra
   }).message;
   assert.match(plain, /^The backend installer failed: systemctl: Failed to start …: unit masked$/);
   assert.doesNotMatch(plain, /home\/me/, "private paths stay hidden");
-});
-
-test("completed host updates do not claim the latest release is installed", async () => {
-  const { hostUpdateOffer, hostUpdateMessage } =
-    await import("../web/src/lib/host-update-status.ts");
-  const installed = view("completed");
-  const newer = "0.6.0-alpha.8";
-  const offer = hostUpdateOffer(installed, { available: true, version: newer });
-  assert.equal(offer, newer);
-  assert.match(hostUpdateMessage(installed, null, offer), /Outdated.*alpha\.8/);
-  assert.doesNotMatch(hostUpdateMessage(installed, null), /up to date/i);
-  assert.equal(hostUpdateOffer(installed, { available: false, version: target }), null);
-  assert.equal(hostUpdateOffer(installed, { available: false, version: old }), null);
-  assert.equal(
-    hostUpdateOffer({ ...installed, appVersion: old }, { available: false, version: target }),
-    target,
-  );
-  assert.match(
-    hostUpdateMessage(
-      { ...installed, request: { ...installed.request!, phase: "downloading" } },
-      null,
-      newer,
-    ),
-    /downloading/,
-  );
-});
-
-test("one Tot version is shown only for a complete host, including partial update recovery", async () => {
-  const { hostUpdateVersion, hostUpdateMessage, completedHostUpdate } =
-    await import("../web/src/lib/host-update-status.ts");
-  assert.equal(hostUpdateVersion(view("completed")), `Version ${target}`);
-  assert.equal(hostUpdateVersion(view("queued")), `Updating to ${target}`);
-  assert.equal(
-    hostUpdateVersion({ ...view("completed"), appVersion: null }),
-    "Tot version unavailable",
-  );
-  for (const partial of [
-    { ...view("completed"), backendVersion: old },
-    { ...view("completed"), appVersion: old },
-  ]) {
-    assert.equal(hostUpdateVersion(partial), "Update incomplete");
-    assert.match(hostUpdateMessage(partial, null), /did not finish/);
-    assert.equal(completedHostUpdate(partial, "request", "same-host"), false);
-  }
 });
 
 test("the coordinated host update accepts the first stable release after an alpha installation", async (t) => {

@@ -55,6 +55,8 @@ async function openFixture(options: {
   acknowledgeMs?: number;
   searchWeb?: VoiceChat["searchWeb"];
   releaseNotes?: VoiceChat["releaseNotes"];
+  projectUpdate?: VoiceChat["projectUpdate"];
+  weatherLocation?: VoiceChat["weatherLocation"];
   shippedUpdate?: VoiceChat["shippedUpdate"];
   recognizesReleaseProject?: VoiceChat["recognizesReleaseProject"];
   listProjects?: VoiceChat["listProjects"];
@@ -93,6 +95,8 @@ async function openFixture(options: {
     releaseNotes: options.releaseNotes ?? (async (version) =>
       version === "2.4.0" ? "Tot 2.4.0 switches Live Voice to OpenAI Realtime."
         : version === "latest" ? "Tot 2.5.1, from its published GitHub release notes. Live Voice keeps tool context." : null),
+    projectUpdate: options.projectUpdate,
+    weatherLocation: options.weatherLocation,
     shippedUpdate: options.shippedUpdate,
     recognizesReleaseProject: options.recognizesReleaseProject,
     searchWeb: options.searchWeb,
@@ -1051,7 +1055,7 @@ test("Realtime multi-turn tool and follow-up calls preserve context, avoid fille
   }
 });
 
-test("a live project update uses this call's Main chat on desktop and iPhone", async (t) => {
+test("older hosts without a project read retain the Main fallback", async (t) => {
   const live: VoiceToolCapabilities = {
     openTasks: true,
     runningWork: true,
@@ -1148,7 +1152,7 @@ test("a live project update uses this call's Main chat on desktop and iPhone", a
   }
 });
 
-test("a spoken lookup promise is not the answer and still reaches Main once", async (t) => {
+test("a spoken promise prompts a single in-call retry without starting Main", async (t) => {
   const f = await openFixture({
     desktop: true,
     searchWeb: async () => ({ ok: true, text: "unused", sources: [] }),
@@ -1170,9 +1174,9 @@ test("a spoken lookup promise is not the answer and still reaches Main once", as
     metadata: first.response.metadata,
     output: [{ type: "message", content: [{ transcript: promise }] }],
   } });
-  const [request] = await f.inbox.until(() => f.submits[0], "promise escalates to Main");
-  assert.equal(request, question);
-  assert.equal(f.submits.length, 1);
+  const retry = await f.upstream.inbox.until(() => f.responses()[1], "voice retries locally");
+  assert.match(retry.response.instructions, /Answer directly now/);
+  assert.equal(f.submits.length, 0);
   assert.equal(f.inbox.items.some((item) => item.binary), false, "the fallback promise was not played");
   f.send({ type: "response.done", response: {
     id: "promise",
@@ -1181,7 +1185,8 @@ test("a spoken lookup promise is not the answer and still reaches Main once", as
     output: [{ type: "message", content: [{ transcript: promise }] }],
   } });
   await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(f.submits.length, 1, "a repeated completion does not submit the lookup again");
+  assert.equal(f.responses().length, 2);
+  assert.equal(f.submits.length, 0);
 });
 
 test("interrupting partial conversational speech does not authorize a Main handoff", async (t) => {
@@ -1200,4 +1205,84 @@ test("interrupting partial conversational speech does not authorize a Main hando
   f.say("follow-up", "How does Git rebase work?");
   await f.upstream.inbox.until(() => f.responses()[1], "next conversation");
   assert.deepEqual(f.submits, []);
+});
+
+test("voice reads a project report, clarifies the last spoken answer and checks weather without Main", async (t) => {
+  for (const desktop of [true, false]) {
+    const reads: string[] = [];
+    const queries: string[] = [];
+    const f = await openFixture({
+      desktop,
+      projectUpdate: async (name) => {
+        reads.push(name);
+        return { ok: true, result: JSON.stringify({ project: "builtbypete", latestReport: "Downloads restored." }) };
+      },
+      weatherLocation: () => "Denver, CO",
+      searchWeb: async (query) => {
+        queries.push(query);
+        return { ok: true, text: "Clear in Denver.", sources: [] };
+      },
+    });
+    t.after(f.close);
+    const finish = async (index: number, spoken: string) => {
+      const { response } = await f.upstream.inbox.until(() => f.responses()[index], "voice response");
+      const id = `speech-${index}`;
+      f.send({ type: "response.created", response: { id, metadata: response.metadata } });
+      f.send({ type: "response.output_audio.delta", response_id: id, delta: Buffer.alloc(480, 1).toString("base64") });
+      f.send({ type: "response.output_audio_transcript.done", response_id: id, transcript: spoken });
+      f.send({ type: "response.done", response: { id, status: "completed", metadata: response.metadata } });
+      await f.inbox.until(() => f.observed.find((x) => x.tot === spoken), "settled voice answer");
+      return response;
+    };
+    f.say("project", "What was the latest in the Built by Pete project?");
+    const spoken = "Built by Pete restored downloads. Cleanup is pending.";
+    const answer = await finish(0, spoken);
+    assert.deepEqual(reads, ["the built by pete project"]);
+    assert.equal(answer.input[1].name, "get_project_update");
+    f.say("clarify", "Wait, what?");
+    const clarification = await finish(1, "The downloads are back. Cleanup is still pending.");
+    assert.equal(JSON.parse(clarification.input[0].content[0].text).previousReply, spoken);
+    assert.deepEqual(clarification.input[1], { type: "item_reference", id: "clarify" });
+    assert.equal(clarification.tool_choice, "none");
+    f.say("weather", "What's the weather?");
+    const weather = await finish(2, "Clear in Denver.");
+    assert.equal(weather.input[1].name, "search_web");
+    assert.match(queries[0]!, /Denver, CO/);
+    f.say("other", "How is the weather in Seattle tomorrow?");
+    await f.upstream.inbox.until(() => f.responses()[3], "named weather lookup");
+    assert.match(queries[1]!, /Seattle tomorrow/);
+    assert.equal(f.submits.length, 0);
+  }
+});
+
+test("voice research can recover a denied public search without sharing secrets or aborted queries", async () => {
+  const requests: string[] = [];
+  const search = openAIVoiceWebSearch(() => "fixture", "test", {
+    fetch: async () => new Response(null, { status: 403 }),
+    research: async (query) => {
+      requests.push(query);
+      return { answer: "Clear.", sources: ["https://weather.gov/"] };
+    },
+  });
+  assert.equal((await search("Weather in Denver")).ok, true);
+  assert.equal((await search("password: sensitive")).ok, false);
+  assert.equal((await search("Weather in London", AbortSignal.abort())).ok, false);
+  assert.deepEqual(requests, ["Weather in Denver"]);
+});
+
+test("voice asks the project lead for a read-only briefing when there is no report", async (t) => {
+  const requests: string[] = [];
+  const f = await openFixture({
+    projectUpdate: async () => ({ ok: true, result: JSON.stringify({ project: "Calendar", needsBriefing: true }) }),
+    async projectDelegate(project, text) {
+      requests.push(project + " " + text);
+      return { answer: "The date picker is fixed." };
+    },
+  });
+  t.after(f.close);
+  f.say("latest", "What's the latest on the Calendar project?");
+  await f.upstream.inbox.until(() => f.responses()[0], "briefing readback");
+  assert.equal(requests.length, 1);
+  assert.match(requests[0]!, /^Calendar Read-only status check/);
+  assert.equal(f.submits.length, 0);
 });

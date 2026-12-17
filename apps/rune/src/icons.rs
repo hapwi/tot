@@ -19,6 +19,14 @@ pub const SEARCH: Icon = hugeicons::SEARCH;
 /// Clear button inside the project filter input.
 pub const CLEAR: Icon = hugeicons::CANCEL;
 
+/// Standalone controls for the worker card. Keep the ring for status indicators.
+pub const PAUSE: Icon = Icon {
+    name: "worker-pause",
+    view: 16.0,
+    body: r#"<rect x="3" y="2" width="3" height="12" rx="1" fill="currentColor"/>
+<rect x="10" y="2" width="3" height="12" rx="1" fill="currentColor"/>"#,
+};
+
 /// Playback action for a paused worker.
 pub const PLAY: Icon = Icon {
     name: "play",
@@ -178,13 +186,6 @@ pub const PHONE: Icon = hugeicons::CALL;
 
 /// Hung-up handset for ending a Live Voice call.
 pub const PHONE_OFF: Icon = hugeicons::CALL_END;
-
-/// Ascending signal bars for a connected Live Voice call.
-pub const VOICE_SIGNAL: Icon = Icon {
-    name: "voice-signal",
-    view: 16.0,
-    body: r#"<path d="M3.5 12.5V9.8M8 12.5V6.6M12.5 12.5V3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
-};
 
 /// Six-dot drag handle for the movable Live Voice overlay.
 pub const GRIP: Icon = hugeicons::DRAG_DROP_VERTICAL;

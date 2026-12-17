@@ -80,7 +80,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(policy.guides.workers, /Ask only when merge authority is missing/);
   assert.doesNotMatch(policy.guides.workers, /before requesting a merge decision/);
   assert.match(text, /Workers implement and run focused checks/);
-  assert.match(text, /Never route project execution to the separate T3 Code app/);
+  assert.match(text, /Keep project execution in this Tot host, never in a separate coding app/);
   assert.match(
     text,
     /Tot coordinates delivery under the user's exact authority, repository policy and existing approval gates/,
@@ -102,7 +102,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 74);
+  assert.equal(policy.version, 75);
   assert.match(policy.text, /Own the result even when a worker does the work/);
   assert.match(policy.text, /Report verified outcomes in your own words, without routing receipts/);
   assert.match(policy.text, /Text first, except weather cards/);

@@ -13,6 +13,12 @@ struct Inventory {
     can_stop: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalCount {
+    running_count: usize,
+}
+
 type TerminalId = (String, String);
 
 #[derive(Deserialize)]
@@ -58,6 +64,8 @@ pub(crate) struct TerminalsMenu {
     error: Option<String>,
     busy: Option<TerminalId>,
     checked: Option<Instant>,
+    badge: Option<usize>,
+    read_badge: Latest<Result<TerminalCount, String>>,
     read: Latest<Result<Inventory, String>>,
     stop: Latest<Result<(), String>>,
     selected: Option<TerminalId>,
@@ -70,6 +78,7 @@ impl TerminalsMenu {
     pub fn toggle(&mut self, client: &WorkAreaClient, wake: Option<&rune::Waker>) {
         self.open = !self.open;
         if self.open {
+            self.read_badge.cancel();
             self.refresh(client, wake);
         }
     }
@@ -155,7 +164,15 @@ impl TerminalsMenu {
         desktop: bool,
     ) -> bool {
         let mut changed = false;
+        if let Some(Ok(summary)) = self.read_badge.take()
+            && !self.open && !self.read.is_pending()
+        {
+            changed = self.count() != summary.running_count;
+            self.badge = Some(summary.running_count);
+            self.data = None;
+        }
         if let Some(result) = self.read.take() {
+            self.badge = None;
             match result {
                 Ok(data) => {
                     if self.data.is_none() {
@@ -203,7 +220,18 @@ impl TerminalsMenu {
                 .checked
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
         {
-            self.refresh(client, wake);
+            if self.open {
+                self.refresh(client, wake);
+            } else if !self.read_badge.is_pending() && !self.read.is_pending() {
+                self.checked = Some(Instant::now());
+                if let Some(wake) = wake {
+                    self.read_badge.set_waker(wake.clone());
+                }
+                let client = client.clone();
+                self.read_badge.request((), move |()| {
+                    client.get_value("/api/terminals", &[("count", "1")])
+                });
+            }
         }
         changed
     }
@@ -212,6 +240,7 @@ impl TerminalsMenu {
         self.data
             .as_ref()
             .map(|data| data.running().count())
+            .or(self.badge)
             .unwrap_or(0)
     }
 }
@@ -370,12 +399,14 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
         c,
         11.,
     );
-    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+    el().key("terminals-menu-layer").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::opacity())
+        .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(
             el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                 .on_background_press(|s: &mut State| s.terminals_menu.open = false),
         )
-        .child(card)
+        .child(card.instant_entrances())
 }
 
 fn output(id: &TerminalId, output: Option<&Result<TerminalOutput, String>>, c: &Colors) -> El {

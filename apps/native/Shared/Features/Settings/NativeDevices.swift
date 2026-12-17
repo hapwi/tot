@@ -104,6 +104,7 @@ struct NativeDevices: View {
                     Text("Tailscale HTTPS").font(.tot(.body))
                     Text(networkDescription(host)).font(.tot(.footnote)).foregroundStyle(.secondary)
                 }
+                FleetSettingsLink(title: "Manage host and network", page: .devices)
             }.listRowBackground(theme.card)
         }
     }
@@ -140,7 +141,7 @@ struct NativeDevices: View {
                     if remoteReady {
                         Button { pairing = true } label: { Label("Pair device", systemImage: "plus") }.disabled(busy)
                     } else {
-                        note("Turn on Tailscale HTTPS first", "Pairing links work only over your tailnet. Turn it on from Tot on \(host.host.name).")
+                        note("Turn on Tailscale HTTPS first", "Pairing links work only over your tailnet.")
                     }
                 }
             } header: { Text("Devices") }.listRowBackground(theme.card)
@@ -330,13 +331,12 @@ struct NativeDevices: View {
     private func copy(_ value: String, kind: String) { Clipboard.copy(value); copied = kind }
 
     private func networkDescription(_ view: HostView) -> String {
-        let name = view.host.name
         if view.host.networkManaged == true { return "Managed by this host’s existing network configuration." }
         if let network = view.host.network {
-            if network.enabled { return network.address.map { "On at \($0). Only Tot on \(name) can change it." } ?? "On. Only Tot on \(name) can change it." }
+            if network.enabled { return network.address.map { "On at \($0)." } ?? "On" }
             if let error = network.error { return error }
         }
-        return view.host.endpoint.hasPrefix("https:") ? "On. Only Tot on \(name) can change it." : "Off. Turn it on from Tot on \(name)."
+        return view.host.endpoint.hasPrefix("https:") ? "On" : "Off"
     }
 
     private func deviceDescription(_ device: HostView.Device) -> String {

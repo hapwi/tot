@@ -1456,7 +1456,7 @@ describe("ThreadSettlementServiceV2 single-thread sweeps", () => {
                       ordinal: 1,
                       status: "completed",
                       title: null,
-                      startedAt: completed.latestRunCompletedAt,
+                      startedAt: completed.latestRunCompletedAt ?? null,
                       completedAt: mergedAt,
                       updatedAt: mergedAt,
                       prompt: "Review the completed change",

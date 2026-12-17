@@ -1,3 +1,5 @@
+import { buildMacDiskImage, notarize, type MacNotaryConfig } from "./mac-disk-image.ts";
+import { updateBlocks } from "./update-blocks.ts";
 import { joinBuilds, withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
@@ -131,11 +133,7 @@ export async function collectNestedMachOFiles(directory: string): Promise<string
   return found.sort();
 }
 
-export type MacNotaryConfig = {
-  appleApiKey: string;
-  appleApiKeyId: string;
-  appleApiIssuer: string;
-};
+export type { MacNotaryConfig } from "./mac-disk-image.ts";
 
 export type PackageDesktopOptions = {
   root?: string;
@@ -157,6 +155,7 @@ export type PackageDesktopOptions = {
     notary?: MacNotaryConfig;
     artifacts: string;
   }) => Promise<void>;
+  buildDiskImage?: typeof buildMacDiskImage;
   buildMacBlockMap?: (archive: string, blockmap: string) => Promise<{ sha512: string; size?: number }>;
 };
 
@@ -224,27 +223,10 @@ async function defaultSignMacBundle({
     await rm(submission, { force: true });
     execFileSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", bundle, submission]);
     try {
-      execFileSync(
-        "/usr/bin/xcrun",
-        [
-          "notarytool",
-          "submit",
-          submission,
-          "--key",
-          notary.appleApiKey,
-          "--key-id",
-          notary.appleApiKeyId,
-          "--issuer",
-          notary.appleApiIssuer,
-          "--wait",
-        ],
-        { stdio: "inherit" },
-      );
+      notarize(submission, bundle, notary);
     } finally {
       await rm(submission, { force: true });
     }
-    execFileSync("/usr/bin/xcrun", ["stapler", "staple", bundle], { stdio: "inherit" });
-    execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundle], { stdio: "inherit" });
   }
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
     stdio: "inherit",
@@ -265,6 +247,7 @@ export async function packageDesktop({
   writeNotices = writeRuneNotices,
   hostSourceDigest = () => sourceIdentity().sourceDigest,
   signMacBundle = defaultSignMacBundle,
+  buildDiskImage = buildMacDiskImage,
   buildMacBlockMap = (archive, blockmap) => buildBlockMap(archive, "gzip", blockmap),
 }: PackageDesktopOptions = {}) {
   if (!(requested in targets))
@@ -378,9 +361,11 @@ export async function packageDesktop({
 
     const sequence = buildIdentity?.sequence;
     if (snapshot) assertSnapshotConfig(environment);
-    const compile = async () => {
+    const compile = async (scratch: string) => {
       if (buildRuneBinary) return buildRuneBinary({ root, target, rustTarget: rust });
-      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ?? join(root, "out/rune"));
+      const temporary = release && platform === "darwin" && environment.TOT_RELEASE_SCRATCH_CARGO === "1";
+      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ??
+        (temporary ? join(scratch, "cargo") : join(root, "out/rune")));
       await new Promise<void>((resolve, reject) => {
         const child = spawn(
           "cargo",
@@ -431,17 +416,16 @@ export async function packageDesktop({
         : join(directory, "resources/app/host");
 
     // Keep the previous package intact until both independent outputs are ready.
-    const runeBinary = await withBuildDirectory(out, ".stage-", async (scratch) => {
+    await withBuildDirectory(out, ".stage-", async (scratch) => {
       const staged = join(scratch, "host");
-      const binary = await joinBuilds(compile(), stageHost(root, staged));
+      const binary = await joinBuilds(compile(scratch), stageHost(root, staged));
       await rm(directory, { recursive: true, force: true });
       await mkdir(join(hostDirectory, ".."), { recursive: true });
       await rename(staged, hostDirectory);
-      return binary;
+      await mkdir(join(executable, ".."), { recursive: true });
+      await cp(binary, executable);
     });
-    await mkdir(join(executable, ".."), { recursive: true });
     await mkdir(resources, { recursive: true });
-    await cp(runeBinary, executable);
     await chmod(executable, 0o755);
 
     if (platform === "darwin") {
@@ -449,11 +433,11 @@ export async function packageDesktop({
       const plistPath = join(bundle, "Contents/Info.plist");
       await writeFile(plistPath, macInfoPlist(version, displayName));
       await writeFile(join(bundle, "Contents/PkgInfo"), "APPL????");
-      await icnsFromPng(join(root, "desktop/icon.png"), join(resources, "Tot.icns"));
+      await icnsFromPng(join(root, "apps/rune/assets/icon.png"), join(resources, "Tot.icns"));
     } else {
       await mkdir(join(directory, "resources/app"), { recursive: true });
       await cp(
-        join(root, "desktop/assets/tot-linux-icon.png"),
+        join(root, "apps/rune/assets/tot-linux-icon.png"),
         join(directory, "resources/app/icon.png"),
       );
     }
@@ -497,7 +481,7 @@ export async function packageDesktop({
     }
 
     await cp(join(root, "LICENSE"), join(resources, "Tot-LICENSE.txt"));
-    await cp(join(root, "desktop/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
+    await cp(join(root, "apps/rune/assets/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
     await writeNotices(root, rust, resources);
 
     if (platform === "darwin") {
@@ -505,8 +489,8 @@ export async function packageDesktop({
         bundle,
         hostDirectory,
         identity: macIdentity,
-        entitlements: join(root, "desktop/entitlements.mac.app.plist"),
-        hostEntitlements: join(root, "desktop/entitlements.mac.plist"),
+        entitlements: join(root, "apps/rune/assets/entitlements.mac.app.plist"),
+        hostEntitlements: join(root, "apps/rune/assets/entitlements.mac.plist"),
         notary,
         artifacts,
       });
@@ -528,6 +512,11 @@ export async function packageDesktop({
       { cwd: platform === "darwin" ? directory : resolve(directory, ".."), stdio: "inherit" },
     );
 
+    const dmg = release && platform === "darwin" ? join(artifacts, `Tot-${version}-${target}.dmg`) : undefined;
+    if (dmg) {
+      if (!macIdentity || !notary) throw new Error("Mac installers require signing and notarization.");
+      await buildDiskImage(bundle, dmg, macIdentity, notary);
+    }
     const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
     const differential = blockmap ? await buildMacBlockMap(archive, blockmap) : undefined;
     const manifest = {
@@ -543,12 +532,14 @@ export async function packageDesktop({
       executableSha256,
       archive: archiveName,
       sha256: await hash(archive),
+      ...(dmg ? { dmg: basename(dmg), dmgSha256: await hash(dmg) } : {}),
       ...(blockmap && differential
         ? {
             blockmap: basename(blockmap),
             blockmapSha256: await hash(blockmap),
             archiveSha512: differential.sha512,
             archiveSize: differential.size,
+            updateBlocks: updateBlocks(await readFile(archive)),
           }
         : {}),
       webAuthn: {},
@@ -558,6 +549,7 @@ export async function packageDesktop({
           : "No application signing performed",
       notarization: notary ? "Notarized and stapled" : "Not performed",
       execution: "Not validated on target platform by packaging",
+      hostProgram: "javascript-v1",
       hostSourceDigest: hostSourceDigest(),
       serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
       ...(platform === "darwin" ? { minimumMacOS: MAC_MINIMUM } : {}),

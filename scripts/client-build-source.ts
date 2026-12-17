@@ -3,14 +3,26 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Only inputs to the desktop interface build; held documentation and generated fallback JS are not inputs. */
+export const documentViewerEntries = ["office.html", "pdf-preview.html"] as const;
+
+export function documentViewerAsset(name: string) {
+  return (
+    documentViewerEntries.some((entry) => entry === name) ||
+    name === "LICENSE" ||
+    name === "LICENSE.t3" ||
+    (/^(assets|static|licenses)\//.test(name) &&
+      !name.startsWith("assets/pwa/") &&
+      !/\.webmanifest$/i.test(name))
+  );
+}
+
+/** Only inputs to the embedded viewer build; held documentation is not an input. */
 const shellInputs = [
-  "web",
+  "native-viewers",
   "public/assets",
-  "public/push-worker.ts",
   "src",
   ":(exclude)src/theme-init.js",
-  "scripts/source-build.ts",
+  ":(exclude)public/assets/pwa",
   "scripts/client-build-source.ts",
   "vite.config.ts",
   "LICENSE",

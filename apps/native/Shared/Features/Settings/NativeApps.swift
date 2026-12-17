@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// Desktop Settings › Apps & connections: each provider's own apps, plugins, MCP servers and skills,
-/// and Tot's direct service connections. The host lets a paired phone view provider apps; changing
-/// them stays with Tot on the host computer. Direct connections need full-control access.
+/// and Tot's direct service connections. Full-control devices can manage provider apps on the host.
 struct NativeApps: View {
     var instanceID: String? = nil
     @State private var shared = false
@@ -17,6 +16,7 @@ struct NativeApps: View {
             } footer: {
                 Text("Experimental: apps and connections may be unstable.")
             }
+            if !shared { FleetSettingsLink(title: "Manage apps and plugins", page: .apps) }
             if shared { DirectConnections() } else { ProviderApps(initial: instanceID) }
         }
         .phoneListSurface()
@@ -86,7 +86,7 @@ private struct ProviderApps: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     if let notice = (installed[id] ?? catalog[id])?.notice, !notice.isEmpty { Text(notice) }
-                    Text("Add, remove, enable and update apps from Tot on the host computer. Each provider keeps its own sign-in, trust and tool permissions.")
+                    Text("Each provider keeps its own sign-in, trust and tool permissions.")
                 }
             }.listRowBackground(theme.card)
             if let error = errors[id] {

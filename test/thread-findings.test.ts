@@ -67,7 +67,7 @@ for (const threadId of ["tot-chat:main", "tot-project-bot:tot"]) {
       ]),
       threadId,
       { query: "#1515" },
-      async function* () {
+      () => {
         assert.fail("The recent findings already answer the history lookup.");
       },
     );

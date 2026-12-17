@@ -23,6 +23,23 @@ pub fn settings_appearance_body<S: 'static>(
     let can_write_host = s.client.scopes().can_write_settings;
     let effective = s.appearance.effective();
 
+    #[cfg(not(target_os = "ios"))]
+    {
+        let mut fonts = segment_track("appearance-font", c).w_full();
+        for (inter, name) in [(false, "OpenMono"), (true, "Inter")] {
+            fonts = fonts.child(segment(
+                format!("appearance-font-{name}"), name, s.appearance.uses_inter() == inter,
+                false, c, move |root: &mut S| {
+                    let state = write(root);
+                    state.settings_error = state.appearance.set_inter(inter).err();
+                },
+            ).grow(1.).h(32.));
+        }
+        body = body.child(col().w_full().gap(8.)
+            .child(txt("Interface font · This computer", SETTINGS_HEADING, c.text))
+            .child(fonts));
+    }
+
     let device = s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override();
     let mut target_row = row().w_full().flex_wrap().gap(8.).items_center().child(
         segment_track("appearance-target", c)
@@ -218,7 +235,9 @@ pub fn settings_appearance_body<S: 'static>(
 #[cfg(not(target_os = "ios"))]
 pub(super) struct DictationSettings {
     directory: Option<std::path::PathBuf>,
-    status: Result<(), String>,
+    installed: bool,
+    repair: bool,
+    legacy: bool,
     cleanup: bool,
 }
 
@@ -227,13 +246,15 @@ impl DictationSettings {
     pub(super) fn load() -> Self {
         match crate::dictation::local::directory() {
             Ok(path) => Self::at(path),
-            Err(error) => Self { directory: None, status: Err(error), cleanup: false },
+            Err(_) => Self { directory: None, installed: false, repair: false, legacy: false, cleanup: false },
         }
     }
 
     pub(super) fn at(path: std::path::PathBuf) -> Self {
         Self {
-            status: crate::dictation::local::asset_status(&path).map_err(str::to_owned),
+            installed: crate::dictation::model::installed(&path),
+            repair: crate::dictation::model::needs_repair(&path),
+            legacy: crate::dictation::local::asset_status(&path).is_ok(),
             cleanup: crate::dictation::local::cleanup_enabled(&path),
             directory: Some(path),
         }
@@ -243,39 +264,59 @@ impl DictationSettings {
 #[cfg(not(target_os = "ios"))]
 fn dictation_preference<S: 'static>(
     state: &DictationSettings,
+    download: &crate::dictation::model::Download,
+    record_audio: bool,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
 ) -> El {
+    let status = if download.active() {
+        format!("Downloading Parakeet… {}%", download.percent)
+    } else if state.repair {
+        "Parakeet couldn’t open. Repair downloads a new copy (731 MB).".into()
+    } else if state.installed {
+        "Parakeet Unified English is ready. Dictation runs on this device.".into()
+    } else if state.legacy {
+        "Whisper is installed. Download Parakeet for live English dictation (731 MB).".into()
+    } else {
+        "Download Parakeet for live English dictation (731 MB). Dictation runs on this device.".into()
+    };
     let mut content = col().gap(9.).w_full()
-        .child(txt("English dictation stays on this device.", BODY, c.text).wrap())
-        .child(if let Err(error) = &state.status {
-            txt(error, META, c.error).wrap()
-        } else {
-            txt("Runtime and model files found. Tot checks the runtime when you start dictating.", META, c.muted).wrap()
-        });
-    if let Some(path) = &state.directory {
-        content = content.child(txt(&path.display().to_string(), META, c.muted).wrap_anywhere());
+        .child(txt(&status, BODY, c.text).wrap());
+    if let Some(error) = &download.error {
+        content = content.child(txt(error, META, c.error).wrap());
     }
-    let setup = super::ui::external_url_button(
-        "settings-dictation-setup".into(), "Setup instructions",
-        "https://github.com/hapwi/tot/blob/main/docs/dictation.md", c,
-        move |root: &mut S, result| write(root).settings_error = result.err(),
-    );
-    let refresh = secondary_button(
-        "settings-dictation-refresh".into(), "Check files", false, false, c,
-        move |root: &mut S| {
-            let s = write(root);
-            s.dictation_settings = Some(DictationSettings::load());
-        },
-    );
-    let actions = if narrow { col().items_start() } else { row().items_center() };
+    if !state.installed || state.repair || download.active() {
+        let action = secondary_button(
+            "settings-dictation-download".into(),
+            if download.active() { "Cancel download" } else if state.repair { "Repair model" } else { "Download model" },
+            false, state.directory.is_none(), c, move |root: &mut S| {
+                let s = write(root);
+                if s.speech_download.active() { s.speech_download.cancel(); }
+                else { s.speech_download.start(s.update_check_waker.clone()); }
+            },
+        );
+        content = content.child(action);
+    }
     content
-        .child(actions.gap(8.).child(setup).child(refresh))
         .child(preference_row(
-            "Trim leading hesitations",
-            "Remove an opening “um” or “uh” when it looks like a pause. Keep the rest of the transcript.",
-            toggle_pill("settings-dictation-cleanup", "Trim leading hesitations", state.cleanup,
+            "Record audio for models",
+            "On supported models, finishing a recording uploads it to your Tot host as a draft attachment. Send it to share tone and pacing. Other models use local dictation.",
+            toggle_pill("settings-record-audio", "Record audio for models", record_audio,
+                state.directory.is_none(), c, move |root: &mut S| {
+                    let s = write(root);
+                    if let Some(dir) = s.dictation_settings.as_ref().and_then(|setting| setting.directory.as_ref()) {
+                        let result = crate::dictation::local::set_flag(dir, "record-audio", !s.record_audio);
+                        if result.is_ok() { s.record_audio = !s.record_audio; }
+                        s.settings_error = result.err();
+                    }
+                }),
+            narrow, c,
+        ))
+        .child(preference_row(
+            "Remove filler words",
+            "Remove pauses like “um” and “uh” throughout English dictation when you finish.",
+            toggle_pill("settings-dictation-cleanup", "Remove filler words", state.cleanup,
                 state.directory.is_none(), c, move |root: &mut S| {
                     let s = write(root);
                     if let Some(setting) = &mut s.dictation_settings
@@ -383,14 +424,14 @@ pub fn settings_general_body<S: 'static>(
             "settings-progress-updates", s.host_prefs.progress_updates, DesktopSurfacesState::toggle_progress_updates,
         ),
         toggle_row(
-            "Suggested replies", "Show a likely follow-up prompt in an empty composer.",
+            "Suggested replies", "Press Tab to insert a suggested follow-up in an empty composer. Escape dismisses it.",
             "settings-prompt-suggestions", s.host_prefs.prompt_suggestions, DesktopSurfacesState::toggle_prompt_suggestions,
         ),
     ]));
 
     #[cfg(not(target_os = "ios"))]
     if let Some(dictation) = &s.dictation_settings {
-        body = body.child(group("Dictation", vec![dictation_preference(dictation, write, c, narrow)]));
+        body = body.child(group("Dictation", vec![dictation_preference(dictation, &s.speech_download, s.record_audio, write, c, narrow)]));
     }
 
     let instructions_len = s.instructions_edit.text.chars().count();
@@ -640,9 +681,11 @@ pub fn settings_memory_body<S: 'static>(
                     let entry_forget = entry.clone();
                     item = item.child(confirm_bar(
                         &format!("memory-forget-{stable_id}"),
-                        "Forget this memory permanently? This cannot be undone.",
-                        "Forget",
-                        "Cancel",
+                        super::ui::ConfirmText {
+                                prompt: "Forget this memory permanently? This cannot be undone.",
+                                confirm_label: "Forget",
+                                cancel_label: "Cancel",
+                            },
                         true,
                         busy,
                         c,

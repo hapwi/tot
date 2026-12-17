@@ -111,9 +111,7 @@ test("runtime packaging copies only the frozen dependency graph, shares repeated
   assert.equal(await readFile(join(destination, "Claude-Agent-SDK-LICENSE.md"), "utf8"), "SDK notice");
   const alpha = await realpath(join(destination, "node_modules/alpha"));
   assert.equal(await readFile(join(alpha, "LICENSE.md"), "utf8"), "External dependency license");
-  await access(join(alpha, "index.d.ts"));
-  await access(join(alpha, "index.js.map"));
-  for (const name of ["index.d.ts.map", "index.d.cts.map"])
+  for (const name of ["index.d.ts", "index.js.map", "index.d.ts.map", "index.d.cts.map"])
     await assert.rejects(access(join(alpha, name)), { code: "ENOENT" });
   const beta = await realpath(join(destination, "node_modules/beta"));
   const shared = await realpath(join(destination, "node_modules/shared"));

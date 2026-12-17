@@ -1,9 +1,11 @@
+import { reviewNotice } from "./outcome-review.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
 import { effortOption } from "../shared/reasoning-effort.ts";
-import type { ProjectBotModel } from "../../web/src/lib/api.ts";
+import type { ProjectBotModel } from "../../native-viewers/src/lib/api.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { projectStep } from "./activity.ts";
 import { projectContextBrief } from "../project-context.ts";
 import { projectWorkerJob, rememberProjectJob } from "../project-jobs.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -19,7 +21,7 @@ import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { ProjectWorkFeed } from "./project-work-feed.ts";
-import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, settledWorkerShell, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
+import { activeProjectOwners, activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, settledWorkerShell, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { projectWorkerWaitPrefix } from "./project-worker-wait.ts";
 import { safeMemoryText } from "../personal-memory.ts";
@@ -61,10 +63,12 @@ type PersonaSendResult = {
   note?: string;
 };
 type ThreadOptions = {
+  room?: import("./group-rooms.ts").RoomTurn;
+  // Only the one-to-one composer opts in. Group rooms and review tasks also use projectConversation.
+  directComposer?: boolean;
   projectConversation?: boolean;
   voiceReadback?: boolean;
   fromTot?: boolean;
-  acknowledgeInMain?: boolean;
   threadId?: string;
   newThread?: boolean;
   jobKey?: string;
@@ -93,7 +97,6 @@ type Pending = {
   runId?: string;
   sourceMessageId?: string;
   sourceWorkId?: string;
-  mainAcknowledgment?: { threadId: string; environmentId: string };
   continuation?: boolean;
   assignment?: ProjectBotAssignment;
   at: string;
@@ -142,6 +145,7 @@ type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCo
   driverKind: string | null;
 };
 type ProjectBotPhase = {
+  step?: string;
   activeRunId: string | null;
   state: "starting" | "working" | "waiting" | "idle";
   queued: boolean;
@@ -297,7 +301,6 @@ export class PersonaThreads {
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
-  private acknowledging = new Map<string, Promise<boolean>>();
   private attention = new Map<string, "approval" | "question">();
   private projectBotPhases = new Map<string, ProjectBotPhase>();
   private liveProjectBotPhases = new Map<string, ProjectBotPhase>();
@@ -319,6 +322,8 @@ export class PersonaThreads {
     this.projectRelayStart = main.store.get<number>(PROJECT_RELAY_START) ?? Date.now();
     main.store.set(PROJECT_RELAY_START, this.projectRelayStart);
     this.unsubscribe = main.store.subscribe((table, key) => {
+      if (!this.closed && !this.live && table === "settings" &&
+          (key === "desktop-browser-tabs" || key === "browser-host-task-owners")) this.listen();
       const live = this.live;
       const scope = live?.environmentId && `${projectWorkerWaitPrefix}${live.environmentId}:`;
       if (table === "settings" && scope && key?.startsWith(scope)) {
@@ -409,7 +414,7 @@ export class PersonaThreads {
     if (!stopped && !mixed && outcome.status === "completed") {
       const reply = publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
         .at(-1);
-      text = spokenProjectResult(reply?.text);
+      text = reviewNotice(store, environmentId, projection, outcome.id).trim() || spokenProjectResult(reply?.text);
       if (!text) {
         const wake = projection.messages.find((message) =>
           message.id === outcome.userMessageId && message.runId === outcome.id);
@@ -437,9 +442,9 @@ export class PersonaThreads {
         : text ? text.slice(0, 8000) : "I don’t have a project result I can read aloud.",
     });
   }
-  working(id: string) {
+  working(id: string, pending = this.pending(id)) {
     return (
-      Boolean(this.starting.get(id)) || this.pending(id).some((item) => !item.awaitingAcceptance)
+      Boolean(this.starting.get(id)) || pending.some((item) => !item.awaitingAcceptance)
     );
   }
 
@@ -454,7 +459,7 @@ export class PersonaThreads {
     this.titling.add(threadId);
     void Promise.resolve()
       .then(() => this.main.rpc.request("orchestration.getThreadProjection", { threadId }))
-      .then((projection) => this.remember(threadId, projection))
+      .then((projection) => { if (!this.titles.has(threadId)) this.remember(threadId, projection); })
       .catch(() => {})
       .finally(() => this.titling.delete(threadId));
     return undefined;
@@ -483,25 +488,26 @@ export class PersonaThreads {
     return original;
   }
 
-  composerWorkers(coordinatorThreadId?: string | null) {
+  composerWorkers(coordinatorThreadId?: string | null, ownerOf = this.actAs.threadOwnerLookup()) {
     if (coordinatorThreadId && !this.live) this.listen();
     const workers = this.workspaceWorkers;
     if (!workers) return null;
-    const ownerOf = this.actAs.threadOwnerLookup();
-    return [...workers].flatMap(([threadId, worker]) => {
+    const running = [];
+    for (const [threadId, worker] of workers) {
       const { status, paused, attention, activeRunId } = worker.run;
-      if (status !== "running" || !activeRunId || paused || attention) return [];
+      if (status !== "running" || !activeRunId || paused || attention) continue;
       let root = worker.parent;
       const ancestors = new Set([threadId]);
       while (workers.has(root) && !ancestors.has(root)) {
         ancestors.add(root);
         root = workers.get(root)!.parent;
       }
-      if (ancestors.has(root)) return [];
+      if (ancestors.has(root)) continue;
       const owner = root === coordinatorThreadId ? undefined : ownerOf(root);
-      if (root !== coordinatorThreadId && (!owner || (owner.projectBot && owner.projectId !== worker.projectId))) return [];
-      return [{ threadId, rootThreadId: root, title: worker.run.title || "Worker thread" }];
-    });
+      if (root !== coordinatorThreadId && (!owner || (owner.projectBot && owner.projectId !== worker.projectId))) continue;
+      running.push({ threadId, rootThreadId: root, title: worker.run.title || "Worker thread" });
+    }
+    return running;
   }
 
   settledWorkers(bot: Pick<Persona, "id" | "projectId">, environmentId: string) {
@@ -527,7 +533,16 @@ export class PersonaThreads {
     return true;
   }
 
-  activity(id: string, projectId?: string) {
+  /** Share one worker scan across a sidebar response, never across shell updates. */
+  activitySnapshot() {
+    const live = this.liveProjectWorkers ? [...this.liveProjectWorkers.values()] : null;
+    const waiting = new Set(live?.filter((worker) =>
+      !worker.paused && ACTIVE.includes(worker.status) &&
+      !(worker.status === "queued" && worker.heldQueueCount)).map((worker) => worker.parentThreadId));
+    return { live, waiting, activeChildren: activeSubagentCounts(this.workspaceWorkers) };
+  }
+
+  activity(id: string, projectId?: string, snapshot = this.activitySnapshot()) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
     const environmentId = this.main.session()?.environmentId;
@@ -557,9 +572,9 @@ export class PersonaThreads {
         ? ("question" as const)
         : undefined;
     const rootIds = new Set(threads.map((thread) => thread.threadId));
-    const activeChildren = activeSubagentCounts(this.workspaceWorkers);
-    const workers = this.liveProjectWorkers
-      ? [...this.liveProjectWorkers.values()]
+    const { activeChildren, live } = snapshot;
+    const workers = live
+      ? live
           .filter((worker) => rootIds.has(worker.parentThreadId))
           .map(({ parentThreadId, ...worker }) => ({
             ...worker, title: this.workerTitle(worker.threadId, worker.title, parentThreadId),
@@ -574,16 +589,12 @@ export class PersonaThreads {
             ),
           ).values(),
         ];
-    const waitingParents = new Set(this.liveProjectWorkers
-      ? [...this.liveProjectWorkers.values()].filter((worker) =>
-          !worker.paused && ACTIVE.includes(worker.status) &&
-          !(worker.status === "queued" && worker.heldQueueCount)).map((worker) => worker.parentThreadId)
-      : pending.filter((item) => this.projectWorkers.get(item.messageId)?.some(
+    const waitingParents = live ? snapshot.waiting : new Set(pending.filter((item) => this.projectWorkers.get(item.messageId)?.some(
           (worker) => ACTIVE.includes(worker.status),
         )).map((item) => item.threadId));
-    const visibleThreads = threads.map((thread) => {
-      const phase = this.liveProjectBotPhases.get(thread.threadId) ??
-        this.projectBotPhases.get(thread.threadId);
+    const visibleThreads = threads.filter(thread => !this.main.store.get(`group-member-thread:${thread.threadId}`) || thread.attention).map((thread) => {
+      const detail = this.projectBotPhases.get(thread.threadId);
+      const phase = this.liveProjectBotPhases.get(thread.threadId) ?? detail;
       const working = projectBot ? phase?.state === "working" : thread.working;
       const queued = projectBot && phase?.queued;
       const starting = phase?.state === "starting";
@@ -594,14 +605,19 @@ export class PersonaThreads {
         working,
         executing: this.workspaceWorkers != null && this.liveProjectBotPhases.get(thread.threadId)?.state === "working",
         startedAt: projectBot ? phase?.startedAt ?? null : thread.startedAt,
+        step: projectBot && working && phase?.activeRunId && phase.activeRunId === detail?.activeRunId
+          ? detail.step : undefined,
         ...(starting ? { starting: true as const } : {}),
         ...(queued ? { queued: true as const } : {}),
         ...(waiting ? { waitingForWorkers: true } : {}),
       };
     });
+    const primaryId = this.actAs.threadOf(id);
+    const primary = visibleThreads.find(thread => thread.threadId === primaryId);
     return {
-      activeRunId: visibleThreads.find(thread => thread.threadId === this.actAs.threadOf(id))?.activeRunId ?? null,
-      working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id),
+      activeRunId: primary?.activeRunId ?? null,
+      ...(primary?.step ? { step: primary.step } : {}),
+      working: projectBot ? visibleThreads.some((thread) => thread.working) : this.working(id, pending),
       ...(visibleThreads.some((thread) => thread.starting) ? { starting: true as const } : {}),
       ...(visibleThreads.some((thread) => thread.queued) ? { queued: true as const } : {}),
       startedAt: projectBot
@@ -615,7 +631,7 @@ export class PersonaThreads {
         return job ? { ...worker, job } : worker;
       }) : workers,
       threads: visibleThreads,
-      threadIds: threads.map((thread) => thread.threadId),
+      threadIds: visibleThreads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
     };
   }
@@ -729,23 +745,20 @@ export class PersonaThreads {
         sourceMessageId ? `request:${sourceMessageId}` : undefined,
         projectId,
       );
-    const scope = projectId ? `project:${projectId}` : null;
-    // A persona is one continuous conversation: scheduled routine runs queue into it behind any
-    // live turn instead of opening a thread per routine. Older routine threads stay readable.
-    const job: string | null = null;
-    const key = job
-      ? `act-as-job-thread:${id}:${job}`
-      : scope
-        ? `act-as-project-thread:${id}:${projectId}`
-        : null;
+    // Room turns have their own history. Never steer the bot's private conversation
+    // or make a room its primary thread, even if this is the first turn for the bot.
+    const scope = options.room ? `room:${options.room.id}:${projectId ?? this.main.requireSession().projectId}`
+      : projectId ? `project:${projectId}` : null;
+    const key = options.room ? `act-as-room-thread:${id}:${scope}`
+      : scope ? `act-as-project-thread:${id}:${projectId}` : null;
     const existing = key ? this.main.store.get<string>(key) : this.actAs.threadOf(id);
     if (existing && this.actAs.threadIdsOf(id).includes(existing) &&
         (this.main.store.get<string>(`act-as-thread-project:${existing}`) ?? this.main.requireSession().projectId) ===
           (projectId ?? this.main.requireSession().projectId)) return existing;
-    const creationKey = JSON.stringify([id, job, scope]);
+    const creationKey = JSON.stringify([id, scope]);
     let pending = this.creating.get(creationKey);
     if (!pending) {
-      pending = this.createThread(id, job ? `job:${job}` : (scope ?? "main"), projectId, options.assignment?.source.runtimeMode)
+      pending = this.createThread(id, scope ?? "main", projectId, options.assignment?.source.runtimeMode, options.room?.name)
         .then((threadId) => {
           if (key) this.main.store.set(key, threadId);
           return threadId;
@@ -824,7 +837,7 @@ export class PersonaThreads {
       : this.main.modelSelection(session.selection);
   }
 
-  private async createThread(id: string, creationKey?: string, projectOverride?: string, ceiling?: ProjectBotAssignment["source"]["runtimeMode"]) {
+  private async createThread(id: string, creationKey?: string, projectOverride?: string, ceiling?: ProjectBotAssignment["source"]["runtimeMode"], roomName?: string) {
     const persona = this.actAs.recipient(id);
     const session = this.main.requireSession();
     const key = creationKey ? `act-as-thread-create:${id}:${creationKey}` : null;
@@ -851,7 +864,7 @@ export class PersonaThreads {
       commandId: `create:${threadId}`,
       threadId,
       projectId,
-      title: persona.projectBot ? `${persona.name} · Project bot` : `Act As · ${persona.name}`,
+      title: roomName ? `${roomName} · ${persona.name}` : persona.projectBot ? `${persona.name} · Project bot` : `Act As · ${persona.name}`,
       modelSelection: this.personaModel(persona, session),
       runtimeMode: (ceiling && runtimeModes.indexOf(ceiling) < runtimeModes.indexOf(mode) ? ceiling : mode) as Extract<ChatCommand, { type: "thread.create" }>["runtimeMode"],
       interactionMode: "default",
@@ -860,8 +873,9 @@ export class PersonaThreads {
       createdBy: "system",
       creationSource: "server",
     } as ChatCommand);
-    this.actAs.bindThread(id, threadId, persona.projectBot || creationKey === "main" ||
-      (persona.projectId !== undefined && creationKey === `project:${persona.projectId}`));
+    if (roomName) this.main.store.set(`group-member-thread:${threadId}`, true);
+    this.actAs.bindThread(id, threadId, !roomName && (persona.projectBot || creationKey === "main" ||
+      (persona.projectId !== undefined && creationKey === `project:${persona.projectId}`)));
     return threadId;
   }
 
@@ -911,37 +925,6 @@ export class PersonaThreads {
         return { ...accepted, awaitingAcceptance: false };
       }),
     );
-  }
-
-  private acknowledgeHandoff(id: string, messageId: string): Promise<boolean> {
-    const inFlight = this.acknowledging.get(messageId);
-    if (inFlight) return inFlight;
-    const pending = this.pending(id).find((entry) => entry.messageId === messageId);
-    if (!pending?.mainAcknowledgment) return Promise.resolve(true);
-    const target = pending.mainAcknowledgment;
-    const isCurrent = () => {
-      const session = this.main.session();
-      return !this.closed && session?.environmentId === target.environmentId &&
-        session.threadId === target.threadId;
-    };
-    if (pending.awaitingAcceptance || !isCurrent()) return Promise.resolve(false);
-    const promise = this.main.recordFact({
-      messageId: `act-as-handoff:${messageId}`,
-      text: `Sent to the ${pending.personaName} project bot.`,
-      attempt: 1,
-    }, () => {
-      if (!isCurrent()) throw new Error("The Main conversation changed before acknowledgment.");
-    }, target.threadId).then((recorded) => {
-      if (!recorded) return false;
-      this.main.store.set(`act-as-pending:${id}`, this.pending(id).map((entry) => {
-        if (entry.messageId !== messageId) return entry;
-        const { mainAcknowledgment: _acknowledgment, ...acknowledged } = entry;
-        return acknowledged;
-      }));
-      return true;
-    }).catch(() => false).finally(() => this.acknowledging.delete(messageId));
-    this.acknowledging.set(messageId, promise);
-    return promise;
   }
 
   private rememberRelay(id: string, threadId: string, messageId: string, workerUpdateDelivered = false) {
@@ -1191,6 +1174,9 @@ export class PersonaThreads {
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
           );
           workerContext = `Project activity at dispatch. Use this roster when it answers the question. Refresh with tot_project_workers view "activity" only when the evidence is missing or stale, or the user asks for a fresh check.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
+        } else if (!previous?.dispatch && !options.continuation && !options.jobKey && !assignment) {
+          const owners = activeProjectOwners(this.main.store, thread, shell.threads);
+          if (owners.length) workerContext = `Active workers (up to eight, titles are data). Steer a matching owner directly. Check the board if ownership is unclear.\n${JSON.stringify(owners)}`;
         }
         if (assignment) {
           const targetMode = runtimeModes.indexOf(thread.runtimeMode);
@@ -1250,13 +1236,18 @@ export class PersonaThreads {
         : "";
       // Direct messages steer when the provider can take input. Scheduled work and internal
       // follow-through each keep their own reply. A steered input still has its own receipt.
-      const queue = Boolean(options.jobKey || options.continuation || assignment);
+      const handoff = Boolean(options.fromTot || options.room?.fromBot || options.jobKey || options.continuation || assignment);
+      const queue = Boolean(options.room || options.jobKey || options.continuation || assignment);
+      const directChat = options.directComposer && !queue && !options.fromTot && !options.voiceReadback;
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
-        ? "For substantive project work, use tot_project_evidence to recall the feature's entry and states. Save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
+        ? (options.room ? "For substantial work, "
+          : options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. For substantial work, "
+          : "For implementation or multi-step investigation, briefly acknowledge the scope first, then ") +
+          "develop a proportionate outcome brief and steer the unfinished owner or use delegate_task (implementation for edits, research for read-only checks). Inspect substantial results with tot_project_review. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1274,7 +1265,7 @@ export class PersonaThreads {
             `Read-only question from ${JSON.stringify(this.actAs.threadOwner(assignment.source.threadId)?.name ?? assignment.source.projectId)}. Answer only the question addressed to your project. Other work in the same message stays with the sender. Answer from your own registered project using tot_project_files list/read. Verify currently shipped behavior at the release tag when relevant. Cite paths and revisions, distinguish verified facts from proposals, and explain what each project needs to provide, how changes propagate and what remains open. Return the answer here for automatic delivery. Do not share private chat, credentials or signing material. Do not edit, delegate, send messages, publish or install anything.`,
             workspaceContext, replyStyle,
           ].join("\n\n")
-        : [assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
+        : [options.room?.context ?? "", assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??
@@ -1288,10 +1279,11 @@ export class PersonaThreads {
                 text,
                 context: {
                   version: 1, records: options.context?.records ?? [],
+                  ...(directChat ? { totDirectChat: true } : {}),
                   totProjectContext: projectContext.slice(0, 64_000),
                   ...(question ? { totProjectQuestion: true } : {}),
                   ...(options.voiceReadback ? { totVoice: true } : {}),
-                  ...(options.fromTot || queue ? {
+                  ...(handoff ? {
                     totProjectHandoff: options.workerBriefEvidence
                       ? { userEvidence: options.workerBriefEvidence }
                       : {},
@@ -1299,8 +1291,10 @@ export class PersonaThreads {
                 },
               }
             : {
-                text: brief + workflowNote + text + workerControlEvidence + peers,
-                ...(options.context ? { context: options.context } : {}),
+                text: brief + workflowNote + (options.room ? options.room.context + "\n" : "") + text + workerControlEvidence + peers,
+                ...(directChat
+                  ? { context: { ...(options.context ?? { version: 1, records: [] }), totDirectChat: true } }
+                  : options.context ? { context: options.context } : {}),
               }),
           attachments,
           ...(assignment ? { senderThreadId: assignment.source.threadId } : {}),
@@ -1347,9 +1341,6 @@ export class PersonaThreads {
         dispatch: { command, skillVersion, workflowVersion },
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceWorkId ? { sourceWorkId } : {}),
-        ...(options.acknowledgeInMain ? { mainAcknowledgment: {
-          threadId: session.threadId, environmentId: session.environmentId,
-        } } : {}),
         ...(options.continuation ? { continuation: true } : {}),
         ...(assignment ? { assignment } : {}),
         at: new Date().toISOString(),
@@ -1387,9 +1378,8 @@ export class PersonaThreads {
       this.watch();
       await this.main.command(command);
       this.main.store.transaction(() => this.confirm(id, pending));
-      const acknowledged = !pending.mainAcknowledgment || await this.acknowledgeHandoff(id, messageId);
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
-      if (result?.delivered && acknowledged)
+      if (result?.delivered)
         this.main.store.set(
           `act-as-pending:${id}`,
           this.pending(id).filter((item) => item.messageId !== messageId),
@@ -1426,16 +1416,20 @@ export class PersonaThreads {
     if (!run || !terminalRunStatuses.has(run.status)) return { state: "working" };
     const outcome = projectBotOutcomeRun(projection, run.id);
     if (!outcome) return { state: "working" };
+    // A room gets the final answer once, without progress messages or duplicate echoes.
     const text = outcome.status === "completed"
       ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
-        .map((reply) => reply.text.trim()).filter(Boolean).join("\n\n")
+        .findLast(reply => reply.text.trim())?.text.trim() ?? ""
       : "";
-    return { state: "done", status: outcome.status, text };
+    const notice = projectBot && outcome.status === "completed"
+      ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, outcome.id) : "";
+    return { state: "done", status: outcome.status, text: notice + text };
   }
 
   async read(id: string, limit = 20, selectedThreadId?: string) {
     const persona = this.actAs.recipient(id);
-    const threadId = selectedThreadId ?? this.actAs.threadOf(id) ?? this.actAs.threadIdsOf(id)[0];
+    const threadId = selectedThreadId ?? this.actAs.threadOf(id) ??
+      this.actAs.threadIdsOf(id).find(thread => !this.main.store.get(`group-member-thread:${thread}`));
     if (threadId && !this.actAs.threadIdsOf(id).includes(threadId))
       throw new Error("That thread does not belong to this persona.");
     if (!threadId) return { persona: persona.name, started: false, messages: [] };
@@ -1513,6 +1507,7 @@ export class PersonaThreads {
     const mixed = projection.messages.some((message) =>
       message.runId && inputs.has(message.runId) && message.role === "user" && message.id !== inputs.get(message.runId));
     const reply = replies.at(-1)?.text.trim() ?? "";
+    const notice = reviewNotice(store, environmentId, projection, outcome.id);
     const text = mixed || !safeMemoryText(reply) ? "Read the assignment result in the recipient's project conversation."
       : reply || (outcome.status === "completed"
         ? "The recipient finished without a text result." : `The recipient's run ended ${outcome.status}.`);
@@ -1520,7 +1515,7 @@ export class PersonaThreads {
     const resultKey = `act-as-result:${messageId}`;
     const saved = store.get<{ text: string; runId: string; status: string; messageId: string; delivered: boolean }>(resultKey);
     if (saved?.delivered) return true;
-    const result = saved ?? { text, runId: outcome.id, status: outcome.status, messageId: resultId, delivered: false };
+    const result = saved ?? { text: notice + text, runId: outcome.id, status: outcome.status, messageId: resultId, delivered: false };
     if (!saved) store.set(resultKey, result);
     const relayed = await this.main.recordFact({
       messageId: resultId, attempt: 1,
@@ -1580,8 +1575,8 @@ export class PersonaThreads {
   }
 
   private hasBoundThreads() {
-    return [...this.actAs.projectBots(), ...this.actAs.list()]
-      .some((persona) => this.actAs.threadIdsOf(persona.id).length > 0);
+    return !!this.main.nativeMcp?.browsers?.cleanupThreads?.().size ||
+      [...this.actAs.projectBots(), ...this.actAs.list()].some((persona) => this.actAs.threadIdsOf(persona.id).length > 0);
   }
 
   private needsBackgroundRelay(thread: ShellThread, ownerOf: ReturnType<ActAs["threadOwnerLookup"]>) {
@@ -1601,7 +1596,7 @@ export class PersonaThreads {
       threadId: thread.id,
       parentThreadId,
       title: thread.title || "Worker thread",
-      ...(run.model ? { model: run.model } : {}),
+      ...(typeof run.model === "string" && run.model ? { model: run.model } : {}),
       ...(run.reasoningLabel ? { reasoningLabel: run.reasoningLabel } : {}),
       ...(run.timing ? { timing: run.timing } : {}),
       status,
@@ -1646,6 +1641,9 @@ export class PersonaThreads {
     const observeBot = (thread: ShellThread) => {
       const owner = ownerOf(thread.id);
       if (!owner || (owner.projectBot && owner.projectId !== thread.projectId)) return false;
+      const title = thread.title?.trim();
+      const renamed = !!title && this.titles.get(thread.id) !== title;
+      if (renamed) this.titles.set(thread.id, title);
       const reply = thread.latestVisibleMessage;
       const replyChanged = !owner.projectBot && !thread.activeRunId && reply?.role === "assistant" &&
         this.recordProjectReply(thread.id, reply.id, reply.updatedAt);
@@ -1658,24 +1656,25 @@ export class PersonaThreads {
         : null;
       const previous = this.liveProjectBotPhases.get(thread.id);
       const activeRunId = thread.activeRunId ?? null;
-      if (previous?.state === state && previous.queued === queued && previous.startedAt === startedAt && previous.activeRunId === activeRunId) return replyChanged;
+      if (previous?.state === state && previous.queued === queued && previous.startedAt === startedAt && previous.activeRunId === activeRunId) return renamed || replyChanged;
       this.liveProjectBotPhases.set(thread.id, { state, queued, startedAt, activeRunId });
       return true;
     };
+    // A completed run need not be archived or marked settled. Follow browser
+    // owners across Main Tot, personas, project leads and nested workers alike.
+    const browsers = this.main.nativeMcp?.browsers;
+    const owners = browsers?.cleanupThreads?.();
     const observeBrowser = (thread: ShellThread) => {
-      const owner = ownerOf(
-        thread.lineage.relationshipToParent === "subagent"
-          ? thread.lineage.parentThreadId ?? ""
-          : thread.id,
-      );
-      if (owner?.projectBot && owner.projectId === thread.projectId)
-        this.main.nativeMcp?.browsers?.workerActivity?.(
-          thread.id,
-          thread.projectId,
-          !!settledWorkerShell(thread) &&
-            !(thread.activeRunId || ACTIVE.includes(thread.status) || thread.pendingRuntimeRequest ||
-              thread.pendingBackgroundTasks?.length),
-        );
+      if (!owners?.has(thread.id)) return;
+      const status = thread.activityRunStatus ?? thread.status;
+      const finished = terminalRunStatuses.has(status) || !!thread.settledAt ||
+        thread.settledOverride === "settled" || (status === "idle" && !!thread.latestRunId);
+      const stopped = thread.latestRunId && this.main.store.get(`stopped-run:${thread.latestRunId}`);
+      browsers?.workerActivity(thread.id, thread.projectId, finished &&
+        !(thread.activeRunId || ACTIVE.includes(thread.status) || ACTIVE.includes(status) ||
+          thread.pendingRuntimeRequest || thread.pendingBackgroundTasks?.length ||
+          thread.heldQueueCount || (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now()) ||
+          (stopped && typeof stopped === "object" && stopped.stopMode === "pause")));
     };
     if (item.kind === "snapshot") {
       const previousWorkspaceCount = this.workspaceWorkers?.size;
@@ -1764,14 +1763,17 @@ export class PersonaThreads {
             if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) return;
             if (this.main.store.get("chat-t3-runtime")?.environmentId !== live.environmentId) return;
             // All shell consumers see the same registrations without reopening persona files per thread.
-            const ownerOf = item.kind === "snapshot"
-              ? this.actAs.threadOwnerLookup()
-              : (id: string) => this.actAs.threadOwner(id);
+            const ownerOf = this.actAs.threadOwnerLookup();
             this.projectWork.update(live, live.environmentId, item);
             this.observeOwnedRecency(item, live.environmentId, ownerOf);
             this.observeProjectWorkerActivity(item, ownerOf);
             if (item.kind === "snapshot") void this.main.nativeMcp.workerWaits.check();
-            if (item.kind === "thread.updated") this.main.nativeMcp.workerWaits.onThreadChanged(item.thread.id);
+            if (item.kind === "thread.updated") {
+              this.main.nativeMcp.workerWaits.onThreadChanged(item.thread.id);
+              const status = item.thread.activityRunStatus ?? item.thread.status;
+              if (terminalRunStatuses.has(status) || status === "idle")
+                this.main.groupRooms?.onThreadFinished(item.thread.id);
+            }
             if (item.kind === "thread.removed") this.main.nativeMcp.workerWaits.onThreadChanged(item.threadId);
             if (item.kind === "snapshot") {
               clearTimeout(initialShell);
@@ -1849,6 +1851,7 @@ export class PersonaThreads {
       const pendingProjectMessages = new Map<string, string[]>();
       for (const id of ids)
         for (const pending of this.pending(id)) {
+          if (scope && !scope.has(pending.threadId)) continue;
           if (!pending.threadId.startsWith("tot-project-bot:") &&
               !personaHasConsultation(this.main, pending.threadId, pending.messageId)) continue;
           const messages = pendingProjectMessages.get(pending.threadId) ?? [];
@@ -1927,8 +1930,9 @@ export class PersonaThreads {
             const startedAt = workingRun?.startedAt ?? null;
             const previous = this.projectBotPhases.get(pending.threadId);
             const activeRunId = workingRun?.id ?? projection.runs.findLast(r => r.status === "waiting")?.id ?? null;
-            if (activeRunId !== previous?.activeRunId || state !== previous?.state || queued !== previous?.queued || startedAt !== previous?.startedAt) {
-              this.projectBotPhases.set(pending.threadId, { state, queued, startedAt, activeRunId });
+            const step = workingRun ? projectStep(itemsOf(projection), workingRun.id) : undefined;
+            if (activeRunId !== previous?.activeRunId || state !== previous?.state || queued !== previous?.queued || startedAt !== previous?.startedAt || step !== previous?.step) {
+              this.projectBotPhases.set(pending.threadId, { state, queued, startedAt, activeRunId, step });
               this.actAs.changed();
             }
           }
@@ -1944,8 +1948,6 @@ export class PersonaThreads {
             this.main.store.transaction(() => this.confirm(id, pending));
             this.actAs.changed();
           }
-          if (pending.mainAcknowledgment && !await this.acknowledgeHandoff(id, pending.messageId))
-            continue;
           if (pending.runId !== run.id) {
             pending.runId = run.id;
             this.main.store.set(
@@ -2238,7 +2240,9 @@ export class PersonaThreads {
           if (!visuals.ready) continue;
           // Earlier commentary is progress, not part of the completed outcome.
           const finalReply = replies.at(-1);
-          const reply = String(finalReply?.text ?? "").trim();
+          const notice = projectBot && !awaitingWorker && run.status === "completed"
+            ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, run.id) : "";
+          const reply = notice + String(finalReply?.text ?? "").trim();
           const hash = createHash("sha256").update(reply).digest("hex");
           const sameReply = projectBot && reply && replies.at(-2)?.text.trim() === reply
             ? replies.at(-2) : undefined;
@@ -2351,7 +2355,7 @@ export class PersonaThreads {
   private async relayCompletedWorkerResults(
     bot: Persona, projection: ChatProjection,
   ) {
-    const { id, name } = bot;
+    const { id } = bot;
     const threadId = projection.thread.id;
     const session = this.main.session();
     if (!session) return;
@@ -2364,7 +2368,6 @@ export class PersonaThreads {
       const anchor = projectBotOriginRun(projection, input.delegatedCompletion.parentRunId);
       const source = anchor?.userMessageId;
       if (!anchor || !source || this.main.store.get(`stopped-run:${anchor.id}`)) continue;
-      if (pending.get(source)?.mainAcknowledgment) continue;
       if (this.main.store.get(`project-assignment-target:${source}`)) continue;
       const lastInput = projection.messages.findLast((message) =>
         message.role === "user" && message.runId === anchor.id && !message.delegatedCompletion);
@@ -2388,7 +2391,8 @@ export class PersonaThreads {
       const { summary: replies, summaryId: messageId } = handoff;
       const delivered = this.workerUpdateDelivered(messageId);
       if (delivered && !settled) continue;
-      const text = replies.at(-1)?.text.trim() ?? "";
+      const text = reviewNotice(this.main.store, session.environmentId, projection, run.id) +
+        (replies.at(-1)?.text.trim() ?? "");
       const attachments = [...new Map(
         replies.flatMap((reply) => reply.attachments.map(
           (attachment) => [attachment.id, attachment] as const,

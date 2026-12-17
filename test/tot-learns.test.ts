@@ -123,6 +123,9 @@ test("workers start with preferences and project direction, not other projects' 
   rememberFact(store, { key: "style.tests", category: "preference", value: "Run focused tests only", source: { kind: "user", reference: "r1" } });
   rememberFact(store, { key: "release.day", category: "decision", value: "Release moves to Friday", projectId: "p", source: { kind: "user", reference: "r2" } });
   rememberFact(store, { key: "owner.name", category: "profile", value: "Pat", source: { kind: "user", reference: "r3" } });
+  rememberFact(store, { key: "coordination", category: "preference", value: "Tot manages background work", source: { kind: "user", reference: "r4" } });
+  assert.equal(workerMemoryBrief(store, "p", "Refresh the Tot intro"), "");
+  assert.equal(workerMemoryBrief(store, "p", "Tot"), "");
   const brief = workerMemoryBrief(store, "p", "release tests");
   assert.equal(workerMemoryBrief(store, "p", "bananas"), "");
   assert.match(brief, /Run focused tests only/);
@@ -235,4 +238,25 @@ test("review dates apply to project direction while enduring preferences remain 
   changeMemory(store,{ projectId:e.scope,key:e.key,date:e.date,previousValue:e.value,status:e.status,action:"confirm" });
   assert.equal(page().length,0);
   assert.ok(memoryPage(store,new URLSearchParams({ view:"current" })).entries.find(e => e.key === "project")?.source?.confirmedAt);
+});
+
+test("quality standards follow the user while local corrections and automated handoffs stay scoped", t => {
+  const store = fixture(t);
+  store.set("discovery", { projects: [{ id: "p", title: "Billing" }, { id: "q", title: "Reports" }],
+    providers: [], environmentId: "env" });
+  const general = "For every product demo I want real interactions.";
+  const local = "Use the teal demo theme for Billing.";
+  const save = (projection: ChatProjection, value: string, scope: string) => projectMemory(store, projection, {
+    action: "remember", category: "preference", key: "style.demo." + scope, preferenceScope: scope,
+    value, evidence: value,
+  });
+  const wake = said(general);
+  wake.messages[0]!.createdBy = "agent";
+  assert.throws(() => save(wake, general, "user"), /exact words/);
+  save(said(general), general, "user");
+  save(said(local), local, "project");
+  assert.match(workerMemoryBrief(store, "p", "product demo"), /teal/);
+  const next = workerMemoryBrief(store, "q", "product demo");
+  assert.match(next, /real interactions/);
+  assert.doesNotMatch(next, /teal|Billing/);
 });

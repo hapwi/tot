@@ -64,6 +64,52 @@ test("the local host accepts its desktop browser while the Chat runtime is still
   });
   const [[phase]] = await Promise.all([once(child, "message"), ready]);
   assert.equal(phase, "runtime starting");
+  const root = await fetch(base + "/");
+  assert.equal(root.status, 200);
+  assert.equal(root.headers.get("cache-control"), "no-store");
+  assert.match(root.headers.get("content-type") ?? "", /^text\/plain/);
+  assert.match(await root.text(), /Open Tot on your desktop or iPhone/);
+  for (const retired of [
+    "/index.html",
+    "/code",
+    "/manifest.webmanifest",
+    "/manifest-light.webmanifest",
+    "/push-worker.js",
+    "/theme-init.js",
+  ]) {
+    const response = await fetch(base + retired, { redirect: "manual" });
+    assert.equal(response.status, 404, retired);
+  }
+  for (const [path, method] of [
+    ["/api/push", "GET"],
+    ["/api/push/focus", "POST"],
+    ["/api/push/subscribe", "POST"],
+    ["/api/push/unsubscribe", "POST"],
+  ]) {
+    const response = await fetch(base + path, { method, redirect: "manual" });
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.get("set-cookie"), null);
+  }
+  const nativePush = await fetch(base + "/api/push/native");
+  assert.equal(nativePush.status, 200);
+  assert.equal((await nativePush.json()).subscribed, false);
+  const oauth = await fetch(base + "/oauth/apps/callback");
+  assert.equal(oauth.status, 200);
+  assert.equal(oauth.headers.get("cache-control"), "no-store");
+  assert.match(oauth.headers.get("content-security-policy") ?? "", /script-src 'nonce-/);
+  assert.match(await oauth.text(), /Finishing your connection/);
+
+  const events = await fetch(base + "/api/events?chatUpdates=1", {
+    signal: AbortSignal.timeout(3000),
+  });
+  assert.equal(events.headers.get("content-type"), "text/event-stream");
+  const stream = events.body!.getReader();
+  try {
+    assert.match(new TextDecoder().decode((await stream.read()).value), /data: ready\n\n/);
+  } finally {
+    await stream.cancel();
+  }
+
   const identity = await fetch(base + "/api/machines?identity=1");
   assert.equal(identity.status, 200);
   const { instanceId } = await identity.json();

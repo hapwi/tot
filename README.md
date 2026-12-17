@@ -98,7 +98,7 @@ Settings → **Apps & connections** searches supported provider-native catalogs 
 
 Tot’s [shared skill library](docs/shared-skills.md) keeps the same pinned instructions, references and scripts available to Tot, personas, project bots and native workers across providers.
 
-Each Tot Desktop instance opens and controls its own local Browser tabs and logins, including a Mac connected to a Linux backend. Tot and personas use the browser on the requesting device. Native interaction is immediate and requires no viewer takeover. Phone and PWA requests use a connected desktop browser in the background, preferring the hosting workstation. In the Work browser, **Sign in privately** keeps the tab out of Tot's browser tools while using the same local session. Rune's WebKit browser does not use the older Electron cookie importer, password store, or Mac passkey bridge. See [browser login support](docs/browser-login-support.md) for platform limits.
+Each Tot Desktop instance opens and controls its own local Browser tabs and logins, including a Mac connected to a Linux backend. Tot and personas use the browser on the requesting device. Native interaction is immediate and requires no viewer takeover. Requests from the native iPhone app use a connected desktop browser in the background, preferring the hosting workstation. In the Work browser, **Sign in privately** keeps the tab out of Tot's browser tools while using the same local session. Rune's WebKit browser does not use the older Electron cookie importer, password store, or Mac passkey bridge. See [browser login support](docs/browser-login-support.md) for platform limits.
 
 Long conversations load in bounded pages and restore compact snapshots while keeping older history and cursor-based reconnect. See the [implementation and measured fixture limits](docs/performance/connect-thread-performance.md).
 
@@ -106,8 +106,8 @@ Long conversations load in bounded pages and restore compact snapshots while kee
 
 Tot has versioned desktop downloads. On supported desktop platforms, choose whether this computer hosts Tot or connects to an existing Tot. The host keeps the conversation and private state and runs Tot's configured provider. A published package does not prove setup on your device.
 
-1. Obtain the matching Linux x64 AppImage or Apple Silicon Mac client from the [latest stable release](https://github.com/hapwi/tot/releases/latest). The repository and downloads may require access. Intel Mac and universal builds are unsupported.
-2. Choose **Host on this computer** or **Connect to existing Tot** during desktop onboarding. Linux and Apple Silicon Mac can host locally or connect to an existing Tot. Web and phone connect to the chosen host's conversation and private state; they do not need another backend or their own provider installation.
+1. Download the Linux x64 AppImage or Apple Silicon Mac DMG from the [latest stable release](https://github.com/hapwi/tot-releases/releases/latest). On Mac, open the DMG and drag Tot into Applications. Intel Mac and universal builds are unsupported.
+2. Choose **Host on this computer** or **Connect to existing Tot** during desktop onboarding. Linux and Apple Silicon Mac can host locally or connect to an existing Tot. The native iPhone app connects to the chosen host's conversation and private state. It does not need another backend or its own provider installation.
 3. Configure a usable provider on the Tot host and select Tot's model. Provider configuration and authentication are distinct. A remote regular-T3 connection does not supply remote provider execution or transferable logins.
 4. Open **Settings → Projects** to add repository folders on the Tot host. The desktop folder picker is available on the host computer; remote clients enter a host-folder path. Existing connected local T3 repositories import automatically on activation, with retry and per-folder errors in Projects settings.
 
@@ -117,7 +117,7 @@ For a first request:
 
 The current [installer source](scripts/install.sh) supports an explicit version and local or private HTTPS artifact sources, with manifest and checksum checks. It never publishes. Host provisioning and device approval are separate from downloading a client. The desktop app owns hosting on Linux and macOS. See [host app lifecycle](docs/app-host-lifecycle.md) for window close, Quit, and moving an older system-service installation under the app.
 
-The [desktop](docs/desktop-install.md), [managed runtime](docs/managed-runtime.md), and [hosted-interface](docs/hosted-setup.md) guides describe setup and its acceptance limits. Match instructions to your selected release and current scripts. A complete fresh-machine walkthrough, new-device pairing, and browser-download Mac quarantine acceptance were not verified for this README. Embedded browsing is desktop-only; host-side Files, Git, and shipment inspection of remote worker computers remains unavailable.
+The [desktop](docs/desktop-install.md) and [managed runtime](docs/managed-runtime.md) guides describe setup and its acceptance limits. Match instructions to your selected release and current scripts. A complete fresh-machine walkthrough, new-device pairing, and browser-download Mac quarantine acceptance were not verified for this README. Embedded browsing is desktop-only; host-side Files, Git, and shipment inspection of remote worker computers remains unavailable.
 
 ## License
 
@@ -137,7 +137,9 @@ Current source requires **Node.js 24+**, [Vite+](https://viteplus.dev) (`vp`) an
 The current package scripts include:
 
 ```sh
-vp run build          # companion frontend
+vp run test           # lint, type checks, Rust Clippy, Node and Rune tests, plus iOS build on Mac
+vp run test:unit      # Node tests only
+vp run build          # embedded Office viewer assets
 vp run chat:build     # pinned Tot Chat backend
 vp run start         # companion service, default port 4317
 vp run desktop            # open the native Rune workspace
@@ -147,7 +149,7 @@ vp run desktop:build:mac  # package on an Apple Silicon Mac
 vp run desktop:verify linux-x64  # verify staged Linux release assets
 ```
 
-These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `vp run dev` runs the Vite+ dev server; `vp run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
+These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `vp run dev:server` watches the Node service. For native UI development use `vp run desktop:dev`. Older guides for the standalone web interface do not apply to this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
 
 ### Test a desktop PR before release
 
@@ -175,7 +177,7 @@ config. The host stays on Linux when the Mac window closes.
 
 The [environment example](.env.example) lists optional settings. `TOT_PORT` defaults to `4317`. `TOT_DATA_DIR` defaults to `$XDG_DATA_HOME/tot` or `~/.local/share/tot` and contains private conversation and authorization state. Keep it outside source control and shared artifacts. Keep logins and pairing credentials out of chat.
 
-Local use does not require a hosted frontend. [Optional hosted-interface setup](docs/hosted-setup.md) describes a static client connected to an existing private Tot host. Remote access needs the configured private HTTPS origin, scoped client access and reachable callback addresses. A remote regular-T3 connection supports worker orchestration, but its reported checkout paths do not establish local file access.
+Tot does not serve a standalone browser or Home Screen app. The host still serves the API and the document viewer used by native clients. Remote access needs the configured private HTTPS origin, scoped client access and reachable callback addresses. A remote regular-T3 connection supports worker orchestration, but its reported checkout paths do not establish local file access.
 
 </details>
 

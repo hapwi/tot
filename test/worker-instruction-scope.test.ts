@@ -127,6 +127,7 @@ test("private children sharing Tot's workspace receive an execution role rather 
       assert.match(value, /private execution worker, not its coordinator/);
       assert.match(value, /Perform the assigned task yourself/);
       assert.match(value, /Do not delegate again unless this assignment explicitly requests it/);
+      assert.match(value, /Continue past partial results until done or blocked/);
       assert.ok(Buffer.byteLength(value) < 1000);
     }
   assert.match(text("mcp:project", "/projects/example"), /Tot project worker/);

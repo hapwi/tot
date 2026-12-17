@@ -148,7 +148,9 @@ pub(super) fn chip(s: &State, c: &Colors) -> El {
         .help(if cfg!(target_os = "macos") { "Saved prompts · ⌘S to save draft" } else { "Saved prompts · Ctrl+S to save draft" })
         .child(crate::icons::steady(&crate::icons::ARCHIVE, 15., if open { c.text } else { c.secondary }))
         .on_press(toggle);
-    if open { chip.fill(c.active) } else { chip }
+    chip.gradient(if open { c.active } else { c.raised }, c.card)
+        .border_gradient(1., c.edge_top, c.edge)
+        .shadow(1., 2., c.shadow.alpha(if c.dark { 0.35 } else { 0.09 }))
 }
 
 /// Saved prompts float above the composer, as the model picker does.
@@ -232,17 +234,15 @@ pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
         .child(label("Save draft", META, if save_disabled { c.muted } else { c.text }))
         .on_press(save);
     if !save_disabled {
-        save_btn = save_btn
-            .fill(c.raised)
-            .border_gradient(1., c.edge_top, c.edge)
+        save_btn = super::selected_fill(save_btn, c)
             .hover_fill(c.hover)
             .focus_fill(c.hover);
     }
     let header = row().w_full().h(40.).pl(14.).pr(8.).items_center()
-        .child(label("Saved prompts", super::LABEL, c.text).grow(1.))
+        .child(label("Saved prompts", crate::desktop_surfaces::ui::SECTION_TITLE, c.text).grow(1.))
         .child(save_btn);
-    let inset_entries = super::well(
-        col().w_full().shrink().min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list),
+    let inset_entries = super::list_well(
+        col().w_full().shrink().min_h(0.).scroll_edge_fade(10.).scroll(ScrollSpec { stick_bottom: false }).child(list),
         c,
         10.,
     )
@@ -256,4 +256,29 @@ pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
         panel = panel.child(label(note, META, c.secondary).wrap().px(14.).py(8.).border_sides([1., 0., 0., 0.], c.edge_soft));
     }
     super::composer_model::floating(panel, c, 12.)
+}
+
+#[cfg(test)]
+#[test]
+fn saved_prompts_keep_their_anchor_during_entry() {
+    use crate::tests::{capture_surface, find, settle, state};
+    let mut s = state("http://127.0.0.1:1", false);
+    s.stash.entries = ["Check the release notes", "Summarize the open pull requests", "Review the project status"]
+        .iter().enumerate().map(|(i, prompt)| Arc::new(serde_json::from_value(
+            serde_json::json!({"id": i.to_string(), "prompt": prompt})
+        ).unwrap())).collect();
+    let mut rt = rune::Runtime::new(s, super::view, (920., 640.), rune::Env::new(true, 1.));
+    settle(&mut rt);
+    let composer = find(&rt, "composer").unwrap();
+    rt.state.stash.open = true;
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    let first = find(&rt, "saved-prompts").unwrap();
+    settle(&mut rt);
+    let panel = find(&rt, "saved-prompts").unwrap();
+    assert_eq!(find(&rt, "composer").unwrap(), composer);
+    assert_eq!(first[2..], panel[2..]);
+    assert!((first[1] - panel[1]).abs() <= 5.1);
+    assert!(panel[1] + panel[3] <= composer[1]);
+    capture_surface(&mut rt, "prompts", 920, 640);
 }

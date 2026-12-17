@@ -175,7 +175,12 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv, Path.Pat
           enabled,
           config,
         },
-        { onUsageLimits: (update) => snapshot.applyUsageLimits(update) },
+        {
+          onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+          acceptsAudio: (slug) => snapshot.getSnapshot.pipe(
+            Effect.map(({ models }) => models.some((m) => m.slug === slug && m.supportsAudioInput === true)),
+          ),
+        },
       ).pipe(
         Effect.mapError(
           (cause) =>

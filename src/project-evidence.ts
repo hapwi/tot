@@ -31,7 +31,7 @@ const text = (maxLength: number) => ({ type: "string", maxLength });
 export const projectEvidenceTool: McpTool = {
   name: "tot_project_evidence",
   description:
-    "Project-scoped feature and verification notes. Recall with a feature name or key on substantive changes. Map a feature from inspected source with its user entry, meaningful state transitions, and repository source/driver path. Record a concrete user correction once using its exact current words and a stable issue key; reuse that key on recurrence. Do not count reminders, retries or status checks as new corrections. Assess a correction as check only when a repository check exists, or judgment with a reason. Notes are not live proof or permission. Avoid secrets and private transcripts.",
+    "Project-scoped feature and verification notes. Recall with a feature name or key on substantive changes. Map a feature from inspected source with its user entry, meaningful state transitions, and repository source/driver path. Record a concrete user correction once using its exact current words and a stable issue key; reuse that key on recurrence. Do not count reminders, retries or status checks as new corrections. On recurrence, distinguish a local constraint from a durable user standard. Save the latter with tot_project_memory and exact supporting words only if it applies across projects. Assess a correction as check only when a repository check exists, or judgment with a reason. Notes are not live proof or permission. Avoid secrets and private transcripts.",
   inputSchema: {
     type: "object",
     properties: {
@@ -62,6 +62,7 @@ const slot = (projectId: string) => `project-evidence:${projectId}` as const;
 const available = (store: Store, projectId: string) =>
   projectId !== "__workspace__" && store.get("discovery")?.projects.some((p) => p.id === projectId);
 const clean = (value: unknown, max: number): value is string =>
+  // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
   safeMemoryText(value) && value.length <= max && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
 const keyPattern = /^[a-z0-9][a-z0-9.-]{0,79}$/;
 function field(value: unknown, max: number, label: string) {

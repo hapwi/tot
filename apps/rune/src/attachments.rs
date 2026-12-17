@@ -226,7 +226,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
         }
     }
 
-    fn add_bytes(
+    pub(crate) fn add_bytes(
         &mut self, page: P, name: &str, mime: &'static str, bytes: Arc<[u8]>,
         host: &Host, wake: Option<&Waker>,
     ) -> Option<String> {
@@ -369,6 +369,14 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
             && entries
                 .iter()
                 .all(|i| matches!(i.status, DraftStatus::Ready(_)))
+    }
+
+    /// A room post can finish after more files have been added to the next draft.
+    pub fn forget_sent(&mut self, page: &P, sent: &[Attachment]) {
+        if let Some(entries) = self.pages.get_mut(page) {
+            entries.retain(|entry| !matches!(&entry.status, DraftStatus::Ready(file) if sent.contains(file)));
+            if entries.is_empty() { self.pages.remove(page); }
+        }
     }
 
     /// Takes `page`'s uploaded files, in order, for sending. Empty unless all are uploaded.

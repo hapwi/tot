@@ -11,6 +11,7 @@ export interface TaskPullRequestLink {
   taskId: string;
   url: string;
   linkedAt: string;
+  pendingWorkerLink?: { environmentId: string; threadId: string; workerId: string; scope: string };
   /** Only a worker link created by this task association may be removed with it. */
   workerLink?: { threadId: string; environmentId: string };
 }
@@ -31,6 +32,11 @@ export interface OwnPullRequests {
   linkWorker?(
     taskId: string,
     pr: ReturnType<typeof parse>,
+    options?: {
+      pending?: TaskPullRequestLink["pendingWorkerLink"];
+      remember(workerId: string, scope: string): void;
+      current(): boolean;
+    },
   ): Promise<{ threadId: string; created: boolean } | undefined>;
   unlinkWorker?(threadId: string, pr: ReturnType<typeof parse>): Promise<void>;
 }
@@ -135,33 +141,10 @@ export async function taskPullRequest(
       ...taskPullRequestLinks(store),
       { prId, taskId, url: reference.url, linkedAt: new Date().toISOString() },
     ]);
-  let workerLinkError: string | undefined;
-  if (!saved?.workerLink && own.linkWorker) {
-    try {
-      const worker = await own.linkWorker(taskId, reference);
-      const links = taskPullRequestLinks(store);
-      if (
-        worker &&
-        (worker.created ||
-          links.some(
-            (link) =>
-              link.prId === prId &&
-              link.workerLink?.environmentId === own.environmentId &&
-              link.workerLink.threadId === worker.threadId,
-          ))
-      )
-        store.set(
-          "task-pr-links",
-          links.map((link) =>
-            link.prId === prId && link.taskId === taskId
-              ? { ...link, workerLink: { threadId: worker.threadId, environmentId: own.environmentId } }
-              : link,
-          ),
-        );
-    } catch (error) {
-      workerLinkError = errorMessage(error);
-    }
-  }
+  const association = taskPullRequestLinks(store).find(
+    (link) => link.prId === prId && link.taskId === taskId,
+  );
+  const workerLinkError = association && await syncWorkerLink(store, own, association);
   forgetPullRequestCheck(store, work.id);
   await sync(work.id);
   return {
@@ -171,4 +154,53 @@ export async function taskPullRequest(
     guidance:
       "This only tells Tot which task to wake when the pull request's checks or review change. It is never authority to merge, ship or take any external action.",
   };
+}
+
+const linking = new WeakSet<Store>();
+
+async function syncWorkerLink(store: Store, own: OwnPullRequests, record: TaskPullRequestLink) {
+  if (record.workerLink || !own.linkWorker) return;
+  const pending = record.pendingWorkerLink;
+  if (pending && (own.environmentId !== pending.environmentId || own.threadId !== pending.threadId)) return;
+  const matches = (link: TaskPullRequestLink) => link.taskId === record.taskId &&
+    link.prId === record.prId && link.linkedAt === record.linkedAt && !link.workerLink;
+  const current = () => taskPullRequestLinks(store).some(matches);
+  const update = (change: Partial<TaskPullRequestLink>) => {
+    const links = taskPullRequestLinks(store);
+    if (links.some(matches))
+      store.set("task-pr-links", links.map(link => matches(link) ? { ...link, ...change } : link));
+  };
+  try {
+    const worker = await own.linkWorker(record.taskId, parse(record.url), {
+      pending,
+      current,
+      remember: (workerId, scope) => update({ pendingWorkerLink: {
+        workerId, scope, environmentId: own.environmentId, threadId: own.threadId,
+      } }),
+    });
+    const owned = worker && (worker.created || taskPullRequestLinks(store).some(link =>
+      link.prId === record.prId && link.workerLink?.environmentId === own.environmentId &&
+      link.workerLink.threadId === worker.threadId));
+    if (owned || pending || taskPullRequestLinks(store).find(matches)?.pendingWorkerLink)
+      update({
+        pendingWorkerLink: undefined,
+        ...(owned && worker ? { workerLink: { threadId: worker.threadId, environmentId: own.environmentId } } : {}),
+      });
+  } catch (error) {
+    return errorMessage(error);
+  }
+}
+
+// Resume only an explicit association interrupted after the exact worker was identified.
+export async function retryWorkerLinks(store: Store, own: OwnPullRequests | null) {
+  if (!own || linking.has(store)) return;
+  linking.add(store);
+  try {
+    for (const record of taskPullRequestLinks(store)) {
+      if (record.pendingWorkerLink && !record.workerLink)
+        await syncWorkerLink(store, own, record);
+    }
+  } finally {
+    linking.delete(store);
+  }
 }

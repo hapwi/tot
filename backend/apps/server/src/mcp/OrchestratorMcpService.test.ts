@@ -1402,7 +1402,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
-  it.effect("delegation uses a project-enabled provider and gives project bots a separate worker default", () =>
+  it.effect("delegation uses project-enabled providers and inherits unless the worker has a target", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");
       const botThreadId = ThreadId.make("tot-project-bot:mcp-providers");
@@ -1438,7 +1438,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           getThreadRecords: (threadId) => {
             if (threadId === childThreadId) return Effect.succeed(childProjection);
             const base = parentProjection(delegated ? [{ ...task, threadId }] : [], {
-              instanceId: codexInstanceId,
+              instanceId: threadId === botThreadId ? altInstanceId : codexInstanceId,
               model: terra,
             });
             return Effect.succeed({ ...base, thread: { ...base.thread, id: threadId } });
@@ -1500,6 +1500,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const task = {
           task: "Summarize the diff.",
+          role: "research" as const,
           mode: "async" as const,
         };
         const regular = yield* service.delegateTask(scope, {
@@ -1513,15 +1514,15 @@ describe("OrchestratorMcpService provider resolution", () => {
         });
         const explicit = yield* service.delegateTask(botScope, {
           ...task,
-          target: { providerInstanceId: altInstanceId, model: terra },
+          target: { providerInstanceId: altInstanceId, model: sol },
           clientRequestId: "delegate-project-bot-explicit",
         });
         assert.deepEqual([regular.status, botDefault.status, explicit.status], ["running", "running", "running"]);
         const commands = (yield* Ref.get(dispatched)) as { modelSelection: unknown }[];
         assert.deepEqual(commands.map((command) => command.modelSelection), [
           { instanceId: altInstanceId, model: terra },
-          { instanceId: altInstanceId, model: sol },
           { instanceId: altInstanceId, model: terra },
+          { instanceId: altInstanceId, model: sol },
         ]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),

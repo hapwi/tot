@@ -38,6 +38,7 @@ pub(super) struct Page {
 impl Page {
     pub fn new(url: &str, title: &str) -> Option<Self> {
         let parsed = reqwest::Url::parse(url).ok()?;
+        if parsed.path() == "/office.html" { return None; }
         if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
             return None;
         }
@@ -121,12 +122,11 @@ impl Library {
     }
 
     pub fn update_recent_title(&mut self, page: Page) -> bool {
-        if let Some(existing) = self.recent.iter_mut().find(|item| item.url == page.url) {
-            if existing.title != page.title {
+        if let Some(existing) = self.recent.iter_mut().find(|item| item.url == page.url)
+            && existing.title != page.title {
                 existing.title = page.title;
                 return true;
             }
-        }
         false
     }
 

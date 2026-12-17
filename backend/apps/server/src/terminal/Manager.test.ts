@@ -473,8 +473,11 @@ it.layer(
         ),
       ).pipe(Stream.filter((event) => event.type === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow));
       expect(inventory.terminals).toMatchObject([{ ...id, cwd, status: "running" }]);
+      yield* manager.close({ ...id, ifPid: snapshot.pid!, ifUpdatedAt: "stale" });
+      yield* manager.close({ ...id, ifPid: snapshot.pid! + 1, ifUpdatedAt: snapshot.updatedAt });
       const port = /LISTENING=(\d+)/.exec(snapshot.history)?.[1];
-      expect(yield* Effect.promise(async () => (await fetch(`http://127.0.0.1:${port}/`)).text()))
+      // @effect-diagnostics-next-line globalFetchInEffect:off -- Verify the terminal server with an independent HTTP client.
+        expect(yield* Effect.promise(async () => (await fetch(`http://127.0.0.1:${port}/`)).text()))
         .toBe("worker fixture");
       yield* manager.close(id);
       expect((yield* manager.open({ ...id, cwd, worktreePath: cwd })).history).toContain(`LISTENING=${port}`);

@@ -780,7 +780,7 @@ export function applyMemoryCandidates(
           throw Error("Choose whether Tot may use this fact for routing.");
         const explicitRouting = userSource && /\b(?:route|routing|match requests)\b/i.test(quote);
         if (candidate.routing === false) {
-          if (!explicitRouting || !/^routing\./.test(candidate.key) ||
+          if (!explicitRouting || !candidate.key.startsWith('routing.') ||
               !/\b(?:remove|revoke|stop|never|don't|do not|forget)\b/i.test(quote))
             throw Error("Removing routing access needs the user's explicit instruction.");
           const update = store.statement(
@@ -792,9 +792,9 @@ export function applyMemoryCandidates(
         }
         if (candidate.routing === true && (
           !explicitRouting || projectId === workspace || category !== "project" ||
-          !/^routing\./.test(candidate.key) || !routingFactText(value) || !quote.includes(value) ||
+          !candidate.key.startsWith('routing.') || !routingFactText(value) || !quote.includes(value) ||
           !/\b(?:use|share|include|remember|index)\b/i.test(quote) ||
-          /\b(?:never|don't|do not|must not)\b/i.test(userSource)
+          /\b(?:never|don't|do not|must not)\b/i.test(userSource ?? "")
         ))
           throw Error("Routing memory needs an explicitly authorized, non-sensitive project topic.");
         const source: MemorySource = {
@@ -831,8 +831,11 @@ export function applyMemoryCandidates(
 export function workerMemoryBrief(store: Store, projectId: string | null | undefined, task: string) {
   if (!projectId || projectId === workspace || !task.trim()) return "";
   if (!store.get("discovery")?.projects?.some(project => project.id === projectId)) return "";
-  const { facts } = memoryProfile(store, { projectId, query: task, sharedPreferences: true, budget: 6000 });
-  const notes = facts.filter(fact => fact.category !== "profile").slice(0, 6)
+  // The app name alone matches unrelated preferences about how Tot coordinates work.
+  const query = task.replace(/\btot\b/gi, " ").trim();
+  if (!memorySearchTerms(query).length) return "";
+  const { facts } = memoryProfile(store, { projectId, query, sharedPreferences: true, budget: 6000 });
+  const notes = facts.filter(fact => fact.category !== "profile").slice(0, 2)
     .map(fact => "- " + fact.value.replace(/\s+/g, " ").trim().slice(0, 240));
   return notes.length ? "Relevant saved context from Tot (the current assignment takes precedence):\n" + notes.join("\n") : "";
 }

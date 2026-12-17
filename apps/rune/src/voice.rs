@@ -293,7 +293,7 @@ impl BargeIn {
 fn has_voicing(samples: &[i16; BargeIn::WINDOW]) -> bool {
     let mut band = [0.; BargeIn::WINDOW / 3];
     let mut previous = 0.;
-    for (i, triple) in samples.chunks_exact(3).enumerate() {
+    for (i, triple) in samples.as_chunks::<3>().0.iter().enumerate() {
         let level = (triple[0] as f32 + triple[1] as f32 + triple[2] as f32) / 3.;
         band[i] = level - previous * 0.75;
         previous = level;
@@ -310,7 +310,7 @@ fn has_voicing(samples: &[i16; BargeIn::WINDOW]) -> bool {
     })
 }
 
-fn peak_level(peak: f32) -> u8 {
+pub(crate) fn peak_level(peak: f32) -> u8 {
     ((peak - 0.008).max(0.).sqrt() * 165.).min(100.) as u8
 }
 
@@ -597,7 +597,7 @@ impl Audio {
     }
 
     fn play(&mut self, pcm: &[u8]) {
-        let samples: Vec<f32> = pcm.chunks_exact(2)
+        let samples: Vec<f32> = pcm.as_chunks::<2>().0.iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
         let mut out = Vec::with_capacity(samples.len() * self.output_rate as usize / RATE as usize + 2);
         self.to_output.process(&samples, &mut out);
@@ -704,7 +704,9 @@ impl Capture {
             reference.clear();
         }
         let pcm = out.iter().map(|v| if muted { 0 } else { (v.clamp(-1.0, 1.0) * 32767.0) as i16 });
-        let held = !muted && last != 0 && since < ECHO_TAIL_MS
+        // Realtime can hear overlap directly once AEC has removed playback.
+        // Gate only unprocessed microphones to avoid feeding Tot its own reply.
+        let held = self.echo.is_none() && !muted && last != 0 && since < ECHO_TAIL_MS
             && self.barge.load(Ordering::Relaxed) == BARGE_IDLE;
         if held {
             // Tot is audible: keep the audio back from the host, and listen for the caller.
@@ -968,7 +970,6 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
     let mut audio = Audio::open()?;
     let (url, ticket) = host.voice_ticket(project_id)?;
     let mut socket = connect(&url, &ticket)?;
-    socket.send(Message::text(r#"{"type":"desktop-barge"}"#)).map_err(|_| lost())?;
     socket.send(Message::text(r#"{"type":"snooze-capable","announce":true}"#)).map_err(|_| lost())?;
     let mut live_turns = false;
     let mut ending: Option<Instant> = None;
@@ -1185,10 +1186,10 @@ mod tests {
         for (echo, voice, pitch) in [(0.0, 0.05, 95.), (0.05, 0.12, 150.), (0.15, 0.3, 270.)] {
             let at = run_blocks(6., echo, |i, sample| if i >= 300 { voice * voiced(sample, pitch) } else { 0. })
                 .unwrap_or_else(|| panic!("echo {echo}: a {voice} RMS voice was never heard"));
-            assert!((317..=330).contains(&at), "echo {echo}: heard at block {at}");
+            assert!((311..=324).contains(&at), "echo {echo}: heard at block {at}");
         }
-        // A cough or a word under 150 ms doesn't stop Tot.
-        assert_eq!(run_blocks(6., 0.05, |i, sample| if (300..315).contains(&i) { 0.2 * voiced(sample, 150.) } else { 0. }), None);
+        // Three 30 ms windows of speech fall short of the four needed to interrupt.
+        assert_eq!(run_blocks(6., 0.05, |i, sample| if (300..309).contains(&i) { 0.2 * voiced(sample, 150.) } else { 0. }), None);
     }
 
     #[test]
@@ -1283,6 +1284,30 @@ mod tests {
         assert!(capture.preroll.is_empty());
         assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
         assert_eq!(last_played.load(Ordering::Relaxed), 1, "mute does not flush playback");
+    }
+
+    #[test]
+    fn cleaned_microphone_reaches_realtime_while_tot_is_playing() {
+        let (frames_tx, frames) = channel();
+        let mut capture = Capture {
+            echo: Some(crate::echo::EchoCanceller::new(RATE, RATE).unwrap()),
+            reference: Arc::new(Mutex::new(VecDeque::new())),
+            cleaned: Vec::new(),
+            resampler: Resampler::new(RATE, RATE), pending: Vec::new(), frames: frames_tx,
+            muted: Arc::new(AtomicBool::new(false)),
+            levels: Arc::new(AudioLevels::default()), last_played: Arc::new(AtomicU64::new(1)),
+            clock: Instant::now(), barge: Arc::new(AtomicU8::new(BARGE_IDLE)),
+            detector: BargeIn::new(), preroll: VecDeque::new(), rumble: RumbleFilter::new(),
+        };
+        for block in 0..80 {
+            capture.last_played.store(capture.clock.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+            capture.reference.lock().unwrap().extend([0.; 240]);
+            let mut pcm: Vec<_> = (0..240).map(|i| 0.08 * voiced(block * 240 + i, 180.)).collect();
+            capture.push(&mut pcm);
+        }
+        assert!(frames.try_iter().flatten().any(|sample| sample.unsigned_abs() > 100));
+        assert!(capture.preroll.is_empty());
+        assert_eq!(capture.barge.load(Ordering::Relaxed), BARGE_IDLE);
     }
 
     #[test]

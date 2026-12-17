@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { rolldown } from "rolldown";
-import { brandIcons } from "../../../web/src/lib/brand-icons.ts";
+import { rolldown } from "vite/rolldown";
+import { brandIcons } from "../../../native-viewers/src/lib/brand-icons.ts";
 import { nativeThemes } from "./theme-colors.ts";
 
 const destination = process.argv[2];
@@ -23,13 +23,17 @@ await writeFile(resolve(destination, "themes.json"), JSON.stringify(nativeThemes
 // Use the desktop marks as the single source for the named, appearance-aware native assets.
 const catalog = await mkdtemp(resolve(destination, "BrandMarks-"));
 const info = { author: "Tot", version: 1 };
+const catalogFiles = ["Contents.json"];
 await writeFile(resolve(catalog, "Contents.json"), JSON.stringify({ info }));
 for (const [name, brand] of Object.entries(brandIcons)) {
-  const directory = resolve(catalog, name + ".imageset");
+  const imageset = name + ".imageset";
+  const directory = resolve(catalog, imageset);
+  catalogFiles.push(imageset + "/Contents.json");
   await mkdir(directory);
   const images = [];
   for (const mode of ["light", "dark"] as const) {
     const filename = mode + ".svg";
+    catalogFiles.push(imageset + "/" + filename);
     const paths = brand.paths.map((d) => `<path d="${d}" fill="${brand[mode]}"/>`).join("");
     await writeFile(
       resolve(directory, filename),
@@ -55,3 +59,7 @@ for (const [name, brand] of Object.entries(brandIcons)) {
 const target = resolve(destination, "BrandMarks.xcassets");
 await rm(target, { recursive: true, force: true });
 await rename(catalog, target);
+await writeFile(
+  resolve(destination, "BrandMarks.xcfilelist"),
+  catalogFiles.map((file) => "$(TOT_IOS_PREBUILT_PANELS)/BrandMarks.xcassets/" + file + "\n").join(""),
+);

@@ -1,9 +1,9 @@
-import { changedUpdateOffer } from "../desktop/update-offer.ts";
+import { changedUpdateOffer } from "./desktop-support/update-offer.ts";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import type { Store } from "./store.ts";
 import { newerVersion } from "./desktop-releases.ts";
-import { releaseVersion } from "../desktop/release-version.ts";
+import { releaseVersion } from "./desktop-support/release-version.ts";
 
 export type HostAppUpdateState = {
   controller?: {

@@ -551,8 +551,8 @@ fn icon_button(key: &str, name: &str, icon: &'static rune::Icon, c: &Colors) -> 
         .no_window_drag().child(glyph(icon, 15., c.secondary).a11y_hidden())
 }
 
-fn header(docked: bool, c: &Colors) -> El {
-    row().w_full().min_h(52.).pr(12.).pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 14. }).gap(8.).items_center()
+fn header(c: &Colors) -> El {
+    row().w_full().min_h(52.).pr(12.).pl(14.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
 }
 
@@ -567,27 +567,27 @@ fn counts(queue: &Queue, filter: Filter) -> usize {
 
 fn segments(s: &State, c: &Colors) -> El {
     let panel = &s.review;
-    let mut bar = row().w_full().h(32.).padding(3.).gap(2.).radius(9.).continuous_corners().fill(c.well).role("tablist");
+    let mut bar = list_well(row(), c, 11.).w_full().h(36.).padding(4.).gap(2.).role("tablist");
     for filter in Filter::ALL {
         let n = panel.queue.as_ref().map_or(0, |q| counts(q, filter));
         let on = panel.filter == filter;
         let mut tab = row().key(filter.key()).grow(1.).h_full().gap(5.).justify_center().items_center().radius(7.)
             .continuous_corners().cursor(Cursor::Pointer).focusable(true).press_on_return().role("tab").checked(on)
             .label(format!("{} {n}", filter.name()))
-            .child(label(filter.name(), BADGE, if on { c.text } else { c.secondary }).max_lines(1).a11y_hidden());
+            .child(label(filter.name(), if on { crate::desktop_surfaces::ui::META_ON } else { META }, if on { c.text } else { c.secondary.mix(c.text, 0.35) }).max_lines(1).a11y_hidden());
         if n > 0 && filter != Filter::Done {
             tab = tab.child(label(&n.to_string(), BADGE, if on { c.text } else { c.muted }).a11y_hidden());
         }
         tab = tab.on_press(move |s: &mut State| s.review.filter = filter);
-        bar = bar.child(if on { tab.fill(c.card).shadow(1., 3., c.shadow) } else { tab.hover_fill(c.hover) });
+        bar = bar.child(if on { selected_fill(tab, c) } else { tab.hover_fill(c.hover) });
     }
     bar
 }
 
-fn list_view(s: &State, c: &Colors, docked: bool) -> El {
+fn list_view(s: &State, c: &Colors) -> El {
     let panel = &s.review;
     let now = crate::work_area_project::models::now_secs();
-    let mut top = header(docked, c).child(label("Review", LABEL, c.text));
+    let mut top = header(c).child(label("Review", LABEL, c.text));
     if panel.waiting() > 0 {
         top = top.child(chip(&panel.waiting().to_string(), c.on_action, c.action));
     }
@@ -609,7 +609,7 @@ fn list_view(s: &State, c: &Colors, docked: bool) -> El {
             if items.is_empty() {
                 body = body.child(col().w_full().pt(40.).gap(8.).items_center()
                     .child(glyph(&icons::CHECK, 18., c.muted).a11y_hidden())
-                    .child(label(if panel.filter == Filter::ToReview { "All caught up" } else { "Nothing here" }, NAV_ITEM, c.muted)));
+                    .child(label(if !queue.errors.is_empty() { "Some projects couldn’t be checked" } else if panel.filter == Filter::ToReview { "All caught up" } else { "Nothing here" }, NAV_ITEM, c.muted)));
             }
             let mut projects: Vec<(&str, &str, Vec<&Item>)> = Vec::new();
             for item in items {
@@ -644,7 +644,13 @@ fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     let selected = s.review.selected.as_ref() == Some(&item.key);
     let tone = status_tone(&item.status, c);
     // Meta wraps onto a second line instead of clipping words; the title takes two lines.
+    let source = match item.pr.host.as_str() {
+        "origin.cursor.com" => "Cursor",
+        "github.com" => "GitHub",
+        host => host,
+    };
     let mut meta = row().w_full().gap(8.).items_center().min_w(0.).flex_wrap()
+        .child(label(source, META, c.secondary))
         .child(label(&format!("#{}", item.pr.number), CODE_META, c.muted))
         .child(row().gap(3.).items_center()
             .child(label(&format!("+{}", item.additions), CODE_META, c.working.alpha(0.85)))
@@ -807,12 +813,12 @@ fn compose_view(s: &State, compose: &Compose, c: &Colors) -> El {
         .child(footer)
 }
 
-fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: bool) -> El {
+fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
     let panel = &s.review;
     let item = &detail.item;
     let now = crate::work_area_project::models::now_secs();
     let url = item.url.clone();
-    let mut top = header(narrow && docked, c);
+    let mut top = header(c);
     if narrow {
         top = top.child(icon_button("review-back", "Back", &icons::CHEVRON_LEFT, c)
             .on_press(|s: &mut State| s.review.deselect()));
@@ -823,7 +829,7 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool, docked: boo
             .child(label(item.project.title.as_deref().unwrap_or(""), LABEL, c.text).max_lines(1).shrink().min_w(0.))
             .child(label(&format!("#{}", item.pr.number), LABEL, c.muted))
             .child(label(&item.head_branch, CODE_META, c.muted).max_lines(1).shrink().min_w(0.)))
-        .child(icon_button("review-open-github", "Open on GitHub", &crate::hugeicons::EXTERNAL_LINK, c)
+        .child(icon_button("review-open-github", if item.pr.host == "origin.cursor.com" { "Open in Cursor" } else { "Open pull request" }, &crate::hugeicons::EXTERNAL_LINK, c)
             .on_press_tx(move |_: &mut State, tx: &mut Tx| { let _ = tx.open_url(&url); }));
     let actions = actions(s, detail, c);
     let actions_in_header = !narrow;
@@ -984,13 +990,13 @@ fn viewer_view(s: &State, id: &str, c: &Colors) -> El {
 }
 
 /// The whole Review page.
-pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
+pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     let panel = &s.review;
     let narrow = width < 760.;
     let main = if let Some(id) = &panel.viewer {
         Some(viewer_view(s, id, c))
     } else if let Some(detail) = &panel.detail {
-        Some(detail_view(s, detail, c, narrow, docked && narrow))
+        Some(detail_view(s, detail, c, narrow))
     } else if panel.selected.is_some() {
         Some(col().w_full().h_full().center()
             .child(match &panel.detail_error {
@@ -999,10 +1005,10 @@ pub(super) fn page(s: &State, c: &Colors, width: f32, docked: bool) -> El {
             }))
     } else { None };
     let body = if narrow {
-        main.unwrap_or_else(|| list_view(s, c, docked))
+        main.unwrap_or_else(|| list_view(s, c))
     } else {
         row().w_full().h_full().min_h(0.)
-            .child(col().w(360.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c, docked)))
+            .child(col().w(360.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(list_view(s, c)))
             .child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(||
                 col().w_full().h_full().center().child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 22., c.muted).a11y_hidden()))))
     };
@@ -1051,6 +1057,7 @@ mod tests {
         let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));
         rt.on_key = Some(on_key);
         settle(&mut rt);
+        crate::tests::capture_surface(&mut rt, "review", 1200, 800);
         assert_eq!(rt.state.review.waiting(), 2);
         assert!(find(&rt, "review/github.com/me/app#1").is_some());
         assert!(find(&rt, "review/github.com/me/app#3").is_some(), "updated pull requests are back to review");

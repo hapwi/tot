@@ -1,10 +1,6 @@
 // Tot is the default. T3 Code and T3 Chat are adapted from T3 Code's
 // packages/shared/src/themePalettes.ts (MIT, see backend/LICENSE) at
 // commit c48825322d and reduced to the colour roles Tot maps onto its own tokens.
-//
-// The server validates saved choices against this list, src/theme-init.ts paints the first frame from
-// it, and web/src/themes.css is rendered from it by appThemeCss(); test/app-themes.test.ts keeps all
-// three in step.
 
 export const appThemeRoles = [
   "canvas",
@@ -112,28 +108,28 @@ export const bundledThemes = {
       sidebarBorder: "#e4e4e7",
     },
     dark: {
-      canvas: "#0a0a0a",
-      surface: "#1b1c20",
-      surfaceOverlay: "#24252a",
-      text: "#f5f5f5",
-      border: "#313238",
-      input: "#1e1e1e",
-      focus: "#346bf1",
-      accent: "#346bf1",
-      secondary: "#24252a",
-      secondaryForeground: "#f5f5f5",
-      muted: "#24252a",
-      mutedForeground: "#9b9da5",
-      accentSurface: "#141414",
-      accentSurfaceForeground: "#f5f5f5",
-      messageSurface: "#141414",
-      messageAction: "#346bf1",
-      messageActionForeground: "#ffffff",
-      error: "#fb414a",
-      sidebar: "#0e0f12",
-      sidebarForeground: "#f1f3f7",
-      sidebarRowSelected: "#282a30",
-      sidebarBorder: "#2b2d33",
+      canvas: "oklch(0 0 0)",
+      surface: "oklch(0.177638 0 0)",
+      surfaceOverlay: "oklch(0.177638 0 0)",
+      text: "oklch(0.970151 0 0)",
+      border: "oklch(0.213423 0 0)",
+      input: "oklch(0.235031 0 0)",
+      focus: "oklch(0.570912 0.210134 263.99)",
+      accent: "oklch(0.570912 0.210134 263.99)",
+      secondary: "oklch(0.177638 0 0)",
+      secondaryForeground: "oklch(0.970151 0 0)",
+      muted: "oklch(0.177638 0 0)",
+      mutedForeground: "oklch(0.603247 0 0)",
+      accentSurface: "oklch(0.191251 0 0)",
+      accentSurfaceForeground: "oklch(0.970151 0 0)",
+      messageSurface: "oklch(0.191251 0 0)",
+      messageAction: "oklch(0.570912 0.210134 263.99)",
+      messageActionForeground: "oklch(1 0 0)",
+      error: "oklch(0.655108 0.221148 23.473)",
+      sidebar: "oklch(0 0 0)",
+      sidebarForeground: "oklch(0.963768 0.005758 264.532)",
+      sidebarRowSelected: "oklch(0.177638 0 0)",
+      sidebarBorder: "oklch(0.191251 0 0)",
     },
   },
   "t3-chat": {
@@ -245,54 +241,3 @@ export function themeBackground(id: AppThemeId, dark: boolean, phone: boolean): 
 }
 
 /** Tot's tokens and the theme role each takes, following T3 Code's role-to-token mapping. */
-const tokenRoles: [token: string, role: AppThemeRole][] = [
-  ["--background", "canvas"],
-  ["--foreground", "text"],
-  ["--card", "surface"],
-  ["--card-foreground", "text"],
-  ["--tot-floating-surface", "surfaceOverlay"],
-  ["--tot-floating-hover", "accentSurface"],
-  ["--tot-floating-border", "border"],
-  ["--tot-floating-border-hover", "input"],
-  ["--tot-card-border-hover", "input"],
-  ["--popover", "surfaceOverlay"],
-  ["--popover-foreground", "text"],
-  ["--primary", "messageAction"],
-  ["--primary-foreground", "messageActionForeground"],
-  ["--secondary", "secondary"],
-  ["--secondary-foreground", "secondaryForeground"],
-  ["--muted", "muted"],
-  ["--muted-foreground", "mutedForeground"],
-  ["--accent", "accentSurface"],
-  ["--accent-foreground", "accentSurfaceForeground"],
-  ["--message-surface", "messageSurface"],
-  ["--destructive", "error"],
-  ["--border", "border"],
-  ["--input", "input"],
-  ["--ring", "focus"],
-  ["--sidebar", "sidebar"],
-  ["--sidebar-foreground", "sidebarForeground"],
-  ["--sidebar-primary", "messageAction"],
-  ["--sidebar-primary-foreground", "messageActionForeground"],
-  ["--sidebar-accent", "sidebarRowSelected"],
-  ["--sidebar-accent-foreground", "sidebarForeground"],
-  ["--sidebar-border", "sidebarBorder"],
-  ["--sidebar-ring", "focus"],
-];
-
-/**
- * The contents of web/src/themes.css. Each selector has the specificity of one class, the same as
- * :root and .dark in index.css: this sheet loads after index.css, so a theme replaces the base
- * tokens. The saved /customize sheet is adopted after both, so its overrides win.
- */
-export function appThemeCss(): string {
-  const block = (selector: string, colors: AppThemeColors) =>
-    `${selector} {\n${tokenRoles.map(([token, role]) => `  ${token}: ${colors[role]};`).join("\n")}\n}\n`;
-  return [
-    "/* Generated from src/shared/app-themes.ts by appThemeCss(); test/app-themes.test.ts checks it. */\n",
-    ...Object.entries(bundledThemes).flatMap(([id, theme]) => [
-      block(`:where(html:not(.dark))[data-tot-light-theme="${id}"]`, theme.light),
-      block(`:where(html.dark)[data-tot-dark-theme="${id}"]`, theme.dark),
-    ]),
-  ].join("\n");
-}

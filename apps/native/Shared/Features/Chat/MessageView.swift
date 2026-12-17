@@ -189,6 +189,7 @@ struct ResponseView: View {
     @Environment(TotStore.self) private var store
     let workId: String?
     let messages: [ChatMessage]
+    @State private var pendingReveals: Set<String> = []
     /// The speaker of the reply just above; a header names the speaker only where it changes.
     var continues: Speaker? = nil
     var openQuestion: ((String) -> Void)? = nil
@@ -228,11 +229,28 @@ struct ResponseView: View {
     }
     private enum Either { case message(ChatMessage), activity(LiveThread.Activity) }
 
+    private var outputsByAnchor: [String: [ChatMessage]] {
+        var lastTextByRun: [String: Int] = [:]
+        for (index, message) in messages.enumerated() where !message.visibleText.isEmpty {
+            if let run = message.run_id { lastTextByRun[run] = index }
+        }
+        var outputs: [String: [ChatMessage]] = [:]
+        for (index, message) in messages.enumerated() {
+            guard !(message.photos?.isEmpty ?? true) || !(message.artifacts?.isEmpty ?? true) else { continue }
+            let anchor = max(index, message.run_id.flatMap { lastTextByRun[$0] } ?? index)
+            outputs[messages[anchor].id, default: []].append(message)
+        }
+        return outputs
+    }
+
     var body: some View {
         let work = store.work(workId)
         let settled = store.settled(workId)
         let parts = self.parts
         let heads = speakerHeads(parts)
+        let outputs = outputsByAnchor
+        let pending = Set(messages.lazy.filter { $0.streaming == true || pendingReveals.contains($0.id) }.map(\.id))
+        let pendingRuns = Set(messages.lazy.filter { pending.contains($0.id) }.compactMap(\.run_id))
         let leads = Set(zip(messages, messages.dropFirst()).compactMap { message, next -> String? in
             let text = message.visibleText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard message.streaming != true, message.speaker == next.speaker,
@@ -247,10 +265,6 @@ struct ResponseView: View {
                     let text = message.visibleText
                     if heads.contains(message.id), message.personaSetup == nil, !message.isVoiceOverview { SpeakerHeader(speaker: message.speaker) }
                     VStack(alignment: .leading, spacing: 8) {
-                        MessageAttachments(photos: message.photos ?? [], published: true)
-                        ForEach(message.artifacts ?? []) { artifact in
-                            InlineHTMLVisual(reference: artifact.visual, storedArtifact: true)
-                        }
                         if let result = WorkerResult(message) {
                             WorkerResultCard(message: message, result: result)
                         } else if let setup = message.personaSetup {
@@ -259,6 +273,15 @@ struct ResponseView: View {
                             }
                         } else if !text.isEmpty {
                             replyText(message, lead: leads.contains(message.id))
+                        }
+                        ForEach(outputs[message.id] ?? []) { output in
+                            if !pending.contains(output.id), !store.replyRunWorking(output.run_id),
+                               output.run_id.map({ !pendingRuns.contains($0) }) ?? true {
+                                MessageAttachments(photos: output.photos ?? [], published: true)
+                                ForEach(output.artifacts ?? []) { artifact in
+                                    InlineHTMLVisual(reference: artifact.visual, storedArtifact: true)
+                                }
+                            }
                         }
                         if message.personaReply != nil {
                             if let reports = message.workerDetails, !reports.isEmpty {
@@ -290,6 +313,7 @@ struct ResponseView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(messages.first?.isVoiceOverview == true ? "Voice call overview" : speakerName(messages.first?.speaker ?? .tot))
         .accessibilityIdentifier("tot.message.\(messages.first?.id ?? workId ?? "response")")
+        .onPreferenceChange(PendingReplyReveal.self) { [reveals = $pendingReveals] in reveals.wrappedValue = $0 }
     }
 
     private func replyText(_ message: ChatMessage, lead: Bool = false) -> some View {

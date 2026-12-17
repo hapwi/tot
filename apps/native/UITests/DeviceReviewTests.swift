@@ -134,7 +134,7 @@ final class DeviceReviewTests: XCTestCase {
         app.buttons["tot.channels.close"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 8), "Closing Channels should not switch chats")
 
-        let toolbarTeam = app.navigationBars.buttons["tot.channel.team"]
+        let toolbarTeam = app.buttons["tot.channel.team"]
         XCTAssertTrue(toolbarTeam.isHittable)
         toolbarTeam.tap()
         XCTAssertTrue(app.navigationBars["Project team"].waitForExistence(timeout: 8))
@@ -162,10 +162,10 @@ final class DeviceReviewTests: XCTestCase {
         capture("phone-tot-chat")
         openChannels(in: app)
         capture("phone-channels")
-        let search = app.textFields["Find a project…"]
+        let search = app.searchFields["Find a project"]
         XCTAssertTrue(search.isHittable)
         search.tap(); search.typeText("zzzzreviewnomatchingproject")
-        XCTAssertTrue(app.staticTexts["No project channels yet."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["tot.channels.no-results"].firstMatch.waitForExistence(timeout: 8))
         app.buttons["tot.channels.close"].tap()
         XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
 

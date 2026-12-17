@@ -9,7 +9,7 @@ export function stripProjectUpdatePrefix(text: string, streaming = false) {
 export function projectWorkerUpdateKind(message: {
   createdBy?: string | null;
   creationSource?: string | null;
-  notification?: { source: { kind?: string | null }; outcome: string; projectUpdate?: unknown } | null;
+  notification?: { source: { kind?: string | null }; outcome: string; projectUpdate?: unknown } | null | undefined;
 } | undefined) {
   const notice = message?.notification;
   if (message?.createdBy !== "agent" || message.creationSource !== "server" ||

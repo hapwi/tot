@@ -1,5 +1,5 @@
 import type { Store } from "./store.ts";
-import type { WorkSummaryItem } from "../web/src/lib/api.ts";
+import type { WorkSummaryItem } from "../native-viewers/src/lib/api.ts";
 import { taskTab } from "./shared/task-presentation.ts";
 import { taskAcceptanceScope, taskHasLiveWorker } from "./task-acceptance.ts";
 

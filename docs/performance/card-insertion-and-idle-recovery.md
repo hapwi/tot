@@ -4,6 +4,8 @@ The baseline is Tot `ce0b20cd0c6ae50ef0c66f57e303c8fa922fe31b`. This investigati
 
 ## Reproduction and cause
 
+> Historical web-client benchmark. Use the pre-retirement source revision `57fc52792` to rerun these commands; this benchmark does not measure native Tot.
+
 `node scripts/benchmark-card-summary.ts` runs the actual `workerUpdate` parser from the baseline and current source. It alternates five runs per side and compares every returned field, including the complete result body. Fixtures are synthetic. Each card has either ordinary Markdown, a short first paragraph with 50,000 unmatched brackets in its details, or 50,000 unmatched brackets as its first paragraph.
 
 The baseline `plainSummary` eagerly transforms every paragraph before selecting the first nonempty paragraph. Its Markdown-link regular expression retries each unmatched opening bracket against the remaining text. That creates quadratic synchronous work. A separate CPU-profile run with `node --cpu-prof --cpu-prof-dir=out/card-summary scripts/benchmark-card-summary.ts` attributed 19,328 samples to that regular expression. The next busiest reported function had 16 samples. The profile is diagnostic only; its timings are excluded below.

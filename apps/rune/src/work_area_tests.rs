@@ -1179,7 +1179,7 @@ fn terminals_and_changes_leave_the_browser_route_visible_during_resize() {
 }
 
 #[test]
-fn chrome_popovers_cover_the_sidebar_toggle() {
+fn chrome_popovers_clear_the_sidebar_toggle() {
     let mut rt = app(360.);
     rt.key(chord('e', false));
     settle_app(&mut rt);
@@ -1193,17 +1193,33 @@ fn chrome_popovers_cover_the_sidebar_toggle() {
         settle_app(&mut rt);
         let [mx, my, mw, mh] = crate::tests::find(&rt, key).unwrap();
         let [x, y, w, h] = crate::tests::find(&rt, "sidebar-toggle").unwrap();
-        let (x, y) = (x + w / 2., y + h / 2.);
-        assert!(x > mx && x < mx + mw && y > my && y < my + mh, "{key} should cover the toggle");
-        let keys: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).collect();
-        let at = |k: &str| keys.iter().position(|e| e == k).unwrap();
-        assert!(at(key) > at("sidebar-toggle"), "{key} paints under the sidebar toggle");
+        assert!(y + h <= my || x + w <= mx, "{key} should clear the toggle");
+        let (x, y) = (mx + mw / 2., my + mh / 2.);
         let sidebar = rt.state.sidebar;
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle_app(&mut rt);
         assert_eq!(rt.state.sidebar, sidebar, "a press on {key} reached the sidebar toggle");
     }
+}
+
+#[test]
+fn switching_chrome_popovers_leaves_no_overlapping_exiting_card() {
+    let mut rt = app(1440.);
+    settle_app(&mut rt);
+    click_app(&mut rt, "chrome-project-changes");
+    assert!(on(&rt, "changes-menu"));
+
+    // The outside press dismisses Changes. Reopen Terminals before a default
+    // .24 s exit fade would finish, with the same two pointer presses as the workspace.
+    crate::tests::press(&mut rt, "chrome-agent-terminals");
+    rt.frame(0.);
+    crate::tests::press(&mut rt, "chrome-agent-terminals");
+    rt.frame(0.05);
+    assert!(on(&rt, "terminals-menu"));
+    assert!(!rt.elements().iter().any(|node|
+        node.key.as_deref() == Some("changes-menu") && node.opacity * node.layer_opacity > 0.01
+    ), "the old card must not be painted over the new one");
 }
 
 #[test]
@@ -1582,6 +1598,28 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
 }
 
 #[test]
+fn reduced_motion_hides_the_conversation_on_the_first_full_width_work_frame() {
+    let mut rt = app(600.);
+    rt.poll = Some(reveal_poll);
+    rt.set_system_reduced_motion(true);
+    settle_app(&mut rt);
+    assert!(on(&rt, "conversation-pane"));
+
+    for _ in 0..2 {
+        rt.key(chord('e', false));
+        rt.frame(1. / 60.);
+        assert!(rt.state.work_area && on(&rt, "work-area-page"));
+        assert!(
+            !on(&rt, "conversation-pane"),
+            "a panel that is already at its final bounds must not leave a separate conversation mounted behind it"
+        );
+        rt.key(chord('e', false));
+        rt.frame(1. / 60.);
+        assert!(!rt.state.work_area && on(&rt, "conversation-pane"));
+    }
+}
+
+#[test]
 fn work_area_divider_follows_the_panel_in_both_directions() {
     let mut rt = app(1400.);
     rt.poll = Some(reveal_poll);
@@ -1804,7 +1842,7 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
     let server = MockWorkbenchServer::start(false);
     for (width, rail_hidden, embedded) in [
         (1240., false, false), (1240., true, false), (900., true, false),
-        (390., false, false), (390., false, true),
+        (504., false, false), (390., false, false), (390., false, true),
     ] {
         let mut rt = app(width);
         rt.state.catalog = sample_catalog();
@@ -1822,6 +1860,12 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
         let nodes = rt.elements();
         let rect = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap().rect;
         let [x, y, w, h] = rect("project-pulls-open");
+        assert_eq!(h, if embedded { 44. } else { 28. });
+        for control in ["project-context-open", "open-team"] {
+            if let Some(node) = nodes.iter().find(|e| e.key.as_deref() == Some(control) && !e.exiting) {
+                assert_eq!((node.rect[1], node.rect[3]), (y, h), "{control} at {width}");
+            }
+        }
         let [left, top, header_width, height] = rect("conversation-header");
         assert!(x >= left && y >= top && x + w <= left + header_width && y + h <= top + height);
         assert!(x > left + header_width / 2.);
@@ -1845,9 +1889,7 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
         let [title_x, title_y, title_w, title_h] = title.rect;
         let search_x = node("pulls-search").rect[0];
         let [pane_x, _, pane_w, _] = node("project-pulls-pane").rect;
-        let expected_x = nodes.iter().find(|e| e.key.as_deref() == Some("sidebar-toggle") && !e.exiting)
-            .filter(|e| (pane_x..pane_x + pane_w).contains(&e.rect[0]))
-            .map_or(search_x, |e| e.rect[0] + e.rect[2] + 8.);
+        let expected_x = search_x;
         assert!((back_x - expected_x).abs() <= 0.5,
             "at {width} pt (rail hidden: {rail_hidden}, embedded: {embedded}), Chat starts at {back_x} pt, expected {expected_x} pt");
         assert!((title_x - back_x - back_w - 10.).abs() <= 0.5);

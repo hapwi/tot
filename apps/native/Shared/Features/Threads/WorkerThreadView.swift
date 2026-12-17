@@ -327,7 +327,8 @@ struct WorkerThreadView: View {
                 ?? max(0, rows.count - TranscriptEnd.historyBatch)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: following && !userScrolling,
-                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset) {
+                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset,
+                                    showsTopScrollEdge: channel != nil) {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
@@ -430,6 +431,7 @@ struct WorkerThreadView: View {
             .accessibilityValue(workerIsWorking ? "Working" : "")
             .accessibilityIdentifier("tot.worker-thread.header")
         }
+        ToolbarItem(placement: .topBarTrailing) { ContextButton(worker: worker) }
         if let lifecycle, lifecycle.supportsExactControl == true,
            lifecycle.status == "paused" || lifecycle.status == "running" || lifecycle.canSettle == true {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1159,6 +1161,8 @@ struct PhoneChannelView: View {
     let openVoice: () -> Void
     let callDock: AnyView
     @AppStorage private var text: String
+    @State private var showKnowledge = false
+    @State private var showContext = false
     @State private var sentThreadId: String?
     @State private var sentMessageRevision = 0
     @State private var pendingFiles: [Photo] = []
@@ -1216,6 +1220,84 @@ struct PhoneChannelView: View {
     private var canWrite: Bool { store.connection?.instanceId == hostID && store.connection?.canChat == true }
     private var hasMessage: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingFiles.isEmpty }
 
+    private var canManageKnowledge: Bool {
+        channel.projectId != nil && store.connection?.fullControl == true
+    }
+
+    private var channelTitle: some View {
+        HStack(spacing: 6) {
+            ChannelAvatar(channel: channel, size: 24)
+            Text(channel.title)
+                .font(.tot(.subheadline, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+            if reference != nil || canManageKnowledge {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(theme.foreground)
+        .frame(minHeight: 44)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(channel.title)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var channelHeader: some View {
+        let hasTeam = channel.projectId != nil
+        let hasVoice = canWrite && !voice.active
+        // Equal outer columns keep the title on the screen midpoint even with two trailing buttons.
+        let buttonSize: CGFloat = 44
+        let spacing: CGFloat = 8
+        let sideWidth = hasTeam && hasVoice ? 2 * buttonSize + spacing : buttonSize
+        return HStack(spacing: spacing) {
+            Button(action: openChannels) {
+                Label("Channels", systemImage: "sidebar.left").labelStyle(.iconOnly)
+                    .frame(width: buttonSize, height: buttonSize).contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityIdentifier("tot.channels")
+            .frame(width: sideWidth, alignment: .leading)
+
+            Group {
+                if reference != nil || canManageKnowledge {
+                    Menu {
+                        if reference != nil {
+                            Button("Context", systemImage: "chart.pie") { showContext = true }
+                        }
+                        if canManageKnowledge {
+                            Button("Project knowledge", systemImage: "book") { showKnowledge = true }
+                        }
+                    } label: { channelTitle }
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                } else {
+                    channelTitle
+                }
+            }
+            .accessibilityIdentifier("tot.channel.title")
+            .frame(maxWidth: .infinity)
+
+            HStack(spacing: spacing) {
+                if hasTeam {
+                    Button { openTeam(channel) } label: {
+                        Label("Project team", systemImage: "person.2").labelStyle(.iconOnly)
+                            .frame(width: buttonSize, height: buttonSize).contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityIdentifier("tot.channel.team")
+                }
+                if hasVoice { LiveVoiceButton(start: openVoice) }
+            }
+            .frame(width: sideWidth, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
     var body: some View {
         Group {
             if let reference {
@@ -1237,44 +1319,15 @@ struct PhoneChannelView: View {
                                        description: Text("Start a conversation with \(channel.title)."))
             }
         }
-        .navigationTitle("").inlineNavigationTitle()
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button(action: openChannels) { Label("Channels", totIcon: .sidebar) }
-                    .accessibilityIdentifier("tot.channels")
-            }
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 3) {
-                    ChannelAvatar(channel: channel, size: 48)
-                    Text(channel.title)
-                        .font(.tot(.caption, weight: .semibold))
-                        .lineLimit(1).truncationMode(.middle)
-                        .padding(.horizontal, 9).padding(.vertical, 3)
-                        .glassEffect(.regular, in: .capsule)
-                }
-                .frame(maxWidth: 142).frame(height: 66)
-                .offset(y: 19)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("tot.channel.title")
-            }.sharedBackgroundVisibility(.hidden)
-            if channel.projectId != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { openTeam(channel) } label: {
-                        Label {
-                            Text("Project team")
-                        } icon: {
-                            TotIcon.threads.image(20).foregroundStyle(theme.foreground)
-                        }
-                        .labelStyle(.iconOnly)
-                    }
-                    .accessibilityIdentifier("tot.channel.team")
-                }
-            }
-            if canWrite && !voice.active {
-                ToolbarItem(placement: .topBarTrailing) {
-                    LiveVoiceButton(start: openVoice)
-                }.sharedBackgroundVisibility(.hidden)
+        .toolbarVisibility(.hidden, for: .navigationBar)
+        .safeAreaBar(edge: .top, spacing: 0) { channelHeader }
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .sheet(isPresented: $showContext) {
+            if let reference { ContextReportSheet(worker: reference) }
+        }
+        .sheet(isPresented: $showKnowledge) {
+            if let projectID = channel.projectId {
+                ProjectKnowledgeView(hostID: hostID, projectID: projectID)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {

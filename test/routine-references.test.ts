@@ -4,7 +4,7 @@ import {
   routineReference,
   routineMessage,
   withRoutineLinks,
-} from "../web/src/lib/chat/routine-references.ts";
+} from "../native-viewers/src/lib/chat/routine-references.ts";
 
 test("several scheduled cards keep their exact targets alongside the user's question", () => {
   const cards = [

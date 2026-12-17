@@ -168,12 +168,12 @@ fn encode_data_codewords(bytes: &[u8], version: usize, total_data_cw: usize) -> 
     let capacity_bits = total_data_cw * 8;
     let term = (capacity_bits - bits.len()).min(4);
     push_bits(&mut bits, 0, term);
-    while bits.len() % 8 != 0 {
+    while !bits.len().is_multiple_of(8) {
         bits.push(false);
     }
 
     let mut cw = Vec::with_capacity(total_data_cw);
-    for chunk in bits.chunks_exact(8) {
+    for chunk in bits.as_chunks::<8>().0 {
         let mut byte = 0u8;
         for &bit in chunk {
             byte = (byte << 1) | u8::from(bit);

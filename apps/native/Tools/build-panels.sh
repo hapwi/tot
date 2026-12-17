@@ -1,13 +1,16 @@
 #!/bin/sh
 set -eu
-repo=$(cd "$(dirname "$0")/../../.." && pwd)
 dest=${1:?Pass the native resource output directory}
+if [ -n "${PLATFORM_NAME:-}" ] && [ -z "${TOT_IOS_PREBUILT_PANELS:-}" ]; then
+  echo "Prebuild iPhone resources with Tools/build-panels.sh and pass TOT_IOS_PREBUILT_PANELS to Xcode." >&2
+  exit 1
+fi
 mkdir -p "$dest"
-dest=$(cd "$dest" && pwd)
+dest=$(cd "$dest" && pwd -P)
 assets='themes.json draft.js limits.js orb.js thread.js'
-source_dir=${TOT_IOS_PREBUILT_PANELS:-${DERIVED_FILE_DIR:-$dest}}
-mkdir -p "$source_dir"
+source_dir=${TOT_IOS_PREBUILT_PANELS:-$dest}
 if [ -z "${TOT_IOS_PREBUILT_PANELS:-}" ]; then
+  repo=$(cd "$(dirname "$0")/../../.." && pwd -P)
   node "$repo/apps/native/Panels/build.ts" "$source_dir"
 fi
 for asset in $assets; do
@@ -25,4 +28,5 @@ if [ -n "${PLATFORM_NAME:-}" ]; then
   /usr/bin/plutil -insert CFBundlePackageType -string BNDL "$bundle/Info.plist"
 elif [ "$source_dir" != "$dest" ]; then
   cp -R "$source_dir/BrandMarks.xcassets/." "$dest/BrandMarks.xcassets"
+  cp "$source_dir/BrandMarks.xcfilelist" "$dest/BrandMarks.xcfilelist"
 fi

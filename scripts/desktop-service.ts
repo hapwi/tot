@@ -17,7 +17,8 @@ import {
 } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join, resolve, isAbsolute } from "node:path";
-import { serviceOrigin } from "../desktop/guards.ts";
+import { serviceOrigin } from "../src/desktop-support/guards.ts";
+import { documentViewerEntries } from "./client-build-source.ts";
 
 const execute = promisify(execFile);
 const unit = "tot-local.service";
@@ -141,14 +142,14 @@ export async function prepareDesktopService({
     await Promise.all(
       [
         "src/server.ts",
-        "dist/index.html",
+        ...documentViewerEntries.map((name) => join("dist", name)),
         "vendor/hapstack/SOURCE.json",
         "vendor/hapstack/skills/hap-mode/SKILL.md",
       ].map((path) => access(join(root, path), constants.R_OK)),
     );
   } catch {
     throw new Error(
-      "Keep the complete Tot checkout, its bundled Hapstack files, a production frontend build, and an executable Node 24+ runtime available. Run vp run build before desktop install. No dependencies were installed.",
+      "Keep the complete Tot checkout, its bundled Hapstack files, a built set of document viewers, and an executable Node 24+ runtime available. Run vp run build before desktop install. No dependencies were installed.",
     );
   }
   let version;

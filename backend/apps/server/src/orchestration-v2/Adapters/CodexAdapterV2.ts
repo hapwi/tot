@@ -1,3 +1,4 @@
+import { totCompactAt } from "../../totContextBudget.ts";
 import * as Predicate from "effect/Predicate";
 import { isTotCodexConversation, totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_PROVIDER } from "../../totCodexTransport.ts";
 import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
@@ -1390,6 +1391,13 @@ const TOT_REQUIRED_MCP = /^tot-(chat|persona|project-bot):/;
 // that limit so the server's own wait timeout ends a long call.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 
+// Like T3's direct registration, keep blocking waits outside Code Mode so
+// callers don't poll a yielded cell. Keep handoffs and secret prompts direct
+// even when optional tool discovery is unavailable.
+const TOT_DIRECT_TOOLS = [
+  "delegate_task", "tot_thread_wait", "tot_worker_thread_wait", "tot_project_assignment", "request_secret",
+];
+
 export function codexThreadRuntimeParams(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly modelSelection?: { readonly model: string };
@@ -1400,41 +1408,36 @@ export function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession } = input;
+  const server = mcpSession && {
+    url: mcpSession.endpoint,
+    tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
+    http_headers: { Authorization: mcpSession.authorizationHeader },
+  };
+  // Both registrations use the same verified gateway and live per-call
+  // authority checks. Codex handles on-demand discovery and model fallback.
+  const tot = mcpSession?.serverName === "tot" && {
+    ...server,
+    ...(TOT_REQUIRED_MCP.test(mcpSession.threadId) ? { required: true } : {}),
+    default_tools_approval_mode: "approve",
+  };
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
       ...totChatCoordinatorConfig(mcpSession?.threadId),
-      ...(mcpSession === undefined
-        ? {}
-        : {
-            mcp_servers: {
-              [mcpSession.serverName ?? "t3-code"]: {
-                url: mcpSession.endpoint,
-                tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
-                // The verified Tot gateway enforces live thread authority, runtime
-                // permissions and connection grants itself. Do not add a second
-                // generic MCP invocation approval to native coordination. This
-                // does not approve other configured servers or their elicitations.
-                ...(mcpSession.serverName === "tot"
-                  // The upstream T3 direct-tool surface keeps host operations callable
-                  // when the provider's optional Code Mode helper is unavailable.
-                  ? {
-                      // Tot, its personas and project bots do their work through these tools.
-                      // An optional server can still be connecting when the turn starts, and
-                      // the turn then runs without them.
-                      ...(TOT_REQUIRED_MCP.test(mcpSession.threadId) ? { required: true } : {}),
-                      default_tools_approval_mode: "approve",
-                      omit_tools_from: ["code_mode", "deferred"],
-                    }
-                  : {}),
-                http_headers: {
-                  Authorization: mcpSession.authorizationHeader,
-                },
+      ...(server && {
+        mcp_servers: tot
+          ? {
+              tot: { ...tot, disabled_tools: TOT_DIRECT_TOOLS },
+              tot_direct: {
+                ...tot,
+                enabled_tools: TOT_DIRECT_TOOLS,
+                omit_tools_from: ["code_mode", "deferred"],
               },
-            },
-          }),
+            }
+          : { "t3-code": server },
+      }),
     },
   };
 }
@@ -1489,48 +1492,6 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
     shell: spawnCommand.shell,
   });
 });
-
-const layerCodexAppServerClientFactoryCommand = (
-  options: CodexClient.CodexAppServerClientOptions & {
-    readonly command: string;
-    readonly args?: ReadonlyArray<string>;
-    readonly cwd?: string;
-    readonly env?: NodeJS.ProcessEnv;
-  },
-): Layer.Layer<CodexAppServerClientFactory, never, ChildProcessSpawner.ChildProcessSpawner> =>
-  Layer.effect(
-    CodexAppServerClientFactory,
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      return CodexAppServerClientFactory.of({
-        open: (input) =>
-          Effect.gen(function* () {
-            const scope = yield* Scope.Scope;
-            const command = yield* makeCodexAppServerSpawnCommand({
-              command: options.command,
-              args: [...(options.args ?? [])],
-              ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-              ...(options.env === undefined ? {} : { env: options.env, extendEnv: true }),
-            });
-            const handle = yield* spawner.spawn(command).pipe(
-              Effect.provideService(Scope.Scope, scope),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterOpenSessionError({
-                    driver: CODEX_PROVIDER,
-                    providerSessionId: input.providerSessionId,
-                    cause,
-                  }),
-              ),
-            );
-            const context = yield* Layer.build(CodexClient.layerChildProcess(handle, options));
-            return yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
-              Effect.provide(context),
-            );
-          }),
-      });
-    }),
-  );
 
 export function makeCodexAppServerProtocolLogger(input: {
   readonly nativeEventLogger: ProviderEventLoggers.EventNdjsonLogger | undefined;
@@ -1687,7 +1648,7 @@ export type CodexAdapterV2DriverEnv =
 
 export const createCodexAdapterV2 = (
   { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
-  hooks: Pick<CodexAdapterV2Options, "onUsageLimits" | "resolveRuntime"> = {},
+  hooks: Pick<CodexAdapterV2Options, "onUsageLimits" | "resolveRuntime" | "acceptsAudio"> = {},
 ) =>
   Effect.gen(function* () {
     const clientFactory = yield* CodexAppServerClientFactory;
@@ -1739,45 +1700,12 @@ export const CodexAdapterV2Driver: ProviderAdapterDriver<CodexSettings, CodexAda
   create: createCodexAdapterV2,
 };
 
-const layer: Layer.Layer<
-  ProviderAdapter.ProviderAdapterV2,
-  never,
-  | CodexAppServerClientFactory
-  | Crypto.Crypto
-  | FileSystem.FileSystem
-  | IdAllocator.IdAllocatorV2
-  | McpProviderSessions.McpProviderSessions
-  | ServerConfig
-> = Layer.effect(
-  ProviderAdapter.ProviderAdapterV2,
-  Effect.gen(function* () {
-    const clientFactory = yield* CodexAppServerClientFactory;
-    const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-    const crypto = yield* Crypto.Crypto;
-    const fileSystem = yield* FileSystem.FileSystem;
-    const hostEnvironment = yield* HostProcess.Environment;
-    const idAllocator = yield* IdAllocator.IdAllocatorV2;
-    const serverConfig = yield* ServerConfig;
-
-    return yield* makeCodexAdapterV2({
-      instanceId: CODEX_DEFAULT_INSTANCE_ID,
-      settings: DEFAULT_CODEX_SETTINGS,
-      environment: hostEnvironment,
-      clientFactory,
-      crypto,
-      fileSystem,
-      idAllocator,
-      serverConfig,
-      continuationRequests,
-    });
-  }),
-);
-
 export interface CodexAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
   readonly clientFactory: CodexAppServerClientFactoryShape;
+  readonly acceptsAudio?: (slug: string) => Effect.Effect<boolean>;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
   readonly crypto: Crypto.Crypto;
@@ -1941,17 +1869,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             yield* Ref.set(initialized, true);
           }),
         );
-        const totTransport = Effect.fn("CodexAdapterV2.totTransport")(function* (threadId: string | null | undefined) {
+        const totTransport = Effect.fn("CodexAdapterV2.totTransport")(function* (threadId: string | null | undefined, measuredWindow?: number) {
           if (!isTotCodexConversation(threadId)) return { config: {} } as ReturnType<typeof totCodexHttpTransport>;
           // Read effective configuration, including profiles. Custom providers and endpoints
           // keep their routing; managed token-sharing already uses HTTP.
           const response = yield* client.raw.request("config/read", { includeLayers: false });
           const config = Predicate.isObject(response) && Predicate.isObject(response.config) ? response.config : {};
           if (config.model_provider !== TOT_CODEX_HTTP_PROVIDER) return { config: {} };
-          return totCodexHttpTransport(
+          const transport = totCodexHttpTransport(
             config.model_provider,
             Boolean(config.openai_base_url || config.chatgpt_base_url || sessionEnvironment?.OPENAI_BASE_URL),
           );
+          const compactAt = totCompactAt(measuredWindow, config.model_auto_compact_token_limit);
+          if (transport.modelProvider && compactAt !== undefined)
+            transport.config.model_auto_compact_token_limit = compactAt;
+          return transport;
         });
         // Tot's coordinator reads projects through its own host tools. Hide provider-connected
         // T3 Code apps from that thread only; a failed lookup leaves the existing surface.
@@ -2124,7 +2056,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
             const suggestion =
               (yield* decodeCodexThreadSampleResponse(response)).text?.trim() ?? "";
-            if (suggestion.length === 0) return;
+            if (!ProviderAdapter.usefulPromptSuggestion(context.input, suggestion)) return;
             yield* emitProviderEvent({
               type: "prompt_suggestion.updated",
               driver: CODEX_PROVIDER,
@@ -3365,6 +3297,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           });
 
         const toCodexInput = (
+          model: string,
           turnInput: Pick<
             | ProviderAdapter.ProviderAdapterV2TurnInput
             | ProviderAdapter.ProviderAdapterV2SteerInput,
@@ -3373,9 +3306,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) =>
           Effect.gen(function* () {
             const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
+            const attachments = turnInput.message.attachments;
+            const audio = attachments.filter((a) =>
+              a.type === "file" && a.mimeType === "audio/wav" && a.name.endsWith(".wav"),
+            );
+            if (audio.length) {
+              if (!adapterOptions.acceptsAudio || !(yield* adapterOptions.acceptsAudio(model))) {
+                return yield* toProtocolError("Choose a model that accepts audio or remove the recording.");
+              }
+              if (audio.reduce((sum, a) => sum + a.sizeBytes, 0) > 50 * 1024 * 1024) {
+                return yield* toProtocolError("Send at most 50 MiB of recordings per message.");
+              }
+              for (const attachment of audio) {
+                const path = resolveAttachmentPath({ attachmentsDir: serverConfig.attachmentsDir, attachment });
+                if (!path) return yield* toProtocolError("Invalid recording attachment.");
+                inputItems.push({ type: "localAudio", path });
+              }
+            }
             const text = providerMessageTextWithAttachmentPaths({
               text: codexSkillMentionText(turnInput.message.text),
-              attachments: turnInput.message.attachments,
+              attachments: attachments.filter((a) => !audio.includes(a)),
               resolveAttachmentPath: (attachment) =>
                 resolveAttachmentPath({ attachmentsDir: serverConfig.attachmentsDir, attachment }),
             });
@@ -6669,7 +6619,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* startNativeTurn(
                 turnInput,
                 command.type === "set"
-                  ? yield* toCodexInput({
+                  ? yield* toCodexInput(turnInput.modelSelection.model, {
                       ...turnInput,
                       message: { ...turnInput.message, text: command.objective },
                     })
@@ -6802,6 +6752,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           driver: CODEX_PROVIDER,
           providerSessionId: input.providerSessionId,
           providerSession: session,
+          canResumeAfterRestart: true,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           canReuseContextUsage: canReuseCodexContextUsage,
           // Known gap: a subagent that Codex resumes later reads as completed
@@ -6871,7 +6822,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...(threadInput.modelSelection === undefined ? {} : { modelSelection: threadInput.modelSelection }),
                 ...(threadInput.runtimePolicy === undefined ? {} : { runtimePolicy: threadInput.runtimePolicy }),
               });
-              let transport = yield* totTransport(appThreadId);
+              let transport = yield* totTransport(appThreadId, threadInput.measuredWindow);
               let nativeMethod = "thread/resume";
               if (transport.modelProvider) {
                 const saved = yield* client.request("thread/read", { threadId: nativeThreadId, includeTurns: false });
@@ -6992,7 +6943,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* startNativeTurn(
                 turnInput,
                 turnInput.restartContinuationOfRunId === undefined
-                  ? yield* toCodexInput(turnInput)
+                  ? yield* toCodexInput(turnInput.modelSelection.model, turnInput)
                   : [],
               );
             }).pipe(
@@ -7026,7 +6977,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
               }
 
-              const codexInput = yield* toCodexInput(turnInput);
+              const codexInput = yield* toCodexInput(activeTurn.input.modelSelection.model, turnInput);
               yield* client.request("turn/steer", {
                 expectedTurnId: activeTurn.nativeTurnId,
                 input: codexInput,
@@ -7170,7 +7121,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   const newlyDiscovered: Array<ActiveCodexTurnContext> = [];
                   const activeLineage = yield* turnTerminalizationPermit.withPermits(1)(
                     Effect.gen(function* () {
-                      const roots = new Set(lineageRoots);
+
                     const lineage = Array.from((yield* Ref.get(activeTurns)).values()).filter(
                         inLineage,
                       );

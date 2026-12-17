@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
@@ -12,29 +11,30 @@ struct SettingsView: View {
             if query.isEmpty {
                 Section {
                     HStack(spacing: 14) {
-                        CompanionView().frame(width: 50, height: 50)
+                        CompanionView().frame(width: 56, height: 56).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(store.nickname).font(.tot(.title2, weight: .medium))
+                            Text(store.nickname).font(.title2.weight(.semibold))
                             Text(store.connection.flatMap { URL(string: $0.endpoint)?.host } ?? store.phase)
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
                     }.padding(.vertical, 4)
-                }.listRowBackground(theme.activityWell)
+                }
             }
             ForEach(groups, id: \.title) { group in
                 let rows = group.rows.filter { query.isEmpty || ($0.title + " " + $0.keywords).localizedStandardContains(query) }
                 if !rows.isEmpty {
                     Section(group.title) {
                         ForEach(rows, id: \.title) { item in row(item) }
-                    }.listRowBackground(theme.activityWell)
+                    }
                 }
             }
             if query.isEmpty {
                 Section {
                     LabeledContent("Tot for iPhone", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
-                }.font(.footnote).foregroundStyle(.secondary).listRowBackground(theme.activityWell)
+                }.font(.footnote).foregroundStyle(.secondary)
             }
-        }.phoneListSurface()
+        }
+        .listStyle(.insetGrouped)
         .overlay {
             if !query.isEmpty && !groups.flatMap(\.rows).contains(where: { ($0.title + " " + $0.keywords).localizedStandardContains(query) }) {
                 ContentUnavailableView.search(text: query)
@@ -50,37 +50,39 @@ struct SettingsView: View {
     private enum Destination { case limits, appearance, replies, model, notifications, workflows, browser, connection, panel(HostPanel) }
     private struct Item {
         let title, keywords: String
-        let icon: TotIcon
+        let icon: String
+        let tint: Color
         let destination: Destination
-        init(_ title: String, _ icon: TotIcon, _ keywords: String, _ destination: Destination) {
-            self.title = title; self.icon = icon; self.keywords = keywords; self.destination = destination
+        init(_ title: String, _ icon: String, _ tint: Color, _ keywords: String, _ destination: Destination) {
+            self.title = title
+            self.icon = icon
+            self.tint = tint
+            self.keywords = keywords
+            self.destination = destination
         }
         init(_ panel: HostPanel, _ keywords: String = "") {
-            let icon: TotIcon = switch panel {
-            case .projects: .folder
-            case .routines: .routine
-            case .personas: .personas
-            case .hapstack: .layers
-            case .providers: .provider
-            case .apps: .plug
-            case .devices: .devices
-            case .updates: .updates
-            case .themes: .palette
+            let tint: Color = switch panel {
+            case .projects, .devices: .blue
+            case .routines: .orange
+            case .personas, .themes: .purple
+            case .hapstack, .updates: .gray
+            case .providers: .indigo
+            case .apps: .green
             }
-            self.init(panel.title, icon, keywords, .panel(panel))
+            self.init(panel.title, panel.symbol, tint, keywords, .panel(panel))
         }
     }
     private struct SettingsGroup { let title: String; let rows: [Item] }
     private let groups: [SettingsGroup] = [
-        .init(title: "Chat", rows: [.init("Provider limits", .usage, "usage quota reset", .limits),
-            .init("Appearance", .palette, "themes palettes light dark color motion", .appearance),
-            .init("Replies & instructions", .chat, "name suggestions progress", .replies),
-            .init("Model & options", .tuning, "provider reasoning", .model),
-            .init("Notifications", .notifications, "push alerts", .notifications)]),
+        .init(title: "Chat", rows: [.init("Provider limits", "chart.bar.fill", .green, "usage quota reset", .limits),
+            .init("Appearance", "paintpalette.fill", .purple, "themes palettes light dark color motion", .appearance),
+            .init("Replies & instructions", "bubble.left.fill", .blue, "name suggestions progress", .replies),
+            .init("Model & options", "slider.horizontal.3", .indigo, "provider reasoning", .model),
+            .init("Notifications", "bell.fill", .red, "push alerts", .notifications)]),
         .init(title: "Projects & automation", rows: [.init(.projects, "repositories import"), .init(.personas, "act as"), .init(.routines, "schedules"), .init(.hapstack)]),
-        .init(title: "Integrations", rows: [.init(.providers), .init(.apps), .init("Workflows", .workflow, "", .workflows)]),
-        .init(title: "System", rows: [.init("Web browser", .globe, "", .browser), .init(.devices), .init(.updates),
-            .init("Connection & access", .shield, "pair pairing permissions", .connection)])
+        .init(title: "Integrations", rows: [.init(.providers), .init(.apps), .init("Workflows", "arrow.triangle.branch", .teal, "", .workflows)]),
+        .init(title: "System", rows: [.init("Web browser", "safari.fill", .blue, "", .browser), .init(.devices), .init(.updates),
+            .init("Connection & access", "lock.shield.fill", .gray, "pair pairing permissions", .connection)])
     ]
 
     @ViewBuilder private func row(_ item: Item) -> some View {
@@ -105,12 +107,13 @@ struct SettingsView: View {
 
     private func settingLabel(_ item: Item) -> some View {
         Label {
-            Text(item.title)
+            Text(item.title).foregroundStyle(.primary)
         } icon: {
-            item.icon.image(18)
-                .foregroundStyle(theme.foreground)
-                .frame(width: 29, height: 29)
-                .background(theme.muted, in: .rect(cornerRadius: 7))
+            Image(systemName: item.icon)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(item.tint.gradient, in: .rect(cornerRadius: 8))
         }
         .padding(.vertical, 2)
     }

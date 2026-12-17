@@ -1,3 +1,4 @@
+import { officeTool } from "../office-tool.ts";
 import { groupRoomsTool } from "../chat/group-rooms.ts";
 import { resultTool } from "../request-command-schema.ts";
 import { issueTools } from "../task-issues.ts";
@@ -81,6 +82,7 @@ const focusSchema = schema(
   ["key", "files", "integrationOwnerWorkId", "dependsOn"],
 );
 const tools = [
+  officeTool,
   ...issueTools,
   ...routineTools,
   ...actAsTools,
@@ -1128,6 +1130,11 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     const model = this.store
       .get("provider-catalog")
       ?.models.find((m) => m.id === this.session()?.selection.modelId);
+    const recordings = attachments.filter((p) => p.mimeType === "audio/wav");
+    if (recordings.length && !model?.inputModalities?.includes("audio"))
+      throw new Error("Choose a model that accepts audio or remove the recording.");
+    if (recordings.reduce((sum, p) => sum + p.sizeBytes, 0) > 50 * 1024 * 1024)
+      throw new Error("Send at most 50 MiB of recordings per message.");
     if (attachments.some((p) => p.type !== "file") && !model?.inputModalities?.includes("image"))
       throw new Error(
         "This exact coordinator model does not advertise image input. Keep the draft.",
@@ -1358,6 +1365,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
                   if (photo?.claimed !== work.id || !photo.path)
                     throw new Error("The saved attachment binding changed.");
                   const path = resolvePhotoPath(this.store, photo.path);
+                  if (photo.mimeType === "audio/wav") return { type: "localAudio", path };
                   return photo.type === "file"
                     ? { type: "mention", name: photo.name, path }
                     : { type: "localImage", path };
@@ -2075,6 +2083,8 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
   view() {
     const session = this.session();
     const config = this.configuration();
+    const catalog = this.store.get("provider-catalog");
+    const selection = this.store.get("provider-selection");
     return {
       backend: this.store.get("coordinator-backend", "legacy-t3"),
       config: config
@@ -2086,8 +2096,12 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         : null,
       requestedLegacySelection: this.store.get("selection"),
       requestedOptions: selectionOptions(this.store.get("selection")),
-      catalog: this.store.get("provider-catalog"),
-      selection: this.store.get("provider-selection"),
+      catalog,
+      acceptsAudio: catalog?.models.some(
+        (model) => model.id === selection?.modelId &&
+          model.inputModalities?.includes("audio"),
+      ) ?? false,
+      selection,
       session: session
         ? {
             id: session.id,

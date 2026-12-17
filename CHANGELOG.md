@@ -1,6 +1,337 @@
 # Changelog
 
 ## Unreleased
+Candidate: 2.30.2
+
+### Changed
+
+- The dictation waveform shows recording without a separate red status dot. Finish and Cancel stay in place.
+- Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
+
+### Fixed
+
+- Attachments on desktop replies appear after the reply text finishes revealing.
+- Antigravity loads its models after sign-in and app restarts. Connected providers stay visible in the desktop model picker while their models load.
+- Usage shows when a connected provider doesn’t report quota limits. A temporary Claude usage failure no longer blocks live readings.
+- Retrying an accepted project-worker recovery returns the original result instead of reporting that it was rejected.
+- Desktop recording availability follows the recipient of an addressed message or reply.
+- Worker cards refresh their provider and model when a route is accepted or provider discovery updates.
+
+### Improved
+
+- The composer no longer shows a previous dictation state over recording, transcription or the draft.
+- The microphone and Send controls no longer cross over while typing or clearing a draft.
+- Worker status stays aligned as its label changes.
+- Settings and its backdrop fade together, and switching Work menus no longer leaves the previous menu on-screen. With Reduce Motion, full-width Work swaps immediately.
+- The companion orb stops requesting animation frames on screens where it isn’t shown.
+- Switching conversations promptly closes the previous live connection, even on slow links.
+- The host loads live-voice code only when a call starts.
+- Conversation search does less work when many long messages match.
+- The desktop browser does less repeated work while keeping multiple tabs open.
+- The desktop chat does less background work while reading and streaming replies.
+- Connected views reuse the same prepared stream events rather than repeating the same work.
+- Large work lists load shared details in one read instead of repeatedly looking up the same settings.
+
+## Unreleased iPhone
+
+### Fixed
+
+- Published attachments wait for their own reply to finish appearing.
+- The question card keeps its exit animation when rapidly reopened or replaced.
+
+### Added
+
+- Send photos in Chats on iPhone, with or without a caption. Preview attachments before sending and open shared photos from the room history.
+
+### Improved
+
+- iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
+- The iPhone Live Voice orb responds to audio and shows the current call state.
+
+## 2.30.1 - 2026-12-14
+
+### Improved
+
+- The desktop composer highlights just the paperclip on hover while keeping the full click target.
+- Project workers pick up interrupted assignments after updates, checking what already ran before continuing. Follow-ups skip repeated saved preferences and the lead’s review checklist.
+
+<!--
+Verified published Stable release 481467268 (2026-12-14), source e147c5e95c580f715c27535d988a9f1aa96f270a, 13 assets.
+Verified public downloads release 481483200 (hapwi/tot-releases, v2.30.1), 10 matching assets.
+-->
+
+## 2.30.0 - 2026-12-14
+
+### Added
+
+- Enable Record audio for models in desktop Settings → General to attach microphone recordings to drafts for compatible Codex models. Other models keep local dictation.
+
+### Fixed
+
+- The T3 Code dark preset uses neutral black and gray surfaces, with blue reserved for accents and controls.
+- The activity bar above the desktop composer leaves both chat panel borders visible, including in narrow windows.
+
+<!--
+Verified published Stable release 481417713 (2026-12-14), source 99a0586f83f3401a891589ec1145fd5bec52a9ee, 13 assets.
+Verified public downloads release 481430317 (hapwi/tot-releases, v2.30.0), 10 matching assets.
+-->
+
+## 2.29.0 - 2026-12-14
+
+### Added
+
+- Send photos in Chats on desktop, with or without a caption. Preview attachments before sending and open shared photos from the room history.
+
+### Improved
+
+- Tot tracks project handoffs in activity without adding a “Sent to” message for each request. Project leads are asked to start with findings or blockers.
+- Desktop loading indicators vary between nine dotted animations across the composer, sidebar, Chats, Review, voice and updates. Downloads still show measured progress.
+
+<!--
+Verified published Stable release 481340158 (2026-12-14), source a4aec30e9157c4853c13cd4643757bf714e0aa76, 13 assets.
+Verified public downloads release 481353665 (hapwi/tot-releases, v2.29.0), 10 matching assets.
+-->
+
+## 2.28.1 - 2026-12-14
+
+### Fixed
+
+- Desktop dictation keeps the microphone waveform moving while live transcription processes speech.
+- Dictation settings hide the download button when Parakeet is ready and offer a repair if the model fails to open.
+
+<!--
+Verified published Stable release 481121942 (2026-12-14), source d46e402a955a4944009a2ca0b9e0b2c582eeb218, 13 assets.
+Verified public downloads release 481135771 (hapwi/tot-releases, v2.28.1), 10 matching assets.
+-->
+
+## 2.28.0 - 2026-12-14
+
+### Improved
+
+- Live Voice uses your original speech for conversational replies, keeps track of the last spoken answer and checks project reports directly. Weather uses the named or saved city. A private Codex lookup can recover a failed public search without opening a Main chat turn.
+- Desktop Projects, Review tabs, model controls and saved prompts have clearer depth and spacing. Suggestions put Tab beside the text. Dictation shows a live microphone waveform with compact cancel and finish controls.
+- Sent messages enter at full height. Agent replies stream directly on the page, and a dotted activity indicator shows when Tot is working.
+- Desktop Settings makes nested panels easier to distinguish across themes. What’s new has a clearer heading, divider and release list.
+
+<!--
+Verified published Stable release 481097671 (2026-12-14), source 335fb59819fbe94ae98807c9f9cf12b1268be366, 13 assets.
+Verified public downloads release 481107200 (hapwi/tot-releases, v2.28.0), 10 matching assets.
+-->
+
+## 2.27.0 - 2026-12-14
+
+### Improved
+
+- Tot and project leads have more room to choose how to solve a task. They can look up detailed project procedures and card formats when needed and keep working on independent steps when one path is blocked.
+- Chats sends clear requests straight to named members or the whole room. Jump to latest returns to the newest message without scrolling through the history.
+- The desktop sidebar sits in its own inset panel. Pinned usage meters slide with it and respect reduced motion.
+
+<!--
+Verified published Stable release 481049619 (2026-12-14), source 8d03a407a50e52cf3373c6a23a9b15f99717fd8f, 13 assets.
+Verified public downloads release 481060263 (hapwi/tot-releases, v2.27.0), 10 matching assets.
+-->
+
+## 2.26.0 - 2026-12-14
+
+### New
+
+- Live Voice docks in the sidebar and floats when the sidebar closes. The floating call can shrink to a single row with a timer, microphone and end-call controls. Captions are optional.
+
+### Improved
+
+- The desktop sidebar toggle stays beside the window controls as panes open and close. Project search and add buttons share a row. Inter is the default interface font, and saved font choices still apply.
+- The call waveform responds to speech from the center out. Tot gives shorter spoken briefings, uses available lookups directly and lets you retry a failed call from any chat.
+- Single-member chats go straight to the bot. Unread dots appear on Chats and the individual room. Conversations open at the first unread reply and stay unread until you reach the bottom.
+
+### Fixed
+
+- Desktop calls now pass echo-cancelled speech through while Tot talks so you can interrupt without losing the start of your request.
+- Project toolbar buttons stay compact and aligned in narrow desktop windows.
+- Scheduled personas can recover from an outdated browser selection using the connected host browser.
+- Project chats can verify direct requests to clean up other local worktrees and branches while keeping main.
+
+<!--
+Verified published Stable release 481012824 (2026-12-14), source 6ba6b999a6c7788405205d726ecc968807ec2bcc, 13 assets.
+Verified public downloads release 481016130 (hapwi/tot-releases, v2.26.0), 10 matching assets.
+-->
+
+## 2.25.1 - 2026-12-13
+
+### Fixed
+
+- Group chats send clear follow-ups straight to the last speaker and show who is replying without a separate selection notice. If a bot skips your question, Tot asks once for an answer and tells you if none comes back.
+- When available, Codex uses GPT-6 Luna to decide who should answer ambiguous group messages. Each bot still replies with its assigned model.
+- The desktop browser now keeps the selected phone, tablet, desktop or custom page size when the panel is smaller. Drag an edge or corner to resize, or focus a handle and use the arrow keys.
+- Double-clicking a word in a browser input selects it. Scaled previews keep clicks and scrolling aligned with the page, and quick region annotations include the end of the drag.
+- Browser frames now redraw directly and follow the display refresh rate when available. Restoring a sleeping tab waits for the page instead of treating the temporary blank screen as ready.
+
+<!--
+Verified published Stable release 480450801 (2026-12-13), source 97bace6e8b9826c7bb47a1d79ebf78d7e8d52551, 13 assets.
+Verified public downloads release 480453375 (hapwi/tot-releases, v2.25.1), 10 matching assets.
+-->
+
+## 2.25.0 - 2026-12-13
+
+### New
+
+- Set a shared goal when creating a group chat or edit it in Details. Close finished chats and reopen them from the chat list, or choose Delete chat and confirm.
+
+### Changed
+
+- In group chats, Tot can use your selected model to tell who should answer from the room goal, recent replies and each member’s role. Teammates can ask each other for help without tagging everyone. Direct @mentions still work.
+- Project bots and personas now keep separate conversations for each group. Follow-ups can reach the last speaker without an @mention. A teammate can ask another member for help once per turn, and busy members receive follow-ups in order.
+- Your group messages appear on the right in chat bubbles without an avatar.
+
+### Fixed
+
+- The group composer keeps focus after pressing Enter or clicking Send.
+- If you send a request to the wrong project bot, tell it which project the request is for. It can pass the request, attachments and limits directly to that bot without asking you to repeat them or going through the main Tot chat.
+
+<!--
+Verified published Stable release 480397436 (2026-12-13), source c9d600c7a2e6490321a7b8058c41fd7591101662, 13 assets.
+Verified public downloads release 480400034 (hapwi/tot-releases, v2.25.0), 10 matching assets.
+-->
+
+## 2.24.0 - 2026-12-13
+
+### New
+
+- Dictate in English from the desktop composer. Download the speech model from the microphone or Settings, watch words appear as you speak, and optionally remove filler words when you finish. Audio stays on your device.
+- Get suggested replies in Tot, project chats and personas. Press Tab or click a suggestion to edit it, or press Escape to dismiss it. You choose when to send.
+- Open Word documents, Excel workbooks and PowerPoint decks in the Work area. Select a passage, cell range or slide to request an edit. Follow changes as agents work, verify the result or restore an earlier copy.
+- Find existing MCP servers under **Settings → Apps & connections → MCP servers**, or add a local command or HTTPS endpoint. Choose which agent sessions can use each server. Turning it off clears access in Tot and leaves the original settings alone.
+
+### Improved
+
+- Tot sets quality criteria for substantial project work, checks the result and can send up to two focused corrections to the same worker. It carries relevant saved preferences into assignments and keeps small edits brief.
+- Project reviews reuse recent inspections and focus on the result. Private workers continue past partial results. Project bots check the command a skill requires before reporting whether it is available.
+- Project bots reuse matching development servers. Tot checks for recent traffic and project activity before stopping a known web preview after 45 quiet minutes. Other development services stay running.
+- Tot releases idle Codex, Claude and local MCP processes. Hidden Chromium tabs can pause. Untouched agent pages can release memory and reload on demand.
+- Live pages show project icons and share recent checks across devices. Embedded Chromium accepts clicks on visible content while the rest of the page loads.
+- Returning to a project can reuse the first conversation read for two seconds. Desktop updates spend less time waiting for the host to stop and reconnect.
+- Project work cards align the activity indicator and controls with the task title. Pause has two larger bars, and two-digit terminal counts stay centered.
+
+### Fixed
+
+- The browser refreshes previews after terminal changes even when discovery is already underway.
+- Dictation captures the start of a sentence while the model loads and stops accepting audio when you press Finish. Suggested replies skip internal task notices and repeated attachment prompts.
+- On mobile, the Work area closes when none of its tabs are available.
+
+<!--
+Verified published Stable release 480347899 (2026-12-13), source 60091113ea2b52a912d1397829f770afc5ef3b7c, 13 assets.
+Verified public downloads release 480350386 (hapwi/tot-releases, v2.24.0), 10 matching assets.
+-->
+
+## 2.23.0 - 2026-12-13
+
+### New
+
+- Private sign-in can open your default browser for passkeys and saved passwords. If Google blocks sign-in, Tot can reopen the previous HTTPS site there. Your session stays in that browser.
+
+### Improved
+
+- Independent workers refresh the project’s default branch before starting. When offline, they can use the last verified local copy.
+- Tot keeps worktrees while a linked pull request or a dependent pull request is open. Interrupted worker links and cleanup retry when the host reconnects.
+- Tot clears old temporary render caches automatically while keeping browser profiles and chat history.
+
+### Fixed
+
+- After a project worker’s changes merge and its assignment settles, a new direct request starts a fresh worker instead of trying to reuse the retired checkout.
+
+<!--
+Verified published Stable release 480101420 (2026-12-13), source 1c99a9476b26121eeec045ff60344ed9d9931062, 13 assets.
+Verified public downloads release 480102859 (hapwi/tot-releases, v2.23.0), 10 matching assets.
+-->
+
+## 2.22.0 - 2026-12-13
+
+- Temporary agent tabs close shortly after work finishes. Routine browser listings hide personal tabs. Tabs you share, take over or ask Tot to show stay open.
+- Main chat loads message history in batches. Project and persona activity shares one worker scan per refresh, and unchanged updates keep the current chat list in place.
+- Daily and weekly routines find the next run faster while respecting local clock changes.
+- Project previews reuse the current site tab when you ask to see another route. Follow-up workers can continue a finished worker’s exact page under the same project lead. Active work and private tabs stay separate.
+
+- Project chats show delivery, queue and live work status with elapsed time. Project leads can see active workers when you send a follow-up and route multi-step investigations to a research worker.
+- Context can recover the current breakdown from long Codex sessions after compaction, even when the full log exceeds 64 MB.
+- Tot Browse clicks and types faster in Chromium. Agents can replace existing field text and wait for the requested page URL.
+
+- Enter and Return submit searches inside Chromium pages. Slow pages can return current text, tables or a requested screenshot when the page outline stalls. Google verification pages pause browser automation.
+- Tot and project leads can take over tabs opened by their own workers. Private sign-in keeps agents out until you hand back the same tab. Private requests appear in the desktop conversation and keep passwords and one-use secrets out of chat.
+- Local previews and Convex dev commands can use missing development deployment and public frontend settings from the registered checkout. Settings in the working checkout take priority.
+
+- In iPhone project and persona chats, messages scroll behind a transparent header. The title stays centered even when voice and team buttons are visible. Tap the title for Context and project knowledge, or open the project team directly from the toolbar.
+
+- Project work shows worker cards without repeating your original prompt above each group.
+
+- Chromium keeps the page outline when extra text, tables or viewport details take too long. Tot can recheck the same desktop tab once if the renderer misses a read.
+
+- On iPhone, open Chats and Review from Channels, inspect conversation context, and edit project instructions and documents. Full-control pairings can manage host settings, favorite models and choose the default worker model.
+
+- Host browser reloads can proceed when the document is ready. A timed-out snapshot retries once on the same tab without replaying actions.
+
+- Full-control devices can manage the host’s providers, plugins and private network settings. Read-only devices keep their existing access.
+
+- Paired computers with full control can open and edit Project knowledge, group repositories and create workspaces.
+
+- Starting the same dev script again in a worker checkout now reuses the live terminal even when the project bot chooses another name or port.
+
+- Project bots keep the requested model and effort when continuing a failed worker, even if you ask an unrelated question in the meantime.
+
+<!--
+Verified published Stable release 480047139 (2026-12-13), source 9044bd6542c8ae5cfd87dd4d4ee70ed52b6f13d8, 13 assets.
+Verified public downloads release 480072113 (hapwi/tot-releases, v2.22.0), 10 matching assets.
+-->
+
+## 2.21.0 - 2026-12-12
+
+- Codex can discover most Tot tools on demand, keeping more room for your work. Click a Context tile or row to inspect estimated sizes and counts for tool definitions, calls and other items. Incomplete history records no longer hide unrelated messages in the estimate.
+
+- Review and Tot’s project PR reports now check GitHub and Cursor Origin together. Review labels the source of each change and keeps feedback and approvals on the right service.
+
+- Settings uses more of the window, with room for full sidebar labels and update actions in OpenMono and Inter.
+
+<!--
+Verified published Stable release 479530948 (2026-12-12), source 415aabe263deb730d5e9f50643e761cb1dc7ba87, 13 assets.
+Verified public downloads release 479532223 (hapwi/tot-releases, v2.21.0), 10 matching assets.
+-->
+
+## 2.20.0 - 2026-12-12
+
+- On Apple Silicon Macs, download the signed and notarized DMG and drag Tot into Applications. Existing installs can keep updating in the app.
+
+- Attach saves the marked browser image and comment to your draft, closes the annotation tools and returns you to the composer. Failed captures keep your marks for another try.
+
+- Context now estimates tool schemas, instructions, skills and earlier exchanges from the matching local Codex session. History shows positive changes with a plus sign.
+
+- Tot recognizes spaced project names such as “Built by Pete” and keeps links to a public release feed from redirecting work away from the named project.
+
+<!--
+Verified published Stable release 479483230 (2026-12-12), source fd3860882b325abe9a83baef03245085e0ce6dbd, 13 assets.
+Verified public downloads release 479484645 (hapwi/tot-releases, v2.20.0), 10 matching assets.
+-->
+
+## 2.19.0 - 2026-12-12
+
+- Reconnect silent worker streams from the last saved event. An interrupted persona consultation can retry once with its original request ID after Tot checks that it still has permission.
+
+- Desktop text now uses OpenMono by default. Select Inter in Settings → Appearance to change the interface font on this computer.
+- Pin Claude usage before a reading arrives. Missing readings show a dash and the saved meter fills in when usage is available.
+- The sidebar, Work area, divider and browser tabs move together when opening, closing or reversing direction.
+- Open Context from the composer to see how much of the conversation window is in use. Supported Tot conversations reserve space for native compaction when the provider reports a usable window and no threshold is configured.
+
+- Desktop updates can reuse matching parts of an installed Linux package or the last verified Mac archive. Interrupted downloads retry automatically and every completed package still gets a full integrity check.
+
+- Open Context in the Work area to see the active conversation’s reported token and cache usage, explore changes across turns and export a text-free usage report. Compact panes use a two-column summary.
+
+- Hosting desktops prepare Stable updates in the background. A compact Update ready button shows the verified version and opens the restart confirmation.
+
+- Stable downloads and updates use a public release repository. Desktop packages include a compiled host and omit TypeScript sources and source maps.
+
+- Choose a default model and its options for new workers in Settings → Providers, or select Follow Tot. A task or project can override the default without changing running workers.
+
+<!--
+Verified published Stable release 479457497 (2026-12-12), source 96afcc81e149f6ef539c7103cc61b5fc32d576b0, 12 assets.
+Verified public downloads release 479458435 (hapwi/tot-releases, v2.19.0), 9 matching assets.
+-->
 
 ## 2.18.2 - 2026-12-12
 

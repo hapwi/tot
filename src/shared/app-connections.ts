@@ -18,11 +18,22 @@ export type AppConnectionView = {
   status: "disconnected" | "checking" | "needs-sign-in" | "connected" | "unavailable";
   detail: string;
   toolCount: number;
+  toolNames?: string[];
+  local?: boolean;
+  source?: string;
   checkedAt: number | null;
   grants: string[];
 };
 export type AppConnectionsView = {
   connections: AppConnectionView[];
+  discovered?: {
+    id: string;
+    name: string;
+    source: string;
+    local: boolean;
+    detail: string;
+    available: boolean;
+  }[];
   presets: [];
   sessions: AppSession[];
   sessionError: string | null;

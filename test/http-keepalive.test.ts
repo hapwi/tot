@@ -45,7 +45,7 @@ test("the host reuses a tool connection after an unconfigured listener would clo
 
   const control = await listen(false);
   const peer = once(control.server, "connection");
-  const expired = peer.then(([socket]: [Socket]) => once(socket, "timeout"));
+  const expired = peer.then(([socket]) => once(socket as Socket, "timeout"));
   await control.request();
   await expired;
   assert.deepEqual(await host.request(), { reused: true, body: "ok" });

@@ -148,7 +148,7 @@ export function authorizedProject(store: WorkbenchStore, projectId: string | nul
     fail("This project has no authorized local root.", 403);
   return { ...project, workspaceRoot: project.workspaceRoot };
 }
-async function workspace(
+export async function workspace(
   store: WorkbenchStore,
   projectId: string | null,
   options: WorkspaceOptions = {},

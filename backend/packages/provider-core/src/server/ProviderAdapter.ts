@@ -61,6 +61,7 @@ export const ProviderAdapterV2TurnMessage = Schema.Struct({
   attachments: Schema.Array(ChatAttachment),
   createdBy: OrchestrationV2ConversationMessage.fields.createdBy,
   creationSource: OrchestrationV2ConversationMessage.fields.creationSource,
+  totDirectChat: Schema.optionalKey(Schema.Literal(true)),
   scheduledTaskId: OrchestrationV2ConversationMessage.fields.scheduledTaskId,
   senderThreadId: OrchestrationV2ConversationMessage.fields.senderThreadId,
 });
@@ -401,11 +402,24 @@ export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
  */
 export const wantsPromptSuggestion = (input: {
   readonly appThread: { readonly lineage: { readonly relationshipToParent?: string | null } };
-  readonly message: { readonly createdBy: string; readonly creationSource: string };
+  readonly message: { readonly createdBy: string; readonly creationSource: string; readonly totDirectChat?: true };
 }): boolean =>
   input.appThread.lineage.relationshipToParent !== "subagent" &&
   input.message.createdBy === "user" &&
-  (input.message.creationSource === "web" || input.message.creationSource === "mobile");
+  (input.message.creationSource === "web" || input.message.creationSource === "mobile" ||
+    (input.message.creationSource === "server" && input.message.totDirectChat === true));
+
+// A text-only suggestion cannot replay a file, and internal completion notices are never replies.
+export function usefulPromptSuggestion(
+  input: { readonly message: { readonly text: string; readonly attachments: readonly unknown[] };
+    readonly attachmentPrompt?: string },
+  text: string,
+): boolean {
+  const candidate = text.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!candidate || candidate.startsWith("delegated task")) return false;
+  return !input.message.attachments.length ||
+    candidate !== (input.attachmentPrompt ?? input.message.text).trim().replace(/\s+/g, " ").toLowerCase();
+}
 
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
@@ -433,6 +447,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly runOrdinal: number;
+  /** Original caption before project instructions or inline context were added. */
+  readonly attachmentPrompt?: string;
   readonly nativeThreadHasTurns?: boolean;
   readonly providerTurnOrdinal: number;
   readonly restartContinuationOfRunId?: RunId;
@@ -566,6 +582,8 @@ export interface ProviderAdapterV2SessionRuntime {
    * Adapter runtimes may omit this and expose only their single-consumer event stream.
    */
   readonly subscribeEvents?: Effect.Effect<ProviderAdapterV2EventSubscription>;
+  /** Native conversation state survives disposal of the adapter process. */
+  readonly canResumeAfterRestart?: boolean;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   /**
    * When present, RunExecutionService uses only this probe (never the
@@ -591,6 +609,8 @@ export interface ProviderAdapterV2SessionRuntime {
     input: ProviderAdapterV2EnsureThreadInput,
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
   readonly resumeThread: (input: {
+    /** Last native report for the same thread and model, if available. */
+    readonly measuredWindow?: number;
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly threadId?: ThreadId;
     readonly modelSelection?: ModelSelection;

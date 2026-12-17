@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NodeId, RunId, ThreadId, TurnItemId, type OrchestrationV2AppThread,
-  type OrchestrationV2Subagent, type OrchestrationV2ThreadShell, type ThreadPullRequestLink } from "@t3tools/contracts";
+  type OrchestrationV2Subagent, type ThreadPullRequestLink } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { mergedPullRequests, type MergeNotice } from "./threadMergeEvents.ts";
 
@@ -23,17 +23,18 @@ function pull(number: number, options: { mergedAt?: string; state?: "open" | "cl
   };
 }
 
-const thread = { id: parent, pullRequests: [pull(1535)] } as OrchestrationV2ThreadShell;
+const thread = { id: parent, pullRequests: [pull(1535)] };
 const task = {
   id: taskId, origin: "app_owned", childThreadId: child, threadId: parent,
   status: "completed", startedAt: at(2), completedAt: at(7),
 } as OrchestrationV2Subagent;
-const notice = {
+const notice: MergeNotice = {
   id: TurnItemId.make("handoff"), type: "notification", threadId: parent,
   runId: RunId.make("reply-run"), updatedAt: at(8), startedAt: at(8),
   source: { kind: "delegated_task", taskIds: [taskId] }, outcome: "completed",
-  summary: "Integration task finished",
-} as MergeNotice;
+  title: "Integration", summary: "Integration task finished", nodeId: null, providerThreadId: null, providerTurnId: null,
+  nativeItemRef: null, parentItemId: null, ordinal: 1, status: "completed", completedAt: at(8),
+};
 const worker = (pullRequests: readonly ThreadPullRequestLink[]) => new Map([[child, {
   id: child, lineage: { parentThreadId: parent, relationshipToParent: "subagent" }, pullRequests,
 } as OrchestrationV2AppThread]]);

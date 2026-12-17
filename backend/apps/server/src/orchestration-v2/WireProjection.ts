@@ -2,6 +2,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ContextHandoff,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2StoredEvent,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import {
@@ -244,4 +245,23 @@ export function projectDomainEventForWire(
     : event.type === "context-handoff.updated"
       ? { ...event, payload: projectContextHandoffForWire(event.payload) }
       : event;
+}
+
+// Committed PubSub events are immutable. Their transport projection does not depend on a reader.
+const storedWireEvents = new WeakMap<OrchestrationV2StoredEvent, OrchestrationV2StoredEvent>();
+
+export function projectStoredEventForWire(
+  stored: OrchestrationV2StoredEvent,
+): OrchestrationV2StoredEvent {
+  if (
+    stored.event.type !== "turn-item.updated" &&
+    stored.event.type !== "context-handoff.updated"
+  ) {
+    return stored;
+  }
+  const cached = storedWireEvents.get(stored);
+  if (cached !== undefined) return cached;
+  const projected = { ...stored, event: projectDomainEventForWire(stored.event) };
+  storedWireEvents.set(stored, projected);
+  return projected;
 }

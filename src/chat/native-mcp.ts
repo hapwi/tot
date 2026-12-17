@@ -1,3 +1,9 @@
+import { isUserMessageItem } from "./contracts.ts";
+import { assignedOutcome, checkedOutcome, outcomePrompt } from "../../backend/packages/shared/src/totOutcome.ts";
+import { outcomeSchema, requireReviewed, reviewResult, reviewTool } from "./outcome-review.ts";
+import { workerMemoryBrief } from "../personal-memory.ts";
+import { workerReviewPending } from "../worker-pull-requests.ts";
+import { normalizeModelSelection } from "../model-options.ts";
 import { checkoutDevCommand } from "./project-files-tool.ts";
 import { workerProjectEvidence } from "../project-evidence.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
@@ -23,7 +29,7 @@ import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
 import { isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
+import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { BROWSER_SIGN_IN, BrowserSignInRequests, signInExpression } from "./browser-sign-in.ts";
@@ -49,7 +55,7 @@ import {
   requestWorkflow,
 } from "../hapstack-context.ts";
 import { projectWorkerHapMode } from "./project-worker-hapmode.ts";
-import { savedProjectModel } from "./requested-provider.ts";
+import { defaultWorkerSelection } from "./requested-provider.ts";
 import {
   projectDelegateDescription,
   projectOrchestrationTool,
@@ -74,7 +80,21 @@ import { configuredQaLeases } from "./project-qa-leases.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
-import { controlProjectWorker, discardWorkerCandidates, pausedForDiscard, projectWorkerControlTool, workerControlEvidence, workerOwner } from "./project-worker-control.ts";
+import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence, workerOwner } from "./project-worker-control.ts";
+
+function withOutcome(tool: McpTool): McpTool {
+  const launch = tool.name === "delegate_task";
+  if (!launch && tool.name !== projectWorkerFollowupTool.name) return tool;
+  const schema = tool.inputSchema ?? {};
+  const properties = isRecord(schema.properties) ? schema.properties : {};
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  return {
+    ...tool,
+    ...(launch ? { description: projectDelegateDescription } : {}),
+    inputSchema: { ...schema, properties: { ...properties, outcome: outcomeSchema },
+      required: launch ? [...required, "outcome"] : required },
+  };
+}
 
 type Invocation = {
   claims: unknown;
@@ -90,6 +110,7 @@ export const isNativeUiTool = (name: string) => /^(preview_|html_)/.test(name);
 // Covers the app's own link retries (about 3.5 s of backoff) after a slow first attempt.
 const INPUT_LINK_WAIT_MS = 6_000;
 const nativeTimeout = (args: Record<string, unknown>, tool?: string) =>
+  tool === "request_secret" && args.timeoutMs === undefined ? 310_000 :
   tool === "device_open" || tool === "device_list" ? 240_000 :
   typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs >= 0
     ? Math.max(60000, Math.min(args.timeoutMs, 3600000) + 10000)
@@ -180,12 +201,13 @@ function earlierContinuationInstruction(
   currentMessageId: string,
   readUnderInput: (messageId: string) => boolean,
   evidence: unknown,
+  modelRetry = false,
 ) {
-  if (typeof evidence !== "string" || !explicitContinuation.test(evidence) ||
+  if (typeof evidence !== "string" || (!modelRetry && !explicitContinuation.test(evidence)) ||
       limitsContinuation.test(evidence.replace(stopWorkingNegation, "")))
     return undefined;
   const { id: threadId, projectId } = projection.thread;
-  const inputs = projection.turnItems.filter((item) => item.type === "user_message")
+  const inputs = projection.turnItems.filter((item) => isUserMessageItem(item))
     .filter((item) => item.threadId === threadId && item.runId === run.id)
     .toSorted((a, b) => b.ordinal - a.ordinal);
   if (inputs[0]?.messageId !== currentMessageId || projection.messages.some((message) =>
@@ -203,6 +225,9 @@ function earlierContinuationInstruction(
     if (messageId !== currentMessageId && message.text.trim() === evidence.trim() && readUnderInput(messageId))
       return message.text;
     if (limitsContinuation.test(message.text) || /\b(?:resume|continue)\b/i.test(message.text)) return undefined;
+    // A second model instruction supersedes the first, even when it is also phrased as a question.
+    if (modelRetry && /\b(?:use|switch|model|effort|retry|restart|change|revert|undo|cancel|ignore|actually|instead)\b/i.test(message.text))
+      return undefined;
   }
 }
 
@@ -220,7 +245,7 @@ function isExactQuestionWake(
     message.createdBy === "agent" && message.creationSource === "server" &&
     message.notification?.outcome === "updated",
   )?.notification?.source;
-  return wake?.kind === "delegated_task" && wake.childThreadId === threadId && wake.taskIds.length === 1 &&
+  return wake?.kind === "delegated_task" && wake.childThreadId === threadId && Array.isArray(wake.taskIds) && wake.taskIds.length === 1 &&
     assignmentDispatch === `project-bot-delegate:${wake.taskIds[0]}`;
 }
 export class NativeMcp {
@@ -232,6 +257,7 @@ export class NativeMcp {
   resultReads = new Map<string, Promise<unknown>>();
   catalogs = new CatalogMemory();
   private workerControlReads = new Set<string>();
+  private failedModelChanges = new Map<string, string>();
   /** Requests whose first browser call already waited for a late device link. */
   private linkWaits = new Set<string>();
   private childStates = new Map<
@@ -257,6 +283,72 @@ export class NativeMcp {
     );
   }
   readonly browserSignIns = new BrowserSignInRequests(() => this.chat.notify(["pendingInputs"]));
+  private readonly pendingSecrets = new Map<string, {
+    id: string; threadId: string; title: string; reason: string; kind: "secret";
+  }>();
+  private readonly waitingForSecret = new Map<string, symbol>();
+
+  private async withSecretCard<T>(threadId: string, runId: string | undefined, call: () => Promise<T>) {
+    if (!runId || this.waitingForSecret.has(threadId))
+      throw new Error("A private request needs an active run with no other pending secret.");
+    const key = Symbol();
+    this.waitingForSecret.set(threadId, key);
+    // The backend owns the request and its one-use reference. Only project its metadata.
+    let finished = false;
+    const discover = async () => {
+      for (let delay = 300; !finished; delay = Math.min(delay * 2, 5000)) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (finished) return;
+        const projection = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId, includeRunId: runId }).catch(() => null);
+        if (finished) return;
+        const item = projection?.turnItems.findLast(row => row.type === "secret_request" &&
+          row.secretStatus === "pending" && row.runId === runId && row.threadId === threadId);
+        if (item?.type !== "secret_request" || typeof item.id !== "string" ||
+            typeof item.label !== "string" || typeof item.reason !== "string") continue;
+        this.pendingSecrets.set(threadId, {
+          id: item.id, threadId, title: item.label, reason: item.reason, kind: "secret",
+        });
+        this.chat.notify(["pendingInputs"]);
+        return;
+      }
+    };
+    try {
+      const result = call();
+      void discover();
+      return await result;
+    } finally {
+      finished = true;
+      this.waitingForSecret.delete(threadId);
+      if (this.pendingSecrets.delete(threadId)) this.chat.notify(["pendingInputs"]);
+    }
+  }
+
+  privateCards() {
+    const main = this.chat.session()?.threadId;
+    return [...this.browserSignIns.desktopCards(), ...this.pendingSecrets.values()]
+      .map(card => ({ ...card, main: card.threadId === main }));
+  }
+
+  async answerSecret(input: Record<string, unknown>, assertAccess: () => void) {
+    const card = typeof input.threadId === "string" && this.pendingSecrets.get(input.threadId);
+    if (!card || card.id !== input.id || !(input.action === "decline" ||
+        (input.action === "save" && typeof input.secret === "string" && input.secret.length && input.secret.length <= 4096)))
+      throw new Error("Private request unavailable.");
+    assertAccess();
+    const key = this.waitingForSecret.get(card.threadId);
+    this.pendingSecrets.delete(card.threadId);
+    try {
+      await this.chat.rpc.request("secrets.answerRequest", {
+        threadId: card.threadId, turnItemId: card.id,
+        answer: input.action === "decline" ? { type: "decline" } : { type: "save", secret: String(input.secret) },
+      }, { mutation: true });
+      return { status: "answered" };
+    } catch {
+      if (key && this.waitingForSecret.get(card.threadId) === key) this.pendingSecrets.set(card.threadId, card);
+      throw new Error("Private request unavailable.");
+    }
+  }
+
   client(claims: unknown): Pick<T3, "rpc"> {
     const runtime = this.chat.rpc.runtime();
     if (
@@ -332,16 +424,16 @@ export class NativeMcp {
     const names = new Set(nativeProjectTools.map((tool) => tool.name));
     return [
       projectWorkersTool,
+      reviewTool,
       projectCheckoutTool,
       projectQaWaitTool,
       projectDevServerTool,
       projectResetTool,
       projectWorkerControlTool,
-      ...projectOrchestrationTools.filter((tool) => !names.has(tool.name)),
+      ...projectOrchestrationTools.filter((tool) => !names.has(tool.name)).map(withOutcome),
       ...(discovered === null || tools.some((tool) => tool.name === projectWorkerQuestionTool.name)
         ? [projectWorkerQuestionTool] : []),
-      ...nativeProjectTools.map((tool) => tool.name === "delegate_task"
-        ? { ...tool, description: projectDelegateDescription } : tool),
+      ...nativeProjectTools.map(withOutcome),
       projectApplyWorkerTool,
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
         ? [
@@ -427,6 +519,13 @@ export class NativeMcp {
       });
   }
   /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
+  private workerTarget(request: string, projectId?: string) {
+    const providers = this.chat.composerCatalog()?.providers.filter(p => p.canRunChildTask) ?? [];
+    const choice = defaultWorkerSelection(this.chat.store, request, providers, projectId);
+    if (!choice || !providers.length) return undefined;
+    return { providerInstanceId: choice.instanceId, model: choice.model, options: choice.options };
+  }
+
   private async operation(claims: unknown, name: string) {
     if (!nativeToolAllowed(name)) return null;
     if (projectOrchestrationTool(name) && isRecord(claims) &&
@@ -441,7 +540,7 @@ export class NativeMcp {
         ? BROWSER_SCREENSHOT
         : null;
     if (name === BROWSER_SIGN_IN)
-      return (await this.tools(claims)).some((tool) => tool.name === "preview_evaluate")
+      return (await this.tools(claims)).some((tool) => tool.name === "preview_evaluate" || tool.name === "preview_open")
         ? BROWSER_SIGN_IN : null;
     if (name === BROWSER_ACT)
       return browserActionTool(await this.tools(claims)) ? BROWSER_ACT : null;
@@ -831,7 +930,14 @@ export class NativeMcp {
     if (route.binding === "background") {
       const key = `background-browser-route:${route.sourceWorkId}`;
       const saved = this.storedRoute(this.chat.store.get(key));
-      if (saved?.binding === "device") return saved.clientId;
+      if (saved?.binding === "device") {
+        // Scheduled work may reuse this choice across desktop replacements. Apply
+        // the same host-only recovery as a direct device route, then keep that choice.
+        const current = this.browserClient(saved);
+        if (current && current !== saved.clientId)
+          this.chat.store.set(key, { binding: "device", clientId: current });
+        return current;
+      }
       if (saved?.binding === "host") return null;
       // Throws without saving while the host browser is offline, so a later call can retry.
       const clientId = this.browsers?.backgroundClientId?.(route.hostOnly === true) ?? null;
@@ -859,18 +965,18 @@ export class NativeMcp {
     const previewCommand = projectBot && name === projectDevServerTool.name;
     const reset = projectBot && name === projectResetTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
+    const review = projectBot && name === reviewTool.name;
     const checkout = projectBot && name === projectCheckoutTool.name;
     const qaWait = projectBot && name === projectQaWaitTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
     const answerQuestion = projectBot && name === projectWorkerQuestionTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !checkout && !qaWait && !workerControl && !previewCommand && !reset && !answerQuestion)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !review && !checkout && !qaWait && !workerControl && !previewCommand && !reset && !answerQuestion)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
       throw new Error("Mismatched native invocation.");
     const projection = invocation?.projection ?? (await this.childScope(claims, true));
-    const activeRun =
-      isRecord(claims) &&
+    const activeRun = !isRecord(claims) ? undefined :
       projection.runs.findLast((run) => {
         const provider = projection.providerThreads.find(
           (item) => item.id === run.providerThreadId,
@@ -1033,6 +1139,41 @@ export class NativeMcp {
         return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
       }
     }
+    let correctionRun: string | undefined;
+    if (review) {
+      if (!activeRun) throw new Error("Review needs the active project request.");
+      const { store } = this.chat;
+      const env = this.chat.requireSession().environmentId;
+      const origin = projectBotOriginRun(projection, activeRun.id);
+      const family = new Set(origin && projectBotRuns(projection, origin.id).map(run => run.id));
+      const task = projection.subagents.find(item => item.id === args.taskId &&
+        item.threadId === projection.thread.id && item.runId && family.has(item.runId) &&
+        item.status === "completed" && item.origin === "app_owned" && item.completionDelivery?.state !== "disposed");
+      if (!task?.childThreadId) throw new Error("Choose a completed worker from this project request.");
+      const worker = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: task.childThreadId });
+      assertCurrent();
+      const binding = projectBotBinding(store, env, projection, activeRun.id);
+      const { thread } = worker;
+      const run = worker.runs.at(-1);
+      if (!binding || binding.stopped || continuationGate(store, binding.originId) ||
+          this.chat.rpc.runtime().environmentId !== env || store.get(`closed-worker:${env}:${task.childThreadId}`) ||
+          thread.id !== task.childThreadId || thread.projectId !== projection.thread.projectId ||
+          thread.lineage.parentThreadId !== projection.thread.id || thread.lineage.relationshipToParent !== "subagent" ||
+          thread.archivedAt || thread.deletedAt || run?.status !== "completed" || workerRunTaskId(worker, run) !== task.id ||
+          store.get(`stopped-run:${run.id}`) || continuationGate(store, task.id) || hasPendingProjectDecision(worker, run.id))
+        throw new Error("The worker result changed, is held or is outside this assignment.");
+      if (args.action === "revise" && (thread.settledAt || thread.settledOverride === "settled" ||
+          store.get(`report-only:${binding.originId}`) || projection.thread.interactionMode === "plan"))
+        throw new Error("This worker cannot be continued automatically.");
+      const decision = reviewResult(store, env, task, worker, run.id, projection, activeRun.id, args);
+      if (decision.result)
+        return { structuredContent: decision.result, content: [{ type: "text", text: JSON.stringify(decision.result) }] };
+      // Reuse every normal send guard and V2 receipt, even on a retry after a lost response.
+      correctionRun = run.id;
+      name = "t3_thread_send";
+      args = { threadId: thread.id, message: decision.correction, clientRequestId: createHash("sha256")
+        .update(JSON.stringify(["outcome", env, task.id, run.id])).digest("hex").slice(0, 40) };
+    }
     if (workers) {
       if ((args.view !== undefined && (args.view !== "activity" || Object.keys(args).length !== 1)) ||
           Object.keys(args).some((key) => key !== "view"))
@@ -1058,7 +1199,10 @@ export class NativeMcp {
         session.id, session.epoch, projection.thread.id, invokingRunId, args.threadId, args.runId, messageId,
       ]);
       const continuation = args.action === "resume" || args.action === "follow-up";
-      const authorizeChange = async (exactRun = false) => {
+      let directInput: string | undefined;
+      const authorizeChange = async (
+        exactRun = false, failedSelection?: ChatProjection["thread"]["modelSelection"], restartTaskId?: string,
+      ) => {
         const current = continuation ? await this.childScope(claims, true) : projection;
         assertCurrent();
         const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, current);
@@ -1075,12 +1219,41 @@ export class NativeMcp {
           throw new Error("The project request is no longer authorized to continue.");
         const messageId = binding.messageId ?? run.userMessageId;
         const kind = this.chat.store.get(`persona-request-kind:${current.thread.id}:${messageId}`);
+        // A server completion is a new turn. Its text cannot grant authority, but
+        // its task identity can resume the interrupted assignment without a quote.
+        if (restartTaskId && args.action === "follow-up" && args.modelSelection === undefined &&
+            (args.mode === undefined || args.mode === "auto")) {
+          const input = current.messages.find(m => m.id === run.userMessageId && m.runId === run.id &&
+            m.threadId === current.thread.id && m.createdBy === "agent" && m.creationSource === "server");
+          const wake = input?.delegatedCompletion;
+          const task = current.subagents.find(t => t.id === restartTaskId && t.origin === "app_owned" &&
+            t.threadId === current.thread.id && t.childThreadId === args.threadId &&
+            t.status === "completed" && t.completionDelivery?.state !== "disposed");
+          if (wake && task && wake.parentRunId === task.runId && wake.taskIds.includes(task.id) &&
+              !current.messages.some(m => m.runId === run.id && m.createdBy === "user")) {
+            requireReviewed(this.chat.store, environmentId, task, String(args.runId));
+            return { resumeAssignment: true };
+          }
+        }
         let userText: string | undefined;
         if (kind === "user" && sourceWorkId && messageId) {
           if (this.chat.store.get(`project-conversation:${messageId}`)) {
             // Direct project sends exist solely in the project thread. Only this bound,
             // server-recorded human message can authorize a change.
             userText = directProjectUserInput(current, run, messageId)?.text;
+            if (userText) directInput = messageId;
+            // A model change on a failed worker saves the selection without starting a run.
+            // Keep that one continuation bound to its original human input across a steer.
+            if (failedSelection && args.action === "follow-up" && args.mode !== "restart" &&
+                userText && typeof args.evidence === "string" && !userText.includes(args.evidence.trim())) {
+              const selection = JSON.stringify(normalizeModelSelection(failedSelection, this.chat.composerCatalog()));
+              const sameModel = args.modelSelection === undefined ||
+                JSON.stringify(normalizeModelSelection(args.modelSelection, this.chat.composerCatalog())) === selection;
+              userText = sameModel ? earlierContinuationInstruction(
+                this.chat.store, environmentId, current, run, messageId,
+                (id) => this.failedModelChanges.get(readKey(id)) === selection, args.evidence, true,
+              ) : undefined;
+            }
             if (exactRun && args.modelSelection === undefined && args.mode !== "restart" && userText &&
                 typeof args.evidence === "string" && !userText.includes(args.evidence.trim()))
               userText = earlierContinuationInstruction(this.chat.store, environmentId, current, run, messageId,
@@ -1103,14 +1276,20 @@ export class NativeMcp {
             !projection.messages.some((m) => m.id === messageId && m.runId === run.id))
           throw new Error("Ask whether to resume at reset or continue on another model.");
         workerControlEvidence(userText, args.evidence);
-        return args.action === "pause" ? binding.originId : undefined;
+        return { pauseOriginId: args.action === "pause" ? binding.originId : undefined };
       };
       const pauseOriginId = continuation || args.action === "read" || args.action === "list"
-        ? undefined : await authorizeChange();
+        ? undefined : (await authorizeChange()).pauseOriginId;
       const result = await controlProjectWorker(
         this.chat, args, assertCurrent, projection.thread.id, pauseOriginId, undefined,
         continuation ? authorizeChange : undefined,
       );
+      if (args.action === "set-model" && directInput && result.status === "failed" &&
+          "nextAction" in result && result.nextAction === "follow-up" && "modelSelection" in result) {
+        const oldest = this.failedModelChanges.keys().next().value;
+        if (this.failedModelChanges.size >= 128 && oldest !== undefined) this.failedModelChanges.delete(oldest);
+        this.failedModelChanges.set(readKey(directInput), JSON.stringify(result.modelSelection));
+      }
       if (args.action === "read" && activeRun && ["paused", "completed", "running"].includes(result.status) &&
           "supportsExactControl" in result && result.supportsExactControl && typeof args.runId === "string") {
         const binding = projectBotBinding(this.chat.store, session.environmentId, projection, activeRun.id);
@@ -1166,6 +1345,7 @@ export class NativeMcp {
           this.chat.store.get(`closed-worker:${env}:${threadId}`) ||
           !candidates.some((task) => task.id === taskId))
         throw new Error("The worker checkout or its completed run has changed.");
+      requireReviewed(this.chat.store, env, candidates.find(task => task.id === taskId)!, run.id);
       if (shell.threads.some((thread) => thread.id !== projection.thread.id &&
           thread.projectId === project.id && thread.activeRunId &&
           resolve(thread.worktreePath ?? root) === resolve(root)))
@@ -1254,6 +1434,8 @@ export class NativeMcp {
           !children.some((child) => (taskId === undefined || child.id === taskId) && child.runId && family.has(child.runId))
         )
           throw new Error("Settle only a worker from the active, unstopped project assignment.");
+        const task = children.find(child => child.id === taskId);
+        if (task && latest) requireReviewed(this.chat.store, environmentId, task, latest.id);
         const state = nativeSettlementState(current);
         if (state === "deferred")
           throw new Error("Keep this worker open while it has work, a pending decision, or a keep-active setting.");
@@ -1347,10 +1529,17 @@ export class NativeMcp {
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
+    if (operation === "request_secret") {
+      assertCurrent();
+      return this.withSecretCard(projection.thread.id, activeRun ? activeRun.id : undefined, () =>
+        this.client(claims).rpc("tools/call", { name: operation, arguments: args }, nativeTimeout(args, operation)));
+    }
     if (!browserOperation(operation) && operation !== BROWSER_ACT) {
       const isProjectBot = projection.thread.id.startsWith("tot-project-bot:") && isRecord(claims);
-      const delegate = isProjectBot && name === "delegate_task";
-      const followup = isProjectBot && name === "t3_thread_send";
+      let delegate = isProjectBot && name === "delegate_task";
+      let launchOperation = operation;
+      let replacedThread: string | undefined;
+      let followup = isProjectBot && name === "t3_thread_send";
       const bot =
         (delegate || followup) && isRecord(claims)
           ? this.chat.personaCollaboration.owner(claims, projection)
@@ -1371,14 +1560,22 @@ export class NativeMcp {
           thread.lineage.parentThreadId !== projection.thread.id ||
           thread.lineage.relationshipToParent !== "subagent" ||
           thread.archivedAt ||
-          thread.deletedAt ||
-          thread.settledAt ||
-          thread.settledOverride === "settled"
+          thread.deletedAt
         )
           throw new Error(
             "This worker is settled or unavailable. Use a fresh thread for new work.",
           );
         const latest = runs.findLast((run) => run.status !== "queued");
+        if (correctionRun && (latest?.id !== correctionRun || latest.status !== "completed" ||
+            thread.settledAt || thread.settledOverride === "settled"))
+          throw new Error("The reviewed worker changed before correction.");
+        if (!correctionRun && latest?.status === "completed" && activeRun) {
+          const task = projection.subagents.find(item => item.id === workerRunTaskId(worker, latest));
+          const origin = projectBotOriginRun(projection, activeRun.id);
+          if (task && assignedOutcome(task.prompt) && origin &&
+              projectBotRuns(projection, origin.id).some(run => run.id === task.runId))
+            requireReviewed(this.chat.store, this.chat.requireSession().environmentId, task, latest.id);
+        }
         const stop = latest && this.chat.store.get(`stopped-run:${latest.id}`);
         if (typeof stop === "object" && stop?.stopMode === "pause")
           throw new Error("The worker is paused. Use tot_worker_control to resume it when the user asks.");
@@ -1408,7 +1605,43 @@ export class NativeMcp {
         };
         assertWorkerControl();
         const [, binding] = workerBindings();
-        if (afterCurrent) {
+        const retired = store.get<{ target: { projectId: string; threadIds: string[] } }>(
+          `merged-worker-closeout:${env}:${thread.id}`,
+        );
+        // A completed delegation can outlive its Git checkout. Start through the normal
+        // project launch path, never reopen history or replay a background notification.
+        if (retired || thread.settledAt || thread.settledOverride === "settled") {
+          const request = bot?.sourceWorkId;
+          const input = bot && projectBotBinding(store, env, projection, bot.run.id)?.messageId;
+          const direct = input && bot && (input === bot.run.userMessageId ||
+            directProjectUserInput(projection, bot.run, input)) &&
+            store.get(`persona-request-kind:${projection.thread.id}:${input}`) === "user";
+          const merged = retired
+            ? retired.target.projectId === thread.projectId && retired.target.threadIds.includes(thread.id)
+            : thread.branch && thread.pullRequests?.some(pr => pr.source !== "stack-dismissed" &&
+                pr.snapshot?.state === "merged" && pr.snapshot.headBranch === thread.branch);
+          if (!merged || !direct || !binding || !request || continuationGate(store, request) ||
+              thread.settledOverride === "active" || thread.pinnedAt || thread.activeRunId ||
+              workerReviewPending(thread) || latest?.status !== "completed" || queued.length ||
+              typeof args.message !== "string" || !args.message.trim())
+            throw new Error("This worker is settled or unavailable. Use a fresh thread for new work.");
+          if (correctionRun) throw new Error("Do not replace the reviewed owner.");
+          const replacement = await this.operation(claims, "delegate_task");
+          if (!replacement) throw new Error("This project cannot start a fresh worker.");
+          replacedThread = thread.id;
+          launchOperation = replacement;
+          delegate = true;
+          followup = false;
+          args = {
+            task: args.message, outcome: args.outcome,
+            role: "implementation",
+            ...(args.userEvidence ? { userEvidence: args.userEvidence } : {}),
+            clientRequestId: createHash("sha256")
+              .update(JSON.stringify(["merged-followup", env, projection.thread.id, request,
+                thread.id, args.clientRequestId ?? args.message]))
+              .digest("hex").slice(0, 40),
+          };
+        } else if (afterCurrent) {
           const request = bot?.sourceWorkId;
           if (!binding || !bot || !request || continuationGate(store, request))
             throw new Error("The project request or worker assignment is unavailable or held.");
@@ -1421,6 +1654,19 @@ export class NativeMcp {
             if (!currentUserInput)
               throw new Error("A background handoff can queue work only on its own assignment.");
           }
+        }
+      }
+      if (delegate && Array.isArray(args.integrationTaskIds)) {
+        for (const id of args.integrationTaskIds) {
+          const task = projection.subagents.find(item => item.id === id && item.threadId === projection.thread.id &&
+            item.origin === "app_owned" && item.status === "completed");
+          if (!task?.childThreadId || !assignedOutcome(task.prompt)) continue;
+          const worker = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: task.childThreadId });
+          assertCurrent();
+          const latest = worker.runs.at(-1);
+          if (worker.thread.id !== task.childThreadId || latest?.status !== "completed" || workerRunTaskId(worker, latest) !== id)
+            throw new Error("Use the latest reviewed result for integration.");
+          requireReviewed(this.chat.store, this.chat.requireSession().environmentId, task, latest.id);
         }
       }
       let isolation = args.isolation;
@@ -1446,18 +1692,26 @@ export class NativeMcp {
         ? projectWorkerHapMode(pin, this.chat.work(bot.sourceWorkId)?.request ?? "", args.task, args.role)
         : "";
       const environmentId = bot ? this.chat.requireSession().environmentId : "";
-      const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
-      const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
-        ? savedProjectModel(this.chat.store, this.chat.composerCatalog()?.providers.filter(provider => provider.canRunChildTask) ?? [], projection.thread.projectId)
+      const { timeoutMs: _wait, afterCurrent: _afterCurrent, outcome, ...asyncArgs } = args;
+      const plan = (delegate || followup) && outcome !== undefined && outcome !== "quick"
+        ? checkedOutcome(outcome) : null;
+      const brief = (task: string) => plan ? projectWorkerBrief(outcomePrompt(plan, task),
+        delegate ? workerMemoryBrief(this.chat.store, projection.thread.projectId, task) : "") : task;
+      const workerTarget = delegate && args.target === undefined && args.predecessorTaskId === undefined
+        ? this.workerTarget(
+            (activeRun?.userMessageId && directProjectUserInput(projection, activeRun, activeRun.userMessageId)?.text)
+              || (bot?.sourceWorkId && this.chat.work(bot.sourceWorkId)?.request) || "",
+            projection.thread.projectId,
+          )
         : null;
       const forwarded =
         delegate && typeof args.task === "string"
           ? {
               ...asyncArgs,
-              ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
+              ...(workerTarget ? { target: workerTarget } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: projectWorkerBrief(args.task, [
+              task: projectWorkerBrief(brief(args.task), [
                 workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task),
                 workflow,
                 projectContextBrief(this.chat.store, environmentId, projection.thread.projectId),
@@ -1468,6 +1722,7 @@ export class NativeMcp {
             : name === "t3_thread_send"
               ? {
                   ...(followup ? asyncArgs : args),
+                  ...(followup && plan && typeof args.message === "string" ? { message: brief(args.message) } : {}),
                   mode: afterCurrent || args.mode === "queue" ? "queue" : "auto",
                   ...(followup && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
                     ? { clientRequestId: createHash("sha256")
@@ -1480,8 +1735,8 @@ export class NativeMcp {
       const start = () =>
         this.client(claims).rpc(
           "tools/call",
-          { name: operation, arguments: forwarded },
-          nativeTimeout(forwarded, operation),
+          { name: launchOperation, arguments: forwarded },
+          nativeTimeout(forwarded, launchOperation),
         );
       const launch = async () => {
         if (writing && isolation === "shared" && workspace && projectRoot && workspace !== resolve(projectRoot)) {
@@ -1526,6 +1781,8 @@ export class NativeMcp {
           });
         }
       }
+      if (replacedThread && !result.isError && isRecord(receipt))
+        return { ...result, structuredContent: { ...receipt, replacesThreadId: replacedThread } };
       return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
     const threadId = projection.thread.id;
@@ -1812,20 +2069,6 @@ export class NativeMcp {
     const clientId = this.browserClient(route);
     if (operation === BROWSER_SIGN_IN)
       return this.requestBrowserSignIn(projection, claims, clientId, args, invoke, assertCurrent, runId);
-    if (operation === BROWSER_ACT) {
-      if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
-      const plan = prepareBrowserAction(tools, args, visualByDefault);
-      return runBrowserAction(
-        plan,
-        () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId, undefined, assertCurrent),
-        assertCurrent,
-        (tool, input) => invoke(tool, input).then(totBrowserResult),
-      );
-    }
-    assertCurrent();
-    if (!browserOperation(operation)) return invoke(operation, args);
-    const browsers = this.browsers;
-    if (!browsers) throw new Error("Tot's browser router is unavailable on this host.");
     const scopeId = JSON.stringify(
       projection.runs
         .filter((run) =>
@@ -1834,6 +2077,20 @@ export class NativeMcp {
         .map((run) => run.id)
         .sort(),
     );
+    if (operation === BROWSER_ACT) {
+      if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+      const plan = prepareBrowserAction(tools, args, visualByDefault);
+      return runBrowserAction(
+        plan,
+        () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId, undefined, assertCurrent, scopeId),
+        assertCurrent,
+        (tool, input) => invoke(tool, input).then(totBrowserResult),
+      );
+    }
+    assertCurrent();
+    if (!browserOperation(operation)) return invoke(operation, args);
+    const browsers = this.browsers;
+    if (!browsers) throw new Error("Tot's browser router is unavailable on this host.");
     if (isBrowserManagementOperation(operation))
       return browsers.manage(
         clientId,
@@ -1848,12 +2105,11 @@ export class NativeMcp {
         ? { ...args, includeImage: true }
         : args;
     const thread = projection.thread;
-    const workerProject =
-      thread.id.startsWith("tot-project-bot:") ||
-      (thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.parentThreadId?.startsWith("tot-project-bot:"))
-        ? thread.projectId
-        : undefined;
+    const projectLead = thread.id.startsWith("tot-project-bot:") ? thread.id :
+      thread.lineage.relationshipToParent === "subagent" &&
+        thread.lineage.parentThreadId?.startsWith("tot-project-bot:")
+        ? thread.lineage.parentThreadId : undefined;
+    const workerProject = projectLead ? thread.projectId : undefined;
     const capture = async (tool: string, input: Record<string, unknown>) =>
       totBrowserResult(
         clientId
@@ -1864,7 +2120,7 @@ export class NativeMcp {
               input,
               invoke,
               undefined,
-              route.binding === "device" || workerProject ? { scopeId, assertCurrent, workerProject } : undefined,
+              { scopeId, assertCurrent, workerProject, projectLead },
             )
           : await browsers.callHost(projection.thread.id, tool, input, invoke),
       );
@@ -1948,7 +2204,7 @@ export class NativeMcp {
       typeof value === "string" && value.trim().length > 0 && value.length <= 256;
     if (
       typeof tabId !== "string" || !tabId ||
-      (kind !== "password" && kind !== "code") || !selector(secretSelector) ||
+      (kind !== undefined && kind !== "password" && kind !== "code") ||
       (usernameSelector !== undefined && !selector(usernameSelector)) ||
       Object.keys(args).some((key) => !["tabId", "kind", "secretSelector", "usernameSelector"].includes(key))
     ) throw new Error("Choose one owned tab and supply the sign-in field selectors.");
@@ -1973,6 +2229,26 @@ export class NativeMcp {
       return !result.isError && isRecord(result.structuredContent) ? result.structuredContent : null;
     };
     const status = await onTab("preview_status", {});
+    if (lease.openPrivateSignIn) {
+      if (!status || typeof status.url !== "string" || status.loading)
+        throw new Error("Wait for the sign-in page to finish loading.");
+      const url = new URL(status.url);
+      if (url.protocol !== "https:" || url.username || url.password)
+        throw new Error("Open the secure sign-in page first.");
+      const open = lease.openPrivateSignIn;
+      const result = await this.browserSignIns.ask(threadId, {
+        origin: url.origin, title: projection.thread.title, kind: kind ?? "password", username: false, handoff: true,
+      }, async (_, assertAccess) => {
+        const latest = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId });
+        if (!latest.runs.some(item => item.id === run.id && active(item))) return false;
+        assertCurrent();
+        assertAccess();
+        return open(url.href);
+      });
+      return { content: [{ type: "text" as const, text: JSON.stringify({ status: result }) }] };
+    }
+    if (!kind || !selector(secretSelector))
+      throw new Error("Supply the sign-in kind and secure form selector for this browser.");
     const control = status && isRecord(status.control) ? status.control : null;
     if (!status || typeof status.url !== "string" || control?.owner !== "agent" ||
       !control.ownedByCaller || typeof control.generation !== "number" || status.loading)
@@ -2292,6 +2568,10 @@ export class NativeMcp {
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
+    if (name === "delegate_task" && forwarded.target === undefined && forwarded.predecessorTaskId === undefined) {
+      const target = this.workerTarget(this.chat.work(binding.sourceWorkId ?? binding.workId)?.request ?? "");
+      if (target) forwarded.target = target;
+    }
     if (name === "delegate_task" && typeof forwarded.task === "string")
       forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_HANDOFF}`;
     if (name === "t3_thread_send" && typeof forwarded.message === "string") {
@@ -2303,11 +2583,16 @@ export class NativeMcp {
     const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);
     if (usesBrowser) await this.awaitRequestLink(sourceWorkId, assertCurrent);
     const route = this.browserRoute(sourceWorkId, binding.workId);
+    if (usesBrowser && route.binding === "unresolved" &&
+        this.chat.store.get(`work-kind:${sourceWorkId}`) === "persona-message")
+      throw new Error("This notification has no browser of its own. Have the persona retry in its original thread. The notification cannot determine whether the persona’s browser is connected.");
     const browserId = usesBrowser ? this.browserClient(route) : null;
     const sessionThread = this.chat.requireSession().threadId;
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, route);
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input, tool));
+    if (operation === "request_secret")
+      return this.withSecretCard(sessionThread, binding.coordinatorRunId, () => invoke(operation, forwarded));
     if (name === CATALOG_TOOL)
       return this.catalogs.read(
         `native:${isRecord(claims) ? `${claims.environmentId}:${claims.mcpCredentialId}` : ""}`,
@@ -2358,13 +2643,14 @@ export class NativeMcp {
         operation,
         error: error?.slice(0, 500) ?? null,
       });
+    const scopeId = JSON.stringify([binding.workId, binding.coordinatorRunId]);
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
       const plan = prepareBrowserAction(await this.tools(claims), forwarded);
       try {
         const acted = await runBrowserAction(
           plan,
-          () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId), assertCurrent),
+          () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId), assertCurrent, scopeId),
           assertCurrent,
           (tool, input) => invoke(tool, input).then(totBrowserResult),
         );
@@ -2377,7 +2663,6 @@ export class NativeMcp {
     }
     if (browserOperation(operation) && !this.browsers)
       throw new Error("Tot's browser router is unavailable on this host.");
-    const scopeId = JSON.stringify([binding.workId, binding.coordinatorRunId]);
     if (isBrowserManagementOperation(operation))
       return this.browsers!.manage(
         browserId,
@@ -2398,7 +2683,7 @@ export class NativeMcp {
               input,
               invoke,
               tabOwner(input.tabId),
-              route.binding === "device" ? { scopeId, assertCurrent } : undefined,
+              { scopeId, assertCurrent },
               sourceWorkId,
               canResume,
             )

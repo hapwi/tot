@@ -1,5 +1,5 @@
 import { isRecord } from "./shared/json.ts";
-import type { PullRequest } from "../web/src/lib/api.ts";
+import type { PullRequest } from "../native-viewers/src/lib/api.ts";
 import type { Settings } from "./shared/settings.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 export type PrReference = Pick<PullRequest, "url" | "host" | "repository" | "number"> &

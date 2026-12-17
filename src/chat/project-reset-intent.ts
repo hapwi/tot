@@ -10,8 +10,14 @@ export function projectResetIntent(text: string): ResetScope | null {
     .replace(/^(?:(?:ok(?:ay)?|yes|yeah)[, ]+|please )+/, "")
     .replace(/(?:,? please)?[.!]?$/, "");
   if (syncMainIntent(words)) return "sync-main";
+  // Require both a cleanup instruction and an explicit statement of what can go.
+  const closeout = words
+    .replace(/^(?:and )?(?:also )?(?:yeah )?(?:everything (?:is |has been )?shipped[,.]? (?:so )?)?/, "")
+    .replace(/^dothe /, "do the ");
+  if (/^(?:do (?:the )?(?:proper )?clean ?up|clean up)(?: now)?[.,;]? (?:we|i) (?:don't|dont|do not) need any (?:of the )?other work ?trees (?:or|and) (?:local )?bra?nches$/.test(closeout))
+    return "worktrees-and-branches";
   const cleanup =
-    /^(?:delete|discard|remove|clean up|get rid of) all (?:the )?(?:(?:git|local) )?(work ?trees(?: and (?:all )?(?:local )?branches)?|branches)(?: (?:in|for) this project)?(?:[,;]? (?:except|but|keeping|keep) (?:the )?main(?: branch| checkout| worktree)?)?$/.exec(
+    /^(?:delete|discard|remove|clean up|get rid of) (?:all (?:the )?(?:other )?|the other )(?:(?:git|local) )?(work ?trees(?: and (?:all )?(?:local )?branches)?|branches)(?: (?:in|for) this project)?(?:[,;]? (?:except|but|keeping|keep) (?:the )?main(?: branch| checkout| worktree)?)?$/.exec(
       words,
     )?.[1];
   if (!cleanup) return null;

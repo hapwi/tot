@@ -321,7 +321,7 @@ export class ProjectWorkerWaits {
     const { environmentId } = session;
     const rows = this.records(environmentId);
     await this.watchQa(rows);
-    for (const [threadId] of [...this.activeQaWakes]) {
+    for (const [threadId] of Array.from(this.activeQaWakes)) {
       const projection = await Promise.resolve()
         .then(() => this.chat.rpc.request("orchestration.getThreadProjection", { threadId }))
         .catch(() => null);

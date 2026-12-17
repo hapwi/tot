@@ -345,7 +345,10 @@ pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
                     |s: &mut State| { let client = s.surfaces.client.clone(); s.add_project.choose(&client, Place::ThisComputer) })));
         }
         Local::Unavailable(_) | Local::Same => {
-            card = card.child(label(&format!("Folders on {}", place_name(a, Place::Connected)), META, c.secondary).px(6.));
+            let folders = label(&format!("Folders on {}", place_name(a, Place::Connected)), META, c.secondary).px(6.);
+            card = card.child(if let Local::Unavailable(reason) = &a.local {
+                folders.help(format!("Local folders unavailable. {reason}"))
+            } else { folders });
         }
     }
 

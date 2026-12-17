@@ -81,10 +81,8 @@ private struct PhoneDrawerSurface: ViewModifier {
     @Environment(\.conversationTheme) private var theme
 
     func body(content: Content) -> some View {
-        let panel = theme.activityPanel
         content
-            .background { panel.ignoresSafeArea() }
-            .presentationBackground(panel)
+            .foregroundStyle(.primary)
             .environment(\.conversationTheme, theme.forDrawer())
     }
 }
@@ -95,9 +93,8 @@ struct FullHeightDetail: PreferenceKey {
 }
 
 private struct PhoneListSurface: ViewModifier {
-    @Environment(\.conversationTheme) private var theme
     func body(content: Content) -> some View {
-        content.scrollContentBackground(.hidden).background(theme.background)
+        content.listStyle(.insetGrouped).scrollDismissesKeyboard(.interactively)
     }
 }
 

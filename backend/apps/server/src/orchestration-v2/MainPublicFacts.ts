@@ -1,8 +1,11 @@
 import { OrchestrationV2MainPublicFact, type OrchestrationV2RpcSchemas } from "@t3tools/contracts";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+
+class MainConversationNotFound extends Data.TaggedError("MainConversationNotFound")<{ message: string }> {}
 
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2MainPublicFact));
 const pageSize = 50;
@@ -19,7 +22,7 @@ export const readMainPublicFacts = (
       WHERE thread_id = ${threadId} AND deleted_at IS NULL
         AND thread_id GLOB 'tot-chat:*'
     `;
-    if (thread === undefined) return yield* Effect.fail(new Error("Main conversation not found."));
+    if (thread === undefined) return yield* new MainConversationNotFound({ message: "Main conversation not found." });
     const rows = yield* sql<{ payload_json: string; total: number }>`
       WITH candidates AS MATERIALIZED (
         SELECT message_id, length(CAST(payload_json AS BLOB)) + 1 AS bytes

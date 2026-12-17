@@ -38,6 +38,8 @@ impl ProjectSubView {
     }
 }
 
+type ChangesResult = (u64, String, ChangesScope, Option<String>, Result<ChangesResponse, String>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ChangesScope {
     #[default]
@@ -75,8 +77,8 @@ struct ProjectLocalJobs {
     files_job: Latest<(u64, String, String, Result<FilesResponse, String>)>,
     file_job: Latest<(u64, String, String, Result<FileResponse, String>)>,
     image_job: Latest<(u64, String, String, Result<rune::Image, String>)>,
-    changes_job: Latest<(u64, String, ChangesScope, Option<String>, Result<ChangesResponse, String>)>,
-    diff_job: Latest<(u64, String, ChangesScope, Option<String>, Result<ChangesResponse, String>)>,
+    changes_job: Latest<ChangesResult>,
+    diff_job: Latest<ChangesResult>,
     changelogs_job: Latest<(u64, String, Result<ChangelogsResponse, String>)>,
     changelog_file_job: Latest<(u64, String, String, Result<FileResponse, String>)>,
     servers_job: Latest<(u64, Result<ServersResponse, String>)>,
@@ -280,6 +282,7 @@ pub(crate) fn simulator_key(device: &SimulatorDevice) -> String {
 
 pub enum WorkTabKind {
     Browser,
+    Context(Box<crate::work_area_context::ContextTab>),
     Record(Box<crate::work_area_record::RecordTab>),
     Project(Box<ProjectTab>),
     File(Box<ProjectTab>),
@@ -295,6 +298,7 @@ impl WorkTab {
     pub fn title(&self) -> String {
         match &self.kind {
             WorkTabKind::Browser => "Browser".into(),
+            WorkTabKind::Context(_) => "Context".into(),
             WorkTabKind::Record(record) => record.data.title.clone(),
             WorkTabKind::Project(p) => p.project_title.clone(),
             WorkTabKind::File(p) => p.selected_file.as_deref()
@@ -329,6 +333,9 @@ pub struct WorkAreaState {
     pub context_project_id: Option<String>,
     pending_worker: Option<RecordWorker>,
     pending_open_url: Option<String>,
+    selection_job: Latest<(crate::Page, Result<String, String>)>,
+    last_selection: std::collections::HashSet<String>,
+    office_job: Latest<(u64, Result<String, String>)>,
     project_visits: Vec<String>,
     pending_simulator_capture: Option<Vec<u8>>,
     /// The header's Close action; the app closes the Work area and keeps its tabs as they are.
@@ -423,6 +430,7 @@ pub struct Bench {
     width: SplitWidth,
     /// Whether this window is wide enough to split; set by the view each frame.
     pub wide: std::cell::Cell<bool>,
+    pub(crate) dragging: bool,
     width_origin: f32,
     width_before_drag: SplitWidth,
 }
@@ -433,6 +441,7 @@ impl Default for Bench {
             expanded: false,
             width: SplitWidth::Fixed(Self::INITIAL),
             wide: std::cell::Cell::new(false),
+            dragging: false,
             width_origin: Self::INITIAL,
             width_before_drag: SplitWidth::Fixed(Self::INITIAL),
         }
@@ -489,6 +498,7 @@ impl Bench {
     }
     /// Resize from the divider on the Work area's leading edge: dragging left widens it.
     pub fn resize(&mut self, row: f32, phase: rune::Phase, dx: f32, cancelled: bool) {
+        self.dragging = !cancelled && phase != rune::Phase::Up;
         match phase {
             rune::Phase::Down => {
                 self.width_before_drag = self.width;
@@ -682,6 +692,9 @@ impl WorkAreaState {
             context_project_id: None,
             pending_worker: None,
             pending_open_url: None,
+            office_job: Latest::default(),
+            selection_job: Latest::default(),
+            last_selection: Default::default(),
             project_visits: Vec::new(),
             pending_simulator_capture: None,
             close_requested: false,
@@ -713,6 +726,8 @@ impl WorkAreaState {
     }
 
     pub fn set_waker(&mut self, wake: rune::Waker) {
+        self.selection_job.set_waker(wake.clone());
+        self.office_job.set_waker(wake.clone());
         self.capabilities_job.set_waker(wake.clone());
         self.project_jobs.set_waker(wake.clone());
         for tab in self.tabs.iter().chain(&self.inset_pulls) {
@@ -951,7 +966,36 @@ impl WorkAreaState {
         self.load_live_pages();
     }
 
+    pub(super) fn native_document(&self, address: &str) -> bool {
+        address.contains("/office.html?rune") && self.client.is_office_viewer(address)
+    }
+
+    pub(super) fn document_selection(&mut self, address: &str, page: &crate::Page) -> Option<(crate::Page, Result<String, String>)> {
+        let result = self.selection_job.take();
+        if let Some(key) = self.client.selection_key(address)
+            && self.last_selection.insert(key.to_owned())
+        {
+            let client = self.client.clone();
+            self.selection_job.request((page.clone(), key.to_owned()), move |(page, key)| {
+                (page, client.office_selection(&key))
+            });
+        }
+        result
+    }
+
+    fn open_office(&mut self, tab_id: u64, path: &str) -> bool {
+        if !crate::work_area_client::office_file(path) { return false; }
+        let Some(p) = self.project_tab_mut(tab_id) else { return false; };
+        let args = (p.project_id.clone(), path.to_owned(), p.target.clone());
+        let client = self.client.clone();
+        self.office_job.request(args, move |(project, path, target)| {
+            (tab_id, client.office(&project, &path, &target))
+        });
+        true
+    }
+
     pub fn open_file_tab(&mut self, tab_id: u64, path: &str) {
+        if self.open_office(tab_id, path) { return; }
         let Some(project) = self.project_tab_mut(tab_id) else { return };
         let (project_id, project_title, target) = (
             project.project_id.clone(), project.project_title.clone(), project.target.clone()
@@ -1001,7 +1045,7 @@ impl WorkAreaState {
         let id = crate::browser_engine::next_tab_id();
         self.tabs.push(WorkTab {
             id,
-            kind: WorkTabKind::Simulator(Box::new(SimulatorTab::default())),
+            kind: WorkTabKind::Simulator(Box::default()),
         });
         self.active = Some(self.tabs.len() - 1);
         self.load_simulator_inventory(id);
@@ -1093,7 +1137,7 @@ impl WorkAreaState {
     }
 
     pub fn open_file(&mut self, tab_id: u64, file_path: &str) {
-        self.request_file(tab_id, file_path, true);
+        if !self.open_office(tab_id, file_path) { self.request_file(tab_id, file_path, true); }
     }
 
     fn request_file(&mut self, tab_id: u64, file_path: &str, replace: bool) {
@@ -1391,12 +1435,12 @@ impl WorkAreaState {
     }
 
     pub fn run_simulator_action(&mut self, tab_id: u64, action: SimulatorAction) {
-        let Some((source, device_id)) = self.find_simulator_mut(tab_id).and_then(|sim| {
+        let Some((source, device_id)) = self.find_simulator_mut(tab_id).map(|sim| {
             let dev_id = sim.selected().map(|dev| dev.id.clone()).unwrap_or_default();
             sim.action_busy = true;
             sim.action_error = None;
             sim.action_status = None;
-            Some((sim.source, dev_id))
+            (sim.source, dev_id)
         }) else {
             return;
         };
@@ -1477,8 +1521,7 @@ impl WorkAreaState {
             && !ev.mods.ctrl
             && !ev.mods.alt
             && !ev.mods.shift
-        {
-            if let Key::Text(ref ch) = ev.key {
+            && let Key::Text(ref ch) = ev.key {
                 match ch.to_ascii_lowercase().as_str() {
                     "p" => {
                         let projects = self.available_projects();
@@ -1493,6 +1536,10 @@ impl WorkAreaState {
                         self.open_browser();
                         return true;
                     }
+                    "c" => {
+                        self.open_context();
+                        return true;
+                    }
                     "s" => {
                         self.open_simulator();
                         return true;
@@ -1500,7 +1547,6 @@ impl WorkAreaState {
                     _ => {}
                 }
             }
-        }
         false
     }
 
@@ -1695,6 +1741,13 @@ impl WorkAreaState {
 
     pub fn poll(&mut self, catalog: &Catalog, open: bool) -> bool {
         let mut changed = self.poll_project_views(open);
+        if let Some((id, result)) = self.office_job.take() && self.project_tab_mut(id).is_some() {
+            match result {
+                Ok(url) => self.request_open_url_in_browser(url),
+                Err(error) => if let Some(p) = self.project_tab_mut(id) { p.file_error = Some(error); },
+            }
+            changed = true;
+        }
         let active = self.active.filter(|_| open && self.picker.is_none());
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
             if let WorkTabKind::Record(r) = &mut tab.kind { changed |= r.poll(&self.host, active == Some(idx)); }

@@ -73,6 +73,6 @@ export const writeManagedWorktreeOwner = (read: GitRead, owner: ManagedWorktreeO
     if (!file) return;
     // Git discards this directory when the worktree is removed. A reused path has no receipt.
     const temporary = `${file}.next`;
-    yield* fs.writeFileString(temporary, Schema.encodeSync(codec)(owner));
+    yield* fs.writeFileString(temporary, yield* Schema.encodeEffect(codec)(owner));
     yield* fs.rename(temporary, file);
   }).pipe(Effect.ignoreCause({ log: true }));

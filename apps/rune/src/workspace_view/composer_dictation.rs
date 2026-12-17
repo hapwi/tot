@@ -2,6 +2,44 @@ use super::{Colors, META, composer_commands, glyph, label};
 use crate::{State, dictation::Phase, icons};
 use rune::{Cursor, El, el, row};
 
+fn supports_audio(s: &State, text: Option<&str>) -> bool {
+    let Some(catalog) = s.surfaces.lead_model_data.as_ref() else { return false };
+    let recipient = (s.page == crate::Page::Main).then(|| match text {
+        Some(text) => composer_commands::delivery_address(s, text).0,
+        None => composer_commands::delivery_address(s, &s.composed_text()).0,
+    }).flatten();
+    if s.page == crate::Page::Main && recipient.is_none()
+        && catalog.coordinator_backend.as_deref() == Some("tot-provider") {
+        return catalog.direct_audio;
+    }
+    let selected = match &s.page {
+        crate::Page::Project(id) => s.catalog.project_bots.iter().find(|p| p.id == *id).and_then(|p| p.model.as_ref()),
+        crate::Page::Persona { id, .. } => s.persona(id).and_then(|p| p.model.as_ref()),
+        crate::Page::Main => recipient.and_then(|to| if to.project {
+            s.catalog.project_bots.iter().find(|p| p.id == to.id).and_then(|p| p.model.as_ref())
+        } else {
+            s.persona(&to.id).and_then(|p| p.model.as_ref())
+        }),
+        _ => return false,
+    };
+    let Some((provider, model)) = selected.map(|m| (&m.provider_id, &m.model_id))
+        .or_else(|| catalog.selection.as_ref().map(|m| (&m.provider_id, &m.model_id))) else { return false };
+    catalog.providers.iter().any(|p| p.provider_instance_id == *provider && p.is_ready()
+        && p.models.iter().any(|m| m.id == *model && m.supports_audio_input))
+}
+
+pub(crate) fn recording_error(s: &State, text: Option<&str>) -> Option<&'static str> {
+    let bytes: u64 = s.attachments.entries(&s.page).iter().filter_map(|draft| {
+        if let crate::attachments::DraftStatus::Ready(a) = &draft.status
+            && a.mime_type == "audio/wav" { Some(a.size_bytes) } else { None }
+    }).sum();
+    if bytes > 50 * 1024 * 1024 {
+        Some("Send up to 50 MiB of recordings at a time.")
+    } else if bytes > 0 && !supports_audio(s, text) {
+        Some("Choose a model that accepts audio or remove the recording.")
+    } else { None }
+}
+
 pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     if s.dictation.phase().is_none() {
         return false;
@@ -17,6 +55,17 @@ pub(crate) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     }
     let recipient = composer_commands::recipient(s).cloned();
     let changed = s.dictation.poll(&mut s.editor, recipient.as_ref());
+    if let Some(wav) = s.dictation.audio.take() {
+        let page = s.page.clone();
+        let entries = s.attachments.entries(&page);
+        let name = (1..).map(|n| format!("Voice {n}.wav"))
+            .find(|name| entries.iter().all(|a| a.name != *name)).unwrap();
+        s.attachment_note = s.attachments.add_bytes(page.clone(), &name, "audio/wav", wav.into(),
+            &s.host, s.wake.as_ref()).map(|note| (page, note));
+    }
+    if s.dictation.phase() == Some(Phase::Recording) {
+        tx.wake_after(std::time::Duration::from_millis(40));
+    }
     if changed && s.dictation.phase().is_none() && matches!(tx.focused(), Some("dictation-cancel" | "dictation-finish")) {
         tx.focus_when_shown("message", false);
     }
@@ -30,7 +79,10 @@ pub(super) fn focus_key(s: &State) -> &'static str {
 pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
     if s.embedded || s.dictation.phase().is_some() { return None; }
     let enabled = s.voice.is_none();
-    let help = if enabled {
+    let raw = s.surfaces.record_audio && s.accepts_attachments() && supports_audio(s, None);
+    let help = if raw && enabled {
+        "Record audio. Finish to attach a WAV to this draft on your Tot host."
+    } else if enabled {
         "Dictate message. Audio stays on this device."
     } else {
         "End Live Voice to dictate"
@@ -42,7 +94,7 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
             .pl(8.)
             .self_end()
             .role("button")
-            .label("Dictate message")
+            .label(if raw { "Record audio" } else { "Dictate message" })
             .help(help)
             .focusable(true)
             .disabled(!enabled)
@@ -51,12 +103,25 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
                     .center()
                     .radius(12.)
                     .fill(c.pill)
-                    .child(glyph(&icons::MIC, 13., if enabled { c.text } else { c.muted })),
+                    .child(if raw {
+                        row().items_center().gap(1.5).a11y_hidden().children([5., 10., 14., 8., 4.].into_iter()
+                            .map(|height| el().w(1.5).h(height).radius(1.).fill(if enabled { c.accent } else { c.muted })))
+                    } else {
+                        glyph(&icons::MIC, 13., if enabled { c.text } else { c.muted })
+                    }),
             )
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press_tx(move |s: &mut State, tx| {
                 if s.can_chat && s.voice.is_none() && s.dictation.phase().is_none() {
                     let recipient = composer_commands::recipient(s).cloned();
-                    s.dictation.start(s.wake.clone(), recipient);
+                    if raw && s.attachments.entries(&s.page).len() >= crate::attachments::MAX_ATTACHMENTS {
+                        s.dictation.notice = Some("Remove an attachment before recording.".into());
+                        return;
+                    }
+                    if !raw && s.surfaces.speech_download.active() {
+                        s.dictation.setup = true;
+                    } else {
+                        s.dictation.start(s.wake.clone(), recipient, raw);
+                    }
                     s.browser.composer_focused();
                     tx.focus_when_shown(focus_key(s), false);
                 }
@@ -70,38 +135,63 @@ fn cancel(s: &mut State, tx: &mut rune::Tx) {
     tx.focus_when_shown("message", false);
 }
 
+fn waveform(s: &State, c: &Colors) -> El {
+    let levels = s.dictation.levels();
+    let moving = s.activity.motion_allowed(s.surfaces.motion_enabled());
+    let bars = levels.iter().enumerate().map(|(i, &value)| {
+        let level = f32::from(if moving { value } else { levels.last().copied().unwrap_or(0) }) / 100.;
+        let edge = ((i + 1).min(levels.len() - i) as f32 / 6.).min(1.);
+        let tint = c.secondary.mix(c.accent, level);
+        el().w(0.).grow(1.).max_w(3.).h(3. + 27. * level * edge).radius(1.5)
+            .fill(tint.alpha((0.4 + level * 0.6) * edge))
+    });
+    row().key("dictation-waveform").h(32.).grow(1.).min_w(0.).items_center().justify_between()
+        .gap(1.).mx(8.).a11y_hidden().instant_changes().children(bars)
+}
+
 pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
     let phase = s.dictation.phase()?;
-    let (status, description, color) = match phase {
-        Phase::Preparing => ("Preparing mic…", "Preparing microphone", c.secondary),
-        Phase::Recording => ("Recording", "Recording. Finish to transcribe on this device.", c.error),
-        Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device.", c.secondary),
-        Phase::Transcribing => ("Transcribing…", "Transcribing dictation", c.secondary),
+    let raw = s.dictation.raw();
+    let (status, description) = match phase {
+        Phase::Recording if raw => ("", "Recording audio for the draft"),
+        Phase::Recorded if raw => ("Mic off", "Five-minute limit reached. Finish to attach audio."),
+        Phase::Transcribing if raw => ("Attaching…", "Preparing audio attachment"),
+        Phase::Preparing => ("Preparing mic…", "Preparing microphone"),
+        Phase::Recording => ("", "Recording. Finish to transcribe on this device."),
+        Phase::Recorded => ("Mic off", "Microphone off after five minutes. Finish to transcribe on this device."),
+        Phase::Transcribing => ("Transcribing…", "Transcribing dictation"),
     };
     let discarding = phase == Phase::Transcribing;
+    let show_status_dot = !status.is_empty() && (!discarding || raw);
     let can_finish = matches!(phase, Phase::Recording | Phase::Recorded);
-    let voice_action = |key, name, accessible, primary| {
-        el().key(key).h(44.).min_w(62.).center().radius(8.)
-            .role("button").label(accessible).focusable(true).press_on_return()
-            .focus_border(c.accent).cursor(Cursor::Pointer)
+    let voice_action = |key, accessible, primary| {
+        let face = el().size(31., 31.).center().radius(15.5);
+        let face = if primary {
+            face.gradient(c.action_top, c.action).border_gradient(1., c.shine, c.edge_soft)
+                .shadow(1., 3., c.shadow.alpha(0.24)).child(glyph(&icons::CHECK, 16., c.on_action))
+        } else {
+            super::selected_fill(face, c).child(glyph(&icons::CLEAR, 14., c.text))
+        };
+        el().key(key).size(44., 44.).center().radius(22.)
+            .role("button").label(accessible).help(accessible).focusable(true).press_on_return()
+            .focus_border(c.accent).hover_fill(c.hover).cursor(Cursor::Pointer)
             .on_key(|s: &mut State, ev, tx| {
                 if ev.key != rune::Key::Escape { return false; }
                 cancel(s, tx);
                 true
             })
-            .child(row().h(28.).px(9.).items_center().radius(7.)
-                .fill(if primary { c.action } else { c.pill })
-                .child(label(name, META, if primary { c.on_action } else { c.text })))
+            .child(face.a11y_hidden())
     };
-    Some(row().key("composer-voice-row").w_full().h(44.).pl(12.).pr(6.).gap(4.).items_center()
-        .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description)
-            .child(el().size(7., 7.).radius(3.5).fill(color).a11y_hidden())
-            .child(label(status, META, c.text).min_w(0.).truncate().a11y_hidden()))
-        .child(voice_action("dictation-cancel", if discarding { "Discard" } else { "Cancel" },
-                if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
+    Some(row().key("composer-voice-row").w_full().h(44.).pl(16.).pr(4.).items_center()
+        .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+        .child(row().grow(1.).min_w(0.).gap(6.).items_center().role("status").label(description).help(description).instant_changes()
+            .children(show_status_dot.then(|| el().size(7., 7.).radius(3.5).fill(c.secondary).a11y_hidden()))
+            .children((!status.is_empty()).then(|| label(status, META, c.text).key("dictation-phase-label").min_w(0.).shrink().truncate().a11y_hidden()))
+            .children(matches!(phase, Phase::Recording | Phase::Recorded).then(|| waveform(s, c))))
+        .child(voice_action("dictation-cancel", if raw { "Discard recording" } else if discarding { "Discard transcript" } else { "Cancel dictation" }, false)
             .on_press_tx(cancel))
-        .child(voice_action("dictation-finish", "Finish", "Finish dictation", can_finish)
-            .help("Finish recording and transcribe on this device")
+        .child(voice_action("dictation-finish", if raw { "Attach recording" } else { "Finish dictation" }, true)
+            .help(if raw { "Attach recording to draft" } else { "Finish recording and transcribe on this device" })
             .disabled(!can_finish)
             .layer_opacity(if can_finish { 1. } else { 0.55 })
             .on_press_tx(|s: &mut State, tx| {
@@ -111,6 +201,45 @@ pub(super) fn recording_controls(s: &State, c: &Colors) -> Option<El> {
 }
 
 pub(super) fn status(s: &State, c: &Colors, width: f32) -> Option<El> {
+    if s.dictation.setup {
+        let download = &s.surfaces.speech_download;
+        let ready = !download.active() && download.percent == 100 && download.error.is_none();
+        let message = if download.active() {
+            format!("Downloading English dictation… {}%", download.percent)
+        } else if let Some(error) = &download.error {
+            error.clone()
+        } else if ready {
+            "Dictation is ready. Tap the microphone to start.".into()
+        } else {
+            "Download English dictation once (731 MB). Audio stays on this device.".into()
+        };
+        let action = if download.active() { "Cancel" } else if ready { "Done" } else { "Download" };
+        return Some(row().key("dictation-setup").w(width).px(10.).py(4.).items_center().gap(8.)
+            .child(label(&message, META, if download.error.is_some() { c.error } else { c.secondary })
+                .role("status").min_w(0.).grow(1.).wrap_anywhere())
+            .child(el().key("dictation-download").role("button").label(action)
+                .focusable(true).press_on_return().cursor(Cursor::Pointer)
+                .h(30.).px(10.).radius(7.).center().fill(c.pill).hover_fill(c.hover)
+                .child(label(action, META, c.text))
+                .on_press(move |s: &mut State| {
+                    if s.surfaces.speech_download.active() {
+                        s.surfaces.speech_download.cancel();
+                        s.dictation.setup = false;
+                    } else if ready { s.dictation.setup = false; }
+                    else { s.surfaces.speech_download.start(s.wake.clone()); }
+                }))
+            .children((!ready && !download.active()).then(|| el().key("dictation-dismiss-setup")
+                .role("button").label("Dismiss dictation setup").size(28., 30.).center()
+                .cursor(Cursor::Pointer).focusable(true).press_on_return().radius(6.).hover_fill(c.hover)
+                .child(glyph(&icons::CLEAR, 13., c.secondary))
+                .on_press(|s: &mut State| s.dictation.setup = false))));
+    }
+    if !s.dictation.preview.is_empty() {
+        let preview = &s.dictation.preview;
+        let index = preview.char_indices().rev().nth(139).map_or(0, |(i, _)| i);
+        return Some(label(&preview[index..], META, c.secondary).key("dictation-live")
+            .w(width).px(10.).py(4.).wrap_anywhere().max_lines(4));
+    }
     let message = s.dictation.notice.as_deref()?;
     let color = c.error;
     Some(row()
@@ -211,7 +340,7 @@ mod tests {
                     assert_compact_pair(rt);
                     assert!(stop.rect[0] + stop.rect[2] <= width);
                     let activity = by_key("composer-activity").label.as_deref().unwrap();
-                    assert!(activity.contains("4 workers in progress, Working"), "{activity}");
+                    assert!(activity.contains("4 workers running"), "{activity}");
                 };
                 assert_controls(&rt);
                 press(&mut rt, "message");
@@ -224,6 +353,14 @@ mod tests {
                     s.dictation = recording;
                     tx.focus_when_shown(focus_key(s), true);
                 });
+                rt.frame(1. / 60.);
+                assert!(find(&rt, "composer-input-row").is_none());
+                assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
+                for key in ["dictation-cancel", "dictation-finish"] {
+                    let [x, y, w, h] = find(&rt, key).unwrap();
+                    let hit = rt.element_at_with(x + w / 2., y + h / 2., rune::Pick::new().interactive(true));
+                    assert_eq!(hit.as_ref().and_then(|element| element.key()), Some(key));
+                }
                 settle(&mut rt);
                 assert!(find(&rt, "message").is_none() && find(&rt, "send-button").is_none());
                 assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
@@ -242,6 +379,67 @@ mod tests {
                 assert!(!rt.state.outbox.has_entries(&page));
             }
         }
+    }
+
+    #[test]
+    fn recording_support_follows_the_exact_model_and_preserves_the_draft() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Main;
+        s.editor.replace_text("Caption");
+        let data = serde_json::json!({
+            "selection": {"providerId":"codex", "modelId":"audio"},
+            "discovery":{"providers":[{"providerInstanceId":"codex","canRunChildTask":true,
+                "models":[{"id":"audio"},{"id":"text"}]}]},
+            "coordinator":{"composerCatalog":{"providers":[{"providerInstanceId":"codex",
+                "models":[{"id":"audio","supportsAudioInput":true},{"id":"text"}]}]}}
+        });
+        s.surfaces.lead_model_data = Some(crate::desktop_surfaces::LeadModelSnapshot::from_state_json(&data));
+        assert!(supports_audio(&s, None));
+        let wav = crate::dictation::local::wav(&[123; 16000]);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav.len(), 32044);
+        let attachment = serde_json::from_value(serde_json::json!({
+            "id":"voice", "name":"Voice 1.wav", "mimeType":"audio/wav", "sizeBytes":wav.len(), "type":"file"
+        })).unwrap();
+        s.attachments.restore(Page::Main, vec![attachment]);
+        assert!(recording_error(&s, None).is_none());
+        s.surfaces.lead_model_data.as_mut().unwrap().selection.as_mut().unwrap().model_id = "text".into();
+        assert!(recording_error(&s, None).is_some());
+        assert!(!s.deliver("Caption".into()));
+        assert_eq!(s.attachments.entries(&Page::Main).len(), 1);
+        assert_eq!(s.editor.text, "Caption");
+
+        let project = &mut s.catalog.project_bots[0];
+        project.model = Some(crate::host::ProjectModel {
+            provider_id: "codex".into(), model_id: "audio".into(), options: Default::default(),
+        });
+        let recipient = project.id.clone();
+        s.editor.replace_text("  /field-notes Caption");
+        assert!(super::super::composer_files::send_ready(&s));
+        assert!(recording_error(&s, None).is_none());
+        assert!(!s.deliver("Caption".into()));
+        assert_eq!(s.attachments.entries(&Page::Main).len(), 1);
+
+        s.editor.replace_text("Caption");
+        s.reply_drafts.insert(Page::Main, crate::workspace_view::message_actions::Reply {
+            id: "previous-message".into(), excerpt: "Project reply".into(), recipient: Some(recipient),
+        });
+        assert!(recording_error(&s, None).is_none());
+        assert!(super::super::composer_files::send_ready(&s));
+    }
+
+    #[test]
+    fn setup_can_be_dismissed_without_recording_or_changing_the_draft() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.dictation.setup = true;
+        s.editor.replace_text("My draft");
+        let mut rt = Runtime::new(s, super::super::view, (390., 850.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "dictation-download").is_some());
+        press(&mut rt, "dictation-dismiss-setup");
+        assert!(!rt.state.dictation.setup);
+        assert!(rt.state.dictation.phase().is_none());
+        assert_eq!(rt.state.editor.text, "My draft");
     }
 
     #[test]
@@ -264,6 +462,8 @@ mod tests {
                 assert!(x >= voice_row[0] && x + w <= voice_row[0] + voice_row[2]);
                 [x, y, w, h]
             };
+            let wave = find(&rt, "dictation-waveform").unwrap();
+            assert!((wave[0] - voice_row[0] - 24.).abs() <= 0.5, "waveform starts after only the row and waveform padding");
             let cancel = hit("dictation-cancel");
             let finish = hit("dictation-finish");
             assert!(cancel[0] + cancel[2] <= finish[0]);
@@ -291,6 +491,10 @@ mod tests {
             rt.frame(0.);
             assert_eq!(rt.state.editor.text, "Original draft.");
             assert_eq!(rt.presented_focus_key(), Some("dictation-cancel"));
+            assert!(find(&rt, "dictation-waveform").is_none());
+            let transcribing = find(&rt, "dictation-phase-label").unwrap();
+            assert!((transcribing[0] - voice_row[0] - 16.).abs() <= 0.5,
+                "the transcribing label starts at the row padding, without a status dot");
             assert_eq!(find(&rt, "composer-voice-row").unwrap(), voice_row);
             assert_eq!(find(&rt, "attachment-strip").unwrap(), attachments);
             assert!(
@@ -300,6 +504,9 @@ mod tests {
             );
             complete(Ok("Dictated words.".into()));
             rt.update(|s, tx| assert!(poll(s, tx)));
+            rt.frame(1. / 60.);
+            assert!(find(&rt, "composer-voice-row").is_none());
+            assert_eq!(rt.presented_focus_key(), Some("message"));
             settle(&mut rt);
             assert_eq!(rt.state.editor.text, "Original draft. Dictated words.");
             assert!(!rt.state.outbox.is_sending(&Page::Main));
@@ -344,7 +551,7 @@ mod tests {
                     s.catalog.project_bots[0].active_run_id = Some("project-run".into());
                     if recording {
                         s.editor = rune::TextEdit::new("Keep the draft while recording.");
-                        s.dictation = crate::dictation::tests::fixture().0;
+                        s.dictation = crate::dictation::tests::waveform_fixture();
                     }
                     s
                 })

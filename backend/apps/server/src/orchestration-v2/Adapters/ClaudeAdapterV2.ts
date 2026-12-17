@@ -1,3 +1,4 @@
+import { totCompactAt } from "../../totContextBudget.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
 import { isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1133,7 +1134,11 @@ export function makeClaudeQueryOptions(input: {
           autoCompactWindow: Number(input.settings.autoCompactWindow),
         } as ClaudeSdkSettings);
   const coordinator = isTotCoordinatorRuntime(input.cwd, input.threadId) || isTotPersonaRuntime(input.cwd, input.threadId);
+  const compactAt = coordinator && process.env.TOT_CHAT_GATEWAY_URL && typeof compactedQuerySettings !== "string"
+    ? totCompactAt(claudeContextWindow(input.modelSelection), compactedQuerySettings?.autoCompactWindow, true)
+    : undefined;
   const effectiveQuerySettings = coordinator && typeof compactedQuerySettings !== "string" ? {
+    ...(compactAt === undefined ? {} : { autoCompactWindow: compactAt }),
     ...claudeNativeExtensionSettings(input.environment),
     ...(typeof compactedQuerySettings === "object" && compactedQuerySettings !== null ? compactedQuerySettings : {}),
   } : compactedQuerySettings;
@@ -5669,7 +5674,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(input.startedAt === undefined ? {} : { createdAt: input.startedAt }),
             ...(input.status === undefined ? {} : { status: input.status }),
           });
-          if (!artifacts.turnItem.streaming) {
+          if (!artifacts.message.streaming) {
             yield* emitProviderEvent({
               type: "node.updated",
               driver: CLAUDE_PROVIDER,
@@ -6562,7 +6567,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (
               settled !== undefined &&
               !isClaudeProviderContinuationTurn(settled.input) &&
-              text.length > 0 &&
+              ProviderAdapter.usefulPromptSuggestion(settled.input, text) &&
               (yield* Ref.get(activeTurn)) === null
             ) {
               yield* emitProviderEvent({
@@ -8970,6 +8975,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           driver: CLAUDE_PROVIDER,
           providerSessionId: input.providerSessionId,
           providerSession: session,
+          canResumeAfterRestart: true,
           getModelContextWindow: (selection) =>
             resolveClaudeCatalogContextWindowTokens(BUNDLED_CLAUDE_MODEL_CATALOG, selection),
           events: Stream.fromEffectRepeat(Queue.take(events)),
@@ -9447,39 +9453,3 @@ export const ClaudeAdapterV2Driver: ProviderAdapterDriver<
   defaultConfig: (): ClaudeSettings => DEFAULT_CLAUDE_SETTINGS,
   create: (input) => createClaudeAdapterV2(input, {}),
 };
-
-const makeDefaultClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2.layer")(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const crypto = yield* Crypto.Crypto;
-  const hostEnvironment = yield* HostProcess.Environment;
-  const idAllocator = yield* IdAllocator.IdAllocatorV2;
-  const queryRunner = yield* ClaudeAgentSdkQueryRunner;
-  const serverConfig = yield* ServerConfig.ServerConfig;
-  const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-
-  return yield* makeClaudeAdapterV2({
-    instanceId: CLAUDE_DEFAULT_INSTANCE_ID,
-    settings: DEFAULT_CLAUDE_SETTINGS,
-    environment: hostEnvironment,
-    attachmentsDir: serverConfig.attachmentsDir,
-    fileSystem,
-    path,
-    crypto,
-    idAllocator,
-    queryRunner,
-    continuationRequests,
-  });
-});
-
-const layer: Layer.Layer<
-  ProviderAdapter.ProviderAdapterV2,
-  never,
-  | ClaudeAgentSdkQueryRunner
-  | Crypto.Crypto
-  | FileSystem.FileSystem
-  | IdAllocator.IdAllocatorV2
-  | McpProviderSessions.McpProviderSessions
-  | Path.Path
-  | ServerConfig.ServerConfig
-> = Layer.effect(ProviderAdapter.ProviderAdapterV2, makeDefaultClaudeAdapterV2());

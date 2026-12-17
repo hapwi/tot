@@ -1,5 +1,7 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercise the native process against a real HTTP socket and observe disconnects.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercise the native process against a real HTTP socket and observe disconnects.
 import { createServer } from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { EnvironmentId, type OrchestratorMcpThreadReadInput, OrchestratorMcpThreadReadResult, ThreadId } from "@t3tools/contracts";
@@ -8,7 +10,6 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import { readThreadWindow } from "../../../../../src/thread-window.ts";
-import type { T3 } from "../../../../../src/t3.ts";
 import * as Mcp from "../mcp/OrchestratorMcpService.ts";
 import * as Providers from "../provider/ProviderRegistry.ts";
 import * as Adapters from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -33,7 +34,7 @@ export async function runWorkerHistoryLoopback(
   const layer = Mcp.layer.pipe(Layer.provide(Layer.mergeAll(
     NodeCrypto.layer,
     Layer.mock(Threads.ThreadManagementService)({
-      getThreadShell: (threadId) => store.getThreadShell(threadId).pipe(Effect.withSpan("fixture.shell")),
+      getThreadShell: (threadId) => store.getThreadShell(threadId).pipe(Effect.orDie, Effect.withSpan("fixture.shell")),
       // The fixture uses an already hydrated thread, with no legacy import.
       getProjectThreadRecords: ({ threadId }, fields, filter) => store.getThreadRecords(threadId, fields, filter)
         .pipe(Effect.orDie, Effect.tap((records) => {
@@ -81,7 +82,7 @@ export async function runWorkerHistoryLoopback(
       }, { ...input, threadId }).pipe(Effect.withSpan("fixture.read"), Effect.withTracer(tracer)));
       return encode(result);
     },
-  } as unknown as T3);
+  } as unknown as Parameters<typeof readThreadWindow>[0]);
   let errors = 0;
   let aborted = 0;
   const firstRequests = new Set<string>();
@@ -100,6 +101,7 @@ export async function runWorkerHistoryLoopback(
       }
       if (worker === "slow-a" || worker === "slow-b") {
         await new Promise<void>((resolve) => {
+          // @effect-diagnostics-next-line globalTimers:off -- The HTTP close callback cancels this wall-clock timeout.
           const timer = setTimeout(resolve, delay);
           res.once("close", () => {
             if (!res.writableEnded) ++aborted;
@@ -127,13 +129,13 @@ export async function runWorkerHistoryLoopback(
       };
       const counts = Object.fromEntries(spans.flatMap((span) =>
         [...span.attributes].filter(([key]) => key.startsWith("history.") || key.startsWith("metadata."))));
-      console.log(`fixture ${baseline ? "full index" : "indexed tail"} ${worker} ${before === null ? "recent" : "earlier"} ${messages ? "messages" : "activity"}: ` +
+      process.stdout.write(`fixture ${baseline ? "full index" : "indexed tail"} ${worker} ${before === null ? "recent" : "earlier"} ${messages ? "messages" : "activity"}: ` +
         `page ${ms("fixture.page")} ms, read ${ms("fixture.read")} ms, ` +
         `shell ${ms("fixture.shell")} ms, metadata ${ms("fixture.metadata")} ms, ` +
-        `HTTP ${(performance.now() - start).toFixed(2)} ms, ${Buffer.byteLength(body)} B, ${JSON.stringify(counts)}`);
+        `HTTP ${(performance.now() - start).toFixed(2)} ms, ${Buffer.byteLength(body)} B, ${JSON.stringify(counts)}\n`);
     } catch (error) {
       ++errors;
-      console.error(error);
+      process.stderr.write(String(error) + "\n");
       res.writeHead(500).end();
     }
   });
@@ -153,7 +155,7 @@ export async function runWorkerHistoryLoopback(
     if (exit !== 0 || errors) throw new Error(`Worker navigation fixture: exit ${exit}, ${errors} HTTP errors`);
     if (readable) {
       if (firstRequests.size !== 2) throw new Error("Both cold requests must reach the backend");
-      console.log(`fixture complete cap=${delay}ms aborted=${aborted} errors=${errors}`);
+      process.stdout.write(`fixture complete cap=${delay}ms aborted=${aborted} errors=${errors}\n`);
     }
   } finally {
     server.closeAllConnections();

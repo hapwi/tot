@@ -197,7 +197,8 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /pending provider decision/);
   projection.runtimeRequests = [];
   const scheduledReceipt = await runtime.updateBoundary(saved, { pauseActive: true });
-  assert.equal(scheduledReceipt?.phase, "paused");
+  assert.ok(scheduledReceipt && "phase" in scheduledReceipt);
+  assert.equal(scheduledReceipt.phase, "paused");
   assert.equal(stops, 3);
   const retainedRoutine = { ...routine, recovery: "observe-only" };
   assert.deepEqual(store.get("provider-input:routine"), retainedRoutine);
@@ -208,7 +209,8 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   store.set("chat-session:main", { ...session, state: "idle", activeRunId: null, activeInputId: null } as never);
   nativeState = "active";
   const idleOrphanReceipt = await runtime.updateBoundary(saved, { pauseActive: true });
-  assert.equal(idleOrphanReceipt?.phase, "paused");
+  assert.ok(idleOrphanReceipt && "phase" in idleOrphanReceipt);
+  assert.equal(idleOrphanReceipt.phase, "paused");
   assert.equal(stops, 4);
   assert.deepEqual(store.get("provider-input:routine"), retainedRoutine);
 
@@ -221,6 +223,7 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   assert.equal(store.get("chat-update-pause"), null);
   completeAfterFirstRead = true;
   const finishedReceipt = await runtime.updateBoundary(saved, { pauseActive: true });
-  assert.deepEqual(finishedReceipt?.runs, [], "do not continue a run that completed before shutdown");
+  assert.ok(finishedReceipt && "runs" in finishedReceipt);
+  assert.deepEqual(finishedReceipt.runs, [], "do not continue a run that completed before shutdown");
   assert.equal(stops, 5);
 });

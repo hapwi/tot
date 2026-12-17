@@ -21,7 +21,7 @@ type Resolution = {
   };
 };
 
-const noticeName = /^(?:licen[sc]e|copying|copyright|notice|third[_-]party[_-]notices?)(?:[._-]|$)/i;
+const noticeName = /^(?:licen[sc]e|copying|copyright|notice|third[_-]party[_-](?:notices?|licenses?))(?:[._-]|$)/i;
 
 async function noticeFiles(dir: string) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -29,7 +29,7 @@ async function noticeFiles(dir: string) {
 }
 
 export async function writeRuneNotices(root: string, rustTarget: string, resources: string) {
-  await copyFile(join(root, "desktop/browser-filter-lists.NOTICE.txt"), join(resources, "browser-filter-lists.NOTICE.txt"));
+  await copyFile(join(root, "apps/rune/assets/browser-filter-lists.NOTICE.txt"), join(resources, "browser-filter-lists.NOTICE.txt"));
   const manifest = join(root, "apps/rune/Cargo.toml");
   const metadata: Resolution = JSON.parse(execFileSync("cargo", [
     "metadata", "--locked", "--format-version", "1", "--filter-platform", rustTarget,

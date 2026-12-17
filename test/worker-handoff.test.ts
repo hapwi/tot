@@ -134,7 +134,7 @@ const report = (
     capability: f.capability[who],
     threadId: `thread-${who}`,
     summary: "Compacted the send button.",
-    changedFiles: ["web/src/a.tsx"],
+    changedFiles: ["native-viewers/src/a.tsx"],
     checks: [{ command: "node --test", result: "passed" }],
     unfinished: [],
     ...extra,

@@ -200,11 +200,10 @@ struct ThreadsView: View {
         let mainThread = project.mainProjectThread
         let count = activeWorkers.count + otherThreads.count
         let showLeadStatus = !activeWorkers.contains { $0.statusLabel == mainThread?.statusLabel }
-        let canOpen = (channel != nil && openChannel != nil) || mainThread != nil
         let header = ActivityProjectHeader(projectId: channel?.projectId, title: project.name,
                                            count: count, status: showLeadStatus ? mainThread?.statusLabel : nil,
                                            running: mainThread?.isWorking == true,
-                                           needsInput: mainThread?.needsInput == true, opens: canOpen)
+                                           needsInput: mainThread?.needsInput == true)
         return ActivityDrawerCard {
             if let channel, let openChannel {
                 Button { openChannel(channel) } label: { header }.buttonStyle(.plain)

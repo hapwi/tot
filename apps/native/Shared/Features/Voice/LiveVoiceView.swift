@@ -178,7 +178,7 @@ struct LiveVoiceCallScreen: View {
     let minimize: () -> Void
     let end: () -> Void
     @State private var captionFrame: CGRect = .null
-    private static let surface = "tot-live-call"
+    nonisolated private static let surface = "tot-live-call"
 
     var body: some View {
         VStack(spacing: 16) {
@@ -198,7 +198,7 @@ struct LiveVoiceCallScreen: View {
             }
             .padding(.horizontal, 24)
             VStack(spacing: 16) {
-                CallMotionOrb(phase: voice.phase, size: 124, motion: motion)
+                CallMotionOrb(phase: voice.phase, size: 124, motion: motion, voice: voice)
                 Text(store.nickname).font(.tot(.title, weight: .semibold))
             }
             .padding(.top, 8)
@@ -395,15 +395,16 @@ private struct CallMotionOrb: View {
     let phase: LiveVoice.Phase
     let size: CGFloat
     let motion: Namespace.ID
+    var voice: LiveVoice? = nil
 
     var body: some View {
-        let orb = LiveVoiceOrb(phase: phase, size: size)
+        let orb = LiveVoiceOrb(phase: phase, size: size, voice: voice)
         if reduceMotion { orb }
         else { orb.matchedGeometryEffect(id: "call-orb", in: motion) }
     }
 }
 
-/// Motion replaces routine state copy. Actionable and connection states stay readable.
+/// The full call pairs the audio-reactive orb with a readable state.
 private struct LiveVoiceStatus: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -415,7 +416,7 @@ private struct LiveVoiceStatus: View {
         case .snoozed: voice.resultReady ? "Result ready" : "Snoozed · Mic off"
         case .needsInput: compact ? "Check chat" : voice.phase.label(muted: voice.muted)
         case .summarizing: voice.phase.label(muted: voice.muted)
-        default: nil
+        default: compact && !reduceMotion ? nil : voice.phase.label(muted: voice.muted)
         }
     }
 
@@ -464,6 +465,7 @@ struct LiveVoiceOrb: View {
     let phase: LiveVoice.Phase
     let size: CGFloat
     var motionPaused = false
+    var voice: LiveVoice? = nil
 
     private var connected: Bool { phase != .connecting && phase != .snoozed && !phase.ending }
 
@@ -474,7 +476,23 @@ struct LiveVoiceOrb: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || motionPaused || !connected)) { frame in
             let rotation = connected && !reduceMotion ? frame.date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: 7) / 7 * 360 : 0
+            let reactive = connected && !reduceMotion && !motionPaused
+            let mic = reactive && voice?.muted == false ? voice?.signalLevel(input: true) ?? 0 : 0
+            let speaker = reactive ? voice?.signalLevel(input: false) ?? 0 : 0
+            let level = min(1, max(mic, speaker))
             ZStack {
+                if voice != nil {
+                    let tint = speaker > mic ? Color.orange : cyan
+                    ForEach(0..<3) { index in
+                        Circle()
+                            .trim(from: 0.04, to: 0.78 + level * 0.16)
+                            .stroke(AngularGradient(colors: [tint.opacity(0.05), tint, violet.opacity(0.2)],
+                                                    center: .center), lineWidth: 1.5)
+                            .rotationEffect(.degrees(Double(index * 120) + rotation * (index == 1 ? -1 : 1)))
+                            .scaleEffect(0.79 + Double(index) * 0.075 + level * 0.06)
+                            .opacity(connected ? 0.55 + level * 0.45 : 0.15)
+                    }
+                }
                 Circle().fill(RadialGradient(colors: [cyan.opacity(0.42), violet.opacity(0)],
                                              center: .center, startRadius: size * 0.25, endRadius: size * 0.5))
                     .opacity(connected ? 1 : 0)
@@ -490,6 +508,7 @@ struct LiveVoiceOrb: View {
                                                      startRadius: 0, endRadius: size * 0.32))
                     }
                     .frame(width: size * 0.71, height: size * 0.71)
+                    .scaleEffect(1 + level * 0.1)
                     .opacity(connected ? 1 : 0.55)
             }
         }

@@ -1,72 +1,13 @@
+import type { OrchestrationV2ContextTransfer } from "@t3tools/contracts";
 import { isWorkerProgressItem, workerProgressDescription, workerProgressDetail } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
+import { assignedOutcome } from "../../../../packages/shared/src/totOutcome.ts";
 import { workerUserEvidence } from "../../../../packages/shared/src/totProjectGuidance.ts";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
-import {
-  CommandId,
-  type RunId,
-  isProviderAvailable,
-  MessageId,
-  type ModelSelection,
-  NodeId,
-  TurnItemId,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  type OrchestrationV2TurnItem,
-  OrchestratorMcpFailure,
-  type OrchestratorMcpCapabilitiesResult,
-  type OrchestratorMcpCreateThreadsInput,
-  type OrchestratorMcpCreateThreadsResult,
-  type OrchestratorMcpCreatedThread,
-  type OrchestratorMcpDelegateTaskInput,
-  type OrchestratorMcpDelegateTaskResult,
-  type OrchestratorMcpInteractionMode,
-  type OrchestratorMcpDeleteScheduledTaskInput,
-  type OrchestratorMcpRequestSecretInput,
-  type OrchestratorMcpRequestSecretResult,
-  type OrchestratorMcpDeleteScheduledTaskResult,
-  type OrchestratorMcpListScheduledTasksResult,
-  type OrchestratorMcpRuntimeMode,
-  type OrchestratorMcpScheduledTask,
-  type OrchestratorMcpScheduleTaskInput,
-  type OrchestratorMcpScheduleTaskResult,
-  type OrchestratorMcpTarget,
-  type OrchestratorMcpTaskCancelInput,
-  type OrchestratorMcpTaskCancelResult,
-  type OrchestratorMcpUpdateScheduledTaskInput,
-  type OrchestratorMcpListScheduledTasksInput,
-  type ProjectId,
-  type OrchestratorMcpThreadDetail,
-  type OrchestratorMcpThreadInterruptInput,
-  type OrchestratorMcpThreadInterruptResult,
-  type OrchestratorMcpThreadListInput,
-  type OrchestratorMcpThreadListItem,
-  type OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadReadInput,
-  type OrchestratorMcpThreadReadResult,
-  type OrchestratorMcpThreadRun,
-  type OrchestratorMcpThreadSendInput,
-  type OrchestratorMcpThreadSendResult,
-  type OrchestratorMcpThreadTimelineItem,
-  type OrchestratorMcpThreadWaitInput,
-  type OrchestratorMcpThreadWaitResult,
-  type ProviderInteractionMode,
-  ProviderDriverKind,
-  type ProviderInstanceId,
-  type ProviderOptionDescriptor,
-  type ProviderOptionSelection,
-  type RuntimeMode,
-  type ScheduledTask,
-  type ScheduledTaskUpsertInput,
-  type ServerProvider,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId, isProviderAvailable, MessageId, type ModelSelection, NodeId, TurnItemId, type OrchestrationV2Run, type OrchestrationV2Subagent, type OrchestrationV2ThreadProjection, type OrchestrationV2ThreadShell, type OrchestrationV2ThreadLaunchWorkspaceStrategy, type OrchestrationV2TurnItem, OrchestratorMcpFailure, type OrchestratorMcpCapabilitiesResult, type OrchestratorMcpCreateThreadsInput, type OrchestratorMcpCreateThreadsResult, type OrchestratorMcpCreatedThread, type OrchestratorMcpDelegateTaskInput, type OrchestratorMcpDelegateTaskResult, type OrchestratorMcpInteractionMode, type OrchestratorMcpDeleteScheduledTaskInput, type OrchestratorMcpRequestSecretInput, type OrchestratorMcpRequestSecretResult, type OrchestratorMcpDeleteScheduledTaskResult, type OrchestratorMcpListScheduledTasksResult, type OrchestratorMcpRuntimeMode, type OrchestratorMcpScheduledTask, type OrchestratorMcpScheduleTaskInput, type OrchestratorMcpScheduleTaskResult, type OrchestratorMcpTarget, type OrchestratorMcpTaskCancelInput, type OrchestratorMcpTaskCancelResult, type OrchestratorMcpUpdateScheduledTaskInput, type OrchestratorMcpListScheduledTasksInput, type ProjectId, type OrchestratorMcpThreadDetail, type OrchestratorMcpThreadInterruptInput, type OrchestratorMcpThreadInterruptResult, type OrchestratorMcpThreadListInput, type OrchestratorMcpThreadListItem, type OrchestratorMcpThreadListResult, type OrchestratorMcpThreadReadInput, type OrchestratorMcpThreadReadResult, type OrchestratorMcpThreadRun, type OrchestratorMcpThreadSendInput, type OrchestratorMcpThreadSendResult, type OrchestratorMcpThreadTimelineItem, type OrchestratorMcpThreadWaitInput, type OrchestratorMcpThreadWaitResult, type ProviderInteractionMode, type ProviderInstanceId, type ProviderOptionDescriptor, type ProviderOptionSelection, type RuntimeMode, type ScheduledTask, type ScheduledTaskUpsertInput, type ServerProvider, ThreadId } from "@t3tools/contracts";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -112,7 +53,6 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_WAIT_TIMEOUT_MS = 60 * 60 * 1_000;
-const PROJECT_WORKER_MODEL = "gpt-6.2-sol";
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
   { thread: "child", eventType: "run.updated" },
@@ -890,6 +830,7 @@ function timelineItem(input: {
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly projectCoordination?: { readonly firstUserAt: number };
+  readonly attachmentRunPending?: boolean;
   readonly merge?: Pick<OrchestratorMcpThreadTimelineItem, "mergedPullRequests" | "mergeStartsRun"> | undefined;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
   readonly senders: ReadonlyMap<ThreadId, { readonly senderThreadId: ThreadId; readonly senderThreadTitle?: string }>;
@@ -936,7 +877,11 @@ function timelineItem(input: {
     messageId,
     ...input.merge,
     ...(projectActivityOnly ? { projectActivityOnly: true } : {}),
-    ...(message?.attachments.length ? { attachments: message.attachments } : {}),
+    ...(message?.attachments.length ? {
+      attachments: message.attachments,
+      ...(input.attachmentRunPending && item.type === "assistant_message" && !item.text.trim()
+        ? { attachmentRunPending: true as const } : {}),
+    } : {}),
     createdBy: message?.createdBy ?? null,
     creationSource: message?.creationSource ?? null,
     ...(senderId === undefined ? {} : input.senders.get(senderId)),
@@ -955,6 +900,51 @@ function timelineItem(input: {
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
 }
+
+// Only independent project writers resolve the default branch. Explicitly bound
+// checkouts use their own HEAD. Never switch or reset the registered checkout.
+export const projectWorkerBase = Effect.fn("ProjectWorker.base")(function* (
+  cwd: string,
+  independent: Pick<GitVcsDriver.GitStatusDetails, "hasOriginRemote" | "branch"> | null,
+) {
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const resolve = (revision: string) =>
+    git.resolveCommit({ cwd, revision }).pipe(Effect.orElseSucceed(() => null));
+  const missing = () => failure("invalid_request",
+    "No verifiable starting commit. Reconnect or explicitly select a committed local base.");
+  if (!independent?.hasOriginRemote) {
+    if (independent && independent.branch !== "main") {
+      const main = yield* resolve("refs/heads/main");
+      if (main) return { commitSha: main.commitSha, label: "local main" };
+    }
+    const local = yield* resolve("HEAD");
+    if (!local) return yield* missing();
+    return { commitSha: local.commitSha, label: "local HEAD" };
+  }
+  const advertised = yield* git.execute({
+    operation: "ProjectWorker.defaultBranch", cwd,
+    args: ["ls-remote", "--symref", "origin", "HEAD"], timeoutMs: 4000,
+  }).pipe(Effect.orElseSucceed(() => null));
+  const liveBranch = advertised?.stdout.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
+  const branch = liveBranch ?? (yield* git.resolveDefaultBranchName(cwd, "origin")
+    .pipe(Effect.orElseSucceed(() => null)));
+  if (!branch) return yield* missing();
+  const revision = "refs/remotes/origin/" + branch;
+  let base = yield* resolve(revision);
+  const head = advertised?.stdout.match(/^([0-9a-f]{40,64})\tHEAD$/m)?.[1];
+  let fresh = !!liveBranch && !!head && base?.commitSha === head;
+  if (liveBranch && !fresh) {
+    fresh = yield* git.fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: branch })
+      .pipe(Effect.timeoutOption(Duration.seconds(5)), Effect.map(Option.isSome),
+        Effect.orElseSucceed(() => false));
+    if (fresh) base = yield* resolve(revision);
+  }
+  if (!base) return yield* missing();
+  return {
+    commitSha: base.commitSha,
+    label: fresh ? "origin/" + branch : "cached origin/" + branch + " (offline, refresh before integration)",
+  };
+});
 
 const make = Effect.gen(function* () {
   const crypto = yield* Crypto.Crypto;
@@ -2150,30 +2140,9 @@ const make = Effect.gen(function* () {
           providers,
           skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         };
-        const workerProviders =
-          input.target === undefined &&
-          !isRetryOfAcceptedDelegation &&
-          scope.thread.threadId.startsWith("tot-project-bot:")
-            ? providers.filter(
-                (provider) =>
-                  provider.driver === "codex" &&
-                  provider.models.some((model) => model.slug === PROJECT_WORKER_MODEL),
-              )
-            : [];
-        const resolved = yield* (
-          workerProviders.length
-            ? resolveTarget({
-                ...selection,
-                providers: workerProviders,
-                target: { driverKind: ProviderDriverKind.make("codex"), model: PROJECT_WORKER_MODEL },
-              }).pipe(
-                Effect.catchIf(
-                  (error) => error.code === "provider_unavailable",
-                  () => resolveTargetRechecking(selection),
-                ),
-              )
-            : resolveTargetRechecking(selection)
-        );
+        // Tot supplies the worker preference as a target. Otherwise inherit
+        // the parent selection through the normal project enablement checks.
+        const resolved = yield* resolveTargetRechecking(selection);
         const effort = scope.thread.threadId.startsWith("tot-project-bot:") && !isRetryOfAcceptedDelegation
           ? providers.find((provider) => provider.instanceId === resolved.modelSelection.instanceId)
               ?.models.find((model) => model.slug === resolved.modelSelection.model)
@@ -2182,12 +2151,15 @@ const make = Effect.gen(function* () {
               )
           : undefined;
         const options = resolved.modelSelection.options ?? [];
+        const brief = projectBot ? assignedOutcome(input.task) : null;
+        const requestedEffort = brief?.plan.effort ?? "high";
         const defaultEffort = effort?.type === "select"
-          ? effort.options.find((choice) => choice.id === "high" || /^high$/i.test(choice.label))?.id ??
+          ? effort.options.find((choice) => choice.id === requestedEffort || choice.label?.toLowerCase() === requestedEffort)?.id ??
             effort.options.find((choice) => choice.id === effort.currentValue)?.id ??
             effort.options.find((choice) => choice.isDefault)?.id
           : undefined;
-        const target = defaultEffort && effort && !input.target?.options?.some((option) => option.id === effort.id)
+        const configured = brief ? options : input.target?.options;
+        const target = defaultEffort && effort && !configured?.some((option) => option.id === effort.id)
           ? {
               ...resolved,
               modelSelection: {
@@ -2246,25 +2218,17 @@ const make = Effect.gen(function* () {
             checkoutBrief = "This workspace contains separate local checkouts of the registered repository group members.";
           }
           if (workspaceStrategy === undefined) {
-            const status = defaultSnapshot && !integration ? yield* gitDriver.statusDetailsLocal(cwd, {
+            const status = projectBot ? yield* gitDriver.statusDetailsLocal(cwd, {
               includeDivergence: false, includeBranchChanges: false,
             }).pipe(Effect.mapError(() => failure("invalid_request", "Unable to verify the project checkout."))) : null;
             if (status && !status.isRepo) {
               checkoutBrief = "This is not a Git checkout. Work in the assigned folder and do not run overlapping writers here.";
             } else {
-              // The registered checkout can be on another worker's branch. A bot explicitly
-              // bound to a worktree still uses that worktree, as do explicitly selected bases.
-              const reference = defaultSnapshot && status?.hasOriginRemote && parent.thread.worktreePath === null
-                ? yield* gitDriver.resolveCommit({ cwd, revision: "refs/remotes/origin/HEAD" }).pipe(
-                    Effect.orElseSucceed(() => null),
-                  )
-                : null;
-              const base = reference ?? (yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" }).pipe(
-                Effect.mapError(() => failure("invalid_request",
-                  "This checkout has no verifiable local commit. Commit a starting point or explicitly request shared work.")),
-              ));
-              workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
-              checkoutBrief = `Worktree base: ${reference ? "last fetched origin default" : "local HEAD"} at ${base.commitSha}. Uncommitted edits are not included.`;
+              const independent = projectBot && (integration || parent.thread.worktreePath === null);
+              const { commitSha, label } = yield* projectWorkerBase(cwd, independent ? status : null)
+                .pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver));
+              workspaceStrategy = { type: "worktree", baseRef: commitSha, startFromOrigin: false };
+              checkoutBrief = `Worktree base: ${label} at ${commitSha}. Uncommitted edits are not included. Refresh the default branch before integration and recheck combined changes.`;
             }
           }
           if (integration) {
@@ -2868,7 +2832,7 @@ const make = Effect.gen(function* () {
             if (sender.projectId !== shell.projectId) return;
             let title = /^tot-(?:project-bot|background):/u.test(id) ? undefined : senderTitle(sender.title);
             const origin = sender.forkedFrom;
-            if (!title && /^Act as the /u.test(sender.title) &&
+            if (!title && sender.title.startsWith('Act as the ') &&
                 sender.lineage.relationshipToParent === "subagent" &&
                 sender.lineage.parentThreadId === shell.id && origin?.type === "node") {
               const tasks = yield* loadTasks(shell.id, [origin.nodeId]).pipe(
@@ -2998,6 +2962,8 @@ const make = Effect.gen(function* () {
             return timelineItem({
               row,
               workerProgress: workerView,
+              ...(row.sourceThreadId === target.thread.id && row.visibility === "local" && row.item.runId !== null &&
+                timeline.attachmentRunIdsPending?.has(row.item.runId) ? { attachmentRunPending: true } : {}),
               ...(input.workerDetail ? { workerDetail: true } : {}),
               ...(route ? { projectCoordination: route } : {}),
               maxChars,
@@ -3038,7 +3004,7 @@ const make = Effect.gen(function* () {
             const { runs } = yield* threadManagement.getThreadRecords(parent.thread.id, ["runs"])
               .pipe(Effect.mapError(threadManagementFailure));
             while (sourceRun && !sourceRun.delegatedTaskId && sourceRun.restartContinuationOfRunId) {
-              const { ordinal, restartContinuationOfRunId } = sourceRun;
+              const { ordinal, restartContinuationOfRunId }: typeof runs[number] = sourceRun;
               sourceRun = runs.find((run) => run.id === restartContinuationOfRunId && run.ordinal < ordinal);
             }
           }
@@ -3114,7 +3080,7 @@ const make = Effect.gen(function* () {
             text: report?.text ?? [
               input.message,
               evidence,
-              projectFollowup && "Continue this assignment in the same checkout. Keep existing scope, holds and approvals except for changes authorized by the user.",
+              projectFollowup && "Keep existing scope, holds and approvals unless the user changed them.",
             ].filter(Boolean).join("\n\n"),
             attachments: [],
             mode,

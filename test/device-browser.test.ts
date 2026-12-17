@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { WebSocket } from "ws";
 import { Store } from "../src/store.ts";
-import { DeviceBrowser } from "../desktop/device-browser.ts";
 import { NativeMcp } from "../src/chat/native-mcp.ts";
 import { WorkArea } from "../src/work-area.ts";
 import type { T3 } from "../src/t3.ts";
@@ -39,6 +38,7 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
   let tabId: string | undefined;
   let url: string | undefined;
   let pressSupported = true;
+  let failNext: string | undefined;
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
   socket.on("message", (frame) => {
     const message = JSON.parse(frame.toString());
@@ -62,7 +62,14 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
     const respond = (result: unknown) => socket.send(JSON.stringify({
       type: "managed-tabs", requestId: message.requestId, result,
     }));
-    if (message.operation === "reveal") {
+    if (failNext && message.action === failNext) {
+      failNext = undefined;
+      respond({ error: "failed" });
+    } else if (message.operation === "sign-in") {
+      assert.equal(message.expectedUrl, url);
+      assert.equal(message.revision, 0);
+      respond({ status: "revealed" });
+    } else if (message.operation === "reveal") {
       respond({ status: "revealed" });
     } else if (message.operation === "resize") {
       respond({ status: "resized", viewport: { width: 390, height: 844 } });
@@ -106,6 +113,12 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       imageRequired: false,
       recoveryObservation: { includeImage: false },
     }, () => browsers.pin(clientId, "thread", tabId, "request"), () => {}, invoke);
+    const beforeRead = commands.length;
+    failNext = "snapshot";
+    assert.equal((await call("preview_snapshot", { tabId })).structuredContent?.tabId, tabId);
+    failNext = "click";
+    await assert.rejects(call("preview_click", { tabId, locator: "aria-ref=e5" }), /could not confirm/);
+    assert.deepEqual(commands.slice(beforeRead).map((message) => message.action), ["snapshot", "snapshot", "click"]);
     const beforePress = commands.length;
     const pressed = await press();
     assert.equal(pressed.isError, false, JSON.stringify(pressed.structuredContent));
@@ -134,12 +147,16 @@ test("Rune uses the scoped device socket for exact tab actions and managed captu
       const status = await call("preview_status", { tabId });
       assert.equal(status.structuredContent?.controlledBy, controlledBy);
     };
+    const lease = await browsers.pin(clientId, "thread", tabId, "request");
+    assert.ok(url);
+    assert.equal(await lease.openPrivateSignIn?.(url), true);
     await changeControl("you", 1);
     const beforeTakeover = commands.length;
     const held = await press();
     assert.match(String(held.structuredContent?.guidance), /user is using this tab/);
     assert.equal(commands.length, beforeTakeover);
     await changeControl("tot", 2);
+    assert.equal(await lease.openPrivateSignIn?.(url), false, "a stale approval cannot reopen the tab");
     await assert.rejects(call("preview_press", { tabId, key: "Enter" }), /fresh snapshot/);
     await call("preview_snapshot", { tabId });
     assert.equal((await press({ key: "Enter", modifiers: [] })).isError, false);
@@ -167,7 +184,7 @@ function fixture(t: test.TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   const requests: { name: string; input: Record<string, unknown> }[] = [];
-  const sessions: { tabId: string; navStatus?: { _tag: "Success" | "LoadFailed"; url: string } }[] = [];
+  const sessions: { tabId: string; automationOwner?: string; navStatus?: { _tag: "Success" | "LoadFailed"; url: string } }[] = [];
   const chat = {
     terminals: {
       browserPreviewUrl: async (value: string) => {
@@ -574,7 +591,7 @@ test("tab management references require the same device, connection, request and
       mac.clientId,
       "tot",
       "preview_list",
-      {},
+      { userAuthorized: true },
       () => {},
       "request-one",
     );
@@ -1113,7 +1130,7 @@ test("authorized close uses the fresh exact Mac tab across persona owners withou
     mac.clientId,
     "tot",
     "preview_list",
-    {},
+    { userAuthorized: true },
     () => {},
     "request",
   );
@@ -1148,284 +1165,6 @@ test("authorized close uses the fresh exact Mac tab across persona owners withou
     expectedUrl: "https://user:password@example.com/private?secret=1",
   });
   assert.equal(linux.frames.filter((frame) => frame.type === "manage-tabs").length, 0);
-});
-
-test("workers claim and release individual local tabs without navigating, creating pages, changing computers or retaining the old relay", async (t) => {
-  const { browsers, requests, connect } = fixture(t);
-  const mac = connect("mac"),
-    linux = connect("linux");
-  const original = await browsers.open(mac.clientId, "tot", {
-    localTabId: "local",
-    url: "https://example.com/account",
-  });
-  await browsers.event(mac.clientId, mac.auth, { type: "attached", ...original });
-  const wc = Object.assign(new EventEmitter(), {
-    isDestroyed: () => false,
-    ipc: new EventEmitter(),
-    getURL: () => "https://example.com/account",
-    debugger: Object.assign(new EventEmitter(), { isAttached: () => true }),
-    send() {},
-  });
-  const page = { id: "local", wc: wc as never, selected: true };
-  const viewports: unknown[] = [];
-  const device = new DeviceBrowser({
-    origin: "http://fixture",
-    fetchHost: fetch,
-    identityFile: "unused",
-    label: "Mac",
-    create: async () => {
-      throw Error("Claim must not create a page");
-    },
-    pages: () => [
-      page,
-      {
-        id: "other",
-        wc: { isDestroyed: () => false, getURL: () => "https://example.com/other" } as never,
-      },
-    ],
-    closePage: async () => {
-      throw Error("Claim must not close a page");
-    },
-    resizePage: async (id, viewport) => {
-      assert.equal(id, "local");
-      viewports.push(viewport);
-      return viewport ?? { width: 1280, height: 800 };
-    },
-    changed() {},
-  });
-  t.after(() => device.stop());
-  let events = Promise.resolve();
-  t.mock.method(device, "send", (event: Parameters<typeof device.send>[0]) => {
-    events = events.then(() => browsers.event(mac.clientId, mac.auth, event));
-  });
-  device.attach(page, { threadId: original.threadId, tabId: original.tabId });
-  await events;
-  const write = mac.res.write.bind(mac.res);
-  t.mock.method(mac.res, "write", (line: string) => {
-    write(line);
-    const command = JSON.parse(line);
-    if (command.type === "manage-tabs" || command.type === "release-control")
-      void device.command(command);
-    return true;
-  });
-  const list = async (thread: string) => {
-    const result = await browsers.manage(mac.clientId, thread, "preview_list", {}, () => {}, "run");
-    return (result.structuredContent as { tabs: { tabRef: string; owner: string }[] }).tabs[0]!;
-  };
-  const discovery = { scopeId: "run", assertCurrent() {} };
-  const status = await browsers.call(
-    mac.clientId,
-    "worker-one",
-    "preview_status",
-    {},
-    async () => {
-      throw Error("An inventory must not inspect or attach a page");
-    },
-    undefined,
-    discovery,
-  );
-  const { existingTabs } = status.structuredContent as {
-    existingTabs: { tabRef: string; site: string; selected?: boolean; owner: string }[];
-  };
-  assert.equal(existingTabs.length, 2);
-  assert.ok(existingTabs.every((tab) => tab.site === "https://example.com"));
-  const [ref] = existingTabs.filter((tab) => tab.selected);
-  assert.ok(ref, "the selected tab is distinguishable from another tab on the same site");
-  assert.equal(ref.owner, "unclaimed");
-  await assert.rejects(
-    browsers.manage(mac.clientId, "worker-one", "preview_claim", { tabRef: ref.tabRef }, () => {}, "run"),
-    /the user's tab/,
-  );
-  const authorized = await list("worker-one");
-  // A parallel task's inventory cannot invalidate this request's reference.
-  await browsers.manage(mac.clientId, "worker-one", "preview_list", {}, () => {}, "another run");
-  const before = mac.frames.length;
-  const claimed = await browsers.manage(
-    mac.clientId,
-    "worker-one",
-    "preview_claim",
-    { tabRef: authorized.tabRef, userAuthorized: true },
-    () => {},
-    "run",
-  );
-  const tabId = (claimed.structuredContent as { tabId: string }).tabId;
-  assert.equal(device.attached.get("local")?.key.threadId, "worker-one");
-  assert.equal(device.attached.get("local")?.wc, wc);
-  assert.equal(
-    mac.frames.slice(before).some((frame) => frame.type === "open" || frame.type === "close"),
-    false,
-  );
-  assert.equal(
-    linux.frames.some((frame) => frame.type === "manage-tabs"),
-    false,
-  );
-  const resize = (mode: "preset" | "fill") =>
-    browsers.call(
-      mac.clientId,
-      "worker-one",
-      "preview_resize",
-      {
-        tabId,
-        mode,
-        ...(mode === "preset" && { preset: "iphone-12-pro" }),
-      },
-      async (_name, args) => {
-        assert.equal(args.tabId, tabId);
-        return {
-          structuredContent: {
-            tabId,
-            viewport: { width: 1280, height: 800 },
-            setting:
-              mode === "preset"
-                ? { _tag: "preset", width: 390, height: 844, presetId: "iphone-12-pro" }
-                : { _tag: "fill" },
-          },
-        };
-      },
-    );
-  const resized = await resize("preset");
-  assert.deepEqual((resized.structuredContent as { viewport: object }).viewport, {
-    width: 390,
-    height: 844,
-    presetId: "iphone-12-pro",
-  });
-  assert.equal(device.takeOver("local"), true);
-  await events;
-  await assert.rejects(resize("fill"), /using this tab/);
-  device.handBack("local");
-  await events;
-  await assert.rejects(resize("fill"), /fresh snapshot/);
-  await browsers.call(mac.clientId, "worker-one", "preview_snapshot", { tabId }, async () => ({
-    structuredContent: { tabId },
-  }));
-  await resize("fill");
-  assert.deepEqual(viewports, [{ width: 390, height: 844, presetId: "iphone-12-pro" }, null]);
-  await assert.rejects(
-    browsers.call(mac.clientId, "tot", "preview_snapshot", { tabId: original.tabId }, async () => ({
-      content: [],
-    })),
-    /requesting computer/,
-  );
-  await assert.rejects(
-    browsers.manage(mac.clientId, "worker-two", "preview_release", { tabId }, () => {}, "run"),
-    /does not own/,
-  );
-  const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
-  t.mock.method(browsers.chat.rpc, "request", (async (
-    name: string,
-    input: Record<string, unknown>,
-  ) => {
-    if (name === "orchestration.getThreadProjection")
-      return { thread: { id: "worker-one" }, runs: [{ status: "running" }] };
-    return rpc(name as never, input as never);
-  }) as typeof browsers.chat.rpc.request);
-  const active = await list("worker-two");
-  await assert.rejects(
-    browsers.manage(
-      mac.clientId,
-      "worker-two",
-      "preview_claim",
-      { tabRef: active.tabRef, userAuthorized: true },
-      () => {},
-      "run",
-    ),
-    /Another worker is using/,
-  );
-  assert.equal(device.attached.get("local")?.key.threadId, "worker-one");
-  await browsers.manage(mac.clientId, "worker-one", "preview_release", { tabId }, () => {}, "run");
-  await assert.rejects(browsers.pin(mac.clientId, "worker-one", tabId), /No matching/);
-  const next = await list("worker-two");
-  await browsers.manage(
-    mac.clientId,
-    "worker-two",
-    "preview_claim",
-    { tabRef: next.tabRef, userAuthorized: true },
-    () => {},
-    "run",
-  );
-  assert.equal(device.attached.get("local")?.key.threadId, "worker-two");
-  assert.equal(
-    [...browsers.tabs.values()].filter((tab) => !tab.closed && tab.localTabId === "local").length,
-    1,
-  );
-  assert.equal(
-    requests.filter((request) => request.name === "preview.open").length,
-    3,
-    "each lease has native metadata, but all use the same existing local page",
-  );
-  assert.equal(device.controlOf("local"), "tot");
-  await browsers.manage(
-    mac.clientId,
-    "worker-two",
-    "preview_release",
-    { tabId: device.attached.get("local")!.key.tabId },
-    () => {},
-    "run",
-  );
-  assert.equal(device.controlOf("local"), null);
-  wc.ipc.emit("tot:browser-human-input");
-  const busy = await list("worker-three");
-  await assert.rejects(
-    browsers.manage(
-      mac.clientId,
-      "worker-three",
-      "preview_claim",
-      { tabRef: busy.tabRef, userAuthorized: true },
-      () => {},
-      "run",
-    ),
-    /using this tab/,
-  );
-  assert.equal(device.attached.get("local")?.key.threadId, "worker-two");
-  assert.equal(
-    [...browsers.tabs.values()].filter((tab) => tab.localTabId === "local").length,
-    1,
-    "a definitive busy reply removes only the unused reservation",
-  );
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
-  t.mock.timers.tick(2000);
-  const send = device.send.bind(device);
-  let dropClaimReply = true;
-  t.mock.method(device, "send", (event: Parameters<typeof device.send>[0]) => {
-    if (
-      dropClaimReply &&
-      (["attached", "detached"].includes(String(event.type)) ||
-        (event.type === "managed-tabs" &&
-          (event.result as { status?: string })?.status === "claimed"))
-    )
-      return;
-    send(event);
-  });
-  const uncertain = await list("worker-three");
-  const claimedAgain = browsers.manage(
-    mac.clientId,
-    "worker-three",
-    "preview_claim",
-    { tabRef: uncertain.tabRef, userAuthorized: true },
-    () => {},
-    "run",
-  );
-  const lost = assert.rejects(claimedAgain, /may be uncertain/);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(device.attached.get("local")?.key.threadId, "worker-three");
-  t.mock.timers.tick(5000);
-  await lost;
-  assert.equal(
-    [...browsers.tabs.values()].filter((tab) => tab.localTabId === "local").length,
-    2,
-    "uncertainty retains the reservation until device evidence resolves it",
-  );
-  dropClaimReply = false;
-  const openings = requests.filter((request) => request.name === "preview.open").length;
-  const confirmed = await list("worker-three");
-  assert.equal(confirmed.owner, "this conversation");
-  assert.equal([...browsers.tabs.values()].filter((tab) => tab.localTabId === "local").length, 1);
-  assert.equal(
-    requests.filter((request) => request.name === "preview.open").length,
-    openings,
-    "inventory recovers ownership without replaying the claim",
-  );
-  await events;
 });
 
 test("routine cleanup closes only an agent-created page still owned by this exact thread", async (t) => {
@@ -1490,7 +1229,7 @@ test("routine cleanup closes only an agent-created page still owned by this exac
     device.clientId,
     "persona",
     "preview_list",
-    {},
+    { userAuthorized: true },
     () => {},
     "request",
     "later-turn",
@@ -1502,6 +1241,9 @@ test("routine cleanup closes only an agent-created page still owned by this exac
     [[tab.tabId, "this conversation"]],
   );
   await assert.rejects(close("another-persona"), /created and still owned/);
+  await assert.rejects(close(), /created and still owned/, "a listing alone cannot transfer ownership");
+  assert.equal(browsers.resumeTab(device.clientId, "persona", tab.tabId, "later-turn",
+    owner => owner === "opening-turn"), true);
   tab.agentCreated = false; // User-created or legacy pages remain protected, even when claimed.
   await assert.rejects(close(), /created and still owned/);
   tab.agentCreated = true;
@@ -1518,17 +1260,56 @@ test("routine cleanup closes only an agent-created page still owned by this exac
   assert.equal(browsers.tabs.size, 0);
 });
 
+test("persona cleanup waits for idle and rechecks live runs before closing", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const device = connect("desktop");
+  t.after(() => browsers.close());
+  const tab = await browsers.open(device.clientId, "persona", { url: "https://example.com" }, true);
+  await browsers.event(device.clientId, device.auth, {
+    type: "attached", threadId: "persona", tabId: tab.tabId, localTabId: "page",
+  });
+  let status = "running";
+  const rpc = t.mock.method(browsers.chat.rpc, "request", async () => ({
+    thread: { id: "persona", projectId: "p" }, runs: [{ status }], runtimeRequests: [],
+  }));
+  const manage = t.mock.method(browsers, "manage", async () => ({}));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const finish = () => browsers.workerActivity("persona", "p", true);
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  finish();
+  await tick(11999);
+  browsers.workerActivity("persona", "p", false);
+  await tick(1);
+  assert.equal(rpc.mock.callCount(), 0);
+  finish();
+  await tick(12000);
+  assert.equal(manage.mock.callCount(), 0);
+  status = "completed";
+  finish();
+  await tick(12000);
+  assert.equal(manage.mock.callCount(), 1);
+  assert.deepEqual(manage.mock.calls[0]!.arguments.slice(0, 4),
+    [device.clientId, "persona", "preview_close", { tabId: tab.tabId }]);
+});
+
 test("idle project workers keep their own development tabs across turns", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const device = connect("desktop");
   t.after(() => browsers.close());
   const projectId = "calendar";
+  const projectLead = "tot-project-bot:calendar";
+  let pendingDecision = false;
   const url = "http://tot-host.example.ts.net:3413/admin";
   const pages = new Map<string, { localTabId: string; url: string; binding: { threadId: string; tabId: string } }>();
   const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
   t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: Record<string, unknown>) =>
     name === "orchestration.getThreadProjection"
-      ? { thread: { id: input.threadId, projectId }, runs: [], runtimeRequests: [] }
+      ? { thread: { id: input.threadId, projectId, lineage: { relationshipToParent: "subagent", parentThreadId: projectLead } },
+          runs: [{ status: input.threadId === "worker-one" ? "running" : "completed" }],
+          runtimeRequests: pendingDecision && input.threadId === "worker-two" ? [{ status: "pending" }] : [] }
       : rpc(name as never, input as never)) as typeof browsers.chat.rpc.request);
   const open = browsers.open.bind(browsers);
   t.mock.method(browsers, "open", async (...args: Parameters<typeof open>) => {
@@ -1578,7 +1359,7 @@ test("idle project workers keep their own development tabs across turns", async 
       calls.push(name);
       return { structuredContent: { tabId: input.tabId } };
     },
-    undefined, { workerProject: projectId, scopeId: threadId, assertCurrent() {} },
+    undefined, { workerProject: projectId, projectLead, scopeId: threadId, assertCurrent() {} },
   );
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const first = (await browse("worker-one")).structuredContent?.tabId;
@@ -1601,6 +1382,39 @@ test("idle project workers keep their own development tabs across turns", async 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(pages.get(samePage)?.binding.tabId, first);
   assert.equal(pages.size, 2, "settlement closes only that worker's temporary tab");
+  Object.assign(browsers.chat.rpc, { shellSnapshot: async () => ({ threads: [
+    { id: "worker-one", lineage: { relationshipToParent: "subagent", parentThreadId: "lead" } },
+  ] }) });
+  const manage = (id: string, op: string, args: Record<string, unknown> = {}) =>
+    browsers.manage(device.clientId, id, op, args, () => {}, "run");
+  for (const id of ["peer", "lead"]) {
+    const result = await manage(id, "preview_list");
+    const { tabs } = result.structuredContent as { tabs: { openedBy: string; tabRef: string; managedByYou?: boolean }[] };
+    const row = tabs.find(item => item.openedBy === "worker-one")!;
+    assert.equal(!!row.managedByYou, id === "lead");
+    const claim = manage(id, "preview_claim", { tabRef: row.tabRef });
+    if (id === "peer") await assert.rejects(claim);
+    else await claim;
+  }
+  assert.equal(pages.get(samePage)?.binding.threadId, "lead");
+  assert.equal(pages.size, 2);
+  const shown = revealed[0]!;
+  pendingDecision = true;
+  await browse("worker-waiting");
+  assert.equal(pages.get(shown)?.binding.threadId, "worker-two", "a pending decision keeps its tab");
+  browsers.workerActivity("worker-waiting", projectId, true);
+  t.mock.timers.tick(12000);
+  await new Promise((resolve) => setImmediate(resolve));
+  pendingDecision = false;
+  const next = await browse("worker-three", { url, open: true });
+  assert.equal(pages.size, 2, "follow-up worker should inherit the completed worker's page");
+  assert.equal(pages.get(shown)?.binding.threadId, "worker-three");
+  assert.equal(pages.get(shown)?.binding.tabId, (next.structuredContent as { tabId: string }).tabId);
+  assert.equal(revealed.at(-1), shown);
+  const route = await browse("worker-three", { url: url + "/details", open: true });
+  assert.equal((route.structuredContent as { tabId: string }).tabId, (next.structuredContent as { tabId: string }).tabId);
+  assert.equal(calls.at(-1), "preview_navigate");
+  assert.equal(pages.size, 2);
 });
 
 test("Main Tot finds its finished turn's tab without borrowing a live task or user tab", async (t) => {
@@ -1653,7 +1467,7 @@ test("Main Tot finds its finished turn's tab without borrowing a live task or us
         : { nativePreview: false });
     };
     const call = async (workId: string, name: string, args: Record<string, unknown> = {}) =>
-      (await native.call({ workId, coordinatorRunId: `run-${workId}` }, {}, name, args)).structuredContent as
+      (await native.call({ workId, coordinatorRunId: `run-${workId}` }, {}, name, args) as { structuredContent: unknown }).structuredContent as
         { tabId: string; tabs: { tabId: string }[] };
     work("first", "running");
     const original = await call("first", "tot_browser_open", { url });
@@ -1979,7 +1793,10 @@ test("parallel host opens record only the returned tab for each task and preserv
 
 test("host fallback opens fresh by default and honors an explicit owned tab", async (t) => {
   const { browsers } = fixture(t);
-  t.mock.method(browsers.chat.rpc, "request", async () => ({ sessions: [{ tabId: "existing" }] }));
+  t.mock.method(browsers.chat.rpc, "request", async () => ({ sessions: [
+    { tabId: "personal" }, { tabId: "existing", automationOwner: "run" },
+  ] }));
+  await assert.rejects(browsers.pin(null, "persona", "personal"), /No matching/);
   const received: Record<string, unknown>[] = [];
   const invoke = async (_name: string, args: Record<string, unknown>) => {
     received.push(args);
@@ -1996,6 +1813,38 @@ test("host fallback opens fresh by default and honors an explicit owned tab", as
   const lease = await browsers.pin(null, "persona", "existing");
   await lease.run("preview_press", { key: "Escape" }, invoke);
   assert.deepEqual(received.at(-1), { tabId: "existing", key: "Escape" });
+});
+
+test("host reloads wait for the DOM and honor explicit readiness without replaying", async (t) => {
+  const { browsers, sessions } = fixture(t);
+  sessions.push({ tabId: "game", automationOwner: "run" });
+  const calls: unknown[] = [];
+  for (const options of [{}, { readiness: "load", timeoutMs: 500 }]) {
+    await browsers.callHost("worker", "preview_navigate", { reload: true, ...options }, async (_, input) => {
+      calls.push(input);
+      return { isError: true, structuredContent: { error: { _tag: "PreviewAutomationTimeoutError", operation: "navigate" } } };
+    });
+  }
+  assert.deepEqual(calls, [
+    { tabId: "game", reload: true, readiness: "domContentLoaded", timeoutMs: 30_000 },
+    { tabId: "game", reload: true, readiness: "load", timeoutMs: 500 },
+  ]);
+});
+
+test("host snapshots retry one transient timeout on the exact tab and never replay a save", async (t) => {
+  const { browsers, sessions } = fixture(t);
+  sessions.push({ tabId: "game", automationOwner: "run" });
+  const calls: unknown[] = [];
+  const timeout = { isError: true, structuredContent: { error: { _tag: "PreviewAutomationTimeoutError", operation: "snapshot" } } };
+  const capture = (args = {}) => browsers.callHost("worker", "preview_snapshot", args, async (_, input) => {
+    calls.push(input.tabId);
+    if (calls.length === 1) sessions.push({ tabId: "other", automationOwner: "run" });
+    return calls.length === 2 ? { structuredContent: { title: "Game" } } : timeout;
+  });
+  assert.deepEqual((await capture()).structuredContent, { title: "Game" });
+  assert.equal((await capture({ save: true })).isError, true);
+  assert.equal((await capture()).isError, true);
+  assert.deepEqual(calls, ["game", "game", "other", "other", "other"]);
 });
 
 test("host browser opens keep the request on its site and only create tabs explicitly", async (t) => {
@@ -2018,6 +1867,35 @@ test("host browser opens keep the request on its site and only create tabs expli
   assert.equal((await open({ url: usage }, "focused-step")).structuredContent?.tabId, "usage");
   assert.equal((await open({ url: "https://new.example/" })).structuredContent?.tabId, "other");
   assert.equal((await open({ url: usage, reuseExistingTab: false })).structuredContent?.tabId, undefined);
+});
+
+test("host run cleanup only closes its temporary agent page, preserving personal and revealed pages", async (t) => {
+  const { browsers } = fixture(t);
+  t.after(() => browsers.close());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const threadId = "persona";
+  const pages = [{ threadId, tabId: "personal", runtime: "server", automationOwner: "" }];
+  const closed: string[] = [];
+  t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: { tabId: string }) => {
+    if (name === "preview.list") return { sessions: [...pages] };
+    if (name === "orchestration.getThreadProjection")
+      return { thread: { id: threadId, projectId: "p" }, runs: [{ status: "completed" }], runtimeRequests: [] };
+    assert.equal(name, "preview.close");
+    closed.push(input.tabId);
+  }) as never);
+  for (const open of [true, false]) {
+    await browsers.callHost(threadId, "preview_open", { open, reuseExistingTab: false }, async () => {
+      const tabId = open ? "shown" : "temporary";
+      pages.push({ threadId, tabId, runtime: "server", automationOwner: "run" });
+      return { structuredContent: { tabId } };
+    });
+  }
+  assert.ok(browsers.cleanupThreads().has(threadId));
+  browsers.workerActivity(threadId, "p", true);
+  t.mock.timers.tick(12000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(closed, ["temporary"]);
+  assert.equal(browsers.cleanupThreads().size, 0);
 });
 
 test("standalone host closes an agent tab on a later turn and an explicitly requested tab across threads", async (t) => {

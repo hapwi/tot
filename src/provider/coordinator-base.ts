@@ -1,3 +1,4 @@
+import { officeTool, runOffice, officeWrite, allowOfficeEdit } from "../office-tool.ts";
 import { callGroupRoomsTool, type GroupRooms } from "../chat/group-rooms.ts";
 import { translateCommand } from "../request-commands.ts";
 import { recordedOwner } from "../request-owner.ts";
@@ -32,7 +33,7 @@ import { workerEnvironment } from "../connections.ts";
 import { updateTaskActivity } from "../task-activity.ts";
 import { controlAgent } from "../job-control.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
-import type { PendingInput } from "../../web/src/lib/api.ts";
+import type { PendingInput } from "../../native-viewers/src/lib/api.ts";
 import type { T3ToolInput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import { isLoopbackEndpoint } from "../shared/environments.ts";
@@ -662,6 +663,15 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         join(this.workspace, "images"),
         this.dataDir,
       );
+    }
+    if (name === officeTool.name) {
+      const guard=()=>{
+        if(this.closed || this.session(sessionId)?.activeInputId!==session.activeInputId ||
+          this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+          throw new Error("This document needs an active Tot turn.");
+        if(officeWrite(rawArgs.action))allowOfficeEdit(session.selection.runtimeMode,this.store.get("chat-access-ceiling"));
+      };
+      return runOffice({root:join(this.dataDir,"chat","workspace"),dataDir:this.dataDir,owner:JSON.stringify([sessionId,work.run_id]),guard},rawArgs);
     }
     if (name === "tot_attach_file") {
       const post = this.proofPost?.();
@@ -1330,7 +1340,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           sections: Object.keys(guides),
           note: "Retrieve only the relevant missing section.",
         };
-      return { section: args.query, guidance: guides[args.query] };
+      return { section: args.query, guidance: guides[args.query as keyof typeof guides] };
     }
     if (args.kind === "workflow") {
       const workflow = requestWorkflow(this.store, binding.workId, (ownerId) => this.engine.bundleFor(ownerId));

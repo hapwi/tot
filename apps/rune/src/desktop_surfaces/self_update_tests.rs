@@ -1079,7 +1079,7 @@ fn read_only_paired_client_can_check_local_update_but_cannot_update_host() {
 const APP_RUN_SCRIPT: &str =
     "#!/bin/sh\nset -eu\nAPPDIR=\"${APPDIR:-$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)}\"\nexec \"$APPDIR/tot\" \"$@\"\n";
 
-/// `desktop/appimage-launcher.ts` appImageLauncher(image, cache), as `scripts/desktop-install.ts` writes it.
+/// `src/desktop-support/appimage-launcher.ts` appImageLauncher(image, cache), as `scripts/desktop-install.ts` writes it.
 fn installer_appimage_launcher(image: &Path, cache: &Path) -> String {
     let q = |p: &Path| shell_single_quote(p.to_str().unwrap());
     let extracted = cache.join("extracted");
@@ -1762,6 +1762,7 @@ fn slow_manual_update_check_keeps_confirmed_results_and_frames_steady() {
             && !s.surfaces.update_check_pending()
     });
     assert!(has_key(&rt, "client-updates-notes-scroll"));
+    settle_frames(&mut rt);
     let scroller = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("settings-scroll")).unwrap().rect;
     let card_top = |rt: &Runtime<HarnessState>| rt.elements().into_iter().find(|el| el.key.as_deref() == Some("client-updates-card")).unwrap().rect[1];
     let unscrolled = card_top(&rt);
@@ -2127,6 +2128,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         );
         surfaces.fleet.coordinates_local_host_override = Some(true);
         surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
+        assert_eq!(surfaces.sidebar_ready_version(), Some("1.14.1"));
         if let ClientUpdatePhase::Ready { staged, .. } = &mut surfaces.client_update_phase {
             staged.verified_summary = "Verified package signature, integrity, and version.".into();
         }
@@ -2685,7 +2687,6 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_fails_host(
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -2707,7 +2708,6 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_fails_host(
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -2851,7 +2851,6 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -3078,7 +3077,6 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),
@@ -3101,7 +3099,6 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
                 backend_version: "0.80.0".into(),
                 app_version: Some("0.80.0".into()),
                 available: true,
-                reason: None,
                 request: None,
                 ..HostUpdateView::default()
             }),
@@ -3118,7 +3115,6 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
                 backend_version: "0.80.0".into(),
                 app_version: Some("0.80.0".into()),
                 available: true,
-                reason: None,
                 request: None,
                 ..HostUpdateView::default()
             }),
@@ -3207,7 +3203,6 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
-            reason: None,
             request: None,
             ..HostUpdateView::default()
         }),

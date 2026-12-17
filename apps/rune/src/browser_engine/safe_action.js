@@ -1,3 +1,4 @@
+/* oxlint-disable-next-line no-unused-expressions -- Passed as a function to Chromium. */
 ({kind, input, url, scope, refPrefix}) => {
     const done = JSON.stringify;
     if (location.href !== url || !["http:", "https:"].includes(location.protocol)) return "null";

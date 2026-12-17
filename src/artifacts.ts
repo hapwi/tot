@@ -262,6 +262,7 @@ export function persistArtifactMessages(store: Store, work: WorkRow, environment
 export function messageArtifacts(store: Pick<Store, "get">, message: MessageRow) {
   if (message.role !== "assistant" || !message.work_id) return [];
   const ids = new Set(store.get(`message-artifacts:${message.id}`, []));
+  if (!ids.size) return [];
   return store.get(`artifacts:${message.work_id}`, []).filter((artifact) => ids.has(artifact.id));
 }
 

@@ -33,6 +33,7 @@ function fail(message: string, status = 400): never {
 
 function identifier(value: unknown) {
   if (typeof value !== "string" || !value.trim() || value !== value.trim() || value.length > 256 ||
+      // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
       /[\u0000-\u001f\u007f/\\]/.test(value))
     fail("Choose a listed simulator and Mac.");
   return value;

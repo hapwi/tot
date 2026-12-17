@@ -44,11 +44,26 @@ export class CatalogMemory {
   private seen = new Map<string, string>();
   private cached = new Map<string, { result: McpResult; expires: number }>();
   private pending = new Map<string, CatalogFlight>();
+  private expiry?: NodeJS.Timeout;
   private ttlMs: number;
   private now: () => number;
   constructor(ttlMs = 10_000, now = Date.now) {
     this.ttlMs = ttlMs;
     this.now = now;
+  }
+
+  // Drop full catalogs even if the next request never arrives. Keep only
+  // the small per-run digests needed to recognize an unchanged response.
+  private scheduleExpiry() {
+    if (this.expiry || !this.cached.size) return;
+    this.expiry = setTimeout(() => {
+      this.expiry = undefined;
+      const now = this.now();
+      for (const [key, entry] of this.cached) {
+        if (entry.expires <= now) this.cached.delete(key);
+      }
+      this.scheduleExpiry();
+    }, this.ttlMs).unref();
   }
 
   /** Cache only successful catalog reads, scoped to credentials, run and exact query. */
@@ -79,9 +94,10 @@ export class CatalogMemory {
                 const loaded = compactCatalog(raw, args);
                 if (next.latest) {
                   this.cached.delete(key);
-                  if (!loaded.isError) {
+                  if (!loaded.isError && this.ttlMs > 0) {
                     this.cached.set(key, { result: loaded, expires: this.now() + this.ttlMs });
                     if (this.cached.size > 32) this.cached.delete(this.cached.keys().next().value!);
+                    this.scheduleExpiry();
                   }
                 }
                 return loaded;

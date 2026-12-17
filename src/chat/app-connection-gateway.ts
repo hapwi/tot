@@ -1,3 +1,5 @@
+import { officeTool, runOffice, officeWrite, allowOfficeEdit } from "../office-tool.ts";
+import { workspace as officeWorkspace } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
 import { allowsOpeningPullRequest, createPullRequestTool, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { GitHubPullRequests } from "../github-pull-requests.ts";
@@ -15,7 +17,7 @@ import {
   projectThreadCall,
 } from "./project-thread-tools.ts";
 import { issueTools, isIssueTool, isIssueRead, taskIssueCommand } from "../task-issues.ts";
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -155,6 +157,7 @@ export async function appConnectionGateway(
       name !== terminalTool.name &&
       name !== sharedSkillTool.name &&
       name !== projectBoardTool.name &&
+      name !== officeTool.name &&
       name !== readPullRequestTool.name &&
       name !== createPullRequestTool.name &&
       !isShadcnTool(name) &&
@@ -246,7 +249,7 @@ export async function appConnectionGateway(
               !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
-          ...(session.projection.thread.projectId ? [projectBoardTool, readPullRequestTool] : []),
+          ...(session.projection.thread.projectId ? [projectBoardTool, readPullRequestTool, officeTool] : []),
           ...(session.projection.thread.projectId && session.projection.thread.runtimeMode === "full-access" &&
             session.projection.thread.interactionMode !== "plan" ? [createPullRequestTool] : []),
           ...(projectWorker ? [workerQaWaitTool] : []),
@@ -335,7 +338,7 @@ export async function appConnectionGateway(
           structuredContent: value,
           content: [{ type: "text", text: JSON.stringify(value) }],
         };
-      } else if (name === readPullRequestTool.name || name === createPullRequestTool.name) {
+      } else if (name === officeTool.name || name === readPullRequestTool.name || name === createPullRequestTool.name) {
         localRequest = true;
         const { projection, source } = await currentSession();
         const { thread } = projection;
@@ -350,7 +353,14 @@ export async function appConnectionGateway(
             throw new Error("This project run ended or stopped.");
         };
         let value: unknown;
-        if (name === readPullRequestTool.name) {
+        if (name === officeTool.name) {
+          const guard=()=>{
+            current();
+            if(officeWrite(args.action))allowOfficeEdit(thread.interactionMode==="plan"?"plan":thread.runtimeMode,chat.store.get("chat-access-ceiling"));
+          };
+          const {root}=await officeWorkspace(chat.store,scope.projectId,{threadId:thread.id,t3:chat.worker});
+          value=await runOffice({root,dataDir:chat.dataDir,owner:JSON.stringify([thread.id,run.id]),guard},args);
+        } else if (name === readPullRequestTool.name) {
           value = await readTotPullRequest(chat, args, {
             ...scope, linkedUrl: thread.linkedPullRequest?.url ?? thread.branchPullRequest?.url,
           }, current);
@@ -636,7 +646,7 @@ export function oauthCallbackPage() {
   const nonce = randomBytes(24).toString("base64url");
   return {
     nonce,
-    html: `<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tot connection</title><body><p id="status">Finishing your connection…</p><script nonce="${nonce}">const input=Object.fromEntries(new URLSearchParams(location.search));history.replaceState(null,'',location.pathname);fetch('/api/app-connections/callback',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','x-tot-request':'1'},body:JSON.stringify(input)}).then(async r=>{const v=await r.json();document.getElementById('status').textContent=r.ok?(v.status==='connected'?'Connected. Return to Tot to choose agent access.':'Sign-in did not complete. Return to Apps & connections to reconnect.'):'Sign-in could not be completed on this device. Return to Tot and reconnect.'}).catch(()=>{document.getElementById('status').textContent='Connection unavailable. Return to Tot and reconnect.'});</script></body></html>`,
+    html: `<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tot connection</title><body><p id="status">Finishing your connection…</p><script nonce="${nonce}">const input=Object.fromEntries(new URLSearchParams(location.search));history.replaceState(null,'',location.pathname);fetch('/api/app-connections/callback',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','x-tot-request':'1'},body:JSON.stringify(input)}).then(async r=>{const v=await r.json();document.getElementById('status').textContent=r.ok?(v.status==='connected'?'Connected. In the Tot app, open Settings → Apps & connections → MCP servers and choose Refresh apps to review agent access.':'Sign-in did not complete. Return to Apps & connections to reconnect.'):'Sign-in could not be completed on this device. Return to Tot and reconnect.'}).catch(()=>{document.getElementById('status').textContent='Connection unavailable. Return to Tot and reconnect.'});</script></body></html>`,
   };
 }
 

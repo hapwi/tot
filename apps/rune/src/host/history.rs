@@ -126,6 +126,7 @@ impl Host {
             .unwrap();
     }
 
+    #[cfg(test)]
     pub fn history_page(
         &self,
         thread: Option<&str>,
@@ -135,6 +136,7 @@ impl Host {
         self.history_in_environment(thread, project, before, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn history_in_environment(
         &self, thread: Option<&str>, project: bool, before: Option<&HistoryCursor>, environment: Option<&str>,
     ) -> Result<HistoryPage, String> {

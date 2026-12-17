@@ -179,7 +179,7 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
       withFakeCodexEnv(
         {
           output: JSON.stringify({ title: "Bedrock title" }),
-          models: ["openai.gpt-5.6-luna"],
+          models: ["gpt-6-luna", "openai.gpt-5.6-luna"],
           requireArg: "--model openai.gpt-5.6-luna",
           forbidArg: "--model gpt-5.6-luna",
         },
@@ -312,6 +312,64 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
         }),
     ),
   );
+
+  it.effect.each(["gpt-6-luna", "openai.gpt-6-luna", null])(
+    "uses the fast model %s only for room speaker selection and keeps the assigned model otherwise",
+    (router) => withFakeCodexEnv(
+      {
+        output: JSON.stringify({ intent: "answer", recipients: ["m1"] }),
+        models: router ? [router] : [],
+        requireArg: `--model ${router ?? DEFAULT_TEST_MODEL_SELECTION.model}`,
+      },
+      (textGeneration) => textGeneration.groupIntent!({
+        cwd: process.cwd(),
+        context: '{"post":"Can the writer help?"}',
+        modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+      }).pipe(Effect.asVoid),
+    ),
+  );
+
+  it.effect("isolates voice research with only live web search", () => {
+    const output = { answer: "Sunny.", sources: ["https://weather.gov/"] };
+    return withFakeCodexEnv(
+      {
+        output: JSON.stringify(output),
+        mcpServers: [{ name: "workspace", enabled: true }],
+        requireArg: '--config mcp_servers={"workspace"={enabled=false}} --config web_search="live" --disable shell_tool --disable unified_exec --disable multi_agent --disable multi_agent_v2 --disable remote_plugin --ephemeral',
+        requireReasoningEffort: "low",
+        stdinMustContain: "Weather in Phoenix?",
+      },
+      (textGeneration) => Effect.gen(function* () {
+        const result = yield* textGeneration.voiceResearch!({
+          cwd: process.cwd(),
+          context: 'Weather in Phoenix?',
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        });
+        expect(result).toEqual(output);
+      }),
+    );
+  });
+
+  it.effect("selects a room speaker for group intent without tools or persistent state", () => {
+    const output = { intent: "answer", recipients: ["m1"] };
+    return withFakeCodexEnv(
+      {
+        output: JSON.stringify(output),
+        mcpServers: [{ name: "workspace", enabled: true }],
+        requireArg: '--config mcp_servers={"workspace"={enabled=false}} --config web_search="disabled" --disable shell_tool --disable unified_exec --disable multi_agent --disable multi_agent_v2 --disable remote_plugin --ephemeral',
+        requireReasoningEffort: "low",
+        stdinMustContain: "Who owns the download page?",
+      },
+      (textGeneration) => Effect.gen(function* () {
+        const result = yield* textGeneration.groupIntent!({
+          cwd: process.cwd(),
+          context: '{"post":"Who owns the download page?"}',
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        });
+        expect(result).toEqual(output);
+      }),
+    );
+  });
 
   it.effect("synthesizes a voice overview without Codex tools or persistent session state", () => {
     const output = {

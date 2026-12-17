@@ -1,3 +1,4 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture exercises real Git subprocesses during provider startup.
 import { spawnSync, execFileSync } from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
@@ -612,7 +613,7 @@ function makeLocalCommandHarness(input: {
     () => Effect.succeed({} as never),
   );
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((_, fields) =>
-    Effect.as(fields.includes("runs") ? failReadIfRunning : Effect.void, projection),
+    Effect.as(fields.some(field => field === "runs") ? failReadIfRunning : Effect.void, projection),
   );
   const getRuntimeRecoveryProjection = vi.fn(() =>
     Effect.as(failReadIfRunning, {
@@ -1130,6 +1131,26 @@ effectIt.effect("does not mistake a failed state read for a superseded run", () 
     const finalizeCheck = yield* Effect.flip(controls.shouldFinalizeRun!());
     expect(startCheck._tag).toBe("ProjectionStoreReadError");
     expect(finalizeCheck._tag).toBe("ProjectionStoreReadError");
+  }),
+);
+
+effectIt.effect("sends an explicit recovery instruction on a restarted project worker", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
+    const projection = harness.projection();
+    const parentThreadId = ThreadId.make("tot-project-bot:restart");
+    const previous = RunId.make("before-update");
+    harness.setProjection({
+      ...projection,
+      thread: { ...projection.thread, lineage: { ...projection.thread.lineage,
+        parentThreadId, rootThreadId: parentThreadId, relationshipToParent: "subagent" } },
+      runs: projection.runs.map(run => ({ ...run, restartContinuationOfRunId: previous })),
+    });
+    yield* harness.start;
+    const started = harness.startRootRun.mock.calls[0]![0];
+    expect(started.run.restartContinuationOfRunId).toBe(previous);
+    expect(started.message.text).toContain("Check what finished or is still running");
+    expect(started.message.text).toContain("Finish the remaining authorized work");
   }),
 );
 

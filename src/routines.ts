@@ -315,18 +315,40 @@ export function nextRoutineAt(
   const date = (p: Record<string, string>) => `${p.year}-${p.month}-${p.day}`;
   const priorDate = previous ? date(parts(Date.parse(previous))) : null;
   const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  for (
-    let at = (Math.floor(after / 60000) + 1) * 60000, limit = at + 8 * 86400000;
-    at <= limit;
-    at += 60000
-  ) {
-    const p = parts(at);
-    if (
-      `${p.hour}:${p.minute}` === schedule.timeOfDay &&
-      date(p) !== priorDate &&
-      (!allowedWeekdays || allowedWeekdays.has(weekdays.indexOf(p.weekday)))
-    )
-      return new Date(at).toISOString();
+  const [hour, minute] = schedule.timeOfDay.split(":").map(Number);
+  const target = hour * 60 + minute;
+  const wallTime = (p: Record<string, string>) =>
+    Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+  let at = (Math.floor(after / 60000) + 1) * 60000;
+  const limit = at + 8 * 86400000;
+  let p = parts(at);
+  while (at <= limit) {
+    const current = +p.hour * 60 + +p.minute;
+    const eligible = date(p) !== priorDate &&
+      (!allowedWeekdays || allowedWeekdays.has(weekdays.indexOf(p.weekday)));
+    if (eligible && current === target) return new Date(at).toISOString();
+
+    // Jump to today's target or midnight. If the UTC offset changes along
+    // the way, resume at the transition to catch repeats and skip gaps.
+    let jump = Math.min(eligible && target > current ? target - current : 1440 - current,
+      (limit - at) / 60000);
+    if (!jump) break;
+    const start = wallTime(p);
+    let next = parts(at + jump * 60000);
+    if (wallTime(next) !== start + jump * 60000) {
+      let low = 1;
+      while (low < jump) {
+        const mid = Math.floor((low + jump) / 2);
+        const probe = parts(at + mid * 60000);
+        if (wallTime(probe) === start + mid * 60000) low = mid + 1;
+        else {
+          jump = mid;
+          next = probe;
+        }
+      }
+    }
+    at += jump * 60000;
+    p = next;
   }
   throw new Error("No next occurrence was found for this wall-clock schedule.");
 }
@@ -498,6 +520,16 @@ export class RoutineScheduler {
       .all()
       .map((row) => JSON.parse(String(row.value)))
       .filter((row) => !row.deletedAt);
+  }
+  personaRoutineIds() {
+    const ids = new Map<string, string[]>();
+    for (const routine of this.list()) {
+      if (!routine.actAs) continue;
+      const group = ids.get(routine.actAs);
+      if (group) group.push(routine.id);
+      else ids.set(routine.actAs, [routine.id]);
+    }
+    return ids;
   }
   private read(id: string): Routine | null {
     const row = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(id);

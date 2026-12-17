@@ -4,7 +4,7 @@ import type { Store } from "./store.ts";
 import { PAIRING_SCOPES } from "./pairing.ts";
 import { isRecord } from "./shared/json.ts";
 import { validateRemoteEndpoint } from "./shared/environments.ts";
-import { readPairingLink } from "../desktop/pairing-link.ts";
+import { readPairingLink } from "./desktop-support/pairing-link.ts";
 import type {
   TotHostLink,
   TotHostLinkView,

@@ -10,7 +10,7 @@ import { Store } from "../src/store.ts";
 import { workSummary } from "../src/work-summary.ts";
 import { inFlightSnapshot, manageInFlight, unfinishedWork } from "../src/in-flight-work.ts";
 import { taskVisible } from "../src/shared/task-presentation.ts";
-import type { PendingInput } from "../web/src/lib/api.ts";
+import type { PendingInput } from "../native-viewers/src/lib/api.ts";
 
 const now = Date.parse("2026-10-20T05:00:00Z");
 test("verified full shipment stays delivered while stale verification and closeout remain separate", (t) => {

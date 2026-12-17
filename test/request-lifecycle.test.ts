@@ -1083,7 +1083,9 @@ test("pause and stop retain different composer visibility without resuming or co
     evidence: "Stop working on this project for now.",
   });
   const saved = f.store.get("paused-agents", [])[0];
-  assert.equal(f.store.get(`stopped-run:${target.runId}`)?.stopMode, "stop");
+  const stopped = f.store.get(`stopped-run:${target.runId}`);
+  assert.ok(stopped && typeof stopped === "object");
+  assert.equal(stopped.stopMode, "stop");
   assert.equal(saved?.stopMode, "stop");
   assert.equal(saved?.resumable, true, "history retains its resume ability");
   assert.equal(

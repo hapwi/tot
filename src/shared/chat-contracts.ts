@@ -5883,6 +5883,8 @@ type ChatRecord348 = {
   threadId: string;
   terminalId?: string | null;
   deleteHistory?: boolean | null;
+  ifPid?: number | null;
+  ifUpdatedAt?: string | null;
 };
 type ChatRecord349 = {
   [key: string]: unknown;
@@ -6138,6 +6140,7 @@ export type ChatInput5 = {
   projectBotMessageIds?: Array<string>;
   projectBotAssignmentRunId?: string;
   recoverProjectBotCompletions?: boolean;
+  contextMeterOnly?: boolean;
 };
 type ChatOutput5_Objects_ = ChatRecord67;
 export type ChatOutput5 = ChatRecord176 & { projectBotAssignmentThroughRunId?: string };

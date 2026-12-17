@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   hasCommittedHistory,
+  independentWriterBase,
   canIsolateProject,
   existingWorktreeBinding,
 } from "../src/chat/project-history.ts";
@@ -126,4 +127,28 @@ test("an existing worktree binding is verified against the project's own worktre
     existingWorktreeBinding(root, { kind: "existing", path: linked }),
     /project's git worktrees/,
   );
+});
+
+test("independent writers follow the remote default without switching the main checkout", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "tot-default-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=Test",
+    "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "first");
+  const initial = git("rev-parse", "HEAD");
+  git("clone", "--bare", ".", "remote.git");
+  git("remote", "add", "origin", join(root, "remote.git"));
+  git("fetch", "origin");
+  git("remote", "set-head", "origin", "main");
+  git("commit", "--allow-empty", "-qm", "second");
+  const tip = git("rev-parse", "HEAD");
+  git("push", join(root, "remote.git"), "main");
+  git("checkout", "-qb", "feature", initial);
+  assert.deepEqual(await independentWriterBase(root), { baseRef: tip, offline: false });
+  git("remote", "set-url", "origin", join(root, "offline"));
+  assert.deepEqual(await independentWriterBase(root), { baseRef: tip, offline: true });
+  git("remote", "remove", "origin");
+  assert.deepEqual(await independentWriterBase(root), { baseRef: tip, offline: false });
+  assert.equal(git("rev-parse", "HEAD"), initial);
 });

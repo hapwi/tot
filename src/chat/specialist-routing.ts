@@ -106,7 +106,7 @@ export type ProjectNames = {
   folder?: string;
   repository?: string;
 };
-const tokens = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const tokens = (value: string): string[] => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 /** A registered project's identity for exact named-project matching: title, checkout folder and repository. */
 export function projectIdentity(project: {
   id: string;
@@ -149,13 +149,25 @@ const windows = (words: string[], size: number) =>
     words.slice(index, index + size),
   );
 /** Word count of the longest exact name the request uses for this project; 0 when none. */
-const exactName = (words: string[], project: ProjectNames) =>
-  Math.max(
-    0,
-    ...projectNames(project)
-      .filter((name) => windows(words, name.length).some((window) => window.join(" ") === name.join(" ")))
-      .map((name) => name.length),
-  );
+function exactName(words: string[], project: ProjectNames) {
+  // Compare whole words in both directions. "Built by Pete" can be the
+  // registered folder "builtbypete", just as "my-app" can be written "myapp".
+  let longest = 0;
+  for (const name of projectNames(project)) {
+    const identity = name.join("");
+    for (let start = 0; start < words.length; start++) {
+      if (!identity.startsWith(words[start]!)) continue;
+      let phrase = "";
+      for (let i = start; i < words.length; i++) {
+        phrase += words[i]!;
+        if (!identity.startsWith(phrase)) break;
+        if (phrase === identity && (identity.length >= 5 || i - start + 1 === name.length))
+          longest = Math.max(longest, name.length, i - start + 1);
+      }
+    }
+  }
+  return longest;
+}
 const namesExactly = (words: string[], project: ProjectNames) => exactName(words, project) > 0;
 
 /** A question names one recipient and confers no implementation authority. */
@@ -185,7 +197,12 @@ export function explicitlyAssignedProject(request: string, projects: readonly Pr
   const lead = tokens(request).join(" ").replace(/^(?:(?:can|could) (?:you|we) |would you )?(?:please )?/, "");
   const destination = lead.replace(/^(?:(?:ask|have) |i (?:want|need|would like) |(?:assign|route|send|pass|delegate|hand off) (?:this|it|the task|the work) to |hand (?:this|it) off to )/, "");
   const named = destination.match(/^(.+?) to (?!not |never )\p{L}.+/u)?.[1];
-  const project = named ?? destination.match(/^(.+? project) (?:build|create|design|fix|implement|update) .+/)?.[1];
+  // "Have <project> update the page" takes the bare verb, even when the
+  // object later contains "to" (for example, "change the title to ...").
+  const have = lead.startsWith("have ") && destination.match(
+    /^(.+?) (?:build|create|design|fix|implement|update|improve|change|edit|add|replace|review|check|handle|do|make|work on) (?!not |never ).+/,
+  );
+  const project = (have && have[1]) || named || destination.match(/^(.+? project) (?:build|create|design|fix|implement|update) .+/)?.[1];
   if (!project || (lead === destination && !project.endsWith(" project"))) return;
   const recipient = assignmentProjectName(project, projects);
   // Do not forward a combined instruction addressed to another bot as well.
@@ -193,8 +210,8 @@ export function explicitlyAssignedProject(request: string, projects: readonly Pr
       projectNames(other, true).some((name) => {
         const phrase = name.join(" ");
         return [phrase, name.join("")].some((alias) =>
-          ["ask", "have"].some((verb) => destination.includes(` ${verb} ${alias} to `) ||
-            destination.includes(` ${verb} the ${alias} to `)));
+          ["ask", "have"].some((verb) => destination.includes(` ${verb} ${alias} `) ||
+            destination.includes(` ${verb} the ${alias} `)));
       }))) return;
   return recipient;
 }
@@ -237,10 +254,14 @@ function nearName(words: string[], project: ProjectNames) {
   }
   return undefined;
 }
-const repositoryUrls = (text: string) =>
-  [...text.matchAll(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?\s)"'`]|$)/giu)].map(
-    (match) => `github.com/${match[1]}/${match[2]}`.toLowerCase(),
-  );
+function repositoryUrls(text: string) {
+  const repositories = new Set<string>();
+  // Match the full host first. In the REST API, "repos" is a route prefix.
+  for (const match of text.matchAll(/(?<![\w.-])(?:api\.github\.com\/repos|github\.com)\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?\s)"'`]|$)/giu)) {
+    repositories.add(`github.com/${match[1]}/${match[2]}`.toLowerCase());
+  }
+  return [...repositories];
+}
 
 const lookupGuidance = (named: string) =>
   `Resolve "${named}" before any handoff. Call tot_context kind=projects with query set to the name or exact checkout path: named.registered lists exact title, folder or repository matches, and named.localCheckouts lists same-named checkouts beside registered projects on this host with their git origin. If neither answers, use your read-only host tools to locate the named local checkout and verify its folder and git remote origin. A project tool that only covers registered projects is not the limit of your host access. Use only an exact registered match and name its verified repository in the handoff. If the verified checkout is not registered, say so and offer to register it; never register it or pick a similarly named project yourself. If it is still ambiguous, ask one short question naming the candidates. Do the lookup now rather than promising it.`;
@@ -327,7 +348,7 @@ export function routeSpecialists(
     return explicit(entries.find((entry) => entry.id === invocation.id));
   const hostTools = appControlTools(plain);
   const source = entries.filter(entry => entry.selfSource);
-  if (!hostTools && source.length === 1 && /\b(?:hapwi\/tot|tot(?:['’]s)? (?:source(?: code)?|repo(?:sitory)?|codebase))\b/i.test(plain) &&
+  if (!hostTools && source.length === 1 && /\b(?:hapwi\/tot(?![.\w-])|tot(?:['’]s)? (?:source(?: code)?|repo(?:sitory)?|codebase))\b/i.test(plain) &&
       /\b(?:edit|add|fix|implement|build|develop|change|review|inspect|test|work on)\b/i.test(plain))
     return explicit(source[0]);
   if (
@@ -345,7 +366,15 @@ export function routeSpecialists(
   const projects = entries.filter(
     (entry) => entry.role === "Project bot" && !entry.selfSource && entry.projectId,
   );
-  const lengths = projects.map((entry) => exactName(tokens(plain), entry));
+  // A release endpoint is a data source. Prefer project names in the prose
+  // over owner/repo words introduced solely by links to that feed.
+  const feeds = new Set([...plain.matchAll(/https?:\/\/(?:api\.github\.com\/repos|github\.com)\/([\w.-]+\/[\w.-]+)\/releases\/latest\b/gi)]
+    .map(match => match[1]!.toLowerCase()));
+  const requestWords = tokens(feeds.size ? plain.replace(
+    /https?:\/\/(?:api\.github\.com\/repos|github\.com)\/([\w.-]+\/[\w.-]+)(?:\/releases\/latest)?\/?(?=[\s)?#]|$)/gi,
+    (url, repo: string) => feeds.has(repo.toLowerCase()) ? " " : url,
+  ) : plain);
+  const lengths = projects.map((entry) => exactName(requestWords, entry));
   const longest = Math.max(0, ...lengths);
   // "yogi tot checker" also contains "tot checker"; the longer exact name is the one meant.
   const named = longest ? projects.filter((_, index) => lengths[index] === longest) : [];

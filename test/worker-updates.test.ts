@@ -16,14 +16,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
-import { workSummary } from "../src/work-summary.ts";
+
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { PendingInputs } from "../src/pending-input.ts";
 import { acknowledgeVisibleResult, prepareTaskReport } from "../src/task-reports.ts";
 import { totFactProof, workerResultLinks } from "../src/worker-facts.ts";
-import { threadNews, catchUpEntries } from "../web/src/lib/outcomes.ts";
+import { threadNews, catchUpEntries } from "./fixtures/legacy-client-outcomes.ts";
 import { taskControlActivity } from "../src/task-activity.ts";
 import { acceptedRun } from "../src/accepted-runs.ts";
 import { handoffState, saveHandoff } from "../src/worker-handoff.ts";
@@ -2468,7 +2468,7 @@ test("a worker that the native usage recovery resumed is followed to its new run
 
 const handoff = {
   summary: "Compacted the send button and kept phones large.",
-  changedFiles: ["web/src/composer.tsx", "web/src/index.css"],
+  changedFiles: ["native-viewers/src/composer.tsx", "native-viewers/src/index.css"],
   checks: [{ command: "node --test test/composer.test.ts", result: "passed" as const }],
   unfinished: ["Check it on a real iPhone"],
   proof: [],
@@ -2490,7 +2490,7 @@ test("a saved handoff rides the one report path: visible while the coordinator i
   assert.equal(f.facts.length, 1, "busy coordinator and restart: still one visible message");
   assert.ok(f.facts[0].text.includes("> Final words from the worker."));
   assert.ok(f.facts[0].text.includes("**Handoff**"));
-  assert.ok(f.facts[0].text.includes("- Changed: web/src/composer.tsx, web/src/index.css"));
+  assert.ok(f.facts[0].text.includes("- Changed: native-viewers/src/composer.tsx, native-viewers/src/index.css"));
   assert.ok(f.facts[0].text.includes("- Checks: node --test test/composer.test.ts passed"));
   assert.ok(f.facts[0].text.includes("- Unfinished: Check it on a real iPhone"));
   const [report] = f.store.db

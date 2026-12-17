@@ -1,3 +1,4 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- This Promise API forwards AbortSignal to Git and preserves its exit code.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -36,7 +37,7 @@ export async function refreshDefaultTrackingRef(cwd: string, signal?: AbortSigna
   );
   const eligible = new Set(
     refs.flatMap((row) => {
-      const [local, tracking] = row.split("\t");
+      const [local = "", tracking] = row.split("\t");
       return local.startsWith("refs/heads/") &&
         tracking === `refs/remotes/${remote}/${local.slice("refs/heads/".length)}`
         ? [local]

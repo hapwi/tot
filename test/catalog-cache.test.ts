@@ -164,3 +164,15 @@ test("a late failed observation cannot invalidate a successful explicit refresh"
   });
   assert.equal((warm.structuredContent as { unchanged?: boolean }).unchanged, true);
 });
+
+test("idle catalogs release payloads without another request and retain the digest", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const cache = new CatalogMemory();
+  const read = () => cache.read("native", "run", {}, false, async () => ({ content: [] }));
+  await read();
+  const entries = Reflect.get(cache, "cached");
+  assert.equal(entries.size, 1);
+  t.mock.timers.tick(10_000);
+  assert.equal(entries.size, 0);
+  assert.equal(((await read()).structuredContent as any).unchanged, true);
+});

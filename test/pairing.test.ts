@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
-import { Pairing, pairingCommand } from "../src/pairing.ts";
+import { PAIRING_SCOPES, Pairing, pairingCommand } from "../src/pairing.ts";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { connectBrowserDuplex } from "../src/shared/browser-duplex.ts";
@@ -561,6 +561,79 @@ test(
   },
 );
 
+test("native PDF and Office viewers claim the exact attachment without a web chat client", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-native-preview-api-"));
+  const { default: Zip } = await import("jszip");
+  const pdf = readFileSync(new URL("./fixtures/documents/field-notes.pdf", import.meta.url));
+  const office = await new Zip()
+    .file("[Content_Types].xml", "<Types/>")
+    .file("word/document.xml", "<document/>")
+    .generateAsync({ type: "nodebuffer" });
+  const store = new Store(directory);
+  for (const [id, name, mimeType, bytes] of [
+    ["native-pdf", "Field Notes.pdf", "application/pdf", pdf],
+    ["native-office", "Notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", office],
+  ] as const) {
+    const path = join(directory, name);
+    writeFileSync(path, bytes);
+    store.set(`photo:${id}`, { id, type: "file", path, name, mimeType, sizeBytes: bytes.length, uploadedAt: 0 });
+  }
+  store.close();
+  let host: Instance | undefined;
+  t.after(async () => {
+    await host?.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const local = (host = await instance(directory, "native-preview"));
+  const origin = local.endpoint;
+  const issue = (id: string) =>
+    call(local, `/api/photo?id=${id}`, {
+      origin,
+      headers: {
+        "x-tot-request": "1",
+        "x-tot-office-viewer": "1",
+        "x-tot-document-preview": "1",
+      },
+    });
+  const pdfTicket = await issue("native-pdf");
+  assert.equal(pdfTicket.status, 200);
+  const pdfGrant = await pdfTicket.json();
+  assert.match(pdfGrant.token, /^[a-zA-Z0-9_-]{43}$/);
+  assert.equal(pdfGrant.office, undefined);
+  const claimPdf = (requestOrigin = origin) =>
+    call(local, "/api/document-preview/open", {
+      method: "POST",
+      origin: requestOrigin,
+      body: { token: pdfGrant.token },
+    });
+  assert.equal((await claimPdf("https://another.example")).status, 403);
+  const opened = await claimPdf();
+  assert.equal(opened.status, 200);
+  assert.equal(opened.headers.get("content-type"), "application/pdf");
+  assert.deepEqual(Buffer.from(await opened.arrayBuffer()), pdf);
+  assert.equal((await claimPdf()).status, 404);
+
+  const officeTicket = await issue("native-office");
+  assert.equal(officeTicket.status, 200);
+  const officeGrant = await officeTicket.json();
+  assert.equal(officeGrant.office, true);
+  assert.match(officeGrant.token, /^[a-zA-Z0-9_-]{43}$/);
+  const claimOffice = (key: string, action = "open") =>
+    call(local, `/api/office/${action}`, {
+      method: "POST",
+      origin,
+      headers: { "x-tot-request": "1", "x-tot-office": key },
+    });
+  const openedOffice = await claimOffice(officeGrant.token);
+  assert.equal(openedOffice.status, 200);
+  assert.deepEqual(Buffer.from(await openedOffice.arrayBuffer()), office);
+  const session = openedOffice.headers.get("x-tot-office");
+  assert.ok(session);
+  assert.notEqual(session, officeGrant.token);
+  assert.equal((await claimOffice(officeGrant.token)).status, 403);
+  assert.equal((await claimOffice(session, "save")).status, 403);
+});
+
 test("real Tot APIs isolate paired state and authenticate reads, mutations, media, and SSE", async () => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pairing-api-"));
   const instances: Instance[] = [];
@@ -766,6 +839,14 @@ test("paired Settings and task reads use existing approval for bearer and cookie
         pairing.guard(req, res, new URL("/api/work/task-id", endpoint)),
         (error: unknown) => isRecord(error) && error.status === 403,
       );
+      const devices = pairing.devices();
+      for (const path of ["/api/projects/context", "/api/projects/create-workspace", "/api/projects/group"]) {
+        const url = new URL(path, endpoint);
+        await assert.rejects(pairing.guard(req, res, url), (e: unknown) => isRecord(e) && e.status === 403);
+        store.set("pairing:devices", devices.map(device => ({ ...device, scopes: [...PAIRING_SCOPES] })));
+        assert.equal((await pairing.guard(req, res, url))?.device?.deviceId, "reader");
+        store.set("pairing:devices", devices);
+      }
       req.method = "GET";
       req.headers.origin = "https://foreign.example";
       await assert.rejects(pairing.guard(req, res, new URL("/api/projects", endpoint)));
@@ -901,7 +982,7 @@ test("invitations expire while trusted pairings persist and revocation fails clo
   }
 });
 
-test("a full-control connected client pairs another device to the same host without local host controls", async () => {
+test("a full-control connected client manages the host and pairs another device without taking over its updater", async () => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pair-from-client-"));
   const host = await instance(directory, "Fixture host");
   try {
@@ -971,10 +1052,15 @@ test("a full-control connected client pairs another device to the same host with
     );
     const machines = await (await call(host, "/api/machines", { record: owner })).json();
     assert.equal(machines.host.canManageDevices, true);
-    assert.equal(machines.host.canManageHost, false);
-    assert.equal(machines.host.network, null);
+    assert.equal(machines.host.canManageHost, true);
+    assert.ok(machines.host.network);
     const viewerMachines = await (await call(host, "/api/machines", { record: viewer })).json();
     assert.equal(viewerMachines.host.canManageDevices, false);
+    assert.equal(viewerMachines.host.canManageHost, false);
+    assert.equal(viewerMachines.host.network, null);
+    for (const path of ["/api/providers/create", "/api/providers/remove", "/api/machines/network", "/api/provider-plugins/action"]) {
+      assert.equal((await call(host, path, { record: viewer, method: "POST", body: {} })).status, 403);
+    }
     const invite = (record: PairedClient) =>
       call(host, "/api/machines/invite", {
         record,
@@ -1006,7 +1092,7 @@ test("a full-control connected client pairs another device to the same host with
           body: { enabled: true },
         })
       ).status,
-      403,
+      400,
     );
     assert.equal(
       (

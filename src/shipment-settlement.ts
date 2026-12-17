@@ -1,5 +1,5 @@
 import { ownerRequestId, requestProgress } from "./request-owner.ts";
-import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type { ReleaseEvent } from "../native-viewers/src/lib/api.ts";
 import type { ShipmentSettlementRecord } from "./shared/task-records.ts";
 import type { ChatProjection } from "./chat/contracts.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";

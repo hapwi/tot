@@ -1213,7 +1213,7 @@ test("a burst of repeated terminal child observations schedules one Main Tot clo
   if (process.env.TOT_WAKE_MEASUREMENT)
     console.log(JSON.stringify({ inputs: 40, recoveryCallbacks: recoveries.length, dispatches: dispatches.mock.callCount(), elapsed }));
   assert.equal(dispatches.mock.callCount(), 1);
-  assert.deepEqual(store.get("chat-child-receipt:child")?.projectionResult, "Verified result");
+  assert.deepEqual(store.get<{ projectionResult: string }>("chat-child-receipt:child")?.projectionResult, "Verified result");
   assert.equal(recoveries.length, 1);
 });
 

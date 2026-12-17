@@ -1,5 +1,6 @@
-import { LINUX_DESKTOP_ID } from "../desktop/appimage-launcher.ts";
-import { releaseFeedName } from "../desktop/release-version.ts";
+import { updateBlocks } from "./update-blocks.ts";
+import { LINUX_DESKTOP_ID } from "../src/desktop-support/appimage-launcher.ts";
+import { releaseFeedName } from "../src/desktop-support/release-version.ts";
 import { SHELL } from "./desktop-build.ts";
 import { Arch } from "builder-util";
 import { getAppImageTools } from "app-builder-lib/out/toolsets/linux.js";
@@ -223,6 +224,7 @@ export async function buildLinuxReleaseAppImage({
   manifest.appImage = name;
   manifest.appImageSha256 = sha256(bytes);
   manifest.appImageSize = bytes.length;
+  manifest.updateBlocks = updateBlocks(bytes);
   await writeFile(artifact.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   await writeFile(
     artifact.checksumPath,

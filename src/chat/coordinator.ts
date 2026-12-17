@@ -1,3 +1,5 @@
+import { officeTool, runOffice, officeWrite } from "../office-tool.ts";
+import { authorizedProject as officeProject } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
 import { readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { projectBoard, projectBoardTool } from "./project-board.ts";
@@ -30,6 +32,7 @@ import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harn
 import { acceptedRun } from "../accepted-runs.ts";
 import { taskLifecycle, taskReview, taskRows } from "../task-lifecycle.ts";
 import { continuationGate, type DurableWake } from "../autonomous-coordination.ts";
+import { projectBotCleanupOwners } from "../managed-worktree-cleanup.ts";
 import type { OwnPullRequests } from "../task-pull-requests.ts";
 import { pullRequestIdentity } from "../pull-requests.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
@@ -56,7 +59,7 @@ import type {
   ChatThreadEvent,
   SavedChatRequest,
 } from "./contracts.ts";
-import type { ModelOption, Selection } from "../../web/src/lib/api.ts";
+import type { ModelOption, Selection } from "../../native-viewers/src/lib/api.ts";
 import type { T3 } from "../t3.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import { errorMessage, isRecord } from "../shared/json.ts";
@@ -528,6 +531,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           : ["approval-required", "auto-accept-edits", "auto", "full-access"],
         models: provider.models.map((model) => ({
           id: model.slug,
+          ...(model.supportsAudioInput === true ? { supportsAudioInput: true } : {}),
           label: model.name ?? model.label ?? model.slug,
           options: (model.capabilities?.optionDescriptors ?? []).map((option): ModelOption =>
             option.type === "select"
@@ -1865,7 +1869,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                         row.sourceThreadId === item.projection.thread?.id) &&
                       row.item != null,
                   )
-                  .map((row: { item: unknown }) => row.item),
+                  .map((row) => row.item),
                 ...(item.projection.turnItems ?? []),
               ],
             },
@@ -1919,7 +1923,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.settleProjection(snapshotProjection);
       } else {
         if (
-          item.event.type === "provider-turn.updated" &&
+          item.kind === "event" && item.event.type === "provider-turn.updated" &&
           item.event.threadId === session.threadId &&
           typeof item.event.runId === "string"
         )
@@ -3426,34 +3430,61 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       link: async (pr) => {
         await link(threadId, pr, `tot-pr-link:${hash(pr.url)}`);
       },
-      linkWorker: async (taskId, pr) => {
-        const workers = new Map(
-          taskRows(this.store, taskId)
-            .flatMap((row) => this.store.get(`workers:${row.id}`, []))
-            .filter((worker) => !worker.delegatedFrom && worker.runId)
-            .map((worker) => [JSON.stringify([worker.environmentId, worker.threadId]), worker]),
-        );
-        if (workers.size !== 1 || continuationGate(this.store, taskId)) return;
+      linkWorker: async (taskId, pr, options) => {
+        if (continuationGate(this.store, taskId)) return;
+        const rows = taskRows(this.store, taskId);
+        const children = projectBotCleanupOwners(this.store, environmentId);
+        const workers = new Map<string, {
+          threadId: string; projectId?: string | null; environmentId?: string | null;
+          runId?: string | null; delegation?: string; child?: boolean;
+        }>();
+        for (const row of rows) {
+          for (const worker of this.store.get(`workers:${row.id}`, [])) {
+            if (!worker.delegatedFrom && worker.runId)
+              workers.set(JSON.stringify([worker.environmentId, worker.threadId]), worker);
+          }
+          for (const child of children.get(row.id) ?? []) {
+            const key = JSON.stringify([child.environmentId, child.threadId]);
+            if (!child.runId && workers.has(key)) continue;
+            workers.set(key, { ...child, delegation: child.taskId, child: true });
+          }
+        }
+        if (workers.size !== 1) return;
         const [worker] = workers.values();
-        if (!worker || worker.environmentId !== environmentId || worker.threadId === threadId)
-          return;
+        if (!worker || worker.environmentId !== environmentId || worker.threadId === threadId) return;
+        const scope = worker.runId ?? (worker.delegation && "task:" + worker.delegation);
+        if (!scope || (options?.pending && (options.pending.workerId !== worker.threadId ||
+            options.pending.scope !== scope))) return;
+        if (!options?.pending) options?.remember(worker.threadId, scope);
         const projection = await this.rpc.request("orchestration.getThreadProjection", {
           threadId: worker.threadId,
         });
         const thread = projection.thread;
+        const latest = latestExecutedRun(projection.runs);
         if (
+          (options && !options.current()) ||
           thread.id !== worker.threadId ||
           thread.projectId !== worker.projectId ||
-          thread.lineage.parentThreadId ||
           thread.deletedAt ||
           thread.archivedAt ||
           thread.settledAt ||
           thread.settledOverride === "settled" ||
-          latestExecutedRun(projection.runs)?.id !== worker.runId ||
+          !latest || (worker.runId && latest.id !== worker.runId) ||
           this.session()?.id !== session.id ||
           continuationGate(this.store, taskId)
         )
           return;
+        if (thread.lineage.parentThreadId) {
+          if (!worker.child || !thread.lineage.parentThreadId.startsWith("tot-project-bot:") ||
+              thread.lineage.relationshipToParent !== "subagent") return;
+          const target = { environmentId, threadId: worker.threadId };
+          const binding = actingFor(this.store, { ...target, runId: latest.id }) ??
+            actingFor(this.store, target);
+          if (!binding || binding.stopped || binding.route !== "child" ||
+              !rows.some(row => row.id === binding.originId) ||
+              (binding.runId ? binding.runId !== latest.id :
+                !binding.taskId || binding.taskId !== latest.delegatedTaskId)) return;
+        } else if (worker.child || !worker.runId) return;
         const id = pullRequestIdentity(pr);
         if ((thread.pullRequests ?? []).some((item) => pullRequestIdentity(item) === id))
           return { threadId: worker.threadId, created: false };
@@ -3570,7 +3601,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       do {
         if (identity(this.session()) !== key)
           throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
-        const page = await this.rpc.request("orchestration.mainPublicFacts", {
+        const page: import("./t3-client.ts").NativeMethods["orchestration.mainPublicFacts"]["output"] = await this.rpc.request("orchestration.mainPublicFacts", {
           threadId: session.threadId,
           after,
         });
@@ -4422,20 +4453,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       }
       let nativeImageThread: string | undefined;
       if (projectBot && childProjection && body.method === "tools/call") {
-        const args = body.params?.arguments;
+        const args = isRecord(body.params?.arguments) ? body.params.arguments : undefined;
         const tool = body.params?.name;
         const resultRead = tool === "task_status" && isRecord(args);
         const workerRead = (tool==="tot_project_dev_server" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
         if (owner.run.userMessageId && isProjectQuestion(this.store, owner.run.userMessageId) &&
+            !(tool === officeTool.name && isRecord(args) && !officeWrite(args.action)) &&
             !(tool === projectFilesTool.name && (args?.action === "list" || args?.action === "read")) &&
             !(tool === projectEvidenceTool.name && args?.action === "recall") &&
             !isPullRequestWatchRead(tool))
           throw new Error("This project question is read-only. Answer from your own files, evidence or pull requests.");
         if (tool === projectFilesTool.name && args?.action === "write") {
           const ref = childProjection.providerThreads.find(thread => thread.id === owner.run.providerThreadId)?.nativeThreadRef;
-          if (ref?.driver === "codex" && ref.strength === "strong") nativeImageThread = ref.nativeId;
+          if (ref?.driver === "codex" && ref.strength === "strong" && typeof ref.nativeId === "string") nativeImageThread = ref.nativeId;
         }
         const monitor = prWatchNotice(childProjection.messages.find((message) =>
           message.id === owner.run.userMessageId));
@@ -4567,7 +4599,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona ? [readPullRequestTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectBoardTool, projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, {
+            ...(persona && projectBot ? [projectBoardTool, projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, officeTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4735,14 +4767,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
           } });
         }
-        if (params.name === projectFilesTool.name) {
+        if (params.name === projectFilesTool.name || (projectBot && params.name === officeTool.name)) {
           if (!registeredPersona() || !projectBot || !childProjection?.thread.projectId)
             throw new Error("Only a registered project bot can inspect its checkout.");
           assertInvocation();
           if (this.store.get("connection")?.environmentId !== session.environmentId)
             throw new Error("The registered checkout belongs to a different host.");
           const args = (params.arguments ?? {}) as Record<string, unknown>;
-          const edit = args.action === "write" || args.action === "delete";
+          const edit = args.action === "write" || args.action === "delete" || (params.name === officeTool.name && officeWrite(args.action));
           if (edit) {
             const modes = [childProjection.thread.runtimeMode, session.selection.runtimeMode,
               this.store.get("chat-access-ceiling")];
@@ -4750,8 +4782,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 modes.some(mode => mode != null && !["auto-accept-edits", "auto", "full-access"].includes(String(mode))))
               throw new Error("Direct project edits require an edit-enabled run. Use the project's approval-aware worker for this change.");
           }
-          const value = edit
-            ? editProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
+          const value = params.name === officeTool.name
+            ? await runOffice({
+              root:officeProject(this.store,childProjection.thread.projectId).workspaceRoot,
+              dataDir:this.dataDir,owner:JSON.stringify([claims.threadId,this.personaCollaboration.owner(claims,childProjection,false).run.id]),
+              guard:assertInvocation,
+            },args)
+            : edit ? editProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
             : await inspectProjectFiles(this.store, childProjection.thread.projectId, args);
           assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result: {

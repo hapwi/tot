@@ -23,6 +23,7 @@ pub(crate) mod composer_dictation;
 mod composer_files;
 pub(crate) mod document_preview;
 pub(crate) mod composer_commands;
+mod composer_suggestion;
 pub(crate) mod chat_media;
 mod chat_media_cache;
 mod composer_model;
@@ -89,17 +90,12 @@ const SIDEBAR_TOGGLE_H: f32 = 28.;
 const WORKER_BACK_H: f32 = SIDEBAR_TOGGLE_H;
 const CHAT_COLUMN_MAX: f32 = 720.;
 const PROJECT_CHAT_HEADER_MARGIN: f32 = 16.;
-const NARROW_PROJECT_PULLS_SIZE: f32 = 44.;
+const TOUCH_PROJECT_PULLS_SIZE: f32 = 44.;
 const DESKTOP_CHAT_HEADER_TOP: f32 = 9.;
 const NARROW_CHAT_HEADER_TOP: f32 = 8.;
 const SIDEBAR_GLYPH: f32 = 17.;
 const SIDEBAR_HOME_H: f32 = 32.;
-const SIDEBAR_DOCK_INSET: f32 = 12.;
-const SIDEBAR_DOCK_TOP: f32 = 10.;
-const DESKTOP_RAIL_TOP: f32 = SIDEBAR_DOCK_TOP - (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.;
-const SIDEBAR_DOCK_ROOM: f32 = SIDEBAR_TOGGLE_W + 8.;
-const SIDEBAR_DOCK_CLEARANCE: f32 = SIDEBAR_DOCK_INSET + SIDEBAR_DOCK_ROOM;
-const SIDEBAR_DOCK_HEIGHT: f32 = 2. * SIDEBAR_DOCK_INSET + SIDEBAR_TOGGLE_H;
+const DESKTOP_RAIL_TOP: f32 = 8.;
 /// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
 /// rail's trailing edge and the content's leading edge travel as one seam and a reversal
 /// mid-flight retargets from where both are.
@@ -422,15 +418,7 @@ fn addressed_label(s: &State, to: &composer_commands::Recipient, key: String, c:
 /// Lit selection used on the chrome rail and inside panels.
 /// Selection on the window chrome: a quiet lifted row, lighter than an inset panel's edge.
 fn rail_selected(node: El, c: &Colors) -> El {
-    if c.dark {
-        node.fill(c.active)
-            .border_gradient(1., c.edge_top, c.edge)
-            .shadow(1., 3., c.shadow.alpha(0.55))
-    } else {
-        node.fill(c.active)
-            .border_gradient(1., c.edge_soft, c.edge)
-            .shadow(1., 3., c.shadow.alpha(0.9))
-    }
+    selected_fill(node, c)
 }
 
 fn selected_fill(node: El, c: &Colors) -> El {
@@ -459,7 +447,7 @@ fn recessed(target: El, c: &Colors) -> El {
 
 /// The project list's recess, from the theme's well tokens: a shaded upper rim with a deeper
 /// inner top shadow than [`well`] gives a short control, a faint lit lower rim, soft sides.
-fn list_well(node: El, c: &Colors, radius: f32) -> El {
+pub(crate) fn list_well(node: El, c: &Colors, radius: f32) -> El {
     node.fill(c.well)
         .radius(radius)
         .continuous_corners()
@@ -645,6 +633,8 @@ fn team_worker_footer(s: &State, worker: &Worker, status: &str, active: bool, c:
     }
     let lead = if matches!(status, "Starting" | "Working") {
         None
+    } else if matches!(status, "Needs your response" | "Approval needed") {
+        Some(activity::status_slot(&s.activity, status, 13., 14., c))
     } else {
         Some(row().gap(5.).items_center().shrink().min_w(0.)
             .children((status != "Paused").then(|| el().size(6., 6.).radius(3.).fill(c.status(status))))
@@ -768,8 +758,8 @@ fn worker_button(
 
 const RAIL_ROW_PAD: f32 = 10.;
 /// The rail's content (search field, project card, footer) ends this far before its edge.
-const RAIL_TRAILING_PAD: f32 = 10. - INSET;
-const RAIL_WELL_PAD: f32 = 4.;
+const RAIL_TRAILING_PAD: f32 = 8.;
+
 
 fn rail_mark(icon: El) -> El {
     el().size(22., 22.).center().child(icon)
@@ -804,6 +794,13 @@ fn shows_sidebar_footer(s: &State) -> bool {
     !s.embedded
 }
 
+fn unread_divider(c: &Colors) -> El {
+    let line = || el().grow(1.).h(1.).fill(c.accent.alpha(0.32));
+    row().key("unread-divider").min_h(18.)
+        .items_center().gap(10.).role("separator").label("New messages")
+        .child(line()).child(label("New messages", META, c.prose)).child(line())
+}
+
 fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<El> {
     let reply = reply?;
     (s.reply_is_unread(key, reply) && !s.reading_latest(key)).then(||
@@ -820,14 +817,13 @@ fn home_trailing(s: &State, c: &Colors) -> El {
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
-    let pad = if narrow { 4. } else { 10. };
+    let pad = if narrow { 4. } else { 8. };
     let mut nav = col()
         .key("channels")
         .w(width)
         .h_full()
         .min_h(0.)
         .pl(pad)
-        // The panel gap already supplies part of the rail’s trailing inset.
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
         .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
 
@@ -850,8 +846,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .hover_group();
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(112.).child(home)
-    } else if !narrow {
-        row().key("sidebar-home-controls").w_full().pr(SIDEBAR_TOGGLE_W + 4.).child(home)
     } else {
         home
     });
@@ -883,10 +877,14 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if s.catalog.groups.iter().any(|g| !g.working.is_empty()) {
         chats = chats.child(activity::working_glyph(&s.activity, 10., 11., "Working"));
     }
+    if s.catalog.groups.iter().any(|g| group_chat::unread(s, g)) {
+        chats = chats.child(el().key("sidebar-unread/groups").size(6., 6.).radius(3.)
+            .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
+    }
     let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
     let foreground = if s.show_review { c.text } else { c.secondary };
     let waiting = s.review.waiting();
-    let mut reviews = utility("open-review", if waiting > 0 { "Review" } else { "Review" }, c)
+    let mut reviews = utility("open-review", "Review", c)
         .min_h(row_h)
         .label(if waiting > 0 { format!("Review, {waiting} waiting") } else { "Review".to_owned() })
         .on_press(State::open_review)
@@ -898,37 +896,23 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     nav = nav.child(primary.child(if s.show_review { rail_selected(reviews, c) } else { reviews }));
 
-    let total_projects = s.catalog.project_bots.len();
-    let mut projects_header = row()
-        .w_full()
-        .px(8.)
-        .pt(20.)
-        .pb(6.)
-        .gap(6.)
-        .items_center()
-        .child(label("Projects", SECTION, c.muted).grow(1.));
-    if total_projects > 0 {
-        projects_header =
-            projects_header.child(label(&total_projects.to_string(), META, c.muted.alpha(0.7)));
-    }
-    projects_header = projects_header.child(add_project::button(s, c));
+    let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
+        .gap(3.).items_center()
+        .child(label("Projects", SECTION, c.muted))
+        .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
+        .child(el().grow(1.))
+        .child(project_palette::trigger(c, s.palette.open))
+        .child(add_project::button(s, c).size(28., 28.));
     nav = nav.child(projects_header);
 
-    nav = nav.child(project_palette::trigger(c, narrow, s.palette.open));
-
-    // The list scrolls inside a recessed well that shrinks before the footer does, so Usage
-    // and Settings stay put however many projects there are. Rows fade out before they reach
-    // either rim while more is hidden there, so the shaded upper edge and the lit lower edge
-    // stay crisp mid-scroll instead of rows painting over them.
-    let mut projects = list_well(col().key("project-group"), c, 11.)
+    // Inset the rows without shifting their icon and status columns.
+    const INSET: f32 = 5.;
+    let mut projects = col().key("project-scroll")
         .w_full()
         .shrink()
         .min_h(0.)
-        .mt(8.)
-        .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
         .gap(2.)
-        .padding(RAIL_WELL_PAD)
-        .clip_rounded(11.)
+        .clip_rounded(8.)
         .scroll_margin(10.)
         .scroll_edge_fade(14.)
         .scroll(ScrollSpec {
@@ -940,15 +924,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let menu_id = p.id.clone();
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
-            .hover_fill(if selected { c.active } else { c.well_hover })
+            .hover_fill(if selected { c.active } else { c.hover })
             .min_h(row_h)
-            .pl(RAIL_ROW_PAD - RAIL_WELL_PAD)
+            .pl(RAIL_ROW_PAD - INSET).pr(RAIL_TRAILING_PAD - INSET)
             .py(3.)
             .on_secondary_press(move |s: &mut State, press, tx| {
                 s.pins.open_menu(menu_id.clone(), press);
                 tx.focus_when_shown("project-menu-pin", true);
             })
-            .child(rail_mark(mark(s, Some(p), 18., c)))
+            .child(rail_mark(mark(s, Some(p), 20., c)))
             .child(
                 label(
                     &p.name,
@@ -999,7 +983,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         };
         projects = projects.child(label(msg, META, c.muted).padding(10.));
     }
-    nav = nav.child(projects);
+    // Keep the rim outside the scroll viewport so its gutters never scroll or fade.
+    nav = nav.child(list_well(col().key("project-group"), c, 8. + INSET)
+        .w_full().min_h(0.).shrink().padding(INSET)
+        .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
+        .child(projects));
     if let Some(err) = &s.pins.error {
         nav = nav.child(project_pin::error_banner(
             err,
@@ -1060,14 +1048,27 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     }
     let popover_open = s.surfaces.sidebar_update_open();
     let visual = s.surfaces.sidebar_update_visual();
-    let update = s.surfaces.sidebar_update_visible().then(|| {
+    let ready = s.surfaces.sidebar_ready_version().map(|version| {
+        let title = format!("Update to Tot {version}");
+        utility("sidebar-update", &title, c)
+            .w_full().min_h(hit).gap(7.).px(10.)
+            .fill(if popover_open { c.hover } else { c.working_bg })
+            .hover_fill(c.working_bg.mix(c.hover, 0.45))
+            .help("Review the verified update and restart Tot")
+            .on_press(|s: &mut State| s.surfaces.toggle_sidebar_update_popover())
+            .child(glyph(&icons::UPDATE, 15., c.working))
+            .child(label("Update ready", NAV, c.text).max_lines(1).min_w(0.).shrink().grow(1.))
+            .child(label(&format!("v{version}"), META, c.secondary).max_lines(1))
+            .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary))
+    });
+    let update = (ready.is_none() && s.surfaces.sidebar_update_visible()).then(|| {
         let tooltip = s.surfaces.sidebar_update_tooltip();
         let glyph_node = match visual {
             SidebarUpdateVisual::Progress(pct) => {
-                crate::activity::update_ring_glyph(&s.activity, c, Some(pct), 18.)
+                crate::activity::update_ring_glyph(&s.activity, c, pct, 18.)
             }
             SidebarUpdateVisual::Working => {
-                crate::activity::update_ring_glyph(&s.activity, c, None, 18.)
+                crate::activity::working_glyph(&s.activity, 18., 18., &tooltip)
             }
             SidebarUpdateVisual::Warning => glyph(&icons::UPDATE, 16., c.waiting),
             SidebarUpdateVisual::Error => glyph(&icons::UPDATE, 16., c.error),
@@ -1115,7 +1116,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     });
     let gear = utility("settings", "Settings", c)
         .on_press(|s: &mut State| s.open_surface(DesktopSurface::Settings));
-    let gear = if settings { rail_selected(gear.radius(9.), c) } else { well(gear, c, 9.).hover_fill(c.well_hover) };
+    let gear = if settings { rail_selected(gear.radius(9.), c) } else { gear.radius(9.).hover_fill(c.hover) };
     let footer_bar = row()
         .w_full()
         .items_center()
@@ -1135,6 +1136,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .gap(6.)
         .mt(8.)
         .mb(4.)
+        .children(ready)
         .child(footer_bar)
 }
 
@@ -1200,7 +1202,7 @@ pub(crate) fn prose_style(c: &Colors, body: TextStyle) -> rune_kit::MarkdownStyl
 }
 
 /// How long a newly arrived word takes to fade in while a reply streams.
-pub(crate) const WORD_FADE: f32 = 0.18;
+pub(crate) const WORD_FADE: f32 = 0.11;
 
 /// The part of `body` (a slice of the message's `text`) that the stream pacer shows: its first
 /// `paced` bytes of `text`, or all of it when nothing paces it.
@@ -1297,7 +1299,7 @@ fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
         .cursor(Cursor::Pointer)
         .on_press(State::toggle_sidebar)
         .child(glyph(&icons::SIDEBAR, SIDEBAR_GLYPH, c.secondary));
-    if narrow && open { button.hover_fill(c.hover) } else { well(button, c, 9.).hover_fill(c.well_hover) }
+    button.hover_fill(c.hover)
 }
 
 const CHROME_ACTION_GAP: f32 = 2.;
@@ -1319,9 +1321,13 @@ fn chrome_actions(s: &State, c: &Colors) -> El {
         menu: true,
     }, c, State::toggle_agent_terminals);
     if running > 0 {
-        terminals = terminals.child(el().absolute(CHROME_BUTTON_W - 13., 0.).min_w(12.).h(12.)
-            .px(2.).center().radius(6.).fill(c.action)
-            .child(label(&running.to_string(), TextStyle::new(9., 600.), c.on_action)));
+        // Match the line box to the badge so the baseline lands on a whole pixel.
+        let digits = TextStyle::new(9., 600.).mono().lh(12.);
+        terminals = terminals.child(
+            el().key("terminal-count").pin(None, Some(0.), Some(1.), None)
+                .min_w(12.).h(12.).px(2.).center().radius(6.).fill(c.action)
+                .child(label(&running.to_string(), digits, c.on_action)),
+        );
     }
     row().key("chrome-actions").gap(CHROME_ACTION_GAP).items_center()
         .child(terminals)
@@ -1366,12 +1372,14 @@ fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
             group = group.child(el().w(1.).h(14.).fill(c.edge_soft).a11y_hidden());
         }
         let help = reset.map_or_else(|| label.clone(), |time| format!("{label} · {time}"));
+        let percent = left.map_or_else(|| "—".to_owned(), |value| format!("{value:.0}%"));
+        let left = left.unwrap_or_default();
         let tone = crate::desktop_surfaces::ui::usage_tone(left, c);
         let meter = el().size(TRACK, 3.).radius(1.5).fill(c.text.alpha(0.14)).a11y_hidden()
             .children((left > 0.).then(|| el().size((TRACK * left / 100.).max(2.), 3.).radius(1.5).fill(tone)));
         let value = row().h(16.).gap(5.).center().a11y_hidden()
             .children(crate::desktop_surfaces::ui::provider_brand_mark(provider, 14., c))
-            .child(text(format!("{left:.0}%")).font(TextStyle::new(12., 600.).lh(16.))
+            .child(text(percent).font(TextStyle::new(12., 600.).lh(16.))
                 .color(c.text).max_lines(1));
         group = group.child(col().key(format!("chrome-usage-pin-{id}"))
             .size(PIN_W, PIN_H - 6.).gap(2.).center().radius(7.).continuous_corners()
@@ -1381,6 +1389,17 @@ fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
             .child(value).child(meter));
     }
     Some((group, width))
+}
+
+fn jump_button(key: &'static str, touch: bool, mini: bool, fresh: bool, c: &Colors) -> El {
+    let jump = if fresh { "New messages" } else { "Jump to latest" };
+    row().key(key).h(if touch { 44. } else { 30. }).px(if mini { 9. } else { 12. })
+        .help(jump).gap(6.).items_center().radius(15.).continuous_corners()
+        .fill(c.composer).hover_fill(c.hover).border_gradient(1., c.edge_top, c.edge)
+        .shadow(2., 8., c.shadow).cursor(Cursor::Pointer).role("button")
+        .label(jump).focusable(true).press_on_return()
+        .child(glyph(&icons::ARROW_DOWN, 12., if fresh { c.accent } else { c.secondary }))
+        .children((!mini).then(|| label(jump, LABEL, if fresh { c.accent } else { c.text })))
 }
 
 fn panel_frame(panel: El, c: &Colors) -> El {
@@ -1439,15 +1458,14 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
         .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
 }
 
-fn persona_directory(s: &State, c: &Colors, narrow: bool, docked: bool) -> El {
+fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
     let side = if narrow { 12. } else { 24. };
     let mut header = col().w_full().px(side).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
     if s.embedded {
         header = header.child(row().w_full().max_w(640.).pt(4.).child(open_channels(c)));
     }
-    let heading_left = if docked { (SIDEBAR_DOCK_CLEARANCE - side).max(12.) } else { 12. };
-    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).pl(heading_left).gap(8.).items_center()
+    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).gap(8.).items_center()
         .child(label("Personas", LABEL, c.text))
         .child(label(&s.catalog.personas.len().to_string(), META, c.muted))
         .child(el().grow(1.))
@@ -1751,32 +1769,42 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
-fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4]) -> El {
+fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool) -> El {
     let [top, right, bottom, left] = safe;
-    let margin = if size.0 < 700. { 8. } else { 24. };
-    let w = (size.0 - left - right - 2. * margin).clamp(0., 900.);
-    let h = (size.1 - top - bottom - 2. * margin).clamp(0., 680.);
+    let margin = if size.0 < 700. { 8. } else { 16. };
+    let w = (size.0 - left - right - 2. * margin).clamp(0., 1100.);
+    let h = (size.1 - top - bottom - 2. * margin).clamp(0., 820.);
     let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
-        c, w < 680., &s.marks, 0.);
+        c, w < 740., &s.marks, 0.);
     // Keep the anchored model picker within the focus trap but outside the rounded clip.
     let dialog = col().key("settings-dialog").role("dialog").label("Settings")
         .size(w, h).no_window_drag()
         .modal_tx(true, |s: &mut State, tx| {
             if s.surfaces.composer_model_open {
                 s.surfaces.close_composer_model_picker();
+                tx.instant();
             } else if s.surfaces.project_inspection.is_some() {
                 s.surfaces.cancel_project_delete();
+                tx.instant();
             } else {
                 s.surfaces.dismiss_settings();
             }
-            tx.instant();
         })
         .child(floating_surface(settings, c, 16.))
         .children(composer_model::overlays(s, c, (w, h)));
-    el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .transition(rune::Transition::none())
+    let contents = el().pin(Some(left), Some(top), Some(right), Some(bottom))
+        .center().instant_entrances().child(dialog);
+    let overlay = el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .fill(Color::BLACK.alpha(if c.dark { 0.50 } else { 0.25 }))
-        .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
+        .child(contents);
+    if reduced_motion {
+        overlay.transition(rune::Transition::none())
+    } else {
+        overlay.transition(rune::Transition::opacity()).transition_motion(
+            rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.10, rune::Easing::EASE_IN),
+        )
+    }
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -1939,10 +1967,15 @@ fn team_disclosure(s: &State, c: &Colors, title: &str, count: usize, expanded: b
         .child(glyph(if expanded { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13., c.secondary))
 }
 
+struct TeamLayout {
+    dismiss: bool,
+    motion: bool,
+}
+
 /// The split roster is permanent. Only the dismissible inset takes over the conversation.
 fn project_team(
     s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, width: f32,
-    dismiss: bool, docked: bool, motion: bool,
+    TeamLayout { dismiss, motion }: TeamLayout,
 ) -> El {
     let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
     if dismiss {
@@ -1959,7 +1992,7 @@ fn project_team(
         body = body.child(row().w_full().px(4.).child(open_channels(c)));
     }
     let mut header = panel_header(c)
-        .pl(if docked { SIDEBAR_DOCK_CLEARANCE } else { 16. })
+        .pl(16.)
         .child(label("Project work", TITLE, c.text).min_w(0.).shrink().max_lines(1));
     if dismiss {
         let size = if s.embedded { 44. } else { 28. };
@@ -2041,7 +2074,8 @@ fn project_team(
         );
     }
     let worker_busy = s.worker_action.is_pending();
-    let mut jobs: Vec<(&crate::host::ProjectJob, Vec<(&Worker, Option<&str>)>)> = Vec::new();
+    type ProjectJobRow<'a> = (&'a crate::host::ProjectJob, Vec<(&'a Worker, Option<&'a str>)>);
+    let mut jobs: Vec<ProjectJobRow<'_>> = Vec::new();
     for (worker, state) in roster.workers.iter().copied() {
         let Some(job) = &worker.job else { continue };
         if let Some((_, members)) = jobs.iter_mut().find(|(saved, _)| saved.id == job.id) {
@@ -2064,13 +2098,7 @@ fn project_team(
             .child(label("Nothing running", META, c.muted)));
     }
     for (job, section_name, workers) in groups {
-        if let Some(job) = job {
-            // The request these workers serve, as a quiet one-line heading.
-            list = list.child(row().key(format!("project-job/{}", job.id)).w_full().gap(5.)
-                .px(8.).pt(14.).pb(5.).items_center().help(job.title.clone())
-                .child(label(&job.title, SECTION, c.secondary).grow(1.).min_w(0.).max_lines(1))
-                .children((workers.len() > 1).then(|| label(&workers.len().to_string(), META, c.muted))));
-        } else if section_name == "Snoozed" {
+        if section_name == "Snoozed" {
             let expanded = s.expanded_snoozed.contains(&p.id);
             let id = p.id.clone();
             let heading = team_disclosure(s, c, "Snoozed", workers.len(), expanded)
@@ -2080,7 +2108,7 @@ fn project_team(
                 });
             list = list.child(col().key("team-snoozed-heading").w_full().pt(15.).pb(5.).child(heading));
             if !expanded { continue; }
-        } else {
+        } else if job.is_none() {
             list = list.child(section(section_name));
         }
         let mut group = list_well(col(), c, 11.).w_full().gap(3.).padding(4.);
@@ -2100,12 +2128,12 @@ fn project_team(
             let time = elapsed_text(s, worker).map(|t| format!(" · {t}")).unwrap_or_default();
             let selected = s.page == page;
             let confirming_delete = s.confirm_delete_worker.as_deref() == Some(worker.thread_id.as_str());
-            let mut heading = row().w_full().items_start().gap(4.)
+            let mut heading = row().w_full().items_center().gap(4.)
                 .child(label(&title, LABEL, if active { c.text } else { c.secondary })
                     .key(format!("team-title/{}", worker.thread_id))
                     .grow(1.).min_w(0.).max_lines(2));
             if state == "Working" {
-                heading = heading.child(activity::working_glyph(&s.activity, 12., 16., state)
+                heading = heading.child(activity::working_glyph(&s.activity, 16., 24., state)
                     .key(format!("team-working/{}", worker.thread_id))
                     .a11y_hidden());
             }
@@ -2160,7 +2188,7 @@ fn project_team(
                             let (label_text, icon) = match action {
                                 "resume" => ("Resume", &icons::PLAY),
                                 "settle" => ("Settle", &icons::CHECK),
-                                _ => ("Pause", &icons::STATUS_PAUSED),
+                                _ => ("Pause", &icons::PAUSE),
                             };
                             let (environment, thread_id, run_id) =
                                 (environment.clone(), worker.thread_id.clone(), run_id.to_owned());
@@ -2175,7 +2203,7 @@ fn project_team(
                                     .on_press(move |s: &mut State| {
                                         s.control_worker_thread(action, environment.clone(), thread_id.clone(), run_id.clone());
                                     })
-                                    .child(glyph(icon, 12., c.secondary)),
+                                    .child(glyph(icon, 16., c.secondary)),
                             );
                         }
                     }
@@ -2206,7 +2234,7 @@ fn project_team(
                 .key(format!("team/{}", worker.thread_id))
                 .w_full().min_h(row_h).px(10.).py(8.).gap(7.)
                 .radius(8.).continuous_corners()
-                .hover_fill(if selected { c.active } else { c.well_hover })
+                .hover_fill(if selected { c.active } else { c.hover })
                 .role("button")
                 .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
@@ -2227,7 +2255,11 @@ fn project_team(
             }
             group = group.child(item);
         }
-        list = list.child(group);
+        list = list.child(if let Some(job) = job {
+            col().key(format!("project-job/{}", job.id)).w_full().pt(8.).child(group)
+        } else {
+            group
+        });
     }
     list = list.children(settled_workers::section(s, p, c));
     if p.workers.is_empty() && p.settled_workers().is_empty()
@@ -2247,6 +2279,7 @@ fn project_team(
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::performance::view();
     s.window_actions.frame.set(s.window_actions.frame.get().wrapping_add(1));
     s.orb.begin_view(cx.system_reduced_motion());
     s.activity
@@ -2267,7 +2300,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let inset = if narrow { PHONE_INSET } else { INSET };
     let rail = !narrow && !s.rail_hidden;
     let nav_only = narrow && s.sidebar;
-    let docked = !s.embedded && !rail && !nav_only;
     let mut root = row()
         .w_full()
         .grow(1.)
@@ -2295,10 +2327,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bench_split = s.work_area && bench.split();
     let bench_width = bench.shown_width(bench_row);
     let pane_width = if bench.split() { bench_width } else { content_width };
+    let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
+    let work_lingering = !reduced_motion && s.work_area_state.reveal.lingering();
     let mini_eligible = s.work_area && !narrow && bench.overlay();
     // The conversation stays put under the panel while it slides, then moves into the mini chat.
     let mini = mini_eligible && s.work_area_state.mini_chat.open && conversation_shown_under_work_area(s)
-        && !s.work_area_state.reveal.lingering();
+        && !work_lingering;
     if !mini {
         s.browser.occlude(None);
     }
@@ -2308,27 +2342,27 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let window_band = !s.embedded;
     let show_work_tabs = window_band && s.work_area && !nav_only;
     let window_size = cx.window_size();
-    let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
     // The Work area slides in from the right edge on the sidebar's spring while the
     // conversation resizes beside it (or stays under an overlay until the slide ends).
     let work_tabs_in_band = window_band;
-    let work_lingering = s.work_area_state.reveal.lingering();
     let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
-    // Translate the composited page on open/close. Live resizes still track the divider directly.
-    let work_motion = if s.work_area_state.is_browser_visible() && !work_lingering {
-        rune::Anim::INSTANT
-    } else { rail_motion };
-    let parked_gap = inset + 24.;
+    // Move whole surfaces on the same clock. The parked origin is the far edge
+    // of the window, so the chat, resize grip, tabs and page travel equal distances.
+    let direct = bench.dragging || (s.work_area_state.is_browser_visible() && !work_lingering && !s.rail_reveal.lingering());
+    let work_motion = if direct { rune::Anim::INSTANT } else { rail_motion };
+    let work_shift = if s.work_area && !nav_only { 0. } else { pane_width + 2. * inset + right };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     // Keep global controls anchored to the right edge of the window.
     let toggle_x = width - chrome_right - inset - CHROME_BUTTON_W;
     let actions_x = toggle_x - CHROME_ACTION_GAP - CHROME_ACTION_W;
     let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
-    let chrome_start = left + if lights > 0. { (lights + CHROME_LIGHTS_GAP).max(inset) } else { inset };
+    let sidebar_x = left + if lights > 0. { lights + CHROME_LIGHTS_GAP } else { INSET };
     const GROUP_GAP: f32 = 8.;
-    let dock = [inset + SIDEBAR_DOCK_INSET, SIDEBAR_DOCK_TOP];
-    let frame = |root: El, panel_dock: [f32; 2]| {
+    // Keep a single stationary target after the native window controls. Tabs and
+    // usage indicators share the remaining lane even when the rail is hidden.
+    let chrome_start = sidebar_x + SIDEBAR_TOGGLE_W + GROUP_GAP;
+    let frame = |root: El| {
         let mut window = col()
             .w_full()
             .h_full()
@@ -2337,8 +2371,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
         let voice_overlay = if !(rail || narrow && s.sidebar) {
-            // A narrow window keeps its 44-point Channels button at the top: start below it.
-            let top = content_y + if narrow { 52. } else { 0. };
+            let top = content_y;
             voice_strip::overlay(s, &c, window_size, [top, right, bottom.max(keyboard), left])
         } else {
             None
@@ -2356,18 +2389,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.children(composer_model::overlays(s, &c, available));
         }
         if window_band {
-            let [x, y] = if rail {
-                // Share the trailing edge of the rail's search field and project card.
-                [left + rail_width - RAIL_TRAILING_PAD - SIDEBAR_TOGGLE_W,
-                    content_y + DESKTOP_RAIL_TOP + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.]
-            } else if nav_only {
-                [left + lights + CHROME_LIGHTS_GAP, chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.]
-            } else {
-                [left + panel_dock[0], content_y + panel_dock[1]]
-            };
+            let sidebar_y = chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.;
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
-                .child(sidebar_toggle(s, &c, narrow).absolute(x, y).frame_motion(rail_motion));
+                .children((!settings_open).then(|| sidebar_toggle(s, &c, narrow).absolute(sidebar_x, sidebar_y)));
             // Usage belongs to the conversation. A full-width Work pane covers it.
             let thread_x = (width - right - inset - content_width).max(chrome_start);
             let tabs_x = (width - right - inset - pane_width).max(chrome_start);
@@ -2377,17 +2402,27 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 && let Some((pins, pins_w)) = pinned_usage(s, &c)
                 && thread_x + pins_w <= thread_end
             {
-                window = window.child(pins.absolute(thread_x, chrome_y + (CHROME_BAND_H - PIN_H) / 2.).frame_motion(rail_motion));
+                // Keep value changes instant inside the strip. Move the parent with
+                // the rail so the meters and their hit targets travel together.
+                window = window.child(el().key("usage-motion").size(pins_w, PIN_H)
+                    .absolute(chrome_start, chrome_y + (CHROME_BAND_H - PIN_H) / 2.)
+                    .offset(thread_x - chrome_start, 0.).offset_motion(rail_motion)
+                    .instant_entrances().child(pins));
             }
             // Keep the strip mounted at the same offscreen origin as the pane. Clip
             // its path before the fixed window actions, including on rapid reversals.
-            let lane = el().key("work-area-chrome-lane")
+            let lane = el().key("work-area-chrome-lane").paint_contained_self()
                 .size((tabs_end - tabs_x).max(0.), CHROME_TAB_H)
-                .absolute(if show_work_tabs { tabs_x } else { width + parked_gap }, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
+                .absolute(tabs_x, chrome_y + (CHROME_BAND_H - CHROME_TAB_H) / 2.)
+                .offset(work_shift, 0.).offset_motion(work_motion)
                 .instant_entrances().frame_motion(work_motion)
                 .children((show_work_tabs || work_lingering).then(|| work_area_view::chrome_tab_bar(
-                    s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
-                    |s| &s.browser, |s| &mut s.browser,
+                    s, &s.marks, &c, narrow, work_area_view::TabAccess {
+                            get: |s| &s.work_area_state,
+                            get_mut: |s| &mut s.work_area_state,
+                            get_browser: |s| &s.browser,
+                            get_browser_mut: |s| &mut s.browser,
+                        },
                 )));
             window = window.child(el().key("work-area-chrome-viewport").absolute(0., 0.)
                 .size(tabs_end.max(0.), content_y).clip_rounded(0.)
@@ -2437,23 +2472,23 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if settings_open {
             let safe = [top + chrome_top, right, bottom.max(keyboard), left];
-            window = window.child(settings_dialog(s, &c, window_size, safe))
+            window = window.child(settings_dialog(s, &c, window_size, safe, reduced_motion))
                 .children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
     };
     // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
-    let slot = |pane: El| pane.frame_motion(rail_motion);
+    let slot = |pane: El| pane.frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
     let chat_slot = |pane: El| if work_lingering { slot(pane).instant_entrances() } else { slot(pane) };
     if !narrow {
         // Keep the real rail alive and translate it rather than animating presence. Its
         // width is reserved separately so pane reflow, the rail and its toggle share one
         // spring, including mid-flight reversals, with no opacity animation.
-        let nav = navigation(s, &c, rail_width, false)
-            .fill(c.chrome)
-            .absolute(if rail { 0. } else { -rail_width }, 0.)
-            .frame_motion(rail_motion);
+        let nav = el().key("rail-slide").w(rail_width).h_full().pl(inset)
+            .child(panel_face(navigation(s, &c, rail_width - inset, false), &c, PANEL_RADIUS, true))
+            .absolute(0., 0.).offset(if rail { 0. } else { -rail_width }, 0.)
+            .instant_entrances().paint_contained_self().offset_motion(rail_motion);
         root = root.child(el().key("rail-clip")
             .pin(Some(left), Some(0.), None, Some(0.)).w(rail_width).clip_rounded(0.)
             .child(if rail { nav } else { nav.inert() }));
@@ -2468,11 +2503,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Wide windows show the Work area beside this conversation until it's expanded (web
     // Workbench, Tot 0.79); narrower ones show one view at a time.
     let work_shown = s.work_area && !nav_only;
-    let full_work_area = work_shown && !bench_split;
-    let work_dock_height = if docked && full_work_area { SIDEBAR_DOCK_HEIGHT } else { 0. };
     let work_area_size = [
         content_width,
-        (window_size.1 - content_y - (bottom.max(keyboard) + inset) - work_dock_height).max(0.),
+        (window_size.1 - content_y - (bottom.max(keyboard) + inset)).max(0.),
     ];
     // One Work area panel for every layout, pinned to the content's right edge and slid past
     // the window's edge when closed. It stays mounted, so a reversal mid-slide retargets from
@@ -2494,11 +2527,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             el()
         };
-        // Leave the dock out of tool content, including native browser views.
-        let page = col().key("work-area-page").min_w(0.).w_full().h_full().pt(work_dock_height)
+        let page = col().key("work-area-page").min_w(0.).w_full().h_full()
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
-        let edge = if work_shown { right + inset } else { -parked_gap - pane_width };
+        let edge = right + inset;
         let layer = if cfg!(target_os = "linux") && s.work_area_state.is_browser_visible()
             && !crate::browser_engine::chromium_requested()
         {
@@ -2507,15 +2539,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             panel_frame(page, &c)
         }
             .pin(None, Some(0.), Some(edge), Some(0.)).w(pane_width)
+            .offset(work_shift, 0.).offset_motion(work_motion)
             .instant_entrances().frame_motion(work_motion);
         Some(if work_shown { layer } else { layer.inert() })
     };
     let split_handle = || {
         let visible = s.work_area && bench.split();
-        let edge = if visible { right + inset + bench_width } else { -parked_gap };
+        let edge = if bench.split() { right + inset + bench_width } else { -inset };
         let handle = el().key("work-area-resize")
             .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(edge), None)
             .h(36.).w(inset).center().instant_entrances().frame_motion(work_motion)
+            .offset(work_shift, 0.).offset_motion(work_motion)
             .role("separator").label("Resize work area. Double-click to center")
             .hover_group()
             .on_double_press(|s: &mut State| s.work_area_state.bench.center())
@@ -2537,39 +2571,37 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         if visible { handle } else { handle.inert() }
     };
-    let finish = |root: El, float: Option<El>, panel_dock: [f32; 2]| {
+    let finish = |root: El, float: Option<El>| {
         let root = root.children(work_layer(float));
         let root = if !narrow { root.child(split_handle()) } else { root };
-        frame(root, if full_work_area { dock } else { panel_dock })
+        frame(root)
     };
     // Reserves the split Work area's width so the conversation resizes on the same spring.
     let work_space = || el().key("work-area-space").w(bench_width).h_full();
     if nav_only {
-        return finish(root, None, dock);
+        return finish(root, None);
     }
     // An expanded or narrow Work area covers the conversation, which stays under it only
     // while the panel slides.
     if s.work_area && !bench_split && !mini && !work_lingering {
-        return finish(root, None, dock);
+        return finish(root, None);
     }
     let work_beside = s.work_area && (bench_split || mini);
     let usage = s.surfaces.active() == Some(DesktopSurface::Usage) || s.surfaces.settings_over_usage;
     if usage || s.show_personas || s.show_groups || s.show_review {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
-        let pane_docked = docked && !full_work_area;
         let left_pane = if usage {
             let compact = narrow || left_width < 680.;
-            let dock_room = if pane_docked { SIDEBAR_DOCK_CLEARANCE } else { 0. };
-            let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, dock_room);
+            let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, 0.);
             panel_frame(pane.key("desktop-surface"), &c)
-        } else if s.show_groups { group_chat::page(s, &c, left_width, pane_docked) }
-        else if s.show_review { review::page(s, &c, left_width, pane_docked) }
-        else { persona_directory(s, &c, narrow, pane_docked) };
+        } else if s.show_groups { group_chat::page(s, &c, left_width) }
+        else if s.show_review { review::page(s, &c, left_width) }
+        else { persona_directory(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
             panels = panels.child(work_space());
         }
-        return finish(panels, None, dock);
+        return finish(panels, None);
     }
 
     let (persona, persona_thread) = if let Page::Persona { id, thread } = &s.page {
@@ -2593,10 +2625,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         && project.and_then(|p| p.project_id.as_ref()) == s.project_context.project.as_ref();
     if context_open && !split {
         let pane_width = if work_beside { bench_row - bench_width } else { content_width };
-        let panel = panel_frame(project_context::view(s, &c, docked), &c).w(pane_width);
+        let panel = panel_frame(project_context::view(s, &c), &c).w(pane_width);
         root = root.child(slot(panel).instant_entrances());
         if bench_split { root = root.child(work_space()); }
-        return finish(root, None, dock);
+        return finish(root, None);
     }
     let inspector_width = (content_width * 0.28).clamp(260., 310.);
     if !context_open && let Some((p, roster)) = project.zip(roster.as_ref()) {
@@ -2604,15 +2636,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
             if work_beside {
-                let team = project_team(s, p, roster, &c, bench_row - bench_width, true, docked, team_motion);
+                let team = project_team(s, p, roster, &c, bench_row - bench_width, TeamLayout { dismiss: true, motion: team_motion });
                 let root = root.child(slot(team));
                 let root = if bench_split { root.child(work_space()) } else { root };
-                return finish(root, None, dock);
+                return finish(root, None);
             }
-            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, true, docked, team_motion))), None, dock);
+            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, TeamLayout { dismiss: true, motion: team_motion }))), None);
         }
         if split {
-            root = root.child(slot(project_team(s, p, roster, &c, team_width, false, docked, team_motion)));
+            root = root.child(slot(project_team(s, p, roster, &c, team_width, TeamLayout { dismiss: false, motion: team_motion })));
         }
     }
     let in_worker = s.page.is_worker();
@@ -2656,17 +2688,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         column
     };
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
-    // Beside the project team, the closed toggle leads the team's header, the window's
-    // leading corner, so it never sits between the two panes.
-    let chat_docked = docked && !full_work_area && (!split || context_open);
-    let header_edge = (panel_width - header_column) / 2.;
-    // The closed toggle uses the pane's leading edge for every conversation, not the
-    // centered message column. A worker's narrow header still shares the Back row's height.
-    let chat_dock = if narrow && in_worker && project.is_some() {
-        [dock[0], NARROW_CHAT_HEADER_TOP]
-    } else { dock };
-    let leading_room = if chat_docked { (SIDEBAR_DOCK_CLEARANCE - header_edge).max(0.) } else { 0. };
-    let header_width = (header_column - leading_room).max(1.);
+    let header_width = header_column;
 
     if !mini
         && matches!(s.page, Page::Project(_))
@@ -2691,7 +2713,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let bar = row().key("project-pulls-heading").w_full().min_h(if narrow { 46. } else { 30. })
             .gap(10.).items_center().child(back)
             .child(label("Pull requests", TITLE, c.text).shrink().min_w(0.).max_lines(1));
-        let header = col().w_full().pl(if chat_docked { SIDEBAR_DOCK_CLEARANCE } else { 10. }).pr(10.)
+        let header = col().w_full().pl(10.).pr(10.)
             .pt(if narrow { 2. } else { DESKTOP_CHAT_HEADER_TOP })
             .pb(if narrow { 4. } else { 9. }).border_sides([0., 0., 1., 0.], c.edge_soft);
         let panel = col().key("project-pulls-pane").grow(1.).shrink().min_w(0.).h_full()
@@ -2704,20 +2726,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             ));
         let root = root.child(chat_slot(panel_frame(panel, &c)));
         let root = if bench_split { root.child(work_space()) } else { root };
-        return finish(root, None, chat_dock);
+        return finish(root, None);
     }
 
     let project_pulls = project.filter(|_| matches!(s.page, Page::Project(_)))
         .and_then(|p| p.project_id.as_ref().map(|id| (p, id)));
-    let narrow_header_top = if chat_docked && project_pulls.is_some() {
-        SIDEBAR_DOCK_TOP + (SIDEBAR_TOGGLE_H - NARROW_PROJECT_PULLS_SIZE) / 2.
-    } else { NARROW_CHAT_HEADER_TOP };
     let mut header_col = col()
         .w(header_width)
-        .pt(if s.embedded { 2. } else if narrow { narrow_header_top } else if in_worker && !split && project.is_some() {
-            SIDEBAR_DOCK_TOP
+        .pt(if s.embedded { 2. } else if narrow { NARROW_CHAT_HEADER_TOP } else if in_worker && !split && project.is_some() {
+            10.
         } else { DESKTOP_CHAT_HEADER_TOP })
-        .pb(if s.embedded { 10. } else if narrow { 8. + NARROW_CHAT_HEADER_TOP - narrow_header_top } else { 9. })
+        .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if s.embedded { header_col = header_col.child(open_channels(&c)); }
@@ -2881,7 +2900,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., c.secondary));
         has_tools = true;
         tools = tools.child(el().key("project-pulls-open")
-            .size(if narrow { NARROW_PROJECT_PULLS_SIZE } else { 30. }, if narrow { NARROW_PROJECT_PULLS_SIZE } else { 28. })
+            .size(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 30. }, if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 28. })
             .center().cursor(Cursor::Pointer)
             .no_window_drag().role("button").label("Pull requests").help("Pull requests")
             .focusable(true).press_on_return()
@@ -2892,14 +2911,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(face));
     }
     if has_tools {
-        heading = heading.child(list_well(tools.padding(2.), &c, 10.));
+        heading = heading.child(tools.padding(2.));
     }
     let header = col()
         .key("conversation-header")
         .w_full()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
-    let header = if leading_room > 0. { header.pl(SIDEBAR_DOCK_CLEARANCE).items_start() }
-        else { header.items_center() };
+    let header = header.items_center();
     let header_col = header_col.child(heading).children(
         worker_actions.map(|actions| row().w_full()
             .pl(worker_status_slot + heading_gap).child(actions)),
@@ -2921,7 +2939,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .pt(if chat_docked && s.page == Page::Main && leading_room > 0. { SIDEBAR_DOCK_HEIGHT } else { 20. })
+        .pt(20.)
         .px(margin)
         .gap(18.)
         .items_center()
@@ -2968,9 +2986,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut rendered_entries = 0usize;
     let opening = s.transcript_opening.as_ref().is_some_and(|opening| !opening.previewed);
     let reconnecting = matches!(s.history_error, Some(super::HistoryNotice::Reconnecting));
-    // Rows sit in a growth stack inside the scroll view: a streaming reply's row eases taller
-    // and its newest lines reveal through a feathered edge. The stick-to-bottom view follows the
-    // stack's presented height, so it never scrolls ahead into room the text has not filled.
+    // The text pacer and Markdown fade own the reveal. Lay out complete lines immediately
+    // so a second vertical mask never wipes over words that are already visible.
     // Each conversation gets its own stack (the anchor still finds it as "transcript-rows"), so
     // opening one lands its rows at full height at once instead of growing them in.
     let mut rows = col().key(transcript_rows_key(&s.page)).w_full().gap(18.).items_center()
@@ -3053,6 +3070,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let worker_view = in_worker && !opening;
     let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
         .chain(worker_rows).enumerate().peekable();
+    let revealing_runs = entries.clone().filter_map(|(_, message)| {
+        (message.role == "assistant" && !message.text.trim().is_empty()
+            && (message.streaming || message.id.as_deref().is_some_and(|id| s.stream_reveal.shown(id).is_some())))
+            .then(|| message.thread_run()).flatten()
+    }).collect::<std::collections::HashSet<_>>();
     let outgoing = s.outbox.entries(&s.page);
     let outgoing_slots = if outgoing.is_empty() { Vec::new() } else {
         let rows: std::collections::HashMap<_, _> = s.older_messages.iter().chain(&s.messages).enumerate()
@@ -3074,7 +3096,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut render_outgoing = |transcript: El, entry: &outbox::OutboxEntry| {
         let primary_failed = entry.is_failed() && !first_failed_used;
         first_failed_used |= primary_failed;
-        transcript.child(outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width).arrives_whole())
+        transcript.child(sent_row(s, outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width)))
     };
     let mut latest_has_live_work = false;
     while let Some((index, message)) = entries.next() {
@@ -3119,19 +3141,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let Some((speaker, body)) = message.presentation(&s.catalog, assistant, project) else {
             continue;
         };
+        let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
+        let streaming = message.streaming || paced.is_some();
+        let attachment_only = message.role == "assistant" && message.text.trim().is_empty();
+        let waiting_for_reply = attachment_only && (message.attachment_run_pending
+            || message.thread_run().is_some_and(|run| revealing_runs.contains(&run)));
+        let show_files = !message.photos.is_empty()
+            && (message.role != "assistant" || !(streaming || waiting_for_reply));
+        if attachment_only && !message.photos.is_empty() && !show_files { continue; }
         if unread_before.is_some_and(|id| message.matches_reply(id)) {
-            let line = || el().grow(1.).h(1.).fill(c.accent.alpha(0.32));
-            transcript = transcript.child(row().key("unread-divider").w(column).min_h(18.)
-                .items_center().gap(10.).role("separator").label("New messages")
-                .child(line()).child(label("New messages", META, c.prose)).child(line()));
+            transcript = transcript.child(unread_divider(&c).w(column));
             unread_before = None;
             previous_speaker = None;
             previous_project_reply = None;
             merge_run = None;
         }
         latest_has_live_work = message.streaming;
-        let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
-        let streaming = message.streaming || paced.is_some();
         let paced_body = paced_slice(&message.text, body, paced);
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
@@ -3187,10 +3212,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 if !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
-                    item = item.child(user_text_bubble(s, body, ident, &entry, handoff, bubble_width, &c,
+                    item = item.child(user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
                         message.question_answers.as_deref().filter(|answers| !answers.is_empty())));
                 }
-                if !message.photos.is_empty() {
+                if show_files {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
                 }
                 if let Some(status) = message.queue_status {
@@ -3213,7 +3238,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let inset = handoff && overview.is_none() && result.is_none();
                 let shown = overview.map_or(paced_body, |(_, _, body)| body);
                 let shown = result.as_ref().map_or(shown, |result| result.details.as_str());
-                let content = result_cards::markdown(shown, &prose, &c, s, &entry, &palette.id, message, streaming);
+                let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys { entry: &entry, palette: &palette.id }, message, streaming);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
@@ -3288,19 +3313,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .children(interrupted.then(|| row().w_full().justify_center().child(label("Interrupted", META, c.waiting))))
                         .child(content.w_full());
                     item = item.child(well(card, &c, 14.));
-                } else if inset && (!body.is_empty() || !message.photos.is_empty()) {
+                } else if inset && (!body.is_empty() || show_files) {
                     let mut bubble = col().key(format!("{entry}/agent-inset")).w(bubble_width).gap(8.);
                     if !body.is_empty() {
                         bubble = bubble.child(content.w_full());
                     }
-                    if !message.photos.is_empty() {
+                    if show_files {
                         bubble = bubble.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width - 28., false, &c));
                     }
                     item = item.child(message_bubble(bubble, true, &c).corners([16., 16., 16., 6.]));
                 } else if !body.is_empty() {
                     item = item.child(content.w_full());
                 }
-                if !inset && !message.photos.is_empty() {
+                if !inset && show_files {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
                 }
             }
@@ -3326,10 +3351,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             build_entry()
         };
+        // Growth stacks space each direct child uniformly. Keep the tighter
+        // margin for a continuation inside the measured row.
+        let item = if follows_merge || continues_project_reply {
+            col().key(format!("continuation/{entry}")).w(column).child(item)
+        } else { item };
         previous_speaker = Some(speaker_group);
         previous_project_reply = project_reply;
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
-        transcript = transcript.child(if streaming && !trailing { item.streaming(true) } else { item.arrives_whole() });
+        transcript = transcript.child(if mine || message.role == "assistant" { item.arrives_whole().instant_changes() } else { item.arrives_whole() });
         rendered_entries += 1;
     }
 
@@ -3382,32 +3412,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Like a messaging app: when replies arrived below while you read back, say so.
         let fresh = matches!(s.unread_visit,
             Some(crate::UnreadVisit::Waiting { live: true, .. } | crate::UnreadVisit::Placed { live: true, .. }));
-        let jump = if fresh { "New messages" } else { "Jump to latest" };
-        let jump_color = if fresh { c.accent } else { c.text };
         stage = stage.child(
-            row()
-                .pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
+            row().pin(Some(0.), None, Some(0.), Some(10. + activity_clearance))
                 .justify_center()
-                .child(
-                    row()
-                        .key("jump-latest")
-                        .h(if s.embedded { 44. } else { 30. })
-                        .px(if mini { 9. } else { 12. })
-                        .help(jump)
-                        .gap(6.)
-                        .items_center()
-                        .radius(15.)
-                        .continuous_corners()
-                        .fill(c.composer)
-                        .hover_fill(c.hover)
-                        .border_gradient(1., c.edge_top, c.edge)
-                        .shadow(2., 8., c.shadow)
-                        .cursor(Cursor::Pointer)
-                        .role("button")
-                        .label(jump)
-                        .focusable(true)
-                        .press_on_return()
-                        .on_press_tx(|s: &mut State, tx| {
+                .child(jump_button("jump-latest", s.embedded, mini, fresh, &c)
+                    .on_press_tx(|s: &mut State, tx| {
                             // Land on the first new message when it's below; otherwise the end.
                             if matches!(s.unread_visit, Some(crate::UnreadVisit::Placed { live: true, .. }))
                                 && s.unread_divider_below() {
@@ -3416,17 +3425,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 s.away_from_latest = false;
                                 tx.scroll_to_bottom("transcript");
                             }
-                        })
-                        .child(glyph(&icons::ARROW_DOWN, 12., if fresh { c.accent } else { c.secondary }))
-                        .children((!mini).then(|| label(jump, LABEL, jump_color))),
-                ),
+                        })),
         );
     }
-    // The panel colour behind the line, fading upward, so chat text never reads through it.
+    // Anchor the fade inside the live stage so it never paints over the panel rim or scrollbar.
     stage = stage.children(activity.is_some().then(|| {
-        el().key("composer-activity-backdrop").w(panel_width).h(ACTIVITY_CARD_SLOT + 18.)
+        el().key("composer-activity-backdrop").h(ACTIVITY_CARD_SLOT + 18.)
             .linear_gradient(0., [(0., c.panel), (0.55, c.panel), (1., c.panel.alpha(0.))])
-            .a11y_hidden().pin(Some(0.), None, None, Some(0.))
+            .a11y_hidden().pin(Some(margin * 0.5), None, Some(margin * 0.5), Some(0.))
     }));
     stage = stage.children(activity.map(|card| {
         card.pin(Some((panel_width - column) / 2.), None, None, Some(ACTIVITY_CARD_INSET))
@@ -3502,6 +3508,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             environment_id: environment_id.clone(),
         }),
     };
+    let private_thread = match &s.page {
+        Page::Worker { thread, .. } => Some(thread.as_str()),
+        Page::Project(_) => project.and_then(|p| p.thread_id.as_deref()),
+        Page::Persona { .. } => persona_thread.or_else(|| persona.and_then(|p| p.thread_id.as_deref())),
+        _ => None,
+    };
+    if let Some(card) = decisions::private_card(&s.decisions, s.page == Page::Main, private_thread,
+        column, &c, |s: &mut State| &mut s.decisions) {
+        body = body.child(col().w_full().px(margin).pt(6.).items_center().child(card));
+    }
     if let Some(drawer) = scope.filter(|_| !compact).and_then(|scope| {
         decisions::decision_drawer_themed(
             &s.decisions,
@@ -3540,7 +3556,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if ready {
                 send_face = send_face.gradient(c.action_top, c.action);
             }
-            let send_motion = !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
+            use rune::AnimExt;
+            let send_motion = !sending && !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
             let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                 Some(stop) => Some(stop),
                 None if ready || has_draft_files || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
@@ -3561,8 +3578,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         rune::Transition::none()
                     })
                     .transition_motion(
-                        if send_motion { rune::Curve::tween(0.18, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
-                        if send_motion { rune::Curve::tween(0.14, rune::Easing::EASE_IN).into() } else { rune::Anim::INSTANT },
+                        if send_motion { rune::Curve::tween(0.11, rune::Easing::EASE_OUT).delay(0.11) } else { rune::Anim::INSTANT },
+                        if send_motion { rune::Curve::tween(0.07, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
                     )
                     .child(send_face.child(send_icon))
                     .on_press_tx(|s: &mut State, tx| {
@@ -3573,6 +3590,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     })),
                 None => None,
             };
+            let action = action.map(|button| if sending {
+                el().key("composer-pending-action").size(44., 44.).instant_entrances()
+                    .transition(rune::Transition::none()).child(button)
+            } else { button });
             let actions = row()
                 .key("composer-actions")
                 .items_center()
@@ -3584,8 +3605,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     { None::<El> }
                 })
                 .children(action.as_ref().map(|_| el().size(44., 44.).a11y_hidden()));
+            let actions = if sending { actions.frame_motion(rune::Anim::INSTANT) } else { actions };
+            let suggestion = composer_suggestion::current(s);
             let input_row = row()
                 .key("composer-input-row")
+                .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
                 .w_full()
                 .items_center()
                 .gap(8.)
@@ -3593,7 +3617,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .pr(4.)
                 .children(attach.map(El::self_end))
                 .child(
-                    rune::auto_grow(text_input(&s.editor, BODY)
+                    el().grow(1.).min_w(0.).child(rune::auto_grow(text_input(&s.editor, BODY)
                         .w_full()
                         .wrap_anywhere()
                         .key("message")
@@ -3612,7 +3636,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })
                         .label(format!("Message {composer_title}"))
                         .color(c.text)
-                        .placeholder(format!("Message {composer_title}"), c.muted)
+                        .placeholder(if suggestion.is_some() { String::new() } else { format!("Message {composer_title}") }, c.muted)
                         .on_edit(|s: &mut State| &mut s.editor)
                         .on_input_paste(composer_files::paste)
                         .on_input_change(|s: &mut State, _| automatic_period(&mut s.editor, &mut s.previous_space))
@@ -3622,6 +3646,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 return true;
                             }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
+                            if composer_suggestion::on_key(s, ev, tx) { return true; }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
                                 return true;
@@ -3641,9 +3666,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.scroll_to_bottom("transcript");
                             }
                         }), 1, if mini { 3 } else if narrow { 4 } else { 7 })
-                        .key("composer-text-viewport")
-                        .grow(1.)
-                        .min_w(0.),
+                        .key("composer-text-viewport").w_full().min_w(0.))
+                        .children(suggestion.as_ref().map(|hint| row()
+                            .pin(Some(0.), Some(0.), Some(0.), Some(0.)).items_center().gap(7.)
+                            .child(label(&hint.text, BODY, c.muted).shrink().min_w(0.).truncate().a11y_hidden())
+                            .child(composer_suggestion::badge(hint, &c)))),
                 )
                 .child(actions)
                 // Anchor Send to the composer, not to the row that widens to make room for it.
@@ -3656,11 +3683,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(if mini { 44. } else { 52. })
                 .py(if mini { 3. } else { 5. })
                 .gap(3.)
-                .radius(16.)
+                .radius(24.)
                 .continuous_corners()
                 .fill(c.composer)
-                .border_gradient(1., c.edge_top, c.edge)
-                .shadow(2., if mini { 5. } else { 16. }, c.shadow)
+                .border(1., c.edge)
                 .on_background_press_tx(|s: &mut State, tx| {
                     s.browser.composer_focused();
                     #[cfg(not(target_os = "ios"))]
@@ -3679,7 +3705,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .px(margin)
                     .pt(if compact { 0. } else { 6. })
-                    .pb(if mini { 10. } else if narrow { 10. } else { 16. })
+                    .pb(if mini || narrow { 10. } else { 16. })
                     .items_center()
                     .child(composer_model::with_model_strip(
                         s,
@@ -3719,21 +3745,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             chat = chat.h(h);
         }
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
-        return finish(root, Some(float), dock);
+        return finish(root, Some(float));
     }
     let body = if context_open {
         row().key("project-inspector-layout").grow(1.).min_w(0.).h_full()
             .child(body)
-            .child(project_context::view(s, &c, false).w(inspector_width)
+            .child(project_context::view(s, &c).w(inspector_width)
                 .border_sides([0., 0., 0., 1.], c.edge_soft))
     } else { body };
     let chat = panel_frame(body, &c);
     let chat = if !split && project.is_some() { team_fade(chat, team_motion) } else { chat };
     if bench_split {
-        return finish(root.child(chat_slot(chat)).child(work_space()), None, chat_dock);
+        return finish(root.child(chat_slot(chat)).child(work_space()), None);
     }
 
-    finish(root.child(chat_slot(chat)), None, chat_dock)
+    finish(root.child(chat_slot(chat)), None)
 }
 
 /// The mini chat's header: a drag handle with the conversation's mark (arrow keys move it too),
@@ -3899,8 +3925,23 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let bot = reply.map(|reply| {
         let working = matches!(reply, "Working" | "Starting");
         let session = (s.page == Page::Main).then(|| s.activity.coordinator_session()).flatten();
-        let phrase = match reply {
-            "Working" => {
+        let project = match &s.page {
+            Page::Project(id) => s.catalog.project_bots.iter().find(|bot| bot.id == *id),
+            _ => None,
+        };
+        let phrase = match (reply, project) {
+            ("Working", Some(bot)) => {
+                let step = if bot.working {
+                    bot.step.as_deref().unwrap_or("Project lead working…")
+                } else {
+                    "Waiting for first reply…"
+                };
+                match bot.started_at.as_deref().filter(|_| bot.working).and_then(elapsed_since) {
+                    Some(elapsed) => format!("{step} · {elapsed}"),
+                    None => step.to_owned(),
+                }
+            }
+            ("Working", None) => {
                 let step = session.and_then(|session| session.step.clone());
                 let since = session.and_then(|session| session.step_started_at.as_deref());
                 match step.as_deref() {
@@ -3908,8 +3949,10 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
                     Some(step) => step.to_owned(),
                 }
             }
-            "Starting" => "Starting…".into(),
-            other => other.to_owned(),
+            ("Starting", Some(bot)) if bot.starting => "Starting project lead…".into(),
+            ("Starting", Some(_)) => "Sending request…".into(),
+            ("Starting", _) => "Starting…".into(),
+            (other, _) => other.to_owned(),
         };
         // A steady label, so assistive tech is not re-announced on every step change.
         let status = if reply == "Working" { format!("{title} is working") } else { phrase.clone() };
@@ -3917,15 +3960,15 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
         let mut bot = row().key("composer-bot-activity").gap(7.).items_center().shrink().min_w(0.)
             .role("status").label(status);
         if working {
-            bot = bot.child(activity::working_glyph(&s.activity, 14., 15., reply).a11y_hidden());
+            bot = bot.child(activity::composer_glyph(&s.activity));
         }
         bot = bot.child(if working {
-            // New words roll up into place once; a fresh key per phrase replays the rise.
-            el().key(format!("composer-phrase-{phrase}")).shrink().min_w(0.).clip_rounded(0.)
-                .child(el().shrink().min_w(0.)
-                    .looping(rune::LoopSpec::slide(0.26, [0., 0.7], [0., 0.]).easing(rune::Easing::EASE_OUT))
-                    .loop_times(1)
-                    .child(shimmer_text(s, key, &phrase, META, c, c.secondary)))
+            // Keep the phrase legible from the first frame, including static captures.
+            let key_phrase = phrase.split(" · ").next().unwrap_or(&phrase);
+            el().key(format!("composer-phrase-{key_phrase}")).shrink().min_w(0.)
+                .transition(rune::Transition::opacity())
+                .transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+                .child(shimmer_text(s, key, &phrase, META, c, c.secondary))
                 .a11y_hidden()
         } else {
             label(&phrase, META, c.secondary).key(key).max_lines(1).shrink().min_w(0.).a11y_hidden()
@@ -3940,7 +3983,7 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let line = line.children(bot).child(el().grow(1.));
     let Some(workers) = worker_label else { return Some(line); };
     let mut card = row().key("composer-activity").h(24.).px(8.).gap(6.).items_center()
-        .radius(7.).continuous_corners().shrink().min_w(0.);
+        .radius(7.).continuous_corners().max_w(column * 0.6).min_w(0.);
     card = card.child(if activity.has_workers() {
         el().size(6., 6.).radius(3.).fill(c.working).a11y_hidden()
     } else {
@@ -3972,6 +4015,17 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     Some(line.child(card))
 }
 
+fn sent_row(s: &State, node: El) -> El {
+    let row = node.arrives_whole().instant_changes();
+    if s.activity.motion_allowed(s.surfaces.motion_enabled()) {
+        row.transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity()))
+            .transition_motion(rune::Curve::tween(0.16, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+            .enter_in_instant()
+    } else {
+        row.transition(rune::Transition::none())
+    }
+}
+
 fn message_bubble(node: El, handoff: bool, c: &Colors) -> El {
     node.px(14.)
         .py(9.)
@@ -3982,8 +4036,13 @@ fn message_bubble(node: El, handoff: bool, c: &Colors) -> El {
             if handoff { c.well_rim } else { c.raised })
 }
 
+struct BubbleKeys<'a> {
+    ident: &'a str,
+    entry: &'a str,
+}
+
 fn user_text_bubble(
-    s: &State, body: &str, ident: &str, entry: &str, handoff: bool, bubble_width: f32, c: &Colors,
+    s: &State, body: &str, BubbleKeys { ident, entry }: BubbleKeys<'_>, handoff: bool, bubble_width: f32, c: &Colors,
     answers: Option<&[crate::transcript::QuestionAnswer]>,
 ) -> El {
     let foldable = if handoff {
@@ -4086,7 +4145,7 @@ fn outgoing_bubble(
     }
     // A message of files alone has no text bubble, only its files.
     if !entry.text.is_empty() {
-        item = item.child(dim(user_text_bubble(s, &entry.text, &entry.id, &key, false, bubble_width, c, None)));
+        item = item.child(dim(user_text_bubble(s, &entry.text, BubbleKeys { ident: &entry.id, entry: &key }, false, bubble_width, c, None)));
     }
     if !entry.attachments.is_empty() {
         item = item.child(dim(composer_files::sent_files(s, &key, &entry.attachments, bubble_width, true, c)));

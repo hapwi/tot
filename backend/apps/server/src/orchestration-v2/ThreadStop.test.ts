@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -12,6 +13,7 @@ import {
   ProviderSessionId,
   ProviderTurnId,
   RuntimeRequestId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -62,6 +64,7 @@ const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = ThreadManagementService.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      NodeCrypto.layer,
       layerDatabase,
       ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
       EventStore.layer.pipe(Layer.provide(layerDatabase)),

@@ -1,3 +1,5 @@
+import { isUserMessageItem } from "./contracts.ts";
+import { assignedOutcome } from "../../backend/packages/shared/src/totOutcome.ts";
 import { workerDetailKind } from "../shared/project-worker-details.ts";
 import { projectIdentity } from "./specialist-routing.ts";
 import { createHash } from "node:crypto";
@@ -136,7 +138,7 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
         taskId: task.id,
         status: task.status,
         title: task.title,
-        request: task.prompt.slice(0, 400),
+        request: assignedOutcome(task.prompt)?.plan.goal ?? task.prompt.slice(0, 400),
       })),
     };
   });
@@ -235,6 +237,22 @@ const activeWorkerStatuses = ["preparing", "queued", "starting", "running", "wai
 
 function countsAsActiveSubagent({ status, paused, heldQueueCount }: Pick<WorkspaceWorker["run"], "status" | "paused" | "heldQueueCount">) {
   return activeWorkerStatuses.includes(status) && !paused && !(status === "queued" && heldQueueCount);
+}
+
+// Reuse the admission snapshot for direct messages. Include only this lead's
+// live owners. Titles are data, never evidence of authority to resume a hold.
+export function activeProjectOwners(store: Pick<Store, "get">, lead: ShellThread, threads: readonly ShellThread[]) {
+  const owners = [];
+  for (const row of threads) {
+    if (row.projectId !== lead.projectId || row.lineage?.relationshipToParent !== "subagent" ||
+        row.lineage.parentThreadId !== lead.id) continue;
+    const state = workspaceWorkerActivity(store, row);
+    if (state.closed || state.attention || state.snooze || state.heldQueueCount || state.paused ||
+        !activeWorkerStatuses.includes(state.status)) continue;
+    owners.push({ threadId: row.id, title: row.title?.slice(0, 120), status: state.status });
+    if (owners.length === 8) break;
+  }
+  return owners;
 }
 
 export function activeSubagentCounts(workers: ReadonlyMap<string, WorkspaceWorker> | null) {
@@ -465,7 +483,7 @@ export function projectBotBinding(
       actingFor(store, { ...target, messageId: message.id });
     let latestItem: { id: string; ordinal: number } | undefined;
     for (const item of projection.turnItems) {
-      if (item.type === "user_message" && item.runId === current.id &&
+      if (isUserMessageItem(item) && item.runId === current.id &&
           (!latestItem || item.ordinal > latestItem.ordinal) && isBoundInput(messagesById.get(item.messageId)))
         latestItem = { id: item.messageId, ordinal: item.ordinal };
     }
@@ -479,14 +497,15 @@ export function projectBotBinding(
       !parentId &&
       input?.createdBy === "agent" &&
       (input.creationSource === "server" || input.creationSource === "mcp") &&
-      source?.kind === "delegated_task" && source.taskIds.length === 1
+      source?.kind === "delegated_task" && Array.isArray(source.taskIds) && source.taskIds.length === 1
     ) {
       const childThreadId = input.senderThreadId ??
         (input.creationSource === "server" && input.notification?.outcome === "updated"
           ? source.childThreadId : undefined);
-      if (!childThreadId) return null;
+      if (!childThreadId || typeof childThreadId !== "string") return null;
+      const [taskId] = source.taskIds;
       const task = projection.subagents.find((candidate) =>
-        candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
+        candidate.id === taskId && candidate.origin === "app_owned" &&
         candidate.threadId === target.threadId && candidate.childThreadId === childThreadId &&
         candidate.completionDelivery?.state !== "disposed",
       );

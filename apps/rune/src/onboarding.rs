@@ -452,7 +452,7 @@ pub fn run(reason: Option<String>) -> Result<(), String> {
         poll: Some(poll),
         min_size: Some((420., 460.)),
         fonts: tot_rune::APP_FONTS,
-        families: tot_rune::APP_FAMILIES,
+        families: tot_rune::device_families(),
         ..AppSpec::new("Tot", (600., 680.), || unreachable!(), view)
     };
     App::new(spec)

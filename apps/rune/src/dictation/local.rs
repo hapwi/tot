@@ -38,7 +38,15 @@ pub(crate) fn cleanup_enabled(dir: &Path) -> bool {
 }
 
 pub(crate) fn set_cleanup(dir: &Path, enabled: bool) -> Result<(), String> {
-    let path = dir.join(CLEANUP);
+    set_flag(dir, CLEANUP, enabled)
+}
+
+pub(crate) fn record_audio(dir: &Path) -> bool {
+    fs::read(dir.join("record-audio")).is_ok_and(|flag| flag == b"on")
+}
+
+pub(crate) fn set_flag(dir: &Path, name: &str, enabled: bool) -> Result<(), String> {
+    let path = dir.join(name);
     let result = if enabled {
         fs::create_dir_all(dir).and_then(|()| fs::write(path, b"on"))
     } else {
@@ -157,25 +165,11 @@ impl Recognizer {
             .filter(|segment| !segment.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        Ok(Some(if self.cleanup {
-            remove_leading_hesitations(&text).into()
-        } else {
-            text
-        }))
+        super::fillers::finish(text, self.cleanup).map(Some)
     }
 }
 
-fn remove_leading_hesitations(mut text: &str) -> &str {
-    while let Some((word, rest)) = text.split_once(", ")
-        && matches!(word, "Um" | "um" | "Uh" | "uh")
-        && rest.starts_with(|ch: char| ch.is_ascii_lowercase())
-    {
-        text = rest;
-    }
-    text
-}
-
-fn wav(pcm: &[i16]) -> Vec<u8> {
+pub(crate) fn wav(pcm: &[i16]) -> Vec<u8> {
     let length = (pcm.len() * 2) as u32;
     let mut wav = Vec::with_capacity(44 + length as usize);
     wav.extend(b"RIFF");

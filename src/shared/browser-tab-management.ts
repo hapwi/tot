@@ -18,6 +18,7 @@ export type BrowserTabRequest =
       binding: DesktopBrowserKey;
       input: Record<string, unknown>;
     }
+  | { operation: "sign-in"; expectedUrl: string; revision: number; localTabId: string; binding: DesktopBrowserKey }
   | { operation: "reveal"; localTabId: string; binding: { threadId: string; tabId: string } }
   | {
       operation: "resize";

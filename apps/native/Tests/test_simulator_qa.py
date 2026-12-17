@@ -31,6 +31,8 @@ elif args == ["-version"]:
 else:
     assert args[-1] == "test", args
     scratch = Path(os.environ["TMPDIR"])
+    panels = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("TOT_IOS_PREBUILT_PANELS=")))
+    assert panels.is_dir() and (panels / "themes.json").is_file(), panels
     (scratch / "disposable").write_text("scratch output")
     result = Path(args[args.index("-resultBundlePath") + 1])
     result.mkdir()
@@ -69,6 +71,10 @@ class SimulatorQA(unittest.TestCase):
     def make_checkout(root):
         (root / "Tools").mkdir(parents=True)
         shutil.copyfile(RUNNER, root / "Tools/simulator-qa.py")
+        shutil.copy2(RUNNER.with_name("xcodebuild.sh"), root / "Tools/xcodebuild.sh")
+        builder = root / "Tools/build-panels.sh"
+        builder.write_text('#!/bin/sh\nprintf "{}" > "$1/themes.json"\n')
+        builder.chmod(0o700)
 
     def command(self, *args, checkout=None, **env):
         root = checkout or self.root

@@ -179,6 +179,66 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     }),
   );
 
+  it.effect("breaks ties before limiting and returns the winning message body", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:search-ties");
+      yield* createProject(project);
+      const first = ThreadId.make("thread:ties-a");
+      const second = ThreadId.make("thread:ties-b");
+      const assistant = ThreadId.make("thread:ties-assistant");
+      yield* Effect.forEach(
+        [
+          thread(assistant, project),
+          message(assistant, "ties-assistant", "assistant", "tie-match answer", { minute: 4 }),
+          thread(second, project),
+          message(second, "ties-second", "user", "tie-match second"),
+          thread(first, project),
+          message(first, "ties-z", "user", "tie-match wrong"),
+          message(first, "ties-a", "user", `${"x".repeat(4096)} tie-match winner`),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+
+      const { matches } = yield* search.search({ query: "tie-match", limit: 2 });
+      assert.deepEqual(matches.map((match) => match.threadId), [first, second]);
+      assert.isTrue(matches[0]?.snippet.endsWith("tie-match winner"));
+      assert.equal(matches[1]?.snippet, "tie-match second");
+    }),
+  );
+
+  it.effect("keeps a long search match and adjacent emoji intact in a snippet", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:search-long-query");
+      const threadId = ThreadId.make("thread:long-query");
+      const matched = "MiXeD ".repeat(28) + "🙂".repeat(16);
+      const query = "mixed ".repeat(28) + "🙂".repeat(16);
+      const beforeMatch = "🙂" + "a".repeat(35);
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          thread(threadId, project),
+          message(
+            threadId,
+            "long-match",
+            "user",
+            `${"x".repeat(300)}${beforeMatch}${matched}${"y".repeat(300)}`,
+          ),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+
+      const { matches } = yield* search.search({ query });
+      assert.equal(matches[0]?.snippet, `…${beforeMatch}${matched}…`);
+      assert.isAtMost(matches[0]!.snippet.length, 240);
+    }),
+  );
+
   it.effect("reports an unreadable match as a decode failure", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

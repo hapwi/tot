@@ -300,10 +300,10 @@ test("deleting one due routine while another starts does not strand the next due
   const deleted = f.scheduler.command({ ...f.input, clientRequestId: "deleted" }, "user-source") as Routine;
   const next = f.scheduler.command({ ...f.input, clientRequestId: "next" }, "user-source") as Routine;
   const start = f.runner.start;
-  f.runner.start = async (run) => {
+  f.runner.start = async (run, mayDispatch) => {
     if (run.routineId === first.id)
       f.scheduler.command({ action: "delete", id: deleted.id }, "user-source");
-    await start(run);
+    await start(run, mayDispatch);
   };
   f.now("2026-10-21T16:00:00Z");
   await f.scheduler.tick();
@@ -339,6 +339,18 @@ test("daily and weekday schedules follow timezone changes and avoid repeated fal
     ),
     "2026-11-02T06:30:00.000Z",
   );
+});
+
+test("fixed times skip nonexistent minutes and can still catch the second fall-back occurrence", () => {
+  for (const [zone, timeOfDay, after, expected] of [
+    ["America/New_York", "02:30", "2026-03-08T05:00Z", "2026-03-09T06:30Z"],
+    ["America/New_York", "01:30", "2026-11-01T05:45Z", "2026-11-01T06:30Z"],
+    ["Australia/Lord_Howe", "01:40", "2026-04-04T14:50Z", "2026-04-04T15:10Z"],
+    ["Asia/Kathmandu", "00:00", "2026-12-12T18:14:59Z", "2026-12-12T18:15Z"],
+  ]) {
+    assert.equal(nextRoutineAt({ type: "fixed_time", timeOfDay }, zone, Date.parse(after)),
+      new Date(expected).toISOString(), zone);
+  }
 });
 
 test("busy conversations wait within the fixed-time grace and accepted runs never repeat after restart", async (t) => {

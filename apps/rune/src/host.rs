@@ -15,6 +15,12 @@ use serde_json::{Value, json};
 use sha2::Digest;
 use std::time::Duration;
 
+pub struct DeliveryOptions<'a> {
+    pub reply: Option<&'a str>,
+    pub ordered: bool,
+    pub after: Option<&'a str>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
@@ -40,6 +46,10 @@ pub struct Host {
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Channel {
+    #[serde(default, skip_serializing)]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub step: Option<String>,
     #[serde(skip_serializing)]
     pub active_run_id: Option<String>,
     pub latest_reply_id: Option<String>,
@@ -84,7 +94,7 @@ impl Channel {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectModel {
     pub provider_id: String,
@@ -208,6 +218,7 @@ impl Timing {
         }
     }
 }
+#[cfg(test)]
 fn attention(value: Option<&str>) -> Option<&'static str> {
     match value {
         Some("question") => Some("Needs your response"),
@@ -299,9 +310,6 @@ impl Worker {
     }
 }
 impl Run {
-    pub fn display_status(&self) -> &str {
-        self.activity().unwrap_or_else(|| self.status_label())
-    }
     pub fn status_label(&self) -> &str {
         match self.status.as_str() {
             "completed" | "succeeded" => "Finished",
@@ -310,6 +318,7 @@ impl Run {
             status => status,
         }
     }
+    #[cfg(test)]
     pub fn activity(&self) -> Option<&'static str> {
         attention(self.attention.as_deref()).or_else(|| self.non_attention_activity())
     }
@@ -371,6 +380,7 @@ impl Channel {
             }
         }
     }
+    #[cfg(test)]
     pub fn activity(&self) -> Option<&'static str> {
         attention(self.attention.as_deref())
             .or_else(|| {
@@ -443,14 +453,22 @@ pub struct GroupLatest {
 #[serde(rename_all = "camelCase")]
 pub struct GroupRoom {
     pub id: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub closed: bool,
     pub name: String,
     #[serde(default)]
     pub members: Vec<GroupMember>,
+    #[serde(default)]
+    pub routing: bool,
     /// Members replying now.
     #[serde(default)]
     pub working: Vec<String>,
     #[serde(default)]
     pub latest: Option<GroupLatest>,
+    #[serde(default)]
+    pub latest_reply_id: Option<String>,
     #[serde(default)]
     pub updated_at: String,
     /// The project bot whose project this chat is about.
@@ -599,8 +617,28 @@ fn persona_status(attention: Option<&str>, working: bool) -> Option<&'static str
         _ => None,
     }
 }
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateRequest {
+    pub id: String,
+    pub thread_id: String,
+    pub main: bool,
+    pub title: String,
+    pub kind: String,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub handoff: bool,
+    #[serde(default)]
+    pub username: bool,
+}
+
 #[derive(Deserialize)]
 struct PendingInputsEnvelope {
+    #[serde(default, rename = "privateRequests")]
+    private_requests: Vec<PrivateRequest>,
     #[serde(default)]
     requests: Vec<PendingInputRequest>,
 }
@@ -731,7 +769,16 @@ pub struct CoordinatorPendingRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct PromptSuggestion {
+    pub thread_id: String,
+    pub run_id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct CoordinatorStatus {
+    pub prompt_suggestion: Option<PromptSuggestion>,
     #[serde(default)]
     pub backend: Option<String>,
     #[serde(default)]
@@ -945,6 +992,25 @@ impl Host {
         )?;
         Self::decode_blocking_json(response, "The host returned an unreadable response.")
     }
+    pub(crate) fn context_meter(&self, thread: Option<&str>) -> Option<(u64, u64)> {
+        #[derive(Deserialize)]
+        struct Reading { used: u64, limit: u64 }
+        let path = if thread.is_some() { "/api/agent" } else { "/api/messages" };
+        let request = self.client.get(self.origin.join(path).ok()?).query(&[
+            ("view", Some("context")), ("threadId", thread), ("meter", Some("1")),
+        ]);
+        let r: Reading = self.execute(request).ok()?;
+        (r.limit > 0).then_some((r.used, r.limit))
+    }
+
+    pub(crate) fn context_usage(&self, thread: Option<&str>, environment: Option<&str>) -> Result<crate::work_area_context::Report, String> {
+        let path = if thread.is_some() { "/api/agent" } else { "/api/messages" };
+        let request = self.client.get(self.origin.join(path).unwrap()).query(&[
+            ("view", Some("context")), ("threadId", thread), ("environmentId", environment),
+        ]);
+        self.execute(request)
+    }
+
     pub(crate) fn changed_projects(&self) -> Result<crate::workspace_view::changes_menu::Inventory, String> {
         self.execute(self.client.get(self.origin.join("/api/workbench/changed-projects").unwrap()))
     }
@@ -981,18 +1047,21 @@ impl Host {
             _ => Err(invalid()),
         }
     }
-    pub(crate) fn pdf_preview_url(&self, item: &Attachment) -> Result<String, String> {
+    pub(crate) fn pdf_preview_url(&self, item: &Attachment, native: bool) -> Result<String, String> {
         #[derive(Deserialize)]
-        struct Ticket { token: String }
+        struct Ticket { token: String, #[serde(default)] office: bool }
         let url = self.attachment_url(item)?;
         // The host may first convert an Office document, which can take a while on a cold start.
         let ticket: Ticket = self.execute(self.client.get(url).timeout(Duration::from_secs(75))
-            .header("x-tot-request", "1").header("x-tot-document-preview", "1"))?;
+            .header("x-tot-request", "1").header("x-tot-office-viewer", "1").header("x-tot-document-preview", "1"))?;
         if ticket.token.len() != 43 || !ticket.token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err("Tot returned an invalid preview address.".into());
         }
         let mut url = self.origin.clone();
-        url.set_query(Some("pdf-preview"));
+        if ticket.office {
+            url.set_path("/office.html");
+            if native { url.set_query(Some(if crate::browser_engine::chromium_requested() { "rune" } else { "in-app" })); }
+        } else { url.set_query(Some("pdf-preview")); }
         url.set_fragment(Some(&ticket.token));
         Ok(url.to_string())
     }
@@ -1160,9 +1229,11 @@ pub fn decode_mark(data: Vec<u8>, mime: &str) -> Option<rune::Image> {
 }
 
 impl Host {
+    #[cfg(test)]
     pub fn history(&self, thread: Option<&str>, project: bool) -> Result<Vec<Message>, String> {
         self.history_page(thread, project, None).map(|page| page.messages)
     }
+    #[cfg(test)]
     pub fn send(&self, channel: Option<&str>, text: &str, message_id: &str) -> Result<(), String> {
         self.send_with(channel, text, message_id, &[], None)
     }
@@ -1170,6 +1241,7 @@ impl Host {
     /// their host ids, as the web and iPhone composers do: Tot chat takes them as `photos` on
     /// `/api/message`, a project bot on `/api/project-chat/photo-message`. The same message id and
     /// ids make a retry idempotent on the host.
+    #[cfg(test)]
     pub fn send_with(
         &self,
         channel: Option<&str>,
@@ -1178,12 +1250,12 @@ impl Host {
         photos: &[String],
         reply: Option<&str>,
     ) -> Result<(), String> {
-        self.send_ordered(channel, text, message_id, photos, reply, false, None)
+        self.send_ordered(channel, text, message_id, photos, DeliveryOptions { reply, ordered: false, after: None })
     }
 
     pub(crate) fn send_ordered(
         &self, channel: Option<&str>, text: &str, message_id: &str, photos: &[String],
-        reply: Option<&str>, ordered: bool, after: Option<&str>,
+        DeliveryOptions { reply, ordered, after }: DeliveryOptions<'_>,
     ) -> Result<(), String> {
         let (path, mut body) = match channel {
             Some(id) if !photos.is_empty() => (
@@ -1225,7 +1297,7 @@ impl Host {
     }
     pub fn send_persona(
         &self, id: &str, thread: Option<&str>, text: &str, message_id: &str,
-        photos: &[String], reply: Option<&str>, ordered: bool, after: Option<&str>,
+        photos: &[String], DeliveryOptions { reply, ordered, after }: DeliveryOptions<'_>,
     ) -> Result<(), String> {
         let mut body = json!({"id":id,"messageId":message_id,"text":text});
         if let Some(thread) = thread { body["threadId"] = json!(thread); }
@@ -1365,12 +1437,15 @@ impl Host {
         )?;
         Ok(())
     }
-    pub fn pending_inputs(&self) -> Result<Vec<PendingInputRequest>, String> {
+    #[cfg(test)]
+    fn pending_inputs(&self) -> Result<Vec<PendingInputRequest>, String> {
+        self.input_envelope().map(|envelope| envelope.requests)
+    }
+    fn input_envelope(&self) -> Result<PendingInputsEnvelope, String> {
         self.execute::<PendingInputsEnvelope>(
             self.client
                 .get(self.origin.join("/api/pending-input").unwrap()),
         )
-        .map(|envelope| envelope.requests)
     }
     pub fn coordinator_status(&self) -> Result<CoordinatorStatus, String> {
         self.execute::<CoordinatorStatus>(
@@ -1378,11 +1453,25 @@ impl Host {
                 .get(self.origin.join("/api/coordinator/status").unwrap()),
         )
     }
-    pub fn decisions_snapshot(&self) -> DecisionsSnapshot {
-        DecisionsSnapshot {
-            pending_inputs: self.pending_inputs(),
-            coordinator: self.coordinator_status(),
+    pub fn decisions_snapshot(&self) -> (DecisionsSnapshot, Vec<PrivateRequest>) {
+        let mut private = Vec::new();
+        let pending_inputs = self.input_envelope().map(|envelope| {
+            private = envelope.private_requests;
+            envelope.requests
+        });
+        (DecisionsSnapshot { pending_inputs, coordinator: self.coordinator_status() }, private)
+    }
+    pub fn answer_private(&self, card: &PrivateRequest, decline: bool, username: String, value: String) -> bool {
+        let generic = card.kind == "secret";
+        let endpoint = if generic { "/api/secret/answer" } else { "/api/browser-sign-in/answer" };
+        let action = if decline { "decline" } else if generic { "save" } else if card.handoff { "open" } else { "submit" };
+        let mut input = serde_json::json!({"id":card.id, "threadId":card.thread_id, "action":action});
+        if !decline && !card.handoff {
+            input["secret"] = Value::String(value);
+            if card.username { input["username"] = Value::String(username); }
         }
+        self.execute::<Value>(self.client.post(self.origin.join(endpoint).unwrap()).json(&input))
+            .is_ok_and(|reply| matches!(reply["status"].as_str(), Some("answered" | "submitted" | "declined" | "waitingForUser")))
     }
     pub fn answer_pending_input(
         &self,

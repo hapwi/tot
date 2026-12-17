@@ -25,10 +25,10 @@ pub fn txt(value: &str, font: TextStyle, color: Color) -> El {
 /// A quiet sunken area for fields, choice lists and notes inside a card: one step below the
 /// card, with a hairline edge and no inner shadow.
 pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(field_fill(c))
+    node.fill(c.settings_inset_fill())
         .radius(radius)
         .continuous_corners()
-        .border(1., c.edge_soft)
+        .border(1., hairline(c))
 }
 
 /// A text field's inset: the well's bevel, lifted toward the card so fields inside a card read
@@ -66,7 +66,7 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
 
 /// Keep grouped preferences quieter than controls raised above them.
 pub fn settings_group(node: El, c: &ThemeColors, radius: f32) -> El {
-    node.fill(c.panel.mix(c.card, 0.72))
+    node.fill(c.settings_group_fill())
         .radius(radius).continuous_corners()
         .border_gradient(1., c.edge_soft, c.edge)
 }
@@ -230,10 +230,16 @@ pub fn picker_heading(name: &str, c: &ThemeColors) -> El {
     text(name.to_owned()).font(PICK_GROUP).color(c.muted).px(8.).pt(2.).pb(2.).max_lines(1)
 }
 
+pub struct PickerState {
+    pub selected: bool,
+    pub disabled: bool,
+    pub in_well: bool,
+}
+
 /// One choice in the model pickers (composer and Settings): an optional leading mark, a
 /// single-line name and, when chosen, a check on a [`lifted`] row. `in_well` picks the hover
 /// tone for rows sunk in a [`picker_well`].
-pub fn picker_row(key: String, a11y: String, name: &str, lead: Option<El>, selected: bool, disabled: bool, in_well: bool, c: &ThemeColors) -> El {
+pub fn picker_row(key: String, a11y: String, name: &str, lead: Option<El>, PickerState { selected, disabled, in_well }: PickerState, c: &ThemeColors) -> El {
     let hover = if selected { c.active } else if in_well { c.well_hover } else { c.hover };
     let mut node = neutral_focus(row(), c)
         .key(key)
@@ -361,15 +367,19 @@ pub fn secondary_button<S: 'static>(
         .on_press(move |root: &mut S| if !disabled { on_press(root) })
 }
 
+pub struct IconState {
+    pub on: bool,
+    pub danger: bool,
+    pub disabled: bool,
+}
+
 /// A square icon-only button for row actions such as delete or pin: quiet until hovered.
 /// `danger` tints the hover for destructive actions; `on` keeps it filled, as for a pin.
 pub fn icon_button<S: 'static>(
     key: impl Into<String>,
     icon: &'static rune::Icon,
     label_text: &str,
-    on: bool,
-    danger: bool,
-    disabled: bool,
+    IconState { on, danger, disabled }: IconState,
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
@@ -530,12 +540,16 @@ pub fn input_field<S: 'static>(
     .min_w(0.)
 }
 
+pub struct ConfirmText<'a> {
+    pub prompt: &'a str,
+    pub confirm_label: &'a str,
+    pub cancel_label: &'a str,
+}
+
 /// Scoped inline confirmation bar for irreversible or destructive actions.
 pub fn confirm_bar<S: 'static>(
     key_prefix: &str,
-    prompt: &str,
-    confirm_label: &str,
-    cancel_label: &str,
+    ConfirmText { prompt, confirm_label, cancel_label }: ConfirmText<'_>,
     destructive: bool,
     busy: bool,
     c: &ThemeColors,
@@ -657,7 +671,11 @@ pub fn usage_ring(remaining: f32, size: f32, stroke: f32, number: TextStyle, c: 
 /// Just the ring of [`usage_ring`], with no number, for tight spots like the top bar.
 pub fn usage_arc(remaining: f32, size: f32, stroke: f32, c: &ThemeColors) -> El {
     let remaining = remaining.clamp(0., 100.);
-    let tone = usage_tone(remaining, c);
+    meter_arc(remaining, size, stroke, usage_tone(remaining, c), c)
+}
+
+pub(crate) fn meter_arc(percent: f32, size: f32, stroke: f32, tone: rune::Color, c: &ThemeColors) -> El {
+    let remaining = percent.clamp(0., 100.);
     let r = (size - stroke) / 2.;
     let center = size / 2.;
     let point = |turn: f32| {

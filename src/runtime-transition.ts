@@ -1,6 +1,6 @@
 import type { T3 } from "./t3.ts";
 import type { Connections } from "./connections.ts";
-import type { Selection } from "../web/src/lib/api.ts";
+import type { Selection } from "../native-viewers/src/lib/api.ts";
 import type { RuntimeSource, WorkerRecord, Settings } from "./shared/settings.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 type QuiescentWorker = WorkerRecord & { workId: string; disposition?: string };

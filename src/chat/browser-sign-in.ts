@@ -5,10 +5,10 @@ export const BROWSER_SIGN_IN = "tot_browser_request_sign_in";
 export const browserSignInTool = {
   name: BROWSER_SIGN_IN,
   description:
-    "Open a private sign-in card in Tot chat for an existing owned tab. Use after inspecting a signed-out page with a standard HTTPS POST sign-in form. Pass CSS selectors for the form's visible password or one-time-code field and, if needed, username field. The user sees the verified site and submits the form once. The tool never returns their values. Continue after submission by inspecting the site. For unsupported sign-in flows, ask the user to sign in in the tab itself. Never request credentials as a chat message.",
+    "Open a private sign-in card in Tot chat for an existing owned tab. On Rune supply just tabId. Wait for the user to hand back the tab after signing in privately. On other browsers with a standard HTTPS POST form pass CSS selectors for the form's visible password or one-time-code field and, if needed, username field. The user sees the verified site and submits the form once. The tool never returns their values. Continue after submission by inspecting the site. For unsupported sign-in flows, ask the user to sign in in the tab itself. Never request credentials as a chat message.",
   inputSchema: {
     type: "object",
-    required: ["tabId", "secretSelector", "kind"],
+    required: ["tabId"],
     additionalProperties: false,
     properties: {
       tabId: { type: "string" },
@@ -25,8 +25,9 @@ export type BrowserSignInCard = {
   title: string;
   kind: "password" | "code";
   username: boolean;
+  handoff?: boolean;
 };
-type Result = "submitted" | "declined" | "expired" | "unavailable";
+type Result = "waitingForUser" | "submitted" | "declined" | "expired" | "unavailable";
 type Values = { secret: string; username?: string };
 type Request = {
   card: BrowserSignInCard;
@@ -46,7 +47,11 @@ export class BrowserSignInRequests {
   }
 
   view() {
-    return [...this.pending.values()].map(({ card }) => card);
+    return [...this.pending.values()].filter(({ card }) => !card.handoff).map(({ card }) => card);
+  }
+
+  desktopCards() {
+    return [...this.pending.values()].map(({ owner, card }) => ({ ...card, threadId: owner }));
   }
 
   ask(
@@ -84,36 +89,36 @@ export class BrowserSignInRequests {
       request.finish("declined");
       return { status: "declined" };
     }
-    if (
-      !isRecord(args) ||
-      args.action !== "submit" ||
-      typeof args.secret !== "string" ||
-      !args.secret.length ||
-      args.secret.length > 2048 ||
-      (request.card.username &&
+    if (!isRecord(args)) throw new Error("Choose a private request.");
+    if (request.card.handoff) {
+      if (args.action !== "open" || args.secret !== undefined || args.username !== undefined)
+        throw new Error("Open the private page without sending credentials.");
+    } else if (
+      args.action !== "submit" || typeof args.secret !== "string" || !args.secret.length ||
+      args.secret.length > 2048 || (request.card.username &&
         (typeof args.username !== "string" || !args.username.trim() || args.username.length > 254))
-    )
-      throw new Error("Enter the requested sign-in details.");
+    ) throw new Error("Enter the requested sign-in details.");
     request.answering = true;
     const ensurePending = () => {
       assertAccess();
       if (this.pending.get(request.card.id) !== request) throw new Error("Sign-in request ended.");
     };
-    let submitted = false;
+    let status: Result = "unavailable";
     try {
-      submitted = await request.submit(
+      const submitted = await request.submit(
         {
-          secret: args.secret,
+          secret: request.card.handoff ? "" : String(args.secret),
           ...(request.card.username ? { username: String(args.username) } : {}),
         },
         ensurePending,
       );
+      if (submitted) status = request.card.handoff ? "waitingForUser" : "submitted";
     } catch {
       // Browser and transport errors can contain input arguments. Return a fixed message.
     } finally {
-      request.finish(submitted ? "submitted" : "unavailable");
+      request.finish(status);
     }
-    return { status: submitted ? "submitted" : "unavailable" };
+    return { status };
   }
 }
 

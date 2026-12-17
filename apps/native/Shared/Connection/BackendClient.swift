@@ -240,7 +240,7 @@ final class BackendClient {
                 items.contains { $0.name == name && $0.value?.isEmpty == false }
             }
         } ?? false
-        guard path.hasPrefix("/api/photo?") || path.hasPrefix("/api/media?") || threadAttachment else {
+        guard path.hasPrefix("/api/review/proof?id=") || path.hasPrefix("/api/photo?") || path.hasPrefix("/api/media?") || threadAttachment else {
             throw TotError.message("This attachment address is not supported.")
         }
         let (data, response) = try await session.data(for: request(path))

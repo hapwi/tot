@@ -229,6 +229,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // already wraps openSession in withAccess, so resolve without re-entering it.
   const orchestrationAdapter = yield* createCodexAdapterV2(input, {
     onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+    acceptsAudio: (slug) => snapshot.getSnapshot.pipe(
+      Effect.map(({ models }) => models.some((m) => m.slug === slug && m.supportsAudioInput === true)),
+    ),
     resolveRuntime: runtime.resolve,
   }).pipe(
     Effect.mapError(
@@ -259,6 +262,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       ),
     );
   const textGeneration: ProviderInstance["textGeneration"] = {
+    voiceResearch: (value) => protect("voiceResearch", nativeGeneration.voiceResearch(value)),
+    groupIntent: (value) => protect("groupIntent", nativeGeneration.groupIntent(value)),
     generateVoiceOverview: (value) =>
       protect("generateVoiceOverview", nativeGeneration.generateVoiceOverview(value)),
     generateCommitMessage: (value) =>

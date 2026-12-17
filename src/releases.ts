@@ -9,7 +9,7 @@ import { cleanupReceipt } from "./shipment-cleanup.ts";
 import type { Store } from "./store.ts";
 import { isRecord } from "./shared/json.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
-import type { Project } from "../web/src/lib/api.ts";
+import type { Project } from "../native-viewers/src/lib/api.ts";
 const execute = promisify(execFile);
 const shortText = (value: string, limit: number) =>
   typeof value === "string" && value.trim() && value.length <= limit;

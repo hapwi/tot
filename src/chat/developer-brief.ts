@@ -46,11 +46,15 @@ export function prepareDeveloperBrief(
       .map((item) => clip(item, 400))
       .filter(Boolean),
   )].slice(0, 10);
+  if (!criteria.length && behavior)
+    criteria.push(input.readOnly
+      ? "Ground the answer in inspected sources and identify any remaining uncertainty."
+      : "Demonstrate the requested behavior in use, including the most likely failure if applicable.");
   input = {
     ...input,
     intendedBehavior: behavior,
     context: clip(input.context, 2400) || behavior,
-    acceptanceCriteria: criteria.length ? criteria : behavior ? [behavior.slice(0, 400)] : [],
+    acceptanceCriteria: criteria,
   };
   if (
     !bounded(input.intendedBehavior, 2400) ||

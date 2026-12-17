@@ -76,7 +76,7 @@ struct UsageLimitsView: View {
         ActivityDrawerCard {
             Text(message).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
+                .padding(.vertical, 6)
         }
     }
 }
@@ -92,10 +92,10 @@ private struct UsageAccountCard: View {
         ActivityDrawerCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 10) {
-                    ProviderMark(driver: account.provider, size: 20)
-                        .frame(width: 24, height: 24).accessibilityHidden(true)
+                    ProviderMark(driver: account.provider, size: 26)
+                        .frame(width: 32, height: 32).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(account.label).font(.tot(.subheadline, weight: .semibold))
+                        Text(account.label).font(.headline)
                             .accessibilityAddTraits(.isHeader)
                         if let plan = account.plan, !plan.isEmpty {
                             Text(plan).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
@@ -126,7 +126,7 @@ private struct UsageAccountCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(theme.foreground)
-            .padding(10)
+            .padding(.vertical, 6)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.usage.account")
@@ -138,15 +138,10 @@ private struct UsageAccountCard: View {
     }
 
     private var useCreditButton: some View {
-        Button(action: redeem) {
-            Text("Use credit").font(.tot(.caption, weight: .semibold))
-                .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(theme.activityHeader, in: .capsule)
-                .frame(minHeight: 44).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
+        Button("Use credit", action: redeem)
+            .buttonStyle(.bordered)
+            .frame(minHeight: 44)
         .disabled(!canRedeem)
-        .opacity(canRedeem ? 1 : 0.5)
         .accessibilityLabel("Use a reset credit")
     }
 }
@@ -171,7 +166,7 @@ private struct UsageWindowMeter: View {
             } label: {
                 Text(window.label).foregroundStyle(theme.foreground)
             }
-            .font(.tot(.footnote, weight: .medium))
+            .font(.subheadline.weight(.medium))
             if !waitingForReset {
                 ProgressView(value: remaining, total: 100)
                     .tint(ink).accessibilityHidden(true)

@@ -1023,7 +1023,7 @@ test("native routing reuses a selected unfinished owner and rejects an independe
     binding = { workId: "followup", sourceWorkId: "followup", coordinatorRunId: "run" };
   await assert.rejects(
     bridge.call(binding, "t3_thread_launch", { projectId: "project", message: "Duplicate" }),
-    /unfinished canonical task/,
+    /unfinished task.*accepted worker/,
   );
   await bridge.call(binding, "t3_thread_send", {
     threadId: "worker",

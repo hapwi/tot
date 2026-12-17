@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { join, dirname, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "../src/shared/json.ts";
-import { assertNoInlineSourceMap } from "./packaged-source-maps.ts";
+import { assertNoInlineSourceMap, sourceFile } from "./packaged-source-maps.ts";
 
 // T3's declared CLI externals, copied from the already frozen installed graph.
 // No registry resolution, range selection, dependency upgrades or lifecycle scripts.
@@ -36,7 +36,7 @@ export async function packageRuntime(
     recursive: true,
     verbatimSymlinks: true,
     filter: async (path) => {
-      if (/\.map$/i.test(path)) return false;
+      if (sourceFile.test(path)) return false;
       if (/\.(?:[cm]?js|css)$/i.test(path) && (await lstat(path)).isFile())
         assertNoInlineSourceMap(relative(server, path), await readFile(path));
       return true;
@@ -104,7 +104,7 @@ export async function packageRuntime(
       verbatimSymlinks: true,
       filter: (path) => {
         const [parent, name] = relative(directory, path).split(sep);
-        if (parent === "node_modules" || /\.d\.[cm]?ts\.map$/.test(path)) return false;
+        if (parent === "node_modules" || sourceFile.test(path)) return false;
         if (data.name !== "node-pty") return true;
         if (parent === "prebuilds" && name) return name === `${target.platform}-${target.arch}`;
         return target.platform === "win32" || parent !== "third_party" || name !== "conpty";

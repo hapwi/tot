@@ -1,8 +1,6 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { limitRecoveryCommand, makeSweep } from "./UsageLimitRecoveryWorker.ts";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import * as FileSystem from "effect/FileSystem";
 import { projectRecoveryProof, type ProjectRecoveryClaim } from "../totProjectRecovery.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -5313,19 +5311,18 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         } },
         { id: EventId.make(`task:${threadId}`), type: "subagent.updated", threadId: parentThreadId,
           occurredAt: end, runId: parent.id, nodeId: taskId, payload: {
-            id: taskId, threadId: parentThreadId, runId: parent.id, parentNodeId: parent.rootNodeId,
+            id: taskId, threadId: parentThreadId, runId: parent.id, parentNodeId: parent.rootNodeId!,
             origin: "app_owned", createdBy: "agent", driver, providerInstanceId: modelSelection.instanceId,
             providerThreadId: null, childThreadId: threadId, nativeTaskRef: null, prompt: "Assigned work",
             title: null, model: modelSelection.model, completionWake: "always", status: "failed", result: null,
             startedAt: now, completedAt: end, updatedAt: end,
           } },
       ] });
-      const dir = yield* Effect.acquireRelease(
-        Effect.promise(() => mkdtemp(join(tmpdir(), "tot-recovery-fixture-"))),
-        (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
-      );
-      const key = join(dir, "key");
-      yield* Effect.promise(() => writeFile(key, "fixture-key"));
+      const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(NodeServices.layer));
+      const path = yield* Path.Path.pipe(Effect.provide(NodeServices.layer));
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "tot-recovery-fixture-" });
+      const key = path.join(dir, "key");
+      yield* fs.writeFileString(key, "fixture-key");
       let held = false;
       let unavailable = false;
       const calls: ProjectRecoveryClaim[] = [];
@@ -5346,7 +5343,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       yield* beforeRestart();
       const armed = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(armed.thread.limitRecovery?.resetAt ?? null, reset);
-      assert.equal(armed.thread.snoozedUntil === null ? null : DateTime.formatIso(armed.thread.snoozedUntil), reset);
+      assert.equal(armed.thread.snoozedUntil == null ? null : DateTime.formatIso(armed.thread.snoozedUntil), reset);
       assert.lengthOf(armed.runs, 1);
       yield* TestClock.adjust("59 seconds");
       yield* beforeRestart();
@@ -5357,11 +5354,11 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           type: "runtime-request.updated",
           id: EventId.make(`approval:${threadId}`),
           threadId,
-          nodeId: source.rootNodeId,
+          nodeId: source.rootNodeId!,
           occurredAt: createdAt,
           payload: {
             id: RuntimeRequestId.make(`approval:${threadId}`),
-            nodeId: source.rootNodeId,
+            nodeId: source.rootNodeId!,
             providerTurnId: null,
             nativeRequestRef: null,
             kind: "permission",

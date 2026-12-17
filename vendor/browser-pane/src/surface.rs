@@ -38,7 +38,7 @@ fn hover_host_key(host: &BrowserHost) -> usize {
     std::ptr::from_ref(host) as usize
 }
 
-fn note_hovered_tab(host: &BrowserHost, tab_id: u64, tx: &mut Tx) {
+fn note_hovered_tab(host: &BrowserHost, tab_id: u64, _tx: &mut Tx) {
     let desired = host
         .tab(tab_id)
         .filter(|t| !t.prompts.has_blocking_modal())
@@ -72,7 +72,7 @@ fn note_hovered_tab(host: &BrowserHost, tab_id: u64, tx: &mut Tx) {
     }
 }
 
-fn clear_hovered_cursor_for_tab(host: &BrowserHost, tab_id: u64, tx: &mut Tx) {
+fn clear_hovered_cursor_for_tab(host: &BrowserHost, tab_id: u64, _tx: &mut Tx) {
     let key = hover_host_key(host);
     let clear = HOVERED_CURSORS.with_borrow_mut(|entries| {
         let Some(pos) = entries.iter().position(|(k, _)| *k == key) else {
@@ -372,7 +372,7 @@ impl BrowserHost {
     /// Pushes any updated engine cursor for the currently hovered browser tab directly to Rune's
     /// OS cursor override (`Tx::set_cursor`) without invalidating `Dep::Browser` or rebuilding the
     /// browser surface. Clears the override when occluded, hibernated, or hidden.
-    pub fn sync_hovered_cursor(&self, tx: &mut Tx, occluded: bool, is_visible: impl FnOnce(u64) -> bool) {
+    pub fn sync_hovered_cursor(&self, _tx: &mut Tx, occluded: bool, is_visible: impl FnOnce(u64) -> bool) {
         let key = hover_host_key(self);
         let update = HOVERED_CURSORS.with_borrow_mut(|entries| {
             let pos = entries.iter().position(|(k, _)| *k == key)?;

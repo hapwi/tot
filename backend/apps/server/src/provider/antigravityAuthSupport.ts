@@ -1,6 +1,5 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Single-executable servers load optional native bindings through createRequire.
 import * as NodeModule from "node:module";
 
 import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contracts";

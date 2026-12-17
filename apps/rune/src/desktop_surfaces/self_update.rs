@@ -8,6 +8,7 @@
 //! on Linux), stages beside the running app on the same filesystem, and swaps
 //! atomically with rollback via a detached POSIX `/bin/sh` helper after Rune exits.
 
+mod blocks;
 use super::client::DesktopClient;
 use super::models::{DesktopReleaseCheck, DownloadTicket};
 use super::snapshot_updates::{self, Snapshot, UpdateChannel};
@@ -38,7 +39,7 @@ const NOTE_LENGTH: usize = 1200;
 const NOTE_TOTAL: usize = 12_000;
 
 // ---------------------------------------------------------------------------
-// Version parsing & comparison (mirrors desktop/release-version.ts)
+// Version parsing & comparison (mirrors src/desktop-support/release-version.ts)
 // ---------------------------------------------------------------------------
 
 fn parse_non_neg_segment(seg: &str) -> Option<u64> {
@@ -78,10 +79,6 @@ pub fn is_release_version(value: &str) -> bool {
     parse_stable_version(value).is_some() || parse_alpha_version(value).is_some()
 }
 
-pub fn is_alpha_version(value: &str) -> bool {
-    parse_alpha_version(value).is_some()
-}
-
 /// Stable releases are always newer than alpha builds; alpha builds are never newer than stable.
 pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     match (
@@ -110,7 +107,7 @@ fn os_version_at_least(actual: &str, minimum: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Release notes sanitization (mirrors desktop/updates.ts)
+// Release notes sanitization (mirrors test/fixtures/desktop-contracts/updates.ts)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,13 +325,7 @@ impl TargetPlatform {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::LinuxX64 => "Linux x64",
-            Self::DarwinArm64 => "Apple Silicon",
-            Self::Unsupported(_) => "Unsupported",
-        }
-    }
+
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -438,23 +429,7 @@ impl ClientUpdateEnvironment {
         }
     }
 
-    pub fn badge_label(&self) -> String {
-        match &self.target {
-            InstallTarget::MacApp {
-                developer_id_signed: true,
-                ..
-            } => "Apple Silicon · Developer ID".into(),
-            InstallTarget::MacApp {
-                developer_id_signed: false,
-                ..
-            } => "Apple Silicon · Ad-hoc".into(),
-            InstallTarget::LinuxBinary { .. } | InstallTarget::LinuxBundleDir { .. } => {
-                "Linux x64".into()
-            }
-            InstallTarget::LinuxAppImage { .. } => "Linux x64 · AppImage".into(),
-            InstallTarget::ManualOnly => format!("{} · Manual", self.platform.label()),
-        }
-    }
+
 }
 
 fn default_work_dir() -> PathBuf {
@@ -1267,21 +1242,26 @@ fn sanitize_error_urls(msg: &str) -> String {
     out
 }
 
+struct AssetTarget<'a> {
+    name: &'a str,
+    destination: &'a Path,
+    max_bytes: u64,
+    test_cdn_origin: Option<&'a str>,
+}
+
 /// Resolves a direct download ticket via the authenticated host and streams the asset directly
 /// from the validated CDN URL without host credentials or redirects, verifying size and SHA-256.
 fn download_asset_to_file(
     client: &DesktopClient,
     version: &str,
     snapshot: Option<&Snapshot>,
-    name: &str,
-    destination: &Path,
-    max_bytes: u64,
-    test_cdn_origin: Option<&str>,
+    AssetTarget { name, destination, max_bytes, test_cdn_origin }: AssetTarget<'_>,
     progress: &DownloadProgressTracker,
     on_progress: Option<&dyn Fn(u64, u64)>,
+    seed: Option<blocks::Seed<'_>>,
 ) -> Result<(String, u64), String> {
     let cdn = direct_cdn_client()?;
-    for attempt in 0..2 {
+    'download: for attempt in 0..2 {
         progress.check_cancelled()?;
         let ticket: DownloadTicket = if let Some(snapshot) = snapshot {
             let asset = snapshot.asset(name).ok_or("The signed snapshot does not name this asset.")?;
@@ -1307,16 +1287,31 @@ fn download_asset_to_file(
         let ticket_digest = parse_sha256_digest(ticket.digest.as_deref())?;
         progress.check_cancelled()?;
 
-        let response = cdn
-            .get(url)
-            .header("cache-control", "no-store")
-            .send()
-            .map_err(|_| {
-                "The update download failed. Check this computer's connection and retry."
-                    .to_owned()
-            })?;
+        if attempt == 0 && let Some(seed) = seed.as_ref()
+            && ticket_digest.as_deref().is_none_or(|expected| expected == seed.digest)
+        {
+            let built = blocks::reconstruct(seed, ticket.size, destination, progress, on_progress, |start, end| {
+                let response = cdn.get(url.clone()).header("Range", format!("bytes={start}-{end}"))
+                    .header("Accept-Encoding", "identity").send().ok()?;
+                let expected = format!("bytes {start}-{end}/{}", ticket.size);
+                if response.status().as_u16() != 206 ||
+                    response.headers().get("content-range")?.to_str().ok()? != expected { return None; }
+                Some(Box::new(response))
+            });
+            if built.is_some() { return Ok((seed.digest.to_owned(), ticket.size)); }
+            let _ = fs::remove_file(destination);
+            progress.check_cancelled()?;
+        }
+
+        let response = match cdn.get(url.clone()).header("cache-control", "no-store")
+            .header("Accept-Encoding", "identity").send() {
+            Ok(response) => response,
+            Err(e) if attempt == 0 && (e.is_connect() || e.is_timeout()) => continue,
+            Err(_) => return Err("The update download failed. Check this computer's connection and retry.".into()),
+        };
 
         let status = response.status();
+        if attempt == 0 && matches!(status.as_u16(), 502..=504) { continue; }
         if snapshot.is_none() && matches!(status.as_u16(), 401 | 403) && attempt == 0 {
             continue;
         }
@@ -1351,14 +1346,35 @@ fn download_asset_to_file(
         let mut received: u64 = 0;
         let mut buf = [0u8; 64 * 1024];
         let total = ticket.size;
+        let mut resumed = false;
         loop {
             progress.check_cancelled()?;
-            let n = reader
-                .read(&mut buf)
-                .map_err(|_| format!("{name} download was interrupted. Try again."))?;
-            if n == 0 {
-                break;
-            }
+            let n = match reader.read(&mut buf) {
+                Ok(0) if received == total => break,
+                Ok(0) | Err(_) if attempt == 0 => {
+                    progress.check_cancelled()?;
+                    // Keep the verified prefix in the running hash. Only append an
+                    // exact range from this ticket, otherwise start over once.
+                    if !resumed && received > 0 && received < total && ticket_digest.is_some() {
+                        let range = format!("bytes {received}-{}/{total}", total - 1);
+                        if let Ok(rest) = cdn.get(url.clone())
+                            .header("Range", format!("bytes={received}-"))
+                            .header("Accept-Encoding", "identity").send()
+                            && rest.status().as_u16() == 206
+                            && rest.headers().get("content-range").and_then(|v| v.to_str().ok()) == Some(range.as_str())
+                        {
+                            reader = rest;
+                            resumed = true;
+                            continue;
+                        }
+                    }
+                    let _ = fs::remove_file(destination);
+                    continue 'download;
+                }
+                Err(_) => return Err(format!("{name} download was interrupted. Try again.")),
+                Ok(0) => break,
+                Ok(n) => n,
+            };
             received = received.saturating_add(n as u64);
             if received > max_bytes || received > total {
                 let _ = fs::remove_file(destination);
@@ -1525,6 +1541,7 @@ pub fn verify_appimage_manifest(
     Ok((name, digest.to_owned(), manifest.app_image_size))
 }
 
+#[cfg(test)]
 pub fn verify_manifest(
     manifest: &ReleaseManifest,
     expected_version: &str,
@@ -2037,14 +2054,16 @@ pub(super) fn select_stable_offer(
         .filter(|v| is_release_version(v) && (returning_to_stable || is_newer_version(v, current_version)))
         .cloned()
         .ok_or_else(|| "The Tot host returned an invalid release identity.".to_owned())?;
-    let expected_url = format!("https://github.com/{SOURCE_REPOSITORY}/releases/tag/v{version}");
-    if check.release_url.as_deref() != Some(expected_url.as_str()) {
+    let public_url = format!("https://github.com/hapwi/tot-releases/releases/tag/v{version}");
+    let legacy_url = format!("https://github.com/{SOURCE_REPOSITORY}/releases/tag/v{version}");
+    let expected_url = check.release_url.as_deref().unwrap_or_default();
+    if expected_url != public_url && expected_url != legacy_url {
         return Err("The Tot host returned an invalid release identity.".into());
     }
     let history = super::update_notes::stable_history(&check, current_version, returning_to_stable);
     Ok(Some(ClientUpdateOffer {
         version,
-        release_url: expected_url,
+        release_url: expected_url.to_owned(),
         history,
         stable_label_version: None,
         snapshot: None,
@@ -2177,12 +2196,14 @@ pub(super) fn stage_desktop_update(
             client,
             version,
             snapshot,
-            &names.manifest,
-            &manifest_path,
-            MAX_METADATA_BYTES,
-            env.test_cdn_origin.as_deref(),
+            AssetTarget {
+                    name: &names.manifest,
+                    destination: &manifest_path,
+                    max_bytes: MAX_METADATA_BYTES,
+                    test_cdn_origin: env.test_cdn_origin.as_deref(),
+                },
             progress,
-            None,
+            None, None,
         );
         let (manifest_sha256, expected) = if let Some(snapshot) = snapshot {
             (manifest_download()?.0, ParsedChecksums {
@@ -2193,8 +2214,12 @@ pub(super) fn stage_desktop_update(
             let manifest = std::thread::scope(|scope| {
                 let manifest = scope.spawn(manifest_download);
                 let checksums = download_asset_to_file(
-                    client, version, None, &names.checksums, &checksums_path,
-                    MAX_METADATA_BYTES, env.test_cdn_origin.as_deref(), progress, None,
+                    client, version, None, AssetTarget {
+                            name: &names.checksums,
+                            destination: &checksums_path,
+                            max_bytes: MAX_METADATA_BYTES,
+                            test_cdn_origin: env.test_cdn_origin.as_deref(),
+                        }, progress, None, None,
                 );
                 let manifest = manifest.join().map_err(|_| "The update manifest download did not finish.")?;
                 checksums?;
@@ -2249,8 +2274,10 @@ pub(super) fn stage_desktop_update(
                 source_commit: manifest.source_commit.clone().ok_or("Missing verified release source.")?,
             })
         }).transpose()?;
+        let map = blocks::parse(&manifest_text);
+        let archive_cache = env.work_dir.join("verified-archive.zip");
         if matches!(env.target, InstallTarget::LinuxAppImage { .. }) {
-            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, &work, &stage_dir, prepare_host, progress);
+            return stage_appimage(client, env, version, snapshot, stable_return, &manifest, map.as_ref(), &work, &stage_dir, prepare_host, progress);
         }
 
         progress.set(0, DownloadStage::Authorizing);
@@ -2258,19 +2285,19 @@ pub(super) fn stage_desktop_update(
             client,
             version,
             snapshot,
-            &names.archive,
-            &archive_path,
-            MAX_ARCHIVE_BYTES,
-            env.test_cdn_origin.as_deref(),
+            AssetTarget {
+                    name: &names.archive,
+                    destination: &archive_path,
+                    max_bytes: MAX_ARCHIVE_BYTES,
+                    test_cdn_origin: env.test_cdn_origin.as_deref(),
+                },
             progress,
             Some(&|received, total| {
-                let pct = if total > 0 {
-                    ((received.saturating_mul(100)) / total).min(100) as u8
-                } else {
-                    0
-                };
+                let pct = received.saturating_mul(100).checked_div(total).unwrap_or(0).min(100) as u8;
                 progress.set(pct, DownloadStage::Downloading);
             }),
+            map.as_ref().filter(|_| env.platform == TargetPlatform::DarwinArm64)
+                .map(|map| blocks::Seed { path: &archive_cache, map, digest: &expected.archive }),
         )?;
 
         progress.set(100, DownloadStage::Verifying);
@@ -2339,6 +2366,8 @@ pub(super) fn stage_desktop_update(
                 if let Some(target) = &stable_return {
                     verify_stable_return_payload(&staged_app.join("Contents/Resources"), &manifest, target)?;
                 }
+                // Retain only one fully verified ZIP, outside the installed app.
+                let _ = fs::rename(&archive_path, &archive_cache);
                 Ok(StagedUpdate {
                     version: version.to_owned(),
                     snapshot_commit: snapshot_commit.clone(),
@@ -2411,6 +2440,7 @@ fn stage_appimage(
     snapshot: Option<&Snapshot>,
     stable_return: Option<StableReturn>,
     manifest: &ReleaseManifest,
+    map: Option<&blocks::Blocks>,
     work: &Path,
     stage_dir: &Path,
     prepare_host: bool,
@@ -2429,19 +2459,22 @@ fn stage_appimage(
         client,
         version,
         snapshot,
-        &name,
-        &staged,
-        MAX_ARCHIVE_BYTES,
-        env.test_cdn_origin.as_deref(),
+        AssetTarget {
+                name: &name,
+                destination: &staged,
+                max_bytes: MAX_ARCHIVE_BYTES,
+                test_cdn_origin: env.test_cdn_origin.as_deref(),
+            },
         progress,
         Some(&|received, total| {
-            let pct = if total > 0 {
-                ((received.saturating_mul(100)) / total).min(100) as u8
-            } else {
-                0
-            };
+            let pct = received.saturating_mul(100).checked_div(total).unwrap_or(0).min(100) as u8;
             progress.set(pct, DownloadStage::Downloading);
         }),
+        match (&env.target, map) {
+            (InstallTarget::LinuxAppImage { image_path, .. }, Some(map)) =>
+                Some(blocks::Seed { path: image_path, map, digest: &expected_sha256 }),
+            _ => None,
+        },
     )?;
 
     progress.set(100, DownloadStage::Verifying);

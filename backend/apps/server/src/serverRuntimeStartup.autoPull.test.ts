@@ -133,7 +133,7 @@ it.effect("parks automatic pull and merge refresh until activation without delay
         }),
         Layer.mock(PullRequestService.PullRequestService)({
           subscribeMerges: Effect.succeed(Stream.make({
-            projectId: snapshot.projects[0].id,
+            projectId: snapshot.projects[0]!.id,
             repository: "fixture/project",
             number: 1,
             mergedAt: updatedAt,
@@ -201,7 +201,7 @@ it.effect("parks automatic pull and merge refresh until activation without delay
         yield* Deferred.succeed(commitTrial, undefined);
         yield* Deferred.await(activation);
         expect(yield* Deferred.await(statusCalled)).toBe(cwd);
-        expect(yield* Deferred.await(mergeScope)).toEqual([snapshot.projects[0].id]);
+        expect(yield* Deferred.await(mergeScope)).toEqual([snapshot.projects[0]!.id]);
         yield* startup.awaitCommandReady;
       }).pipe(
         Effect.provide(

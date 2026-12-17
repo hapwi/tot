@@ -110,7 +110,7 @@ test("known-private ticket authorization skips the denied probe and never fetche
   const ticket = await directAssetTicket(release, name, {
     privateRepository: true, fetch: fetchFixture, authorize: async () => "synthetic-access",
   });
-  assert.deepEqual(calls, ["https://api.github.com/repos/hapwi/tot/releases/assets/21"]);
+  assert.deepEqual(calls, ["https://api.github.com/repos/hapwi/tot-releases/releases/assets/21"]);
   assert.equal(ticket.name, name);
   assert.equal(ticket.size, 17);
   assert.equal(ticket.url, "https://release-assets.githubusercontent.com/fixture");

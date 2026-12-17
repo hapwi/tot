@@ -37,7 +37,9 @@ export function editProjectContext(store: ContextStore, environmentId: string, p
       break;
     case "add": {
       const name = typeof change.name === "string" ? change.name.trim() : "";
+      // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
       if (!name || name.length > 160 || /[\x00-\x1f\x7f/\\]/u.test(name) ||
+          // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
           typeof change.text !== "string" || !change.text.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f]/u.test(change.text))
         throw new Error("Choose a named, non-empty UTF-8 text document.");
       const documents = [...current.documents, { id: randomUUID(), name, text: change.text }];

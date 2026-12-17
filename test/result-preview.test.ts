@@ -13,7 +13,6 @@ import {
   resultPreviewView,
 } from "../src/chat/result-previews.ts";
 import { projectContent } from "../src/workbench.ts";
-import { documentImageSource, projectHtmlImages } from "../web/src/lib/project-markdown.ts";
 
 test("worker Markdown preview and images keep the verified worktree across reload and reject cross-instance/root fallback", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-result-preview-")),
@@ -94,51 +93,6 @@ test("worker Markdown preview and images keep the verified worktree across reloa
   store.set("connection", { environmentId: "other", endpoint: "http://127.0.0.1:3773" });
   await assert.rejects(readResultPreview(store, worker, receipt.id), /no longer available/);
   assert.equal(resultPreviews(store, "other").length, 0);
-});
-
-test("document images resolve relative Markdown and HTML references without executable HTML or filesystem URLs", () => {
-  const context = { projectId: "p", path: "docs/README.md", threadId: "worker" };
-  const source = documentImageSource("../images/demo.png", context);
-  assert.ok(source);
-  assert.match(source, /path=images%2Fdemo.png/);
-  assert.match(source, /threadId=worker/);
-  for (const source of [
-    "../../outside.png",
-    "file:///tmp/secret.png",
-    "/etc/secret",
-    "javascript:alert(1)",
-  ])
-    assert.equal(documentImageSource(source, context), null);
-  const tree: Parameters<ReturnType<typeof projectHtmlImages>>[0] = {
-    type: "root",
-    children: [
-      {
-        type: "html",
-        value:
-          '<p><img src="images/demo.png" alt="Demo" onerror="alert(1)"><script>evil()</script></p>',
-      },
-    ],
-  };
-  projectHtmlImages()(tree);
-  assert.deepEqual(tree.children![0], {
-    type: "paragraph",
-    children: [{ type: "image", url: "images/demo.png", alt: "Demo" }],
-  });
-  const heading: Parameters<ReturnType<typeof projectHtmlImages>>[0] = {
-    type: "root",
-    children: [
-      {
-        type: "html",
-        value:
-          '<h1 align="center">Tot Bot</h1><p><strong>The orchestrator</strong> for T3 Code.</p>',
-      },
-    ],
-  };
-  projectHtmlImages()(heading);
-  assert.equal(heading.children![0].type, "heading");
-  assert.equal(heading.children![0].depth, 1);
-  assert.equal(heading.children![0].children![0].value, "Tot Bot");
-  assert.equal(heading.children![1].children![0].type, "strong");
 });
 
 test("the preview catalog exposes only the selected environment and public output identity", () => {

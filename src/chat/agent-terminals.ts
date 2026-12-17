@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { readlink } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { lstat, readFile, readlink } from "node:fs/promises";
+import { join, isAbsolute, relative, sep } from "node:path";
 import { networkInterfaces } from "node:os";
 import { isIP, isIPv4 } from "node:net";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { parseEnv, promisify, stripVTControlCharacters } from "node:util";
 import type { DiscoveredServers, T3ChatClient } from "./t3-client.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { AgentTerminalSummary } from "../shared/agent-terminal-summary.ts";
@@ -22,6 +22,122 @@ type Metadata = Extract<
 type DiscoveredServer = DiscoveredServers["servers"][number];
 const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 const exec = promisify(execFile);
+
+// Only normalize simple foreground dev scripts. Flags for a different app, mode,
+// directory or config make a distinct service. Binding changes require restart.
+function previewScript(command: string) {
+  const normalized = command.trim().replace(/ +/g, " ");
+  const script = /^(?:npm|pnpm|bun|yarn|vp) (?:run )?(dev(?::[a-zA-Z0-9_-]+)?|preview)(?= |$)/.exec(normalized);
+  const runner = script ?? /^(vite(?: dev)?|next dev)(?= |$)/.exec(normalized);
+  if (!runner) return;
+  const flags = normalized.slice(runner[0].length);
+  if (/^(?: --)?(?: --(?:host(?:name)?(?:(?: |=)[a-zA-Z0-9.:-]+)?|port(?: |=)\d+)| -p \d+)*$/.test(flags))
+    return runner[1];
+}
+
+const previewIdleMs = 45 * 60_000;
+
+// A package script's name alone is not evidence that it runs a web server.
+async function webPreview(preview: string | undefined, cwd: string) {
+  const known = (runner?: string) => runner === "vite" || runner === "vite dev" || runner === "next dev";
+  if (preview !== "dev" && preview !== "preview") return known(preview);
+  try {
+    const path = join(cwd, "package.json");
+    const file = await lstat(path);
+    if (!file.isFile() || file.size > 262144) return false;
+    const { scripts } = JSON.parse(await readFile(path, "utf8"));
+    const command = scripts?.[preview];
+    if (typeof command !== "string" || scripts["pre" + preview] || scripts["post" + preview]) return false;
+    return known(previewScript(command.replace(/^vite preview\b/, "vite")));
+  } catch {
+    return false;
+  }
+}
+
+// Compare cumulative counters on the actual listener, including short requests
+// that finished between sweeps. Never generate traffic to test for idleness.
+async function listenerActivity(pid: number) {
+  if (process.platform === "linux") {
+    const io = await readFile(`/proc/${pid}/io`, "utf8");
+    return /^rchar: (\d+)\nwchar: (\d+)$/m.exec(io)?.[0];
+  }
+  const { stdout } = await exec("/usr/bin/nettop",
+    ["-P", "-n", "-x", "-L", "1", "-p", String(pid), "-J", "bytes_in,bytes_out"], { timeout: 2500 });
+  for (const line of stdout.split("\n")) {
+    const row = /\.(\d+),(\d+),(\d+),?\s*$/.exec(line);
+    if (row && Number(row[1]) === pid) return row[2] + ":" + row[3];
+  }
+}
+
+async function quietPreviewListener(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 ||
+    (process.platform !== "linux" && process.platform !== "darwin")) return;
+  try {
+    const { stdout } = await exec("ps", ["-axo", "pid=,ppid="], { timeout: 2000, maxBuffer: 2 ** 20 });
+    const children = new Map<number, number[]>();
+    for (const line of stdout.trim().split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (!match) return;
+      const parent = Number(match[2]);
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent)!.push(Number(match[1]));
+    }
+    const tree = new Set([pid]);
+    for (const id of tree) {
+      if (tree.size > 64) return;
+      for (const child of children.get(id) ?? []) tree.add(child);
+    }
+    const { stdout: sockets, stderr } = await exec(process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof",
+      ["-nP", "-a", "-p", [...tree].join(","), "-iTCP", "-FpnT"], { timeout: 2500, maxBuffer: 64 * 1024 });
+    const listener = /^p(\d+)$/m.exec(sockets);
+    const endpoint = /^n(.+)$/m.exec(sockets);
+    if (stderr || !listener || !endpoint || sockets.match(/^n/gm)?.length !== 1 ||
+      !/^TST=LISTEN$/m.test(sockets) || sockets.includes("->") || /^TQR=[1-9]/m.test(sockets)) return;
+    const activity = await listenerActivity(Number(listener[1]));
+    if (activity) return JSON.stringify([pid, listener[1], endpoint[1], activity]);
+  } catch {
+    // Missing tools or unreadable counters cannot establish a quiet window.
+    return;
+  }
+}
+
+function projectIdle(threads: ShellSnapshot["threads"], threadId: string) {
+  const owner = threads.find(t => t.id === threadId && !t.deletedAt);
+  return owner && !threads.some(t => t.projectId === owner.projectId && !t.deletedAt && (
+    t.activeRunId || t.pendingRuntimeRequest || t.pendingBackgroundTasks?.length || t.heldQueueCount ||
+    ["preparing", "queued", "starting", "running", "waiting"].includes(t.activityRunStatus ?? t.status)
+  ));
+}
+
+const convexDev = /^(?:cvx|(?:(?:npx|bunx|pnpm) )?convex dev)(?: --once)?$/;
+
+// Keep saved development settings out of command text, output and worktree files.
+export async function previewEnvironment(root: string, cwd: string, command: string) {
+  if (root === cwd || (!previewScript(command) &&
+      !convexDev.test(command.trim()))) return {};
+  const common = async (dir: string) => (await exec("git", [
+    "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir",
+  ], { timeout: 2000 })).stdout.trim();
+  const dirs = await Promise.all([common(root), common(cwd)]).catch(() => null);
+  if (!dirs?.[0] || dirs[0] !== dirs[1]) return {};
+  const read = async (dir: string, name: string) => {
+    const path = join(dir, name);
+    const file = await lstat(path).catch(() => null);
+    if (!file?.isFile() || file.size > 262144) return {};
+    return parseEnv(await readFile(path, "utf8"));
+  };
+  const local = [".env.local", ".env.development.local"];
+  const saved = Object.assign(Object.create(null), ...await Promise.all(local.map(name => read(root, name))));
+  const overrides = Object.assign(Object.create(null), ...await Promise.all(
+    [...local, ".env.development", ".env"].map(name => read(cwd, name))));
+  if (saved.CONVEX_DEPLOYMENT?.startsWith("prod:")) return {};
+  // Only pass application settings. Never change the shell, loader, deployment or package manager.
+  const env = Object.fromEntries(Object.entries(saved as Record<string, string>).filter(([key, value]) =>
+    /^(?:CONVEX_(?:DEPLOYMENT|URL|SITE_URL)|(?:NEXT_PUBLIC_|VITE_|PUBLIC_|EXPO_PUBLIC_|REACT_APP_)[A-Za-z0-9_]+)$/.test(key) &&
+    key.length <= 128 && value.length <= 8192 && !value.includes("\0") &&
+    !Object.hasOwn(overrides, key)));
+  return Object.keys(env).length ? { env } : {};
+}
 
 export function isHostPreviewAddress(url: URL) {
   if (!["http:", "https:"].includes(url.protocol)) return false;
@@ -185,7 +301,7 @@ function projectPageOwner(shell: ShellSnapshot, cwd: string | null): PageOwner |
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "List configured project scripts with scripts. Start a script by scriptId or use command for an authorized foreground process. Run it in the exact project thread or worker checkout. Manage host-owned sessions visible in Tot’s Agent terminals. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running. " +
+    "List configured project scripts with scripts. Start a script by scriptId or use command for an authorized foreground process. Run it in the exact project thread or worker checkout. Manage host-owned sessions visible in Tot’s Agent terminals. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Unused web previews sleep after 45 quiet minutes. Start again on demand. Use keepAlive only when the user wants a persistent server. " +
     previewGuidance,
   inputSchema: {
     type: "object",
@@ -195,6 +311,7 @@ export const terminalTool = {
       command: { type: "string" },
       scriptId: { type: "string", description: "Start one saved project script by its exact ID. Don’t also pass a command." },
       interactiveShell: { type: "boolean" },
+      keepAlive: { type: "boolean" },
       threadId: { type: "string" },
       terminalId: { type: "string" },
       port: {
@@ -310,9 +427,82 @@ export class AgentTerminals {
     this.network = network;
   }
   private starting = new Set<string>();
+  private previews = new Map<string, string>();
+  private idleChecks = new Map<string, { due: number; sample?: string }>();
+  private sweeping = false;
+
+  private touchPreview(id: string, keepAlive = false) {
+    const check = this.idleChecks.get(id);
+    if (keepAlive) this.idleChecks.delete(id);
+    else if (check) this.idleChecks.set(id, { ...check, due: Date.now() + previewIdleMs });
+  }
+
+  private trackPreview(id: string, preview: string | undefined, eligible: boolean) {
+    if (preview) this.previews.set(id, preview);
+    else this.previews.delete(id);
+    // Establish a baseline on the first regular sweep after launch.
+    if (eligible) this.idleChecks.set(id, { due: Date.now() });
+    else this.idleChecks.delete(id);
+  }
+
+  async suspendIdlePreviews() {
+    const now = Date.now();
+    if (this.sweeping || this.starting.size || !this.ready ||
+      ![...this.idleChecks.values()].some(check => check.due <= now)) return;
+    this.sweeping = true;
+    const controller = this.controller;
+    try {
+      const rows = await this.metadata();
+      let threads: ShellSnapshot["threads"] | undefined;
+      for (const { terminalId, threadId, pid, updatedAt, status } of rows) {
+        const check = this.idleChecks.get(terminalId);
+        if (!check || check.due > now || status !== "running" || !pid) continue;
+        if (check.sample) {
+          const due = Date.parse(updatedAt) + previewIdleMs;
+          if (!Number.isFinite(due) || due > now) {
+            check.due = Number.isFinite(due) ? due : now + previewIdleMs;
+            continue;
+          }
+          threads ??= (await this.rpc.shellSnapshot()).threads;
+          if (!projectIdle(threads, threadId)) {
+            this.touchPreview(terminalId);
+            continue;
+          }
+        }
+        const sample = await quietPreviewListener(pid);
+        // Process inspection can take seconds. Confirm project activity again
+        // only for an actual close, and never overwrite a concurrent touch.
+        const shouldClose = sample && check.sample === sample &&
+          projectIdle((await this.rpc.shellSnapshot()).threads, threadId);
+        if (controller !== this.controller || !this.ready || this.starting.size ||
+          this.idleChecks.get(terminalId) !== check) continue;
+        this.idleChecks.set(terminalId, { due: Date.now() + previewIdleMs, sample });
+        if (!shouldClose) continue;
+        await this.rpc.request("terminal.close", {
+          threadId, terminalId, deleteHistory: false, ifPid: pid, ifUpdatedAt: updatedAt,
+        }, { mutation: true });
+      }
+    } finally {
+      this.sweeping = false;
+    }
+  }
   private live = new Map<string, AgentTerminalSummary>();
   private ready = false;
   private controller: AbortController | undefined;
+  private inventory?: { until: number; pages: Promise<LivePage[]> };
+
+  // The start page is polled by each client. Share one short-lived discovery
+  // result, but always resolve explicit agent and navigation requests afresh.
+  livePages() {
+    if (this.inventory && Date.now() < this.inventory.until) return this.inventory.pages;
+    const pages = this.pages();
+    this.inventory = { until: Date.now() + 10_000, pages };
+    void pages.catch(() => {
+      if (this.inventory?.pages === pages) this.inventory = undefined;
+    });
+    return pages;
+  }
+
   private pageScan: ReturnType<AgentTerminals["scanPages"]> | undefined;
 
   current() {
@@ -482,9 +672,22 @@ export class AgentTerminals {
     return pages.flat();
   }
 
-  private getPageScan() {
+  private scanStale = false;
+
+  private invalidatePages() {
+    this.inventory = undefined;
+    this.scanStale = !!this.pageScan;
+  }
+
+  private getPageScan(): ReturnType<AgentTerminals["scanPages"]> {
+    // Scans manage shared relays. Let a stale scan settle, then share one fresh scan.
+    if (this.pageScan && this.scanStale) {
+      const refresh = () => this.getPageScan();
+      return this.pageScan.then(refresh, refresh);
+    }
     return (this.pageScan ??= this.scanPages().finally(() => {
       this.pageScan = undefined;
+      this.scanStale = false;
     }));
   }
 
@@ -588,6 +791,10 @@ export class AgentTerminals {
     if (this.controller) throw new Error("The terminal metadata feed is already running.");
     const controller = new AbortController();
     this.controller = controller;
+    const sweep = setInterval(() => {
+      // If the backend is offline, the next tick will check a fresh snapshot.
+      void this.suspendIdlePreviews().catch(() => {});
+    }, 120_000).unref();
     let retry: ReturnType<typeof setTimeout>;
     const key = (item: { threadId: string; terminalId: string }) =>
       JSON.stringify([item.threadId, item.terminalId]);
@@ -608,6 +815,13 @@ export class AgentTerminals {
       return true;
     };
     const pruneRelays = () => {
+      this.invalidatePages();
+      const activeIds = new Set([...this.live.values()].filter((row) =>
+        row.status === "running" || row.status === "starting").map((row) => row.terminalId));
+      for (const id of this.previews.keys()) if (!activeIds.has(id)) {
+        this.previews.delete(id);
+        this.idleChecks.delete(id);
+      }
       for (const [id, relay] of this.relays) {
         if (!controller.signal.aborted && this.live.get(relay.ownerKey)?.status === "running") continue;
         relay.close();
@@ -650,6 +864,7 @@ export class AgentTerminals {
     };
     void connect();
     return () => {
+      clearInterval(sweep);
       controller.abort();
       pruneRelays();
       clearTimeout(retry);
@@ -709,6 +924,7 @@ export class AgentTerminals {
   }
   async read(threadId: string, terminalId: string) {
     if (!threadId || !managed.test(terminalId)) throw new Error("Select a managed terminal.");
+    this.touchPreview(terminalId);
     const state = await snapshot<ChatMethods["terminal.open"]["output"]>((accept, signal) =>
       this.rpc.request("terminal.observe", { threadId, terminalId }, {
         signal,
@@ -737,6 +953,9 @@ export class AgentTerminals {
       { threadId, terminalId, deleteHistory: true },
       { mutation: true },
     );
+    this.idleChecks.delete(terminalId);
+    this.previews.delete(terminalId);
+    this.invalidatePages();
     return { closed: true };
   }
   private async resolveTerminal(
@@ -805,11 +1024,11 @@ export class AgentTerminals {
       return state;
     }
     const restart = args.action === "restart";
-    const targetOwner = async () => {
-      const owner = target === thread.id ? thread
-        : (await this.rpc.request("orchestration.getThreadProjection", { threadId: target })).thread;
+    const targetOwner = async (threadId = target) => {
+      const owner = threadId === thread.id ? thread
+        : (await this.rpc.request("orchestration.getThreadProjection", { threadId })).thread;
       guard();
-      if (owner.id !== target || owner.deletedAt || owner.archivedAt || (projectId && owner.projectId !== projectId))
+      if (owner.id !== threadId || owner.deletedAt || owner.archivedAt || (projectId && owner.projectId !== projectId))
         throw new Error("Choose an active thread in the authorized project.");
       return owner;
     };
@@ -842,10 +1061,12 @@ export class AgentTerminals {
       typeof command !== "string" ||
       !command.trim() ||
       command.length > 4096 ||
+      // oxlint-disable-next-line no-control-regex -- Explicitly filter control bytes.
       /[\x00-\x1f\x7f]/u.test(command)
     )
       throw new Error("Provide one foreground shell command.");
-    const shell = args.interactiveShell === true ? '"$SHELL" -ic' : "/bin/sh -c";
+    const shell = args.interactiveShell === true || /^cvx(?: --once)?$/.test(command.trim()) ? '"$SHELL" -ic' : "/bin/sh -c";
+    const preview = previewScript(command);
     const dnsName = (await this.network?.previewRoutes())?.dnsName;
     const env = dnsName && /^[a-z0-9.-]+\.ts\.net$/i.test(dnsName) ? `env __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${dnsName} ` : "";
     const data = `exec ${env}${shell} '${command.replaceAll("'", "'\"'\"'")}'\r`;
@@ -860,14 +1081,24 @@ export class AgentTerminals {
       try {
         const row = await this.resolveTerminal(terminalId, terminalThread, projectThreads);
         const id = { threadId: row.threadId, terminalId };
+        const eligible = !args.keepAlive && !args.interactiveShell && await webPreview(preview, row.cwd);
+        let settings = {};
+        if (row.worktreePath && row.worktreePath === row.cwd && (preview || convexDev.test(command.trim()))) {
+          const owner = await targetOwner(row.threadId);
+          const project = (await this.rpc.projectSnapshot()).find(p => p.id === owner.projectId && !p.deletedAt);
+          if (project && owner.worktreePath === row.cwd && owner.runtimeMode === "full-access" && owner.interactionMode !== "plan")
+            settings = await previewEnvironment(project.workspaceRoot, row.cwd, command);
+        }
         guard();
         await this.rpc.request(
           "terminal.restart",
-          { ...id, cwd: row.cwd, worktreePath: row.worktreePath, cols: 100, rows: 30 },
+          { ...id, ...settings, cwd: row.cwd, worktreePath: row.worktreePath, cols: 100, rows: 30 },
           { mutation: true },
         );
         guard();
         await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
+        this.invalidatePages();
+        this.trackPreview(terminalId, preview, eligible);
         return { ...id, status: "restarted" };
       } finally {
         this.starting.delete(key);
@@ -878,20 +1109,13 @@ export class AgentTerminals {
       throw new Error("Provide a short terminal name.");
     const prefix = "tot-agent:" + name + ":";
     const key = JSON.stringify([target, name]);
-    if (this.starting.has(key))
+    const previewKey = preview && JSON.stringify([target, "preview", preview]);
+    if (this.starting.has(key) || (previewKey && this.starting.has(previewKey)))
       throw new Error("This terminal is starting. List it before retrying.");
     this.starting.add(key);
+    if (previewKey) this.starting.add(previewKey);
+    let checkoutKey: string | undefined;
     try {
-      const existing = (await this.metadata()).find(
-        (t) => t.threadId === target && t.terminalId.startsWith(prefix),
-      );
-      if (existing && (existing.status === "starting" || existing.status === "running"))
-        return {
-          threadId: target,
-          terminalId: existing.terminalId,
-          status: existing.status,
-          reused: true,
-        };
       const owner = ownerForScript ?? await targetOwner();
       if (
         owner.id !== target ||
@@ -902,6 +1126,42 @@ export class AgentTerminals {
         throw new Error("Choose a full-access project thread to host this terminal.");
       const project = (await this.rpc.projectSnapshot()).find((p) => p.id === owner.projectId);
       if (!project) throw new Error("The thread’s project is unavailable.");
+      const cwd = owner.worktreePath ?? project.workspaceRoot;
+      guard();
+      // Reserve before reading metadata so two project threads cannot both
+      // observe an empty checkout and launch the same development server.
+      if (preview) {
+        const reservation = JSON.stringify(["checkout", owner.projectId, cwd, preview]);
+        if (this.starting.has(reservation))
+          throw new Error("This preview is starting. List it before retrying.");
+        checkoutKey = reservation;
+        this.starting.add(reservation);
+      }
+      const rows = await this.metadata();
+      guard();
+      const running = rows.filter((t) => t.status === "running" || t.status === "starting");
+
+      const existing = rows.find((t) => t.threadId === target && t.terminalId.startsWith(prefix));
+      if (existing && (existing.status === "starting" || existing.status === "running")) {
+        this.touchPreview(existing.terminalId, args.keepAlive === true);
+        return {
+          threadId: target,
+          terminalId: existing.terminalId,
+          status: existing.status,
+          reused: true,
+        };
+      }
+      if (preview) {
+        const same = running.find((row) =>
+          (row.threadId === target || projectThreads?.has(row.threadId)) &&
+          row.cwd === cwd && this.previews.get(row.terminalId) === preview);
+        if (same) {
+          this.touchPreview(same.terminalId, args.keepAlive === true);
+          return { threadId: same.threadId, terminalId: same.terminalId, status: same.status, reused: true };
+        }
+      }
+      const eligible = !args.keepAlive && !args.interactiveShell && await webPreview(preview, cwd);
+      const settings = await previewEnvironment(project.workspaceRoot, cwd, command);
       const id = { threadId: target, terminalId: existing?.terminalId ?? prefix + randomUUID() };
       guard();
       await this.rpc.request(
@@ -909,7 +1169,7 @@ export class AgentTerminals {
         {
           ...id,
           cols: 100, rows: 30,
-          cwd: owner.worktreePath ?? project.workspaceRoot,
+          ...settings, cwd,
           worktreePath: owner.worktreePath,
         },
         { mutation: true },
@@ -921,8 +1181,12 @@ export class AgentTerminals {
         await this.stop(id.threadId, id.terminalId).catch(() => {});
         throw error;
       }
+      this.invalidatePages();
+      this.trackPreview(id.terminalId, preview, eligible);
       return { ...id, status: "started" };
     } finally {
+      if (checkoutKey) this.starting.delete(checkoutKey);
+      if (previewKey) this.starting.delete(previewKey);
       this.starting.delete(key);
     }
   }

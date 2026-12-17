@@ -56,7 +56,7 @@ type HistoryRow = Pick<
     readonly id?: string;
     readonly messageId?: string;
     readonly inputIntent?: string;
-    readonly createdBy?: string;
+    readonly createdBy?: string | undefined;
     readonly runId?: string | null;
   };
 };

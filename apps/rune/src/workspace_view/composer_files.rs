@@ -25,6 +25,8 @@ const PASTED_TEXT_ATTACHMENT_BYTES: usize = 32 * 1024;
 pub(crate) fn send_ready(s: &State) -> bool {
     if s.page == crate::Page::Main && s.surfaces.composer_model_switching { return false; }
     let text = s.composed_text();
+    #[cfg(not(target_os = "ios"))]
+    if super::composer_dictation::recording_error(s, Some(&text)).is_some() { return false; }
     let files = s.accepts_attachments() && !s.attachments.entries(&s.page).is_empty();
     if files && !s.attachments.all_ready(&s.page) {
         return false;
@@ -102,15 +104,15 @@ pub(crate) fn attach_button(s: &State, c: &Colors) -> Option<El> {
         el().size(36., 44.)
             .key("attach-files")
             .center()
-            .radius(10.)
-            .continuous_corners()
-            .hover_fill(c.hover)
+            .radius(18.)
+            .hover_group()
+            .focus_ring(1., 0., c.focus)
             .cursor(Cursor::Pointer)
             .role("button")
             .label("Attach photos or files")
             .help("Attach photos or files")
             .focusable(true)
-            .child(icon(&ATTACH, 16.).color(c.secondary))
+            .child(icon(&ATTACH, 16.).color(c.secondary).group_color(c.text))
             .on_press_tx(|s: &mut State, tx| {
                 // Files land on the conversation the picker opened from, even if the user
                 // moves elsewhere while it is open.
@@ -135,6 +137,8 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
         .as_ref()
         .filter(|(page, _)| *page == s.page)
         .map(|(_, note)| note.as_str());
+    #[cfg(not(target_os = "ios"))]
+    let note = super::composer_dictation::recording_error(s, None).or(note);
     if !s.accepts_attachments() && note.is_none() { return composer; }
     let mut stack = col()
         .key("composer-files")
@@ -193,8 +197,13 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
 }
 
 pub(super) fn draft_strip(s: &State, c: &Colors, width: f32) -> Option<El> {
-    let entries = s.attachments.entries(&s.page);
-    if !s.accepts_attachments() || entries.is_empty() { return None; }
+    let entries = if s.show_groups {
+        s.group_chat.photos.entries(s.group_chat.room.as_ref()?)
+    } else {
+        if !s.accepts_attachments() { return None; }
+        s.attachments.entries(&s.page)
+    };
+    if entries.is_empty() { return None; }
     let limit = (width - 2. * DRAFT_INSET).max(1.);
     let mut strip_width = (entries.len() - 1) as f32 * DRAFT_GAP;
     let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
@@ -286,6 +295,10 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
             size if size.is_empty() => ("Uploading…".to_owned(), c.muted),
             size => (format!("Uploading… {size}"), c.muted),
         },
+        DraftStatus::Ready(a) if a.mime_type == "audio/wav" && a.name.starts_with("Voice ") => {
+            let seconds = a.size_bytes.saturating_sub(44).div_ceil(32_000);
+            (format!("Audio · {}:{:02}", seconds / 60, seconds % 60), c.muted)
+        }
         DraftStatus::Ready(a) => (size_label(a.size_bytes), c.muted),
         DraftStatus::Failed(error) => (error.clone(), c.waiting),
     };
@@ -401,6 +414,10 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
                 .press_on_return()
                 .child(text("Retry").font(NAME).color(c.action))
                 .on_press(move |s: &mut State| {
+                    if s.show_groups && let Some(room) = &s.group_chat.room {
+                        s.group_chat.photos.retry(room, &id, &s.host, s.wake.as_ref());
+                        return;
+                    }
                     let page = s.page.clone();
                     s.attachments.retry(&page, &id, &s.host, s.wake.as_ref());
                 }),
@@ -415,6 +432,11 @@ fn remove_draft_button(item: &DraftAttachment, c: &Colors) -> El {
     small_button(key.clone(), format!("Remove {}", item.name), c)
         .focus_border(c.accent)
         .on_press_tx(move |s: &mut State, tx| {
+            if s.show_groups && let Some(room) = &s.group_chat.room {
+                s.group_chat.photos.remove(room, &id, &s.host);
+                tx.focus("group-input", false);
+                return;
+            }
             let page = s.page.clone();
             s.attachments.remove(&page, &id, &s.host);
             if s.attachments.entries(&page).is_empty() {
@@ -804,11 +826,12 @@ mod tests {
             let [x, y, w, h] = finished;
             assert!(x >= 20. && x + w <= viewport.0 - 20. && y >= 36. && y + h <= viewport.1 - 36.);
             assert!(w <= 744. && h <= 708.);
-            if sharp_thumbnail {
-                let [_, _, w, h] = opening_photo.expect("the thumbnail fits at native resolution");
+            if warm {
+                let [_, _, w, h] = opening_photo.expect("a cached thumbnail appears immediately");
                 assert!(w * scale <= 282. && h * scale <= 352.);
+                if sharp_thumbnail { assert!((h - 340.).abs() < 1.); }
             } else {
-                assert!(opening_photo.is_none(), "show loading until the image can fit without enlarging the thumbnail");
+                assert!(opening_photo.is_none(), "show loading without a cached thumbnail");
             }
             if success {
                 assert_eq!(rt.state.media.viewer.as_ref().unwrap().picture.as_ref().unwrap().size(), Some([1000, 1250]));

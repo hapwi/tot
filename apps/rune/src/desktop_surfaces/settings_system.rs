@@ -66,10 +66,7 @@ pub fn settings_host_devices_body<S: 'static>(
                     write,
                     c,
                     host,
-                    can_manage_host,
-                    remote_ready,
-                    host_label,
-                    busy,
+                    NetworkStatus { can_manage_host, remote_ready, host_label, busy },
                 ));
             }
 
@@ -127,11 +124,7 @@ pub fn settings_host_devices_body<S: 'static>(
             if active_devices.is_empty() {
                 card = card.child(
                     txt(
-                        if remote_ready {
-                            "No paired devices."
-                        } else {
-                            "No paired devices."
-                        },
+                        "No paired devices.",
                         META,
                         c.secondary,
                     )
@@ -214,13 +207,15 @@ pub fn settings_host_devices_body<S: 'static>(
                         };
                         card = card.child(confirm_bar(
                             &format!("device-revoke-confirm-{}", device.device_id),
-                            &prompt,
-                            if is_mine {
+                            super::ui::ConfirmText {
+                                    prompt: &prompt,
+                                    confirm_label: if is_mine {
                                 "Unpair device"
                             } else {
                                 "Revoke device"
                             },
-                            if is_mine { "Keep paired" } else { "Cancel" },
+                                    cancel_label: if is_mine { "Keep paired" } else { "Cancel" },
+                                },
                             true,
                             busy,
                             c,
@@ -423,9 +418,11 @@ pub fn settings_host_devices_body<S: 'static>(
                     let slot_go = env.key.clone();
                     card = card.child(confirm_bar(
                         &format!("env-remove-confirm-{}", env.key),
-                        &format!("Remove remote environment \"{}\"?", env.label),
-                        "Remove",
-                        "Cancel",
+                        super::ui::ConfirmText {
+                                prompt: &format!("Remove remote environment \"{}\"?", env.label),
+                                confirm_label: "Remove",
+                                cancel_label: "Cancel",
+                            },
                         true,
                         busy,
                         c,
@@ -496,9 +493,11 @@ pub fn settings_host_devices_body<S: 'static>(
                         let hid_go = host.id.clone();
                         links_card = links_card.child(confirm_bar(
                             &format!("host-link-remove-confirm-{}", host.id),
-                            &format!("Remove linked Tot host \"{}\"?", host.label),
-                            "Remove",
-                            "Keep",
+                            super::ui::ConfirmText {
+                                    prompt: &format!("Remove linked Tot host \"{}\"?", host.label),
+                                    confirm_label: "Remove",
+                                    cancel_label: "Keep",
+                                },
                             true,
                             busy,
                             c,
@@ -585,15 +584,19 @@ fn paired_ago(at_ms: u64, now_ms: u64) -> String {
     }
 }
 
+struct NetworkStatus<'a> {
+    can_manage_host: bool,
+    remote_ready: bool,
+    host_label: &'a str,
+    busy: bool,
+}
+
 fn host_network_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     host: &HostMachineInfo,
-    can_manage_host: bool,
-    remote_ready: bool,
-    host_label: &str,
-    busy: bool,
+    NetworkStatus { can_manage_host, remote_ready, host_label, busy }: NetworkStatus<'_>,
 ) -> El {
     let mut card = col()
         .key("host-network-card")
@@ -1364,7 +1367,7 @@ fn client_self_update_section<S: 'static>(
                     !can_read || checking,
                     c,
                     move |root: &mut S| write(root).request_client_update_download(),
-                ).w(156.))
+                ).min_w(164.))
             }
         }
         ClientUpdatePhase::Ready { .. } if !s.client_update_confirm_install && s.fleet.confirm.is_none() && !s.fleet_busy() => {
@@ -1382,7 +1385,7 @@ fn client_self_update_section<S: 'static>(
                 !can_read || checking,
                 c,
                 move |root: &mut S| write(root).request_client_update_download(),
-            ).w(156.))
+            ).min_w(164.))
         }
         ClientUpdatePhase::Error {
             context: ErrorContext::Install,
@@ -1409,7 +1412,7 @@ fn client_self_update_section<S: 'static>(
         .child(row().w_full().flex_wrap().gap(12.).items_start().instant_changes()
             .child(update_glyph(&crate::hugeicons::LAPTOP, c))
             .child(col().grow(1.).min_w(160.).gap(6.)
-                .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
+                .child(txt(&heading, LABEL, c.secondary).w_full().wrap().help(env.verification_summary.clone()))
                 .child(desktop_update_status(s, c).w_full()))
             .children(action.map(|action| action.self_center())));
 
@@ -1437,9 +1440,11 @@ fn client_self_update_section<S: 'static>(
         };
         Some(confirm_bar(
             "client-updates-install-confirm",
-            &prompt,
-            "Install & relaunch",
-            "Cancel",
+            super::ui::ConfirmText {
+                    prompt: &prompt,
+                    confirm_label: "Install & relaunch",
+                    cancel_label: "Cancel",
+                },
             false,
             false,
             c,
@@ -1476,17 +1481,17 @@ fn update_notes_panel<S: 'static>(
     c: &ThemeColors,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
 ) -> El {
-    let mut content = col().w_full().gap(12.).padding(10.);
+    let mut content = col().w_full().gap(12.).padding(12.);
     if let Some(history) = history {
         if let Some(notice) = &history.notice {
             content = content.child(txt(notice, META, c.secondary).w_full().wrap().role("status").label(notice));
         }
         for (index, section) in history.sections.iter().enumerate() {
-            let mut release = col().w_full().gap(6.)
-                .children((index > 0).then(|| el().w_full().h(1.).fill(c.edge_soft)))
-                .child(txt(&section.title, LABEL, c.text).w_full().wrap().role("heading").level(3));
+            let mut release = col().w_full().gap(8.)
+                .children((index > 0).then(|| el().w_full().h(1.).fill(super::ui::hairline(c))))
+                .child(txt(&section.title, SETTINGS_HEADING, c.text).w_full().wrap().role("heading").level(3));
             if let Some(notes) = &section.notes {
-                let mut list = col().w_full().gap(5.).role("list").label(&section.title);
+                let mut list = col().w_full().gap(7.).role("list").label(&section.title);
                 for item in &notes.items {
                     list = list.child(row().w_full().gap(8.).items_start().role("listitem").label(item)
                         .child(txt("•", BODY, c.secondary).w(10.).a11y_hidden())
@@ -1585,12 +1590,11 @@ fn settings_notes_inset<S: 'static>(
     if earlier.is_none() && !history.sections.iter().any(|section| section.notes.is_some() || section.full_notes_url.is_some()) {
         return history.notice.as_deref().map(compact_status);
     }
-    let heading = txt("What’s new", SETTINGS_HEADING, c.text).w_full().wrap().role("heading").level(2);
+    let heading = txt("What’s new", super::ui::SECTION_TITLE, c.text).w_full().wrap().role("heading").level(2);
     Some(well_box(col().key(key).w_full()
-        .child(row().w_full().px(10.).py(8.).border_sides([0., 0., 1., 0.], c.edge_soft).child(heading))
+        .child(row().w_full().px(12.).py(9.).border_sides([0., 0., 1., 0.], super::ui::hairline(c)).child(heading))
         .child(update_notes_panel::<S>(format!("{key}-scroll"), Some(history), false, |_: &mut S| {}, 200., c, write))
-        .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
-        .fill(c.card.mix(c.well, 0.45)))
+        .children(earlier.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.))
 }
 
 pub(super) fn desktop_notes_disclosure<S: 'static>(
@@ -1623,7 +1627,8 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
     let panel = open.then(|| update_notes_panel::<S>(
         format!("{key}-scroll"), history, pending,
         move |root: &mut S| write(root).open_latest_notes(), 175., c, write,
-    ).min_h(0.).shrink().scroll_edge_fade(12.).border_sides([1., 0., 0., 0.], c.edge_soft));
+    ).min_h(0.).shrink().scroll_edge_fade(12.).fill(c.settings_inset_fill())
+        .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
     let earlier = open.then(|| earlier_desktop_notes(key, s, history, write, c)).flatten();
     let stable_version_unavailable = offer.snapshot.is_some() && offer.stable_label_version.is_none();
     Some(col().w_full().min_h(0.).shrink().gap(6.).children(stable_version_unavailable.then(||
@@ -1653,7 +1658,9 @@ pub(super) fn host_notes_disclosure<S: 'static>(
         let (key, installed, target) = (key.clone(), installed.clone(), target.clone());
         move |root: &mut S| write(root).load_host_update_notes(key.clone(), installed.clone(), target.clone())
     };
-    let panel = open.then(|| update_notes_panel::<S>(format!("{key}-scroll"), history, pending, retry, height, c, write).border(1., c.edge_soft));
+    let panel = open.then(|| well_box(
+        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, retry, height, c, write), c, 8.,
+    ));
     col().w_full().gap(6.)
         .child(row().w_full().child(secondary_button(key.clone(), "What’s new", open, false, c,
             move |root: &mut S| write(root).toggle_host_update_notes(key.clone(), installed.clone(), target.clone()))
@@ -1686,7 +1693,8 @@ pub(super) fn settings_updates_actions<S: 'static>(
         .children(update_all)
         .child(secondary_button("client-updates-check".into(), if checking { "Checking…" } else { "Check for updates" },
             false, busy || !s.scopes().can_read, c,
-            move |root: &mut S| write(root).refresh_update_page()).w(140.))
+            move |root: &mut S| write(root).refresh_update_page())
+            .min_w(164.).keyboard_focus_only().preserve_focus_on_press(true))
 }
 
 pub fn settings_updates_body<S: 'static>(
@@ -1728,8 +1736,11 @@ pub fn settings_updates_body<S: 'static>(
             "Update and restart these devices?\n{targets}\n{}",
             super::fleet::NO_REMOTE_CLIENT_CONTROLLER_NOTE
         );
-        body = body.child(confirm_bar("updates-install", &prompt,
-            "Update and restart", "Cancel", false, working, c,
+        body = body.child(confirm_bar("updates-install", super::ui::ConfirmText {
+                prompt: &prompt,
+                confirm_label: "Update and restart",
+                cancel_label: "Cancel",
+            }, false, working, c,
             move |root: &mut S| write(root).fleet.confirm = None, move |root: &mut S| write(root).confirm_plan()));
     }
     if let Some(run) = &s.fleet.run {
@@ -1865,7 +1876,7 @@ pub fn settings_updates_body<S: 'static>(
             else if needs_update { ("Update available", c.action) }
             else { ("Up to date", c.working) };
         let info = col().grow(1.).min_w(160.).gap(6.)
-            .child(txt(&heading, LABEL, c.secondary).w_full().wrap())
+            .child(txt(heading, LABEL, c.secondary).w_full().wrap())
             .child(col().w_full().gap(2.)
                 .child(row().w_full().gap(7.).items_center()
                     .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())

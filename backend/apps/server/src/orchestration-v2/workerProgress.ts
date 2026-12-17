@@ -1,4 +1,4 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem, OrchestratorMcpThreadTimelineItem } from "@t3tools/contracts";
 import {
   WORKER_DETAIL_LIMIT,
   WORKER_INPUT_LIMIT,
@@ -23,7 +23,7 @@ export function isWorkerMessageCandidate({ item }: { item: { type: Orchestration
 }
 
 export function isWorkerConversation({ item }: {
-  item: { type: OrchestrationV2TurnItem["type"]; createdBy?: string | null };
+  item: { type: OrchestrationV2TurnItem["type"]; createdBy?: string | null | undefined };
 }): boolean {
   return item.type === "assistant_message" || (item.type === "user_message" && item.createdBy !== "system");
 }
@@ -378,7 +378,7 @@ function inputFields(label: string, value: string | undefined) {
   };
 }
 
-export function workerProgressDetail(item: OrchestrationV2TurnItem) {
+export function workerProgressDetail(item: OrchestrationV2TurnItem): OrchestratorMcpThreadTimelineItem["workerDetail"] {
   const display = (label: string, value: string, tail = false, extra: Record<string, unknown> = {}) => ({
     label, state: "visible" as const, ...extra, ...workerActivityText(value, WORKER_DETAIL_LIMIT, tail),
   });

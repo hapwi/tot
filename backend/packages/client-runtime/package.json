@@ -430,7 +430,7 @@
   },
   "scripts": {
     "typecheck": "tsc-rs --noEmit",
-    "test": "vp test run"
+    "test": "node ../../scripts/run-package-tests.mjs"
   },
   "dependencies": {
     "@pierre/diffs": "catalog:",

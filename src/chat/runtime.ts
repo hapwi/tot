@@ -148,7 +148,7 @@ async function verifyDistribution(
     Array.from({ length: Math.min(16, files.length) }, async () => {
       try {
         while (!stopped && files.length) {
-          const entry = files.shift();
+          const entry = files.pop();
           if (!entry) break;
           if (sha(await readFile(join(artifact.distribution, entry[0]))) !== entry[1])
             throw new Error("A pinned Tot Chat runtime file changed.");
@@ -256,6 +256,20 @@ export class TotChatRuntime {
     if (current !== artifact.sourceCommit)
       throw new Error("The Tot Chat artifact is from another source commit.");
     const saved = this.store.get("chat-t3-runtime");
+    const bundledManifest = join(this.root, "out/tot-chat-artifact.json");
+    // Fresh packaged setup follows the installer. Keep that same verified engine rather
+    // than replacing its live service with a second, private copy of the bundle.
+    const reuseInstalledBundle =
+      !update &&
+      packaged &&
+      saved?.phase === "ready" &&
+      saved.sourceCommit === artifact.sourceCommit &&
+      saved.distributionSha256 === artifact.distributionSha256 &&
+      saved.distribution === artifact.distribution &&
+      saved.manifestPath === bundledManifest &&
+      saved.entry === artifact.entry &&
+      saved.entrySha256 === artifact.entrySha256;
+    const useBundledDistribution = bundledDistribution || reuseInstalledBundle;
     const updateReceipt = update ? await this.updateBoundary(saved) : null;
     const port = chatBackendPort(),
       endpoint = `http://127.0.0.1:${port}`;
@@ -293,13 +307,13 @@ export class TotChatRuntime {
     await writeSessionInstructions({ instructionsFile, workspace }, policy);
     // The host installer already retained the whole versioned bundle outside the app.
     // Start its engine directly instead of copying all dependencies into private state again.
-    const installedDistribution = bundledDistribution
+    const installedDistribution = useBundledDistribution
       ? artifact.distribution
       : join(owned, "runtimes", artifact.distributionSha256);
-    const manifestPath = bundledDistribution
-      ? join(this.root, "out/tot-chat-artifact.json")
+    const manifestPath = useBundledDistribution
+      ? bundledManifest
       : join(installedDistribution, "runtime-files.json");
-    let installed = bundledDistribution;
+    let installed = useBundledDistribution;
     try {
       await readFile(manifestPath);
       installed = true;
@@ -324,7 +338,7 @@ export class TotChatRuntime {
       await rename(staging, installedDistribution);
     }
     const entry = join(installedDistribution, artifact.entryRelative);
-    if (!bundledDistribution)
+    if (!useBundledDistribution)
       await verifyDistribution({ ...artifact, distribution: installedDistribution });
     const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
     const browserRuntime = await snapshotChatBridge(
@@ -451,6 +465,15 @@ export class TotChatRuntime {
       await serviceReload();
     }
     const { files: _files, links: _links, ...metadata } = artifact;
+    const keepReady =
+      reuseInstalledBundle &&
+      previous === text &&
+      saved.unitPath === unitPath &&
+      saved.unitSha256 === sha(Buffer.from(text)) &&
+      saved.executable === executable &&
+      saved.executableSha256 === sha(Buffer.from(launcher)) &&
+      saved.endpoint === endpoint &&
+      Boolean(saved.environmentId);
     this.store.set("chat-t3-runtime", {
       ...saved,
       ...metadata,
@@ -471,7 +494,7 @@ export class TotChatRuntime {
       secretFile,
       instructionHash: policy.hash,
       instructionVersion: policy.version,
-      phase: "installed",
+      phase: keepReady ? "ready" : "installed",
     });
     if (updateReceipt)
       this.store.set(`chat-runtime-update:${artifact.sourceCommit}`, {
@@ -522,7 +545,7 @@ export class TotChatRuntime {
       } catch (error) {
         if (errorMessage(error).includes("environment identity")) throw error;
       }
-      await delay(Math.max(0, Math.min(250, readyBy - Date.now())));
+      await delay(Math.max(0, Math.min(100, readyBy - Date.now())));
     }
     throw new Error(
       "Tot Chat was installed but its environment descriptor is not ready. No coordinator cutover occurred.",
@@ -717,7 +740,7 @@ async function waitForChatEngine(runtime: ChatRuntimeRecord, signal?: AbortSigna
   const descriptor = new URL("/.well-known/t3/environment", origin);
   // A supervisor acknowledges spawn, not readiness. It owns process restarts;
   // intake waits independently so a slow engine doesn't block host identity or the window.
-  for (let retry = 250; ; retry = Math.min(retry * 2, 5000)) {
+  for (let retry = 100; ; retry = Math.min(retry * 2, 1000)) {
     signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(2000);
     const attempt = signal ? AbortSignal.any([signal, timeout]) : timeout;

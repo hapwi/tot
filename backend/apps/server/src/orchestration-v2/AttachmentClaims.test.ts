@@ -118,7 +118,7 @@ describe("AttachmentClaims", () => {
         const attachment = claimed.attachments[index]!;
         expect(attachmentIsPendingUpload(attachment)).toBe(false);
         expect(parseThreadSegmentFromAttachmentId(attachment.id)).toBe("thread-claims-1");
-        expect(Schema.decodeUnknownSync(ChatAttachment)(JSON.parse(JSON.stringify(attachment))))
+        expect(yield* Schema.decodeUnknownEffect(ChatAttachment)(JSON.parse(JSON.stringify(attachment))))
           .toHaveProperty("claimedUploadId", upload.id);
         expect(NodeFS.existsSync(claimed.claimedPaths[index]!)).toBe(true);
       }
@@ -144,9 +144,10 @@ describe("AttachmentClaims", () => {
       });
       expect(claimed.attachments[0]).toBe(stored);
       expect(claimed.claimedPaths).toHaveLength(0);
+      const forgedFile = { ...stored, claimedUploadId: ChatAttachmentId.make(createPendingAttachmentId()) };
       const forged = yield* claimPendingAttachments({
         threadId: "thread-claims-2",
-        attachments: [{ ...stored, claimedUploadId: ChatAttachmentId.make(createPendingAttachmentId()) }],
+        attachments: [forgedFile],
       });
       expect(forged.attachments[0]).toEqual(stored);
     }).pipe(Effect.provide(layerTest)),

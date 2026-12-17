@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { legacyThreadReplyKey } from "../web/src/lib/thread-reply.ts";
+
 import {
   messageReply,
   replyContextForProvider,
@@ -8,7 +8,7 @@ import {
   replyRecord,
   stripReplyLink,
   withReplyLink,
-} from "../web/src/lib/chat/reply-context.ts";
+} from "../native-viewers/src/lib/chat/reply-context.ts";
 
 const reply = replyRecord({
   environmentId: "native",
@@ -16,13 +16,6 @@ const reply = replyRecord({
   messageId: "result",
   runId: "run",
   text: "Ready for review",
-});
-
-test("earlier worker drafts keep their exact environment and thread scoped recovery key", () => {
-  assert.equal(
-    legacyThreadReplyKey({ environmentId: "native", threadId: "tot-main" }, reply),
-    'tot:thread-reply:["native","tot-main","native","worker"]',
-  );
 });
 
 test("a sent reply retains its exact quote through optimistic send and saved history", () => {

@@ -26,7 +26,6 @@ const META: TextStyle = TextStyle::new(11.5, 400.).lh(16.);
 const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
 const TAB: TextStyle = TextStyle::new(12., 500.).lh(16.);
 const MONO: TextStyle = TextStyle::new(11., 400.).lh(16.).mono();
-const CODE: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
 
 const ICON_CHECK: Icon = Icon {
     name: "wap-check",
@@ -399,18 +398,25 @@ pub fn brief_view<S: 'static>(
                 })),
         );
     }
-    body = brief_sections(body, tab_id, brief, &title, extra.artifact_loading.as_deref(),
-        extra.artifact_error.as_deref(), c, narrow, get_mut);
+    body = brief_sections(body, tab_id, brief, BriefHeader {
+            title: &title,
+            artifact_loading: extra.artifact_loading.as_deref(),
+            artifact_error: extra.artifact_error.as_deref(),
+        }, c, narrow, get_mut);
     scroll(body)
+}
+
+struct BriefHeader<'a> {
+    title: &'a str,
+    artifact_loading: Option<&'a str>,
+    artifact_error: Option<&'a str>,
 }
 
 fn brief_sections<S: 'static>(
     mut body: El,
     tab_id: u64,
     brief: &Brief,
-    title: &str,
-    artifact_loading: Option<&str>,
-    artifact_error: Option<&str>,
+    BriefHeader { title, artifact_loading, artifact_error }: BriefHeader<'_>,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
@@ -1140,14 +1146,18 @@ fn pull_request_overview<S: 'static>(
     )
 }
 
+struct CommentContent<'a> {
+    verb: &'a str,
+    at: &'a str,
+    body: &'a str,
+    tone: Option<Color>,
+}
+
 fn comment_card<S: 'static>(
     key: String,
     person: Option<&Person>,
     avatars: &PullAvatars,
-    verb: &str,
-    at: &str,
-    body: &str,
-    tone: Option<Color>,
+    CommentContent { verb, at, body, tone }: CommentContent<'_>,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
@@ -1216,10 +1226,7 @@ fn conversation<S: 'static>(
             "pull-opened".into(),
             summary.author.as_ref(),
             avatars,
-            "opened this",
-            &summary.created_at,
-            &pr.body,
-            None,
+            CommentContent { verb: "opened this", at: &summary.created_at, body: &pr.body, tone: None },
             c,
             narrow,
             get_mut,
@@ -1257,10 +1264,7 @@ fn conversation<S: 'static>(
                 format!("timeline-comment-{id}"),
                 author.as_ref(),
                 avatars,
-                "commented",
-                at,
-                body,
-                None,
+                CommentContent { verb: "commented", at, body, tone: None },
                 c,
                 narrow,
                 get_mut,
@@ -1309,10 +1313,7 @@ fn conversation<S: 'static>(
                         format!("timeline-review-{id}"),
                         author.as_ref(),
                         avatars,
-                        verb,
-                        at,
-                        body,
-                        tone,
+                        CommentContent { verb, at, body, tone },
                         c,
                         narrow,
                         get_mut,

@@ -2,7 +2,10 @@ use super::{Host, HistoryPage};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
+    future::{Future, poll_fn},
+    pin::pin,
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, Ordering}},
+    task::Poll,
     time::Duration,
 };
 
@@ -11,10 +14,12 @@ pub(crate) const PROJECTS: u8 = 2;
 pub(crate) const THREADS: u8 = 4;
 pub(crate) const ACTIVITY: u8 = 8;
 pub(crate) const MAIN_STATUS: u8 = 16;
+pub(crate) const SUGGESTION: u8 = 32;
 
 #[derive(Default)]
 struct Pending {
     flags: AtomicU8,
+    suggestion: Mutex<Option<super::PromptSuggestion>>,
     content_live: AtomicBool,
     /// The event stream is open. Each (re)connect starts with a full `ready` signal.
     connected: AtomicBool,
@@ -23,7 +28,46 @@ struct Pending {
     live: Mutex<Vec<String>>,
 }
 
-pub(crate) struct ChatUpdates(Arc<Pending>);
+pub(crate) struct ChatUpdates {
+    pending: Arc<Pending>,
+    // Dropping the view closes the channel even when no event or heartbeat arrives.
+    _stop: tokio::sync::watch::Sender<()>,
+}
+
+async fn while_subscribed<T>(
+    stop: &mut tokio::sync::watch::Receiver<()>,
+    request: impl Future<Output = T>,
+) -> Option<T> {
+    let mut stop = pin!(stop.changed());
+    let mut request = pin!(request);
+    poll_fn(|cx| {
+        if stop.as_mut().poll(cx).is_ready() {
+            Poll::Ready(None)
+        } else {
+            request.as_mut().poll(cx).map(Some)
+        }
+    }).await
+}
+
+// Keep both streams responsive throughout a normal host replacement. Back off
+// for prolonged outages so a disconnected laptop doesn't keep polling rapidly.
+fn reconnect_delay(failures: u32) -> Duration {
+    Duration::from_millis(match failures {
+        0 => 250,
+        1 => 500,
+        2..=31 => 1_000,
+        32..=46 => 2_000,
+        47..=58 => 5_000,
+        _ => 15_000,
+    })
+}
+
+#[test]
+fn reconnect_stays_prompt_through_host_replacement_then_backs_off() {
+    assert_eq!(reconnect_delay(0), Duration::from_millis(250));
+    assert!((0..47).all(|n| reconnect_delay(n) <= Duration::from_secs(2)));
+    assert_eq!(reconnect_delay(u32::MAX), Duration::from_secs(15));
+}
 
 #[derive(Deserialize)]
 struct HistoryFrame {
@@ -85,6 +129,115 @@ impl ScopedHistory {
     }
 }
 
+const SSE_LINE_LIMIT: usize = 132_000;
+
+fn next_event_line<'a>(buffer: &'a [u8], consumed: &mut usize) -> Result<Option<&'a str>, ()> {
+    let rest = &buffer[*consumed..];
+    let Some(newline) = rest.iter().position(|&byte| byte == b'\n') else {
+        return if rest.len() > SSE_LINE_LIMIT { Err(()) } else { Ok(None) };
+    };
+    if newline >= SSE_LINE_LIMIT {
+        return Err(());
+    }
+    let line = std::str::from_utf8(&rest[..newline]).map_err(|_| ())?;
+    *consumed += newline + 1;
+    Ok(Some(line.trim_end_matches('\r')))
+}
+
+#[test]
+fn event_lines_consume_complete_lines_and_keep_the_split_tail() {
+    let mut buffer = b"id: 1\r\nevent: thread-history-v1\r\ndata: caf\xc3".to_vec();
+    let mut consumed = 0;
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("id: 1")));
+    assert_eq!(
+        next_event_line(&buffer, &mut consumed),
+        Ok(Some("event: thread-history-v1"))
+    );
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    buffer.drain(..consumed);
+    assert_eq!(buffer, b"data: caf\xc3");
+    buffer.extend_from_slice(b"\xa9\r\n\r\n");
+    consumed = 0;
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("data: café")));
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("")));
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    assert_eq!(consumed, buffer.len());
+}
+
+#[test]
+fn event_line_limit_applies_after_previous_lines_in_the_same_chunk() {
+    let mut buffer = b"id: 1\n".to_vec();
+    buffer.resize(buffer.len() + SSE_LINE_LIMIT - 1, b'x');
+    let mut consumed = 0;
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(Some("id: 1")));
+    assert_eq!(next_event_line(&buffer, &mut consumed), Ok(None));
+    buffer.push(b'\n');
+    assert_eq!(
+        next_event_line(&buffer, &mut consumed).unwrap().unwrap().len(),
+        SSE_LINE_LIMIT - 1
+    );
+
+    let mut consumed = 0;
+    let mut at_limit = vec![b'x'; SSE_LINE_LIMIT];
+    assert_eq!(next_event_line(&at_limit, &mut consumed), Ok(None));
+    at_limit.push(b'\n');
+    assert_eq!(next_event_line(&at_limit, &mut consumed), Err(()));
+}
+
+#[test]
+fn switching_threads_releases_a_silent_sse_connection_without_waiting_for_heartbeat() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        time::Instant,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (closing, close_time) = mpsc::channel();
+    let served = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("threadId=first-project"));
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() <= 2 { break; }
+        }
+        stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: one heartbeat\n\n",
+        ).unwrap();
+        // No new frame until after the test. A switch must cancel the blocked body read.
+        stream.set_read_timeout(Some(Duration::from_millis(750))).unwrap();
+        let result = stream.read(&mut [0]);
+        closing.send((Instant::now(), result)).unwrap();
+    });
+    let host = Host::new(
+        super::Connection { endpoint, instance_id: String::new(), access_token: String::new() },
+        None,
+    ).unwrap();
+    let updates = ChatUpdates::for_thread(host, Arc::new(|| {}), "first-project".into(), None, true, false).unwrap();
+    let started = Instant::now();
+    while !updates.connected() {
+        assert!(started.elapsed() < Duration::from_secs(2), "fixture never opened its SSE feed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let dropped = Instant::now();
+    drop(updates);
+    let (closed_at, read) = close_time.recv_timeout(Duration::from_secs(2)).unwrap();
+    served.join().unwrap();
+    println!("dropped scoped SSE socket after {} ms", closed_at.saturating_duration_since(dropped).as_millis());
+    assert!(
+        matches!(read, Ok(0))
+            || read.as_ref().is_err_and(|error| matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            )),
+        "old thread was still connected after switching: {read:?}",
+    );
+}
+
 fn replaces_history(previous: &[(u64, String)], current: &[(u64, String)]) -> bool {
     let Some((end, _)) = previous.last() else { return false };
     let Some((first, _)) = current.first() else { return true };
@@ -107,8 +260,9 @@ impl ChatUpdates {
     fn connect(host: Host, wake: rune::Waker, scope: Option<(String, Option<String>, bool, bool)>) -> Option<Self> {
         let pending = Arc::new(Pending::default());
         let owner = Arc::downgrade(&pending);
+        let (stop, mut stopped) = tokio::sync::watch::channel(());
         std::thread::Builder::new().name("tot-chat-updates".into()).spawn(move || {
-            let mut retry = 1;
+            let mut retry = 0;
             let mut observed = Vec::new();
             while owner.strong_count() > 0 {
                 let mut request = if let Some((thread, environment, project, messages_first)) = &scope {
@@ -118,6 +272,7 @@ impl ChatUpdates {
                         request.query(&[("environmentId", environment)])
                     } else {
                         let request = if *messages_first { request.query(&[("detail", "messages")]) } else { request };
+                        let request = if *project { request.query(&[("suggestions", "1")]) } else { request };
                         request.query(&[("content", "recent"), ("delta", "1"), ("view", if *project { "messages" } else { "worker-progress" })])
                     }
                 } else {
@@ -133,7 +288,7 @@ impl ChatUpdates {
                     request = request.header("x-tot-instance", &host.instance);
                 }
                 let Some(runtime) = crate::worker_history::history_runtime() else { break };
-                let live_response = runtime.block_on(async {
+                let Some(live_response) = runtime.block_on(while_subscribed(&mut stopped, async {
                     let response = request.send().await.ok()?;
                     if !response.status().is_success() { return None; }
                     let instance_matches = host.instance.is_empty()
@@ -143,7 +298,7 @@ impl ChatUpdates {
                         return None;
                     }
                     Some(response)
-                });
+                })) else { return };
                 if let Some(mut response) = live_response {
                     if let Some(pending) = owner.upgrade() { pending.connected.store(true, Ordering::Release); }
                     let mut buf: Vec<u8> = Vec::new();
@@ -151,21 +306,37 @@ impl ChatUpdates {
                     let mut compact = ScopedHistory::default();
                     let mut history_data = None;
                     let mut thread_event = false;
+                    let mut suggestion_event = false;
                     'stream: loop {
-                        let chunk = match runtime.block_on(response.chunk()) {
-                            Ok(Some(bytes)) => bytes,
+                        let chunk = match runtime.block_on(while_subscribed(&mut stopped, response.chunk())) {
+                            Some(Ok(Some(bytes))) => bytes,
+                            None => return,
                             _ => break,
                         };
                         buf.extend_from_slice(&chunk);
-                        if buf.len() > 132_000 && !buf.contains(&b'\n') { break; }
-                        while let Some(newline) = buf.iter().position(|&b| b == b'\n') {
-                            if newline >= 132_000 { break 'stream; }
-                            let raw_line: Vec<u8> = buf.drain(..=newline).collect();
-                            let Ok(line) = std::str::from_utf8(&raw_line) else { break 'stream; };
+                        let mut consumed = 0;
+                        loop {
+                            let line = match next_event_line(&buf, &mut consumed) {
+                                Ok(Some(line)) => line,
+                                Ok(None) => break,
+                                Err(()) => break 'stream,
+                            };
                             let Some(pending) = owner.upgrade() else { return };
-                            let line = line.trim_end_matches(['\n', '\r']);
                             if history_event.is_some() && let Some(data) = line.strip_prefix("data: ") {
                                 history_data = Some(data.to_owned());
+                                continue;
+                            }
+                            if line == "event: prompt-suggestion" {
+                                suggestion_event = true;
+                                continue;
+                            }
+                            if suggestion_event {
+                                if let Some(data) = line.strip_prefix("data: ") {
+                                    *pending.suggestion.lock().unwrap() = serde_json::from_str(data).ok();
+                                    pending.flags.fetch_or(SUGGESTION, Ordering::AcqRel);
+                                    wake();
+                                }
+                                if line.is_empty() { suggestion_event = false; }
                                 continue;
                             }
                             if scope.is_none() && line == "event: thread" {
@@ -214,7 +385,7 @@ impl ChatUpdates {
                                 latest.1 |= reset;
                                 drop(latest);
                                 pending.content_live.store(true, Ordering::Release);
-                                retry = 1;
+                                retry = 0;
                                 wake();
                                 continue;
                             }
@@ -232,40 +403,59 @@ impl ChatUpdates {
                                 pending.history.lock().unwrap().0 = None;
                                 pending.content_live.store(false, Ordering::Release);
                             }
-                            retry = 1;
+                            retry = 0;
                             if pending.flags.fetch_or(flags, Ordering::AcqRel) & flags != flags { wake(); }
+                        }
+                        if consumed != 0 {
+                            buf.drain(..consumed);
                         }
                     }
                 }
                 if let Some(pending) = owner.upgrade() { pending.connected.store(false, Ordering::Release); }
                 if let Some(pending) = owner.upgrade() && scope.is_some() {
+                    if pending.suggestion.lock().unwrap().take().is_some() {
+                        pending.flags.fetch_or(SUGGESTION, Ordering::AcqRel);
+                        wake();
+                    }
                     pending.history.lock().unwrap().0 = None;
                     pending.content_live.store(false, Ordering::Release);
                     if pending.flags.fetch_or(THREADS, Ordering::AcqRel) & THREADS == 0 { wake(); }
                 }
                 if owner.strong_count() == 0 { break; }
-                std::thread::sleep(Duration::from_secs(retry));
-                retry = (retry * 2).min(30);
+                let delay = reconnect_delay(retry);
+                if runtime.block_on(while_subscribed(&mut stopped, async {
+                    tokio::time::sleep(delay).await;
+                })).is_none() {
+                    return;
+                }
+                retry = retry.saturating_add(1);
             }
         }).ok()?;
-        Some(Self(pending))
+        Some(Self { pending, _stop: stop })
     }
 
     pub(crate) fn take(&self, flag: u8) -> bool {
-        self.0.flags.fetch_and(!flag, Ordering::AcqRel) & flag != 0
+        self.pending.flags.fetch_and(!flag, Ordering::AcqRel) & flag != 0
     }
-    pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.0.history.lock().unwrap()) }
+    pub(crate) fn suggestion(&self) -> Option<super::PromptSuggestion> {
+        self.pending.suggestion.lock().unwrap().clone()
+    }
+    pub(crate) fn history(&self) -> (Option<HistoryPage>, bool) { std::mem::take(&mut *self.pending.history.lock().unwrap()) }
     /// Live thread frames received since the last call, oldest first.
-    pub(crate) fn live_frames(&self) -> Vec<String> { std::mem::take(&mut *self.0.live.lock().unwrap()) }
-    pub(crate) fn content_live(&self) -> bool { self.0.content_live.load(Ordering::Acquire) }
-    pub(crate) fn connected(&self) -> bool { self.0.connected.load(Ordering::Acquire) }
+    pub(crate) fn live_frames(&self) -> Vec<String> { std::mem::take(&mut *self.pending.live.lock().unwrap()) }
+    pub(crate) fn content_live(&self) -> bool { self.pending.content_live.load(Ordering::Acquire) }
+    pub(crate) fn connected(&self) -> bool { self.pending.connected.load(Ordering::Acquire) }
+    #[cfg(test)]
+    pub(crate) fn set_suggestion_for_test(&self, hint: Option<super::PromptSuggestion>) {
+        *self.pending.suggestion.lock().unwrap() = hint;
+    }
     #[cfg(test)]
     pub(crate) fn detached_for_test(connected: bool) -> Self {
         let pending = Pending::default();
         pending.connected.store(connected, Ordering::Release);
-        Self(Arc::new(pending))
+        Self { pending: Arc::new(pending), _stop: tokio::sync::watch::channel(()).0 }
     }
     pub(crate) fn pending(&self, flags: u8) -> bool {
-        self.0.flags.load(Ordering::Acquire) & flags != 0
+        self.pending.flags.load(Ordering::Acquire) & flags != 0
     }
 }

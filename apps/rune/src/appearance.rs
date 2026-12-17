@@ -210,6 +210,8 @@ pub struct AppearanceStore {
     host: AppearancePreference,
     device_override: Option<AppearancePreference>,
     storage_path: Option<PathBuf>,
+    inter: bool,
+    font_changed: bool,
 }
 
 impl Default for AppearanceStore {
@@ -218,7 +220,34 @@ impl Default for AppearanceStore {
     }
 }
 
+pub fn read_inter(path: &Path) -> bool {
+    fs::read_to_string(path.with_extension("font")).map_or(true, |s| s != "OpenMono")
+}
+
 impl AppearanceStore {
+    pub fn uses_inter(&self) -> bool { self.inter }
+
+    pub fn take_font_change(&mut self) -> bool { std::mem::take(&mut self.font_changed) }
+
+    pub fn set_inter(&mut self, inter: bool) -> Result<(), String> {
+        if inter == self.inter { return Ok(()); }
+        if let Some(path) = &self.storage_path {
+            let path = path.with_extension("font");
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+            }
+            let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            if fs::write(&tmp, if inter { "Inter" } else { "OpenMono" })
+                .and_then(|_| fs::rename(&tmp, &path)).is_err() {
+                let _ = fs::remove_file(tmp);
+                return Err("Couldn’t save this computer’s font.".into());
+            }
+        }
+        self.inter = inter;
+        self.font_changed = true;
+        Ok(())
+    }
+
     pub fn new(storage_path: Option<PathBuf>) -> Self {
         let device_override = storage_path
             .as_deref()
@@ -226,6 +255,8 @@ impl AppearanceStore {
         Self {
             host: storage_path.as_ref().and_then(|p| load_device_override(&p.with_extension("host.json"))).unwrap_or_default(),
             device_override,
+            inter: storage_path.as_deref().is_none_or(read_inter),
+            font_changed: false,
             storage_path,
         }
     }
@@ -418,6 +449,15 @@ pub struct ThemeColors {
 }
 
 impl ThemeColors {
+    pub(crate) fn settings_group_fill(&self) -> Color {
+        self.panel.mix(self.card, 0.72)
+    }
+
+    // Derive the inset from its parent so similar card and well colors still separate.
+    pub(crate) fn settings_inset_fill(&self) -> Color {
+        shift_l(self.settings_group_fill(), if self.dark { -0.065 } else { -0.045 })
+    }
+
     /// Default Tot theme colors for light or dark mode.
     #[allow(dead_code)]
     pub fn new(dark: bool) -> Self {
@@ -467,6 +507,8 @@ impl ThemeColors {
             (chrome, panel)
         };
 
+        let neutral = dark && theme.id == DEFAULT_THEME_ID && !cfg!(target_os = "ios");
+        let chrome = if neutral { shift_l(panel, -0.036) } else { chrome };
         let panel_l = oklab_l(panel);
         let chrome_l = oklab_l(chrome);
 
@@ -520,6 +562,8 @@ impl ThemeColors {
             }
         };
 
+        let raised = if neutral { shift_l(panel, 0.067) } else { raised };
+        let composer = if neutral { shift_l(panel, -0.018) } else { composer };
         let active = if dark {
             let sel_l = oklab_l(p.sidebar_row_selected);
             if sel_l > chrome_l + 0.04 {
@@ -537,6 +581,11 @@ impl ThemeColors {
             shift_l(chrome, -0.022)
         };
 
+        // The dark T3 sidebar has the same selected fill as the inset panel.
+        // Lift the selection above hover while keeping its neutral hue.
+        let active = if neutral || (dark && theme.id == "t3-code") {
+            shift_l(panel, 0.07)
+        } else { active };
         let pill = if dark {
             shift_l(panel, 0.065)
         } else {
@@ -575,7 +624,9 @@ impl ThemeColors {
         // Light mode: darker top edge (`well_top < well < well_rim`).
         // Dark mode: subtle upper contour above the deep well, brighter lower rim (`well < well_top < well_rim`),
         // paired with a deeper top inset shadow (`well_shade`).
-        let well = if dark {
+        let well = if neutral {
+            shift_l(panel, -0.055)
+        } else if dark {
             set_l(chrome, (chrome_l - 0.060).max(0.03))
         } else {
             set_l(chrome, (chrome_l - 0.045).max(0.82))
@@ -669,8 +720,8 @@ impl ThemeColors {
             well_hover,
             well_top,
             well_rim,
-            well_shade: black.alpha(if dark { 0.70 } else { 0.13 }),
-            well_side: black.alpha(if dark { 0.34 } else { 0.05 }),
+            well_shade: black.alpha(if neutral { 0.32 } else if dark { 0.70 } else { 0.13 }),
+            well_side: black.alpha(if neutral { 0.05 } else if dark { 0.34 } else { 0.05 }),
             error: p.error,
             accent: p.accent,
             focus: p.focus,
@@ -989,10 +1040,24 @@ mod tests {
     }
 
     #[test]
+    fn dark_code_surfaces_are_neutral_and_selection_stays_distinct() {
+        let c = ThemeColors::from_theme(theme_by_id("t3-code"), true);
+        for fill in [c.chrome, c.panel, c.card, c.composer, c.active, c.edge, c.raised, c.well, c.message_surface] {
+            assert!((fill.r - fill.b).abs() < 0.001 && (fill.g - fill.b).abs() < 0.001);
+        }
+        assert!(oklab_l(c.active) > oklab_l(c.hover) && c.action.b > c.action.r);
+    }
+
+    #[test]
     fn all_themes_preserve_inset_surface_and_top_bottom_contrast() {
         for theme in bundled_themes() {
             for dark in [false, true] {
                 let c = ThemeColors::from_theme(theme, dark);
+                assert!(
+                    oklab_l(c.settings_group_fill()) - oklab_l(c.settings_inset_fill()) >= 0.04,
+                    "{} (dark={dark}): settings inset blends into its group",
+                    theme.id
+                );
                 let chrome_l = oklab_l(c.chrome);
                 let panel_l = oklab_l(c.panel);
                 let edge_l = oklab_l(c.edge);
@@ -1032,6 +1097,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn desktop_font_is_local_and_applied_once_per_change() {
+        let path = std::env::temp_dir().join(format!("{}.json", uuid::Uuid::new_v4()));
+        let mut store = AppearanceStore::new(Some(path.clone()));
+        assert!(store.uses_inter());
+        store.set_inter(false).unwrap();
+        assert!(store.take_font_change());
+        assert!(!store.take_font_change());
+        let mut loaded = AppearanceStore::new(Some(path.clone()));
+        assert!(!loaded.uses_inter());
+        assert!(!loaded.has_device_override());
+        loaded.set_inter(true).unwrap();
+        assert!(AppearanceStore::new(Some(path.clone())).uses_inter());
+        fs::remove_file(path.with_extension("font")).unwrap();
     }
 
     #[test]

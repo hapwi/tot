@@ -80,6 +80,25 @@ fn team_with_an_empty_roster_shows_an_empty_state_and_closes() {
 }
 
 #[test]
+fn activity_fade_clears_both_panel_edges_and_covers_the_composer_column() {
+    for width in [464., 940., 1480.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Project("project".into());
+        s.rail_hidden = true;
+        s.catalog.project_bots[0].workers = serde_json::from_value(serde_json::json!([
+            {"threadId":"w1","title":"Run checks","status":"running"}
+        ])).unwrap();
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        let [left, _, w, _] = find(&rt, "transcript-stage").unwrap();
+        let [x, _, fade, _] = find(&rt, "composer-activity-backdrop").unwrap();
+        let [start, _, column, _] = find(&rt, "composer").unwrap();
+        assert!(x > left + 1. && x + fade < left + w - 1., "panel rim at {width}");
+        assert!(x <= start && x + fade >= start + column, "column at {width}");
+    }
+}
+
+#[test]
 fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());
@@ -102,7 +121,9 @@ fn project_chat_shows_only_its_executing_workers_above_the_composer() {
     let composer = find(&rt, "composer").unwrap();
     assert_eq!(running.role, "button");
     assert_eq!(running.label.as_deref(), Some("2 workers running. Open project team"));
-    assert!(running.rect[1] >= transcript[1] + transcript[3] - 0.5);
+    let backdrop = find(&rt, "composer-activity-backdrop").unwrap();
+    assert!(running.rect[1] >= backdrop[1] && running.rect[1] >= transcript[1]);
+    assert!(running.rect[1] + running.rect[3] <= backdrop[1] + backdrop[3] + 0.5);
     assert!(running.rect[1] + running.rect[3] <= composer[1] + 0.5);
     assert!(find(&rt, "working-indicator").is_none(), "the project bot is not replying");
     assert!(rt.state.has_visible_working_indicator(), "existing motion clock drives the cue");
@@ -186,6 +207,22 @@ fn worker_mini_chat_keeps_status_in_its_header() {
 }
 
 #[test]
+fn composer_activity_tracks_project_receipts_before_the_catalog_catches_up() {
+    use crate::host::SendPhase;
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.catalog.project_bots[0].working = false;
+    s.track_send("direct".into());
+    assert!(crate::activity::composer_activity(&s).reply == Some(SendPhase::Starting));
+    for phase in [SendPhase::Queued, SendPhase::Working, SendPhase::Unconfirmed] {
+        s.send_started.get_mut(&s.page).unwrap().receipt_phase = Some(phase);
+        assert!(crate::activity::composer_activity(&s).reply == Some(phase));
+    }
+    s.send_started.clear();
+    assert!(crate::activity::composer_activity(&s).reply == None);
+}
+
+#[test]
 fn composer_activity_separates_live_work_and_preserves_layout() {
     use crate::host::{Catalog, CoordinatorSession};
 
@@ -263,8 +300,13 @@ fn composer_activity_separates_live_work_and_preserves_layout() {
         });
         settle(&mut rt);
         assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker running. Open project team"));
-        rt.update(|s, _| s.catalog.project_bots[0].working = true);
+        rt.update(|s, _| {
+            s.catalog.project_bots[0].working = true;
+            s.catalog.project_bots[0].step = Some("Starting a worker…".into());
+            s.catalog.project_bots[0].started_at = Some("2026-01-01T00:00:00Z".into());
+        });
         rt.frame(0.);
+        assert!(find(&rt, "composer-phrase-Starting a worker…").is_some());
         assert_eq!(indicator(&rt).label.as_deref(), Some("1 worker running. Open project team"));
         assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Calendar is working")));
         press(&mut rt, "composer-activity");
@@ -391,7 +433,11 @@ fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
             // Timer stays inside the card right edge even with subagent metadata shown.
             for id in ["w-one", "w-many"] {
                 let card = find(&rt, &format!("{prefix}/{id}")).unwrap();
-                let time = find(&rt, &format!("elapsed/{id}")).unwrap();
+                // The same worker may also appear in the team behind this panel.
+                let key = format!("elapsed/{id}");
+                let time = rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some(&key)
+                    && e.rect[1] >= card[1] && e.rect[1] + e.rect[3] <= card[1] + card[3])
+                    .expect("timer inside the visible card").rect;
                 assert!(
                     time[0] + time[2] <= card[0] + card[2] - 6.,
                     "{prefix}/{id} at {width}: timer {time:?} overflows card {card:?}"
@@ -873,6 +919,26 @@ fn team_starting_worker_keeps_identity_without_a_visual_status() {
         assert!(within_card("6.1 Sol"));
         assert!(!within_card("Starting"));
         assert!(find(&rt, "team-pause/starting").is_some());
+    }
+}
+
+#[test]
+fn team_pause_and_activity_align_with_single_and_wrapped_titles() {
+    for (width, scale) in [(390., 1.), (390., 2.), (900., 1.)] {
+        let mut s = team_inset_fixture();
+        s.show_team = true;
+        let mut rt = Runtime::new(s, view, (width, 740.), Env::new(true, scale));
+        settle(&mut rt);
+        for id in ["build", "review"] {
+            let title = find(&rt, &format!("team-title/{id}")).unwrap();
+            let spinner = find(&rt, &format!("team-working/{id}")).unwrap();
+            let button = find(&rt, &format!("team-pause/{id}")).unwrap();
+            let center = |rect: [f32; 4]| rect[1] + rect[3] / 2.;
+            assert_eq!(center(spinner), center(button));
+            assert!((center(title) - center(button)).abs() <= 0.5);
+            assert!(spinner[0] + spinner[2] <= button[0]);
+            assert!(button[2] >= 24. && button[3] >= 24.);
+        }
     }
 }
 
