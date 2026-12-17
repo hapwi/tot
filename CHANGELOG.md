@@ -17,6 +17,7 @@ Candidate: 2.30.2
 
 ### Improved
 
+- The host loads live-voice code only when a call starts.
 - Conversation search does less work when many long messages match.
 - The desktop browser does less repeated work while keeping multiple tabs open.
 - The desktop chat does less background work while reading and streaming replies.

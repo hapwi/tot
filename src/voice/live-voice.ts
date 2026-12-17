@@ -32,8 +32,8 @@ import {
  */
 import type { OverviewDelivery } from "./call-thread.ts";
 
-export const VOICE_PROTOCOL = "tot-voice-v1";
-export const VOICE_SOCKET_PATH = "/api/voice/socket";
+import { VOICE_PROTOCOL, VOICE_SOCKET_PATH } from "./socket-registry.ts";
+export { VOICE_PROTOCOL, VOICE_SOCKET_PATH };
 export const REALTIME_VOICE = "marin";
 const BYTES_PER_SECOND = 24_000 * 2;
 const SPOKEN_LIMIT = 900;

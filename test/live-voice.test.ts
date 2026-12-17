@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { cardSpeech, speechUnits } from "../src/voice/speakable.ts";
+import { VoiceSocketRegistry } from "../src/voice/socket-registry.ts";
 import { VoiceKey, VOICE_KEY_ENV } from "../src/voice/voice-key.ts";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -287,6 +288,16 @@ async function harness(options: {
   };
   return { chat, calls, latencies, ticket, connect, open, close, upstreams };
 }
+
+test("simultaneous first voice calls share the registry used for upgrades and shutdown", async () => {
+  const registry = new VoiceSocketRegistry();
+  assert.equal(registry.current, undefined);
+  const [first, second] = await Promise.all([registry.ensure(), registry.ensure()]);
+  assert.ok(first instanceof VoiceSockets);
+  assert.strictEqual(first, second);
+  assert.strictEqual(first, registry.current);
+  assert.strictEqual(await registry.ensure(), first);
+});
 
 test("voice sockets require a fresh single-use ticket and the voice protocol", async (t) => {
   const h = await harness();
