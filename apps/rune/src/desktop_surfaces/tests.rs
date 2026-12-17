@@ -2918,6 +2918,16 @@ fn desktop_font_controls_apply_and_reset_without_host_write_access() {
         for font in crate::APP_FONTS { rt.add_font(*font); }
         rt.set_font_families("Inter", "OpenMono");
         rt.frame(0.);
+        let elements = rt.elements();
+        let rect = |key| elements.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+        let [_, row_top, _, row_height] = rect("appearance-thread-font-row");
+        let [_, preview_top, _, _] = rect("appearance-font-live-preview");
+        if narrow {
+            assert!(preview_top >= row_top + row_height, "stack the preview under the font controls");
+        } else {
+            assert!(preview_top < row_top, "put the preview beside the font controls");
+        }
+
         let preview = |rt: &Runtime<HarnessState>, ui, thread| {
             let elements = rt.elements();
             for (key, family) in [

@@ -44,7 +44,7 @@ fn font_preview(interface_inter: bool, thread_inter: bool, c: &ThemeColors) -> E
     let thread = style(thread_inter);
     use crate::hugeicons::{ARROW_UP, MESSAGE_SQUARE_TEXT};
     well_box(
-        col().key("appearance-font-live-preview").w(242.).grow(1.).gap(12.).padding(12.)
+        col().key("appearance-font-live-preview").w(242.).min_w(242.).grow(1.).gap(12.).padding(12.)
             .child(row().w_full().items_center().gap(8.)
                 .child(rune::icon(&MESSAGE_SQUARE_TEXT, 14.).color(c.secondary))
                 .child(txt("Sample conversation", META.family(ui), c.secondary)
@@ -110,7 +110,7 @@ fn typography<S: 'static>(
                 },
             ).help("Restore Inter for the interface and OpenMono for threads.")))
         .child(row().w_full().flex_wrap().gap(10.)
-            .child(preference_group(options, c).w(242.).grow(1.))
+            .child(preference_group(options, c).w(242.).min_w(242.).grow(1.))
             .child(font_preview(interface, thread, c)))
         .child(txt("Fonts stay on this device. Code always uses OpenMono.", META, c.secondary).w_full().wrap())
 }
@@ -215,7 +215,7 @@ pub fn settings_appearance_body<S: 'static>(
             (false, false) => "Not applied",
         };
         gallery = gallery.child(settings_group(
-            col().key(format!("theme-row-{}", theme.id)).w(208.).grow(1.).padding(10.).gap(8.)
+            col().key(format!("theme-row-{}", theme.id)).w(208.).min_w(208.).grow(1.).padding(10.).gap(8.)
                 .child(row().w_full().gap(6.).child(palette_preview(&theme.light)).child(palette_preview(&theme.dark)))
                 .child(row().w_full().items_center().gap(4.).justify_between()
                     .child(txt(&theme.label, LABEL, c.text).key("theme-name").grow(1.).min_w(0.).wrap())
