@@ -35,10 +35,14 @@ const FILE_REFRESH_MS = 5000;
 function useLiveFileRequest<T>(url: string | null) {
   const active = useSurfaceActive();
   const [reloads, setReloads] = useState(0);
-  const [state, setState] = useState<{ key: string; data?: T; error?: string } | null>(null);
-  const key = url === null ? null : `${reloads}:${url}`;
+  const [state, setState] = useState<{
+    url: string;
+    revision: number;
+    data?: T;
+    error?: string;
+  } | null>(null);
   useEffect(() => {
-    if (url === null || key === null || !active) return;
+    if (url === null || !active) return;
     const controller = new AbortController();
     let pending = false;
     const refresh = async () => {
@@ -46,10 +50,14 @@ function useLiveFileRequest<T>(url: string | null) {
       pending = true;
       try {
         const data = await getJson<T>(url, { signal: controller.signal });
-        if (!controller.signal.aborted) setState({ key, data });
+        if (!controller.signal.aborted) setState({ url, revision: reloads, data });
       } catch (error) {
         if (!controller.signal.aborted)
-          setState({ key, error: error instanceof Error ? error.message : "The request failed." });
+          setState({
+            url,
+            revision: reloads,
+            error: error instanceof Error ? error.message : "The request failed.",
+          });
       } finally {
         pending = false;
       }
@@ -62,11 +70,13 @@ function useLiveFileRequest<T>(url: string | null) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [url, key, active]);
-  const current = key !== null && state?.key === key ? state : null;
+  }, [url, reloads, active]);
+  const current = url !== null && state?.url === url ? state : null;
+  const loading = url !== null && current?.revision !== reloads;
   return {
     data: current?.data,
-    error: current?.error,
+    error: loading ? undefined : current?.error,
+    loading,
     reload: () => setReloads((count) => count + 1),
   };
 }
@@ -302,6 +312,25 @@ function Preview({
 
 type Loaded<T> = ReturnType<typeof useLiveFileRequest<T>>;
 
+function RefreshFileButton({ loading, reload }: Pick<Loaded<ProjectFile>, "loading" | "reload">) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={loading ? "Refreshing file" : "Refresh file"}
+      title={loading ? "Refreshing file…" : "Refresh file"}
+      aria-disabled={loading || undefined}
+      className={loading ? "bg-accent text-muted-foreground" : undefined}
+      onClick={() => {
+        if (!loading) reload();
+      }}
+    >
+      <RefreshCw aria-hidden className={loading ? "motion-safe:animate-spin" : undefined} />
+    </Button>
+  );
+}
+
 function FolderPane({
   project,
   path,
@@ -365,7 +394,7 @@ function FilePane({
   };
   return (
     <div
-      data-work-area-ready={Boolean(preview.data && !preview.error)}
+      data-work-area-ready={Boolean(preview.data && !preview.loading && !preview.error)}
       className="flex min-h-0 flex-1 flex-col"
       onKeyDown={onPreviewKeyDown}
     >
@@ -391,9 +420,7 @@ function FilePane({
             <ExternalLink />
           </Button>
         )}
-        <Button variant="ghost" size="icon-sm" aria-label="Refresh file" onClick={preview.reload}>
-          <RefreshCw />
-        </Button>
+        <RefreshFileButton loading={preview.loading} reload={preview.reload} />
         <ReferenceButton onClick={() => onReference(`\`${file}\` in ${project.title}`)} />
       </div>
       {preview.error !== undefined ? (
@@ -484,7 +511,7 @@ export function FileSurfaceView({
     );
   return (
     <section
-      data-work-area-ready={Boolean(preview.data && !preview.error)}
+      data-work-area-ready={Boolean(preview.data && !preview.loading && !preview.error)}
       className="flex h-full min-h-0 flex-col"
     >
       <SurfaceHeader
@@ -496,14 +523,7 @@ export function FileSurfaceView({
             <ReferenceButton
               onClick={() => onReference(`\`${surface.path}\` in ${project.title}`)}
             />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Refresh file"
-              onClick={preview.reload}
-            >
-              <RefreshCw />
-            </Button>
+            <RefreshFileButton loading={preview.loading} reload={preview.reload} />
           </>
         }
       />
