@@ -927,6 +927,11 @@ fn provider_edit_drawer<S: 'static>(
             tx.focus_when_shown(back_key.clone(), true);
         }
     };
+    let mut identity = format!("{} · Instance {id}", provider_driver_label(&provider.driver));
+    if let Some(method) = provider.installation_method.as_deref().filter(|method| !method.is_empty()) {
+        identity.push_str(" · ");
+        identity.push_str(method);
+    }
     let mut drawer = col()
         .key(format!("provider-edit-panel-{id}"))
         .w_full()
@@ -945,10 +950,7 @@ fn provider_edit_drawer<S: 'static>(
         .child(
             col().w_full().gap(4.)
                 .child(txt("Provider settings", SETTINGS_HEADING, c.text).role("heading").level(3))
-                .child(txt(
-                    &format!("{} · Instance {id}", provider_driver_label(&provider.driver)),
-                    META, c.secondary,
-                ).w_full().wrap()),
+                .child(txt(&identity, META, c.secondary).w_full().wrap()),
         );
 
     if !scopes.can_write_settings {
