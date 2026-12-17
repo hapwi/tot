@@ -51,6 +51,8 @@ struct DesktopCheck {
 /// Outcome of a generic settings mutation so `poll()` can refresh the right tab cleanly.
 pub(crate) enum MutationOutcome {
     ProjectGroupCreated,
+    PersonaSaved { id: String, previous_id: Option<String> },
+    RoutineSaved(String),
     Notice {
         message: String,
         reload: ReloadTarget,
@@ -1265,6 +1267,22 @@ impl DesktopSurfacesState {
                         ReloadTarget::HostDevices => self.request_host_devices_load(),
                     }
                 }
+                Ok(MutationOutcome::PersonaSaved { id, previous_id }) => {
+                    if self.persona_id.text.trim() == id && self.persona_edit_previous_id == previous_id {
+                        self.reset_persona_form();
+                    }
+                    self.settings_notice = Some("Persona saved.".into());
+                    self.settings_error = None;
+                    self.request_personas_load();
+                }
+                Ok(MutationOutcome::RoutineSaved(id)) => {
+                    if self.routine_editing_id.as_deref() == Some(id.as_str()) {
+                        self.routine_editing_id = None;
+                    }
+                    self.settings_notice = Some("Routine updated.".into());
+                    self.settings_error = None;
+                    self.request_routines_load(true);
+                }
                 Ok(MutationOutcome::ProjectGroupCreated) => {
                     self.group_members = None;
                     self.group_name = TextEdit::new("");
@@ -2246,16 +2264,12 @@ impl DesktopSurfacesState {
         let name = self.persona_name.text.trim().to_owned();
         let desc = self.persona_description.text.trim().to_owned();
         let instr = self.persona_instructions.text.clone();
-        self.reset_persona_form();
         self.settings_error = None;
         self.settings_notice = Some("Saving persona…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             client.save_persona(prev.as_deref(), &id, &name, &desc, &instr)?;
-            Ok(MutationOutcome::Notice {
-                message: "Persona saved.".into(),
-                reload: ReloadTarget::Personas,
-            })
+            Ok(MutationOutcome::PersonaSaved { id: id.clone(), previous_id: prev.clone() })
         });
     }
 
@@ -2286,16 +2300,12 @@ impl DesktopSurfacesState {
     pub(crate) fn save_routine_edit(&mut self, id: String) {
         let title = self.routine_edit_title.text.trim().to_owned();
         let prompt = self.routine_edit_prompt.text.trim().to_owned();
-        self.routine_editing_id = None;
         self.settings_error = None;
         self.settings_notice = Some("Updating routine…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             client.update_routine(&id, &title, &prompt)?;
-            Ok(MutationOutcome::Notice {
-                message: "Routine updated.".into(),
-                reload: ReloadTarget::Routines,
-            })
+            Ok(MutationOutcome::RoutineSaved(id.clone()))
         });
     }
 

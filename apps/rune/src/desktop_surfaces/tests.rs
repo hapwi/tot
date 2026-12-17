@@ -1120,6 +1120,76 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
 }
 
 #[test]
+fn provider_editor_keyboard_does_not_save_invalid_or_cancelled_drafts() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let received = hits.clone();
+    let catalog = r#"{"available":true,"drivers":["codex"],"providers":[{"instanceId":"fixture","driver":"codex","name":"Local fixture","enabled":true,"installed":true,"status":"ready"}]}"#;
+    let (origin, handle) = spawn_disposable_http(move |method, path, body| {
+        if method == "POST" && path == "/api/providers/settings" {
+            let payload: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(payload, serde_json::json!({"instanceId":"fixture", "displayName":"My fixture"}));
+            received.fetch_add(1, Ordering::SeqCst);
+            return (200, catalog.replace("Local fixture", "My fixture"));
+        }
+        (200, "{}".into())
+    });
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.settings_tab = SettingsTab::Providers;
+    s.providers_data = Some(serde_json::from_str(catalog).unwrap());
+    let mut rt = Runtime::new(
+        HarnessState { surfaces: s },
+        |st: &HarnessState, cx| settings_integrations::settings_providers_body(
+            &st.surfaces, |st: &mut HarnessState| &mut st.surfaces,
+            &st.surfaces.colors(cx.system_dark()), rune::col().gap(12.),
+        ),
+        (480., 1200.),
+        Env::new(false, 1.),
+    );
+    let press = |rt: &mut Runtime<HarnessState>, key| {
+        rt.key(rune::KeyEvent { key, mods: Default::default() });
+        rt.frame(1. / 60.);
+    };
+    rt.frame(0.);
+    click_key(&mut rt, "provider-configure-fixture");
+    assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
+    rt.state.surfaces.provider_edit_name = TextEdit::new(&"x".repeat(81));
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(rt.elements().iter().any(|el|
+        el.key.as_deref() == Some("provider-edit-invalid-name-fixture") && !el.exiting
+    ));
+    press(&mut rt, rune::Key::Enter);
+    assert!(!rt.state.surfaces.mutation.is_pending());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    press(&mut rt, rune::Key::Escape);
+    assert!(rt.state.surfaces.provider_editing_id.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("provider-configure-fixture"));
+
+    press(&mut rt, rune::Key::Enter);
+    assert_eq!(rt.state.surfaces.provider_edit_name.text, "Local fixture");
+    assert_eq!(rt.presented_focus_key(), Some("provider-edit-name-fixture"));
+    rt.state.surfaces.provider_edit_name = TextEdit::new("My fixture");
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    press(&mut rt, rune::Key::Enter);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while rt.state.surfaces.mutation.is_pending() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    rt.state.surfaces.poll(-1.);
+    assert!(rt.state.surfaces.provider_editing_id.is_none());
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(rt.state.surfaces.providers_data.as_ref().unwrap().providers[0].name, "My fixture");
+
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    handle.join().unwrap();
+}
+
+#[test]
 fn provider_add_checks_ids_and_preserves_the_draft_until_host_accepts() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let count = attempts.clone();
@@ -1917,6 +1987,118 @@ fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
         }), !loaded);
     }
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn workspace_edit_actions_validate_keep_rejected_drafts_and_retry() {
+    let persona_saves = Arc::new(AtomicUsize::new(0));
+    let routine_saves = Arc::new(AtomicUsize::new(0));
+    let persona_calls = persona_saves.clone();
+    let routine_calls = routine_saves.clone();
+    let (origin, server) = spawn_disposable_http(move |method, path, body| match (method, path) {
+        ("POST", "/api/act-as") => {
+            let value: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(value["action"], "save");
+            assert_eq!(value["id"], "release-help");
+            assert_eq!(value["name"], "Release help");
+            if persona_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                (409, r#"{"error":"Fixture rejected persona"}"#.into())
+            } else {
+                (200, r#"{"ok":true}"#.into())
+            }
+        }
+        ("POST", "/api/routines") => {
+            let value: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(value["id"], "r1");
+            assert_eq!(value["action"], "update");
+            assert_eq!(value["prompt"], "Give me a concise changelog.");
+            if routine_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                (409, r#"{"error":"Fixture rejected routine"}"#.into())
+            } else {
+                (200, r#"{"ok":true}"#.into())
+            }
+        }
+        ("GET", "/api/act-as") => (200, r#"{"personas":[{"id":"release-help","name":"Release help"}]}"#.into()),
+        ("GET", path) if path.starts_with("/api/routines") => (200, r#"{"owner":"tot","routines":[]}"#.into()),
+        _ => (200, r#"{}"#.into()),
+    });
+    let mut surfaces = populated_settings();
+    surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    surfaces.settings_tab = SettingsTab::Personas;
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            rune::col().w_full().h_full().fill(c.panel)
+                .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.))
+        },
+        (1220., 1000.), Env::new(true, 1.),
+    );
+    let settle = |rt: &mut Runtime<HarnessState>| {
+        for _ in 0..24 { rt.frame(1. / 60.); }
+    };
+    let click = |rt: &mut Runtime<HarnessState>, key| {
+        click_key(rt, key);
+        settle(rt);
+    };
+    let enabled = |rt: &Runtime<HarnessState>, key| rt.elements().iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key) && e.focusable && e.visible == e.rect);
+    let complete = |rt: &mut Runtime<HarnessState>| {
+        for _ in 0..240 {
+            rt.update(|s, _| { s.surfaces.poll(-1.); });
+            if !rt.state.surfaces.mutation.is_pending() {
+                settle(rt);
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("mock mutation timed out");
+    };
+
+    settle(&mut rt);
+    click(&mut rt, "persona-new");
+    assert!(!enabled(&rt, "persona-form-save"));
+    rt.update(|s, _| {
+        s.surfaces.persona_name = rune::TextEdit::new("Release help");
+        s.surfaces.persona_id = rune::TextEdit::new("/release-help");
+    });
+    settle(&mut rt);
+    assert!(!enabled(&rt, "persona-form-save"));
+    rt.update(|s, _| s.surfaces.persona_id = rune::TextEdit::new("release-help"));
+    settle(&mut rt);
+    assert!(enabled(&rt, "persona-form-save"));
+    click(&mut rt, "persona-form-save");
+    assert!(rt.state.surfaces.persona_form_open);
+    assert!(!enabled(&rt, "persona-form-save"));
+    complete(&mut rt);
+    assert!(rt.state.surfaces.settings_error.is_some());
+    assert_eq!(rt.state.surfaces.persona_id.text, "release-help");
+    assert_eq!(rt.state.surfaces.persona_name.text, "Release help");
+    click(&mut rt, "persona-form-save");
+    complete(&mut rt);
+    assert!(!rt.state.surfaces.persona_form_open);
+    assert_eq!(persona_saves.load(Ordering::SeqCst), 2);
+
+    rt.update(|s, _| s.surfaces.settings_tab = SettingsTab::Routines);
+    settle(&mut rt);
+    click(&mut rt, "routine-edit-r1");
+    assert!(!enabled(&rt, "routine-edit-save-r1"));
+    rt.update(|s, _| s.surfaces.routine_edit_prompt = rune::TextEdit::new("Give me a concise changelog."));
+    settle(&mut rt);
+    assert!(enabled(&rt, "routine-edit-save-r1"));
+    click(&mut rt, "routine-edit-save-r1");
+    assert_eq!(rt.state.surfaces.routine_editing_id.as_deref(), Some("r1"));
+    assert!(!enabled(&rt, "routine-edit-save-r1"));
+    complete(&mut rt);
+    assert!(rt.state.surfaces.settings_error.is_some());
+    assert_eq!(rt.state.surfaces.routine_edit_prompt.text, "Give me a concise changelog.");
+    click(&mut rt, "routine-edit-save-r1");
+    complete(&mut rt);
+    assert!(rt.state.surfaces.routine_editing_id.is_none());
+    assert_eq!(routine_saves.load(Ordering::SeqCst), 2);
+
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    server.join().unwrap();
 }
 
 #[test]

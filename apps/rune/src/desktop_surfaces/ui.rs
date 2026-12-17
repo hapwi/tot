@@ -122,9 +122,12 @@ pub fn badge_pill(label_text: &str, bg: Color, tone: Color) -> El {
         .child(txt(label_text, META_ON, fg).shrink().min_w(0.).truncate().help(label_text))
 }
 
+fn luminance(c: Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05
+}
+
 fn contrast(a: Color, b: Color) -> f32 {
-    let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05;
-    let (a, b) = (light(a), light(b));
+    let (a, b) = (luminance(a), luminance(b));
     a.max(b) / a.min(b)
 }
 
@@ -138,6 +141,58 @@ fn readable_ink(bg: Color, tone: Color) -> Color {
         .unwrap_or(target)
 }
 
+#[derive(Clone, Copy)]
+enum ActionTone {
+    Primary,
+    Destructive,
+}
+
+fn action_colors(tone: ActionTone, c: &ThemeColors) -> (Color, Color, Color, Color) {
+    let base = match tone {
+        ActionTone::Primary => c.action,
+        ActionTone::Destructive => c.error,
+    };
+    let fg = readable_ink(base, c.on_action);
+    let (toward_fg, away_from_fg) = if luminance(fg) > luminance(base) {
+        (Color::WHITE, Color::BLACK)
+    } else {
+        (Color::BLACK, Color::WHITE)
+    };
+    let hover_base = match tone {
+        ActionTone::Primary => c.action_top,
+        ActionTone::Destructive => base.mix(toward_fg, 0.08),
+    };
+    let hover = if contrast(hover_base, fg) >= 4.5 { hover_base } else { base.mix(away_from_fg, 0.08) };
+    let press = base.mix(away_from_fg, 0.15);
+    (base, hover, press, fg)
+}
+
+fn action_button<S: 'static>(
+    key: String,
+    label_text: &str,
+    disabled: bool,
+    tone: ActionTone,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let (base, hover, press, ink) = action_colors(tone, c);
+    let (bg, border, fg) = if disabled {
+        (c.card.mix(c.panel, 0.55), c.edge_soft, c.muted)
+    } else {
+        (base, ink.alpha(0.17), ink)
+    };
+    let button = row().key(key).h(BUTTON_H).px(12.).items_center().justify_center()
+        .radius(7.).continuous_corners().fill(bg).border(1., border)
+        .role("button").label(label_text).focusable(true).disabled(disabled)
+        .child(txt(label_text, BUTTON, fg).shrink().min_w(0.).truncate());
+    if disabled {
+        return button;
+    }
+    button.focus_ring(1.5, 1., c.focus).cursor(Cursor::Pointer)
+        .hover_fill(hover).press_fill(press)
+        .on_press(on_press)
+}
+
 pub fn primary_button<S: 'static>(
     key: impl Into<String>,
     label_text: &str,
@@ -145,35 +200,7 @@ pub fn primary_button<S: 'static>(
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    let bg = if disabled { c.pill } else { c.action };
-    let fg = if disabled { c.muted } else { c.on_action };
-    let mut btn = row()
-        .key(key.into())
-        .h(BUTTON_H)
-        .px(12.)
-        .items_center()
-        .justify_center()
-        .radius(7.)
-        .continuous_corners()
-        .fill(bg)
-        .border(1., if disabled { c.edge_soft } else { c.action })
-        .role("button")
-        .label(label_text)
-        .focusable(true)
-        .disabled(disabled)
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
-        .child(txt(label_text, BUTTON, fg).shrink().min_w(0.).truncate())
-        .on_press(move |root: &mut S| if !disabled { on_press(root) });
-    if !disabled {
-        btn = neutral_focus(btn, c)
-            .hover_fill(c.action_top)
-            .press_fill(c.action.mix(Color::BLACK, 0.12));
-    }
-    btn
+    action_button(key.into(), label_text, disabled, ActionTone::Primary, c, on_press)
 }
 
 pub fn danger_button<S: 'static>(
@@ -183,29 +210,7 @@ pub fn danger_button<S: 'static>(
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    let bg = if disabled { c.pill } else { c.error };
-    let fg = if disabled { c.muted } else { c.on_action };
-    neutral_focus(row(), c)
-        .key(key.into())
-        .h(BUTTON_H)
-        .px(12.)
-        .items_center()
-        .justify_center()
-        .radius(7.)
-        .continuous_corners()
-        .fill(bg)
-        .border(1., if disabled { c.edge_soft } else { c.error })
-        .role("button")
-        .label(label_text)
-        .focusable(true)
-        .disabled(disabled)
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
-        .child(txt(label_text, BUTTON, fg))
-        .on_press(move |root: &mut S| if !disabled { on_press(root) })
+    action_button(key.into(), label_text, disabled, ActionTone::Destructive, c, on_press)
 }
 
 /// The neutral raised surface the sidebar's selected rows and Settings gear use: a lit card
@@ -301,12 +306,12 @@ pub fn neutral_focus(node: El, c: &ThemeColors) -> El {
 pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeColors) -> El {
     let node = neutral_focus(node, c);
     if disabled {
-        return node.border(1., c.edge_soft);
+        return node.fill(c.card.mix(c.panel, 0.55)).border(1., c.edge_soft);
     }
     let fill = button_fill(c);
     let hover = if c.dark { fill.mix(Color::WHITE, 0.06) } else { c.hover };
     if selected {
-        return lifted(node, c).press_fill(c.well_hover);
+        return lifted(node, c).hover_fill(c.active.mix(c.hover, 0.25)).press_fill(c.well_hover);
     }
     node.fill(fill)
         .border(1., hairline(c))
@@ -347,7 +352,7 @@ pub fn segment<S: 'static>(
     } else if disabled {
         node
     } else {
-        node.hover_fill(c.well_hover).focus_fill(c.well_hover)
+        node.hover_fill(c.well_hover).focus_fill(c.well_hover).press_fill(c.active)
     }
 }
 
@@ -530,7 +535,7 @@ pub fn input_field<S: 'static>(
     on_edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
 ) -> El {
     field_box(
-        neutral_focus(text_input(edit, BODY).single_line(), c)
+        text_input(edit, BODY).single_line()
             .key(key.into())
             .w_full()
             .py(9.)
@@ -541,6 +546,9 @@ pub fn input_field<S: 'static>(
         c,
         8.,
     )
+    .border(1., if edit.focused { c.focus } else { hairline(c) })
+    .hover_border(if edit.focused { c.focus } else { c.secondary.alpha(0.42) })
+    .focus_ring(1.5, 1., c.focus)
     .px(10.)
     .min_h(36.)
     .grow(1.)
@@ -581,32 +589,36 @@ pub fn confirm_bar<S: 'static>(
             on_confirm,
         )
     };
-    well_box(
-        col()
-            .key(format!("{key_prefix}-box"))
-            .w_full()
-            .padding(10.)
-            .gap(8.)
-            .child(txt(prompt, META, c.text).w_full().wrap())
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.)
-                    .justify_end()
-                    .child(secondary_button(
-                        format!("{key_prefix}-cancel"),
-                        cancel_label,
-                        false,
-                        busy,
-                        c,
-                        on_cancel,
-                    ))
-                    .child(confirm_btn),
-            ),
-        c,
-        8.,
-    )
-    .w_full()
+    let fill = if destructive {
+        c.settings_inset_fill().mix(c.error, if c.dark { 0.05 } else { 0.025 })
+    } else {
+        c.settings_inset_fill()
+    };
+    let border = if destructive { c.error.alpha(0.35) } else { hairline(c) };
+    col()
+        .key(format!("{key_prefix}-box"))
+        .w_full()
+        .padding(12.)
+        .gap(10.)
+        .fill(fill).border(1., border).radius(9.).continuous_corners()
+        .role("group").label("Confirm action")
+        .child(txt(prompt, BODY, c.text).w_full().wrap())
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .flex_wrap()
+                .justify_end()
+                .child(secondary_button(
+                    format!("{key_prefix}-cancel"),
+                    cancel_label,
+                    false,
+                    busy,
+                    c,
+                    on_cancel,
+                ).press_on_return())
+                .child(confirm_btn.press_on_return()),
+        )
 }
 
 /// A provider's brand mark, resolved by driver kind so a renamed instance keeps its logo.
@@ -633,6 +645,79 @@ pub fn provider_brand_mark(driver_kind: &str, size: f32, c: &ThemeColors) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enabled_action_ink_stays_readable_in_hover_and_press() {
+        for theme in crate::appearance::bundled_themes() {
+            for dark in [false, true] {
+                let c = ThemeColors::from_theme(theme, dark);
+                for tone in [ActionTone::Primary, ActionTone::Destructive] {
+                    let (base, hover, press, ink) = action_colors(tone, &c);
+                    for (state, fill) in [("rest", base), ("hover", hover), ("press", press)] {
+                        assert!(contrast(fill, ink) >= 4.5, "{} palette, dark={dark}, {state}", theme.label);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_confirmation_wraps_and_keeps_busy_actions_inert() {
+        #[derive(Default)]
+        struct Fixture {
+            busy: bool,
+            cancelled: usize,
+            confirmed: usize,
+        }
+        let env = rune::Env::new(true, 1.);
+        let colors = ThemeColors::new(true);
+        let view = move |s: &Fixture, _: &mut rune::Cx<Fixture>| {
+            confirm_bar(
+                "fixture",
+                ConfirmText {
+                    prompt: "Remove the selected worker from this host? Existing transcripts stay available.",
+                    confirm_label: "Remove selected worker",
+                    cancel_label: "Keep this worker",
+                },
+                true,
+                s.busy,
+                &colors,
+                |s: &mut Fixture| s.cancelled += 1,
+                |s: &mut Fixture| s.confirmed += 1,
+            )
+        };
+        let mut rt = rune::Runtime::new(Fixture::default(), view, (240., 400.), env);
+        rt.frame(0.);
+        let rect = |rt: &rune::Runtime<Fixture>, key| rt.elements().into_iter()
+            .find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+        let cancel = rect(&rt, "fixture-cancel");
+        let confirm = rect(&rt, "fixture-confirm");
+        for [x, _, w, _] in [cancel, confirm] {
+            assert!(x >= 0. && x + w <= 240. && w >= 90.);
+        }
+        assert!(confirm[1] >= cancel[1] + cancel[3], "long action labels wrap");
+        let enter = || rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() };
+        rt.update(|_, tx| tx.focus("fixture-cancel", true));
+        rt.frame(0.);
+        assert_eq!(rt.presented_focus_key(), Some("fixture-cancel"));
+        rt.key(enter());
+        assert_eq!((rt.state.cancelled, rt.state.confirmed), (1, 0));
+        let click = |rt: &mut rune::Runtime<Fixture>| {
+            let [x, y, w, h] = rect(rt, "fixture-confirm");
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+        };
+        click(&mut rt);
+        assert_eq!((rt.state.cancelled, rt.state.confirmed), (1, 1));
+        rt.update(|s, tx| {
+            s.busy = true;
+            tx.focus("fixture-cancel", true);
+        });
+        rt.frame(0.);
+        rt.key(enter());
+        click(&mut rt);
+        assert_eq!((rt.state.cancelled, rt.state.confirmed), (1, 1));
+    }
 
     #[test]
     fn settings_badge_ink_meets_text_contrast_in_every_palette() {
