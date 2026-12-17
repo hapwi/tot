@@ -63,6 +63,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Prepare Linux build disk and swap
+        if: matrix.target == 'linux-x64' && runner.environment == 'github-hosted'
+        shell: bash
+        run: bash scripts/prepare-linux-package-runner.sh
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
@@ -94,17 +98,6 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev
       - name: Install locked dependencies without lifecycle scripts
         run: vp install --frozen-lockfile --ignore-scripts
-      - name: Reserve Linux build memory
-        if: matrix.target == 'linux-x64'
-        run: |
-          free -m
-          df -h /mnt
-          test ! -e /mnt/tot-build.swap
-          sudo fallocate -l 4G /mnt/tot-build.swap
-          sudo chmod 600 /mnt/tot-build.swap
-          sudo mkswap /mnt/tot-build.swap
-          sudo swapon /mnt/tot-build.swap
-          free -m
       - name: Build the document viewers and pinned backend
         run: |
           vp run build
