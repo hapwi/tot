@@ -33,7 +33,7 @@ import { workerEnvironment } from "../connections.ts";
 import { updateTaskActivity } from "../task-activity.ts";
 import { controlAgent } from "../job-control.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
-import type { PendingInput } from "../../web/src/lib/api.ts";
+import type { PendingInput } from "../../native-viewers/src/lib/api.ts";
 import type { T3ToolInput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import { isLoopbackEndpoint } from "../shared/environments.ts";

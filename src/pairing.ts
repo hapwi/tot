@@ -50,9 +50,6 @@ const writes: Record<string, string> = {
   "/api/push/native": "read",
   "/api/push/native/focus": "read",
   "/api/push/native/live-activity": "read",
-  "/api/push/focus": "read",
-  "/api/push/subscribe": "settings:write",
-  "/api/push/unsubscribe": "settings:write",
   "/api/chat/bootstrap": "work:manage",
   "/api/chat/browser-session": "work:manage",
   "/api/chat/input-client": "chat:write",
@@ -255,7 +252,6 @@ const reads = new Set([
 ]);
 const readablePath = (path: string) =>
   reads.has(path) ||
-  path === "/api/push" ||
   path.startsWith("/api/desktop-updates/") ||
   /^\/api\/work\/[^/]+$/.test(path);
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>

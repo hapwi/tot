@@ -12,7 +12,7 @@ import { prepareDesktopService } from "../scripts/desktop-service.ts";
 import { installDesktop } from "../scripts/desktop-install.ts";
 
 const exec = promisify(execFile);
-const startupModule = fileURLToPath(new URL("../desktop/service-startup.ts", import.meta.url));
+const startupModule = fileURLToPath(new URL("./fixtures/desktop-contracts/service-startup.ts", import.meta.url));
 const marker = "# Tot managed user service v1";
 async function fixture(t: test.TestContext) {
   const base = await mkdtemp(join(tmpdir(), "tot-desktop-install-"));
@@ -32,7 +32,8 @@ async function fixture(t: test.TestContext) {
   await mkdir(artifact, { recursive: true });
   await writeFile(join(root, "package.json"), '{"type":"module"}');
   await writeFile(join(root, "src/server.ts"), "export {};\n");
-  await writeFile(join(root, "dist/index.html"), "<main>Tot fixture</main>");
+  await writeFile(join(root, "dist/office.html"), "<main>Office viewer fixture</main>");
+  await writeFile(join(root, "dist/pdf-preview.html"), "<main>PDF viewer fixture</main>");
   await writeFile(join(root, "vendor/hapstack/SOURCE.json"), "{}");
   await writeFile(join(root, "vendor/hapstack/skills/hap-mode/SKILL.md"), "fixture workflow");
   await writeFile(join(data, "work-reference.txt"), "existing-work-13614567");
@@ -340,9 +341,9 @@ test("changed installer environment does not overwrite an app unit with differen
 
 test("missing build, old Node, origin mismatch and unavailable user manager fail before provisioning", async (t) => {
   const f = await fixture(t);
-  await rm(join(f.root, "dist/index.html"));
+  await rm(join(f.root, "dist/pdf-preview.html"));
   await assert.rejects(prepareDesktopService(f.options), /vp run build/);
-  await writeFile(join(f.root, "dist/index.html"), "ready");
+  await writeFile(join(f.root, "dist/pdf-preview.html"), "ready");
   await assert.rejects(
     prepareDesktopService({ ...f.options, run: async () => ({ stdout: "v22.0.0" }) }),
     /Node 24\+/,

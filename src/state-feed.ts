@@ -8,7 +8,7 @@ import { currentAgents } from "./agents.ts";
 import type { agents } from "./agents.ts";
 import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
-import type { Activity } from "../web/src/lib/api.ts";
+import type { Activity } from "../native-viewers/src/lib/api.ts";
 import type { BrowserSignInCard } from "./chat/browser-sign-in.ts";
 import { updateSendUnconfirmed } from "./chat/update-pause.ts";
 import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";

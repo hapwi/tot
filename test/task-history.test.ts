@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { clearTaskHistory } from "../src/task-history.ts";
 import { taskHasLiveWorker, userTaskDismissal } from "../src/task-acceptance.ts";
-import type { WorkSummaryItem } from "../web/src/lib/api.ts";
+import type { WorkSummaryItem } from "../native-viewers/src/lib/api.ts";
 
 const now = Date.parse("2026-11-14T12:00:00Z");
 const item = (id: string, state: WorkSummaryItem["state"] = "done"): WorkSummaryItem => ({

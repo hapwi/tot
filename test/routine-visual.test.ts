@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isRoutineVisualItem, routineVisualSnapshot } from "../web/src/lib/chat/routine-visual.ts";
+import { isRoutineVisualItem, routineVisualSnapshot } from "../native-viewers/src/lib/chat/routine-visual.ts";
 import { routineTools } from "../src/routines.ts";
 
 const routine = (id: string, enabled = true) => ({

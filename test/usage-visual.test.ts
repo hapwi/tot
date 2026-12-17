@@ -4,7 +4,7 @@ import {
   isUsageVisualItem,
   usageVisualSnapshot,
   usageVisualView,
-} from "../web/src/lib/chat/usage-visual.ts";
+} from "../native-viewers/src/lib/chat/usage-visual.ts";
 
 const readAt = "2026-11-17T12:00:00.000Z";
 const provider = (instanceId: string, usageLimits: unknown, extra: object = {}) => ({

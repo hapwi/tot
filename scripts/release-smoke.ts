@@ -93,16 +93,32 @@ await withSmokeScratch(async (temporary, start) => {
     machine.host.platform !== process.platform
   )
     throw new Error("The packaged Tot host identity is incorrect.");
-  const response = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
-  if (!response.ok || (await response.json()).display !== "standalone")
-    throw new Error("The release has no usable phone/PWA manifest.");
-  const legacy = await fetch(`http://127.0.0.1:${port}/code/environment/conversation`, {
-    redirect: "manual",
-  });
-  if (legacy.status !== 303 || legacy.headers.get("location") !== "/")
-    throw new Error("Old conversation links do not return to Tot.");
-  if ((await fetch(`http://127.0.0.1:${port}/code/assets/retired.js`)).status !== 404)
-    throw new Error("Retired chat client chunks must stay unavailable.");
+  const origin = `http://127.0.0.1:${port}`;
+  const rootPage = await fetch(origin + "/", { redirect: "error" });
+  if (
+    !rootPage.ok ||
+    !(rootPage.headers.get("content-type") ?? "").startsWith("text/plain") ||
+    !(await rootPage.text()).includes("Open Tot on your desktop or iPhone")
+  )
+    throw new Error("The packaged host does not direct users to native Tot.");
+  for (const retired of [
+    "/index.html",
+    "/manifest.webmanifest",
+    "/push-worker.js",
+    "/code/environment/conversation",
+    "/code/assets/retired.js",
+  ]) {
+    const response = await fetch(origin + retired, { redirect: "manual" });
+    if (response.status !== 404)
+      throw new Error(`The packaged host still serves the retired path ${retired}.`);
+    await response.body?.cancel();
+  }
+  for (const viewer of ["/office.html", "/pdf-preview.html", "/?pdf-preview"]) {
+    const response = await fetch(origin + viewer, { redirect: "error" });
+    if (!response.ok || !(response.headers.get("content-type") ?? "").startsWith("text/html"))
+      throw new Error(`The packaged host cannot serve document viewer ${viewer}.`);
+    await response.body?.cancel();
+  }
 
   // Smoke-check the packaged native Rune entry directly (no Electron runtime).
   const help = await exec(executable, ["--help"], {

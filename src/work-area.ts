@@ -1,14 +1,14 @@
 import type { T3 } from "./t3.ts";
 import type { WorkClient, WorkClientAccess, WorkAreaRecord } from "./shared/work-area.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
-import type { WorkAreaTarget } from "../web/src/lib/work-area-client.ts";
-import type { ChangeTarget } from "../web/src/lib/workbench.ts";
+import type { WorkAreaTarget } from "../native-viewers/src/lib/work-area-client.ts";
+import type { ChangeTarget } from "../native-viewers/src/lib/workbench.ts";
 import type { ThreadWindowOptions } from "./thread-window.ts";
 import { isRecord } from "./shared/json.ts";
 import { workerClient, sourceClient, isTotSource } from "./connections.ts";
 import { environmentClient } from "./shipment-closeout.ts";
 import { randomUUID } from "node:crypto";
-import { browserUrl } from "../desktop/guards.ts";
+import { browserUrl } from "./desktop-support/guards.ts";
 import { coordinatorSource, workById } from "./coordinator-source.ts";
 import { readThreadWindow } from "./thread-window.ts";
 import type { Store } from "./store.ts";

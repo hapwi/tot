@@ -4,19 +4,19 @@ import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { releaseDownloadUrl, type DownloadTicket } from "../desktop/download-security.ts";
+import { releaseDownloadUrl, type DownloadTicket } from "./desktop-support/download-security.ts";
 import { downloadStallMs, writeHashedBody } from "./update-download.ts";
 
 const exec = promisify(execFile);
-import { distributionRepository as repository } from "../desktop/release-version.ts";
+import { distributionRepository as repository } from "./desktop-support/release-version.ts";
 import {
   alphaVersion,
   stableVersion,
   releaseVersion,
   newerVersion,
   releaseFeedName,
-} from "../desktop/release-version.ts";
-export { alphaVersion, newerVersion } from "../desktop/release-version.ts";
+} from "./desktop-support/release-version.ts";
+export { alphaVersion, newerVersion } from "./desktop-support/release-version.ts";
 type Asset = { id: number; name: string; size: number; digest?: string };
 export type DesktopRelease = {
   id: number;

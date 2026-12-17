@@ -1,10 +1,10 @@
-import type { Projection } from "../../../web/src/lib/chat/projection";
-import { isUsageVisualItem, usageVisualSnapshot, usageVisualView } from "../../../web/src/lib/chat/usage-visual";
-import { isRoutineVisualItem, routineVisualSnapshot } from "../../../web/src/lib/chat/routine-visual";
-import { scheduledTiming } from "../../../web/src/lib/routine-presentation";
-import { providerLabel } from "../../../web/src/lib/provider-label";
+import type { Projection } from "../../../native-viewers/src/lib/chat/projection";
+import { isUsageVisualItem, usageVisualSnapshot, usageVisualView } from "../../../native-viewers/src/lib/chat/usage-visual";
+import { isRoutineVisualItem, routineVisualSnapshot } from "../../../native-viewers/src/lib/chat/routine-visual";
+import { scheduledTiming } from "../../../native-viewers/src/lib/routine-presentation";
+import { providerLabel } from "../../../native-viewers/src/lib/provider-label";
 import { imageGenerationState } from "../../../src/shared/image-generation";
-import { isPublishedHtmlItem, publishedHtmlReference } from "../../../web/src/lib/chat/visual";
+import { isPublishedHtmlItem, publishedHtmlReference } from "../../../native-viewers/src/lib/chat/visual";
 
 type Item = Projection["visibleTurnItems"][number]["item"];
 export type VisualKind = "usage" | "routines" | "image" | "html";

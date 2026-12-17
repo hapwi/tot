@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { TotHostLinks } from "../src/host-links.ts";
 import { TotHostFleet } from "../src/host-fleet.ts";
 import { Pairing, PAIRING_SCOPES } from "../src/pairing.ts";
-import { pairingLink } from "../desktop/pairing-link.ts";
+import { pairingLink } from "../src/desktop-support/pairing-link.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { nativeThread, nativeProjection } from "./fixtures/native-projection.ts";

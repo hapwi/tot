@@ -187,7 +187,7 @@ for name, platform in platforms.items():
     panels_phase = ident('phase', name, 'panels')
     panels_script = 'exec /bin/sh "$SRCROOT/Tools/build-panels.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/HostPanels"'
     # Xcode's sandbox needs explicit access to the shared resource builder and its inputs.
-    panel_inputs = ['$(SRCROOT)/Tools/build-panels.sh', '$(SRCROOT)/Panels', '$(SRCROOT)/../../web/src/lib/brand-icons.ts', '$(SRCROOT)/../../node_modules', '$(TOT_IOS_PREBUILT_PANELS)']
+    panel_inputs = ['$(SRCROOT)/Tools/build-panels.sh', '$(SRCROOT)/Panels', '$(SRCROOT)/../../native-viewers/src/lib/brand-icons.ts', '$(SRCROOT)/../../node_modules', '$(TOT_IOS_PREBUILT_PANELS)']
     panels = '$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/HostPanels'
     panel_outputs = [panels] + [f'{panels}/{asset}' for asset in ('themes.json', 'draft.js', 'limits.js', 'orb.js', 'thread.js', 'BrandMarks.bundle', 'BrandMarks.bundle/Assets.car', 'BrandMarks.bundle/Info.plist')]
     objects.append((panels_phase, f'{{ isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputPaths = ({",".join(q(v) for v in panel_inputs)},); outputPaths = ({",".join(q(v) for v in panel_outputs)},); name = "Bundle native resources"; runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = {q(panels_script)}; }}'))

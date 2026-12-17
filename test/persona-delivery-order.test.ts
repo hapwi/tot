@@ -20,7 +20,7 @@ import {
   nativeRun,
   nativeThread,
 } from "./fixtures/native-projection.ts";
-import { personaInvocation, projectBotMessageText, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
+import { personaInvocation, projectBotMessageText, retainedPersonaSelection } from "../native-viewers/src/lib/persona-routing.ts";
 import { personaThreadsFixture } from "./fixtures/persona-threads.ts";
 
 function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart = 0) {

@@ -2,7 +2,7 @@ import Foundation
 
 /// Reads the private pairing link a Tot host creates: the host's origin with the invitation in the
 /// fragment, `https://host/#tot-pair=<percent-encoded invitation JSON>`. The fragment is never sent
-/// to a server. This mirrors `readPairingLink` in Tot's `desktop/pairing-link.ts`. Error messages
+/// to a server. This mirrors `readPairingLink` in Tot's `src/desktop-support/pairing-link.ts`. Error messages
 /// describe the problem and never include any part of the link.
 enum PairingLink {
     static let maxLength = 8192

@@ -6,7 +6,7 @@ import {
   type RequestListener,
   type IncomingMessage,
 } from "node:http";
-import { serviceConnection } from "../desktop/service-startup.ts";
+import { serviceConnection } from "./fixtures/desktop-contracts/service-startup.ts";
 const capability = { preview: "desktop-only", authorizedProjectIds: [] };
 async function fixture(
   t: test.TestContext,

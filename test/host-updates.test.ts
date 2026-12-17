@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BUSY_HOST_RETRY_MS, watchLocalHostUpdate } from "../desktop/host-updates.ts";
+import { BUSY_HOST_RETRY_MS, watchLocalHostUpdate } from "./fixtures/desktop-contracts/host-updates.ts";
 import type { HostInstallResult, HostUpdateStatus } from "../src/shared/host-update.ts";
-import { servicePage } from "../desktop/service-startup.ts";
+import { servicePage } from "./fixtures/desktop-contracts/service-startup.ts";
 
 const initial: HostInstallResult = {
   origin: "http://127.0.0.1:4317",
@@ -149,7 +149,7 @@ test("an installed host stays in progress until the updated interface finishes, 
 });
 
 test("installer stage progress survives chunk boundaries and ignores arbitrary stderr", async () => {
-  const { installerProgress } = await import("../desktop/host-update-progress.ts");
+  const { installerProgress } = await import("./fixtures/desktop-contracts/host-update-progress.ts");
   const messages: string[] = [];
   const receive = installerProgress((reason) => messages.push(reason));
   receive("untrusted error text\ntot-host-sta");

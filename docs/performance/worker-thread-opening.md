@@ -8,7 +8,7 @@ Earlier fixes already provide hover warming, six retained sessions, IndexedDB di
 
 The read-only T3 Tot Checker reference uses retained/persisted projections, a shared environment session, and a bounded HTTP snapshot before cursor subscription. See its `packages/client-runtime/src/state/threads.ts` (`makeEnvironmentThreadState`, `subscribeDynamic`) and `boundedThreadSnapshotHttp.ts`. Its approach explains how it can display history before a new per-view WebSocket handshake; no live Checker UI latency was measured here.
 
-Connected Tot Desktop loads the selected host web app (`desktop/main.ts`). HTTP and WebSocket traffic traverse `src/chat/web-client.ts` with cookie binding, origin checks and device expiry/revocation. It uses the same worker viewer as web.
+At the time of these measurements, the retired desktop shell used the host web app. Those measurements do not describe the current native Rune client.
 
 ## Change
 
@@ -17,6 +17,8 @@ Worker sessions now request the existing bounded compact HTTP snapshot alongside
 This deliberately pays for a second bounded snapshot on cold opens instead of delaying subscription on a slow HTTP request or sharing transports whose resets could interrupt the main conversation. No new server endpoints, grants or data writes were added.
 
 ## Measurement
+
+> Historical web-client benchmark. Use the pre-retirement source revision `57fc52792` to rerun these commands; this benchmark does not measure native Tot.
 
 Run `node scripts/benchmark-worker-opening.ts`. This uses real loopback HTTP/WebSocket traffic through Tot's actual `NativeWebClient` proxy with a synthetic browser binding and synthetic running/completed projections. It alternates old and new paths five times each. It checks projection run status, live synchronization, denied unauthenticated HTTP, live metadata updates, and exact request counts (five bounded HTTP, ten tickets, ten upgrades, ten subscriptions per case). All 40 opens succeeded. No live threads or user data were read or changed.
 

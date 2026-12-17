@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
 import { ActAs, actAsTools } from "../src/act-as.ts";
 import { StateFeed, StateProjector } from "../src/state-feed.ts";
-import { createPersonaCatalog } from "../web/src/lib/persona-catalog.ts";
-import { personaSetupMessages } from "../web/src/lib/persona-setup.ts";
+
+import { personaSetupMessages } from "../native-viewers/src/lib/persona-setup.ts";
 import { personaThreadsFixture } from "./fixtures/persona-threads.ts";
 
 const persona = { id: "fantasy", name: "Fantasy Manager", instructions: "Review the team." };
@@ -148,42 +148,6 @@ test("persona saves, edits and deletion publish a revision through the real stat
   feed.flush();
   assert.equal(frames.length, 3);
   assert.deepEqual(actAs.list(), []);
-});
-
-test("a save notification during a persona fetch triggers a trailing fetch without app reload", async () => {
-  const reads: ((value: string[]) => void)[] = [];
-  const catalog = createPersonaCatalog(
-    () => new Promise<string[]>((resolve) => reads.push(resolve)),
-  );
-  const observations: string[][] = [];
-  const stop = catalog.subscribe(() => observations.push(catalog.getSnapshot()));
-  const first = catalog.refresh();
-  const saved = catalog.refresh();
-  assert.equal(first, saved);
-  reads[0]!([]);
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
-  assert.equal(reads.length, 2);
-  reads[1]!(["fantasy"]);
-  await saved;
-  assert.deepEqual(catalog.getSnapshot(), ["fantasy"]);
-  assert.ok(observations.some((items) => items.length === 0));
-  assert.deepEqual(observations.at(-1), ["fantasy"]);
-  stop();
-});
-
-test("a late old-host persona fetch never replaces the selected host's list", async () => {
-  const reads: ((value: string[]) => void)[] = [];
-  const catalog = createPersonaCatalog(
-    () => new Promise<string[]>((resolve) => reads.push(resolve)),
-  );
-  const old = catalog.refresh();
-  catalog.reset();
-  const current = catalog.refresh();
-  reads[1]!(["current"]);
-  await current;
-  reads[0]!(["old"]);
-  await old;
-  assert.deepEqual(catalog.getSnapshot(), ["current"]);
 });
 
 test("creation, clarification and a confirmed save update one stable setup flow", () => {
@@ -481,34 +445,6 @@ test("Tot and the user continue the same persona thread with separate request br
     bindings.map((binding) => binding[2]),
     ["request-one", "request-two", "tot-request"],
   );
-});
-
-test("persona settings stop loading on failure, retry, retain saved data and reset by host", async () => {
-  let fail = true;
-  const catalog = createPersonaCatalog(async () => {
-    if (fail) throw new Error("Persona read timed out");
-    return [{ id: "inbox" }];
-  });
-  assert.equal(catalog.getStatus().loaded, false);
-  await catalog.refresh();
-  assert.equal(catalog.getStatus().loading, false);
-  assert.equal(catalog.getStatus().loaded, false);
-  assert.equal(catalog.getStatus().error, "Persona read timed out");
-  fail = false;
-  await catalog.refresh();
-  assert.deepEqual(catalog.getStatus(), {
-    items: [{ id: "inbox" }],
-    loaded: true,
-    loading: false,
-    error: null,
-  });
-  fail = true;
-  await catalog.refresh();
-  assert.deepEqual(catalog.getSnapshot(), [{ id: "inbox" }]);
-  assert.equal(catalog.getStatus().loaded, true);
-  assert.equal(catalog.getStatus().error, "Persona read timed out");
-  catalog.reset();
-  assert.deepEqual(catalog.getStatus(), { items: [], loaded: false, loading: false, error: null });
 });
 
 test("routine completion stays in the persona thread and retains the exact outcome", async (t) => {
@@ -1201,27 +1137,4 @@ test("persona review retains its exact native question request", () => {
   ]).get("review")!;
   assert.equal(setup.phase, "review");
   assert.equal(setup.requestId, "setup-request");
-});
-
-test("unchanged activity polls preserve chat snapshots and only replace changed rows", async () => {
-  let running = false;
-  const catalog = createPersonaCatalog(async () => [{ id: "main" }, { id: "project", running }]);
-  await catalog.refresh();
-  const first = catalog.getSnapshot();
-  await catalog.refresh();
-  assert.equal(catalog.getSnapshot(), first);
-  running = true;
-  await catalog.refresh();
-  assert.equal(catalog.getSnapshot()[0], first[0]);
-  assert.notEqual(catalog.getSnapshot()[1], first[1]);
-  assert.equal(catalog.getSnapshot()[1]?.running, true);
-});
-
-test("a refresh queued immediately after a read is not lost during cleanup", async () => {
-  let reads = 0;
-  const catalog = createPersonaCatalog(async () => [++reads]);
-  const first = catalog.refresh();
-  await Promise.resolve();
-  await Promise.all([first, catalog.refresh()]);
-  assert.deepEqual(catalog.getSnapshot(), [2]);
 });

@@ -82,7 +82,7 @@ This implementation does not install, unlock, reconfigure or restart a system ke
 
 ### Source and verification
 
-Adapted under MIT from T3 Code at `3d0049993`, primarily `apps/desktop/src/preview/BrowserImport` and `linuxSecretStorage.ts`. See [the retained T3 license](../desktop/T3-LICENSE.txt). Cookie import does not copy passkeys. Native passkey support is described below.
+Adapted under MIT from T3 Code at `3d0049993`, primarily `apps/desktop/src/preview/BrowserImport` and `linuxSecretStorage.ts`. See [the retained T3 license](../apps/rune/assets/T3-LICENSE.txt). Cookie import does not copy passkeys. Native passkey support is described below.
 
 Run the bounded synthetic behavior checks with `node --test test/browser-login-support.test.ts`. They create temporary browser metadata, SQLite stores and cookie records. They do not inspect personal browsers, keyrings, vaults or accounts. The live Settings surface and real OS prompts require separate device verification.
 

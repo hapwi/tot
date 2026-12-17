@@ -11,8 +11,8 @@ import {
   hostUpdateAvailable,
   readHostInstallation,
   startHostService,
-} from "../desktop/host-startup.ts";
-import { serviceConnection } from "../desktop/service-startup.ts";
+} from "./fixtures/desktop-contracts/host-startup.ts";
+import { serviceConnection } from "./fixtures/desktop-contracts/service-startup.ts";
 
 test("released host source loads host links without the development checkout", async (t) => {
   const output = await mkdtemp(join(tmpdir(), "tot-host-module-"));

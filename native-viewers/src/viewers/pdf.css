@@ -1,0 +1,109 @@
+:root {
+  color-scheme: light dark;
+}
+body {
+  margin: 0;
+  font: 14px/1.4 system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+.pdf-document,
+.pdf-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.pdf-document {
+  height: 100dvh;
+}
+.pdf-view,
+.pdf-scroll {
+  flex: 1;
+}
+.pdf-document-header,
+.pdf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+}
+.pdf-document-title,
+.pdf-page-count {
+  min-width: 0;
+  flex: 1;
+}
+.pdf-document-header h1,
+.pdf-document-header p {
+  margin: 0;
+}
+.pdf-document-header h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.pdf-document-header button,
+.pdf-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, CanvasText 22%, transparent);
+  border-radius: 6px;
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+}
+.pdf-document-header button:hover:not(:disabled),
+.pdf-toolbar button:hover:not(:disabled) {
+  background: color-mix(in srgb, CanvasText 8%, Canvas);
+}
+.pdf-document-header button:disabled,
+.pdf-toolbar button:disabled {
+  opacity: 0.55;
+}
+.pdf-document-header button svg {
+  width: 14px;
+  height: 14px;
+}
+.pdf-document small,
+.pdf-page-count {
+  color: GrayText;
+  font-size: 12px;
+}
+.pdf-scroll {
+  min-height: 0;
+  overflow: auto;
+  background: color-mix(in srgb, CanvasText 6%, Canvas);
+}
+.pdf-pages {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  box-sizing: border-box;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 12px;
+}
+.pdf-page {
+  flex: none;
+  overflow: hidden;
+  border-radius: 4px;
+  background: white;
+  color: black;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 10%);
+}
+.pdf-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.pdf-status {
+  margin: 0;
+  padding: 16px;
+}

@@ -236,10 +236,6 @@ export async function installHost(
           "TOT_APNS_CREDENTIALS_FILE",
           "TOT_APNS_TOPIC",
           "TOT_APNS_ENVIRONMENT",
-          "TOT_PUSH_ENABLED",
-          "TOT_PUSH_SUBJECT",
-          "TOT_PUSH_PUBLIC_KEY",
-          "TOT_PUSH_PRIVATE_KEY",
           "NODE_ENV",
           "NODE_OPTIONS",
           "XDG_CONFIG_HOME",
@@ -571,7 +567,7 @@ export async function installHost(
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(
-          "The chosen host could not initialize Tot Chat. The previous host is being restored.",
+          `The chosen host could not initialize Tot Chat (HTTP ${response.status}). The previous host is being restored.`,
         );
       }
       await response.body?.cancel();

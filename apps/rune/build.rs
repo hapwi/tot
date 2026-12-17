@@ -7,9 +7,9 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_CHROMIUM").is_some() {
         use std::io::Read;
         println!("cargo:rerun-if-changed=src/browser_engine/domains.rs");
-        println!("cargo:rerun-if-changed=../../desktop/browser-filter-lists.txt.gz");
+        println!("cargo:rerun-if-changed=./assets/browser-filter-lists.txt.gz");
         let mut input = String::new();
-        flate2::read::GzDecoder::new(&include_bytes!("../../desktop/browser-filter-lists.txt.gz")[..])
+        flate2::read::GzDecoder::new(&include_bytes!("./assets/browser-filter-lists.txt.gz")[..])
             .take(18 * 1024 * 1024).read_to_string(&mut input).unwrap();
         let domains = lists::domains(&input).expect("invalid packaged browser filters");
         let rule = serde_json::json!([{"id":1,"action":{"type":"block"},"condition":{

@@ -1,6 +1,6 @@
 import { updateBlocks } from "./update-blocks.ts";
-import { LINUX_DESKTOP_ID } from "../desktop/appimage-launcher.ts";
-import { releaseFeedName } from "../desktop/release-version.ts";
+import { LINUX_DESKTOP_ID } from "../src/desktop-support/appimage-launcher.ts";
+import { releaseFeedName } from "../src/desktop-support/release-version.ts";
 import { SHELL } from "./desktop-build.ts";
 import { Arch } from "builder-util";
 import { getAppImageTools } from "app-builder-lib/out/toolsets/linux.js";

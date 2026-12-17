@@ -209,7 +209,7 @@ struct ProtocolChecks {
         print("Host events: desktop notifications are skipped and chat updates continue.")
     }
 
-    /// The exact string `pairingLink()` in Tot's `desktop/pairing-link.ts` returns for the fixture
+    /// The exact string `pairingLink()` in Tot's `src/desktop-support/pairing-link.ts` returns for the fixture
     /// invitation. `Tests/check-pairing-link.mjs` verifies this literal against the real function.
     static let hostLink = #"https://tot.example/#tot-pair=%7B%22protocol%22%3A%22tot-pairing-v1%22%2C%22endpoint%22%3A%22https%3A%2F%2Ftot.example%22%2C%22instanceId%22%3A%220b3a8d6e-0000-4000-8000-000000000001%22%2C%22origin%22%3A%22https%3A%2F%2Ftot.example%22%2C%22label%22%3A%22Tot%20iPhone%22%2C%22code%22%3A%22AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%22%2C%22expiresAt%22%3A4102444800000%7D"#
 

@@ -1,4 +1,4 @@
-import type { Model, ModelOptionValues } from "../web/src/lib/api.ts";
+import type { Model, ModelOptionValues } from "../native-viewers/src/lib/api.ts";
 import { isRecord } from "./shared/json.ts";
 
 type AvailableModel = Omit<Model, "options"> & {

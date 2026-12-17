@@ -17,7 +17,7 @@ import {
   nativeInputReference,
   linkNativeInput,
   nativeFollowUpDefault,
-} from "../web/src/lib/native-input-link.ts";
+} from "./fixtures/legacy-client-input-link.ts";
 
 function fixture(t: test.TestContext) {
   const { store, worker, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);

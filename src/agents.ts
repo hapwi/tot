@@ -6,7 +6,7 @@ import type { Store } from "./store.ts";
 import type { T3Item, WorkerRecord } from "./shared/settings.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
-import type { Agent, PendingInput } from "../web/src/lib/api.ts";
+import type { Agent, PendingInput } from "../native-viewers/src/lib/api.ts";
 import type { ChatMethods } from "./shared/chat-contracts.ts";
 import { workerReasoning, type WorkerReasoning } from "./shared/reasoning-effort.ts";
 export type AgentInventory = Extract<

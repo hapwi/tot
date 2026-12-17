@@ -99,6 +99,8 @@ Current preparation copies the owned `backend/` tree for the after side. Set `BE
 
 Use Node 24 and the existing Tot dependencies. This worktree temporarily linked `node_modules` to the normal Tot checkout's existing dependencies. If dependencies are absent here, recreate that read-only dependency link before rerunning, or run from a checkout that already has them. Set `BENCH_DEPS_SOURCE` to an already prepared backend source directory with installed frozen dependencies and the same `pnpm-lock.yaml` as `backend/`. This task reused the existing `16918b57d6754d6f145e9b6367c825aa31a740da-51472085f4dd27c8` source under the normal Tot checkout's `out/tot-chat-source/`, read-only. No dependency installation is performed by these commands.
 
+> Historical web-client benchmark. Use the pre-retirement source revision `57fc52792` to rerun these commands; this benchmark does not measure native Tot.
+
 From this checkout, use a fresh output directory if the backend patches changed.
 
 ```sh

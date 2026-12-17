@@ -7048,6 +7048,60 @@ fn a_streamed_reply_flows_in_steadily_between_uneven_batches() {
 }
 
 #[test]
+fn assistant_files_wait_for_the_reply_to_finish_revealing() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.window_actions.visible = true;
+    s.history_loaded = true;
+    let message = |role: &str, id: &str, text: &str, streaming| {
+        serde_json::from_value::<crate::transcript::Message>(json!({
+            "role": role, "id": id, "text": text, "streaming": streaming,
+            "photos": [{"id": id, "type": "file", "name": "notes.txt", "mimeType": "text/plain", "sizeBytes": 12}]
+        })).unwrap()
+    };
+    s.messages = vec![
+        message("assistant", "saved", "This partial reply was saved before work stopped.", false),
+        message("user", "user", "Include my independent reference.", false),
+        message("assistant", "only", "", true),
+    ];
+    super::poll_stream_reveal(&mut s, 0.);
+    let mut rt = Runtime::new(s, view, (1100., 850.), Env::new(true, 1.));
+    let update = |rt: &mut Runtime<State>, now| {
+        if super::poll_stream_reveal(&mut rt.state, now).0 { rt.invalidate(); }
+        rt.frame(1. / 60.);
+    };
+    let chip = |rt: &Runtime<State>, id| find(rt, &format!("entry/{id}/file/0")).is_some();
+    let part = "The preview is ready for the next check.";
+    rt.state.messages.push(message("assistant", "stream", "", true));
+    rt.invalidate();
+    update(&mut rt, 0.005);
+    assert!(!chip(&rt, "stream"), "an attachment must not flash before the first text token");
+    assert!(!chip(&rt, "only"), "only a finalized empty reply is known to be attachment-only");
+    for id in ["saved", "user"] {
+        assert!(chip(&rt, id), "the unrelated row {id} must show its file");
+    }
+
+    rt.state.messages[2].streaming = false;
+    *rt.state.messages.last_mut().unwrap() = message("assistant", "stream", part, true);
+    rt.invalidate();
+    update(&mut rt, 0.01);
+    assert!(chip(&rt, "only"), "a finalized file-only message must appear immediately");
+    assert!(rt.state.stream_reveal.shown("stream").is_some());
+    assert!(!chip(&rt, "stream"), "a streaming reply must not show its attachment");
+
+    let completed = format!("{part} {} The file contains the checklist.", "Review the full transcript. ".repeat(6));
+    *rt.state.messages.last_mut().unwrap() = message("assistant", "stream", &completed, false);
+    update(&mut rt, 0.03);
+    let shown = rt.state.stream_reveal.shown("stream").expect("the final batch is still draining");
+    assert!(shown < completed.len());
+    assert!(!chip(&rt, "stream"), "server completion must not overtake visible text");
+    for n in 3..20 {
+        update(&mut rt, 0.03 + f64::from(n) / 60.);
+    }
+    assert_eq!(rt.state.stream_reveal.shown("stream"), None);
+    assert!(chip(&rt, "stream"), "the final attachment must appear once the text settles");
+}
+
+#[test]
 fn pinned_usage_survives_missing_claude_reading() {
     let mut s = state("http://127.0.0.1:1", false);
     s.surfaces.pin_usage_for_test(vec!["claudeAgent".into()]);

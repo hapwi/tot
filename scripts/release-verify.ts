@@ -1,7 +1,7 @@
 import { verifyMacDiskImage } from "./mac-disk-image.ts";
 import { snapshotIdentity } from "./snapshot-identity.ts";
 import { assertDistributionEntries, assertDistributionTree } from "./packaged-source-maps.ts";
-import { releaseFeedName } from "../desktop/release-version.ts";
+import { releaseFeedName } from "../src/desktop-support/release-version.ts";
 import { MAC_BUNDLE_ID, MAC_MINIMUM, SHELL } from "./desktop-build.ts";
 import { assertReleaseSource } from "./release-source.ts";
 import { access, constants as fsConstants, mkdtemp, readFile, rm } from "node:fs/promises";

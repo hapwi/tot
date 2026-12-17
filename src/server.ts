@@ -86,7 +86,6 @@ import { workerModelPreference } from "./chat/requested-provider.ts";
 import { errorMessage, isRecord, objectJson } from "./shared/json.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
 import type { ThreadFrame } from "./shared/live-thread.ts";
-import { runtimeSource } from "./runtime-source.ts";
 import { ProviderCoordinator } from "./provider/coordinator.ts";
 import { WorkerStream } from "./provider/worker-stream.ts";
 import { OrderedFollowThrough } from "./ordered-work.ts";
@@ -112,7 +111,7 @@ import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases, newerVersion, latestGitHubProjectRelease } from "./desktop-releases.ts";
 import { workerActivityText } from "../backend/packages/shared/src/workerActivityText.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, existsSync, createReadStream } from "node:fs";
+import { readFileSync, existsSync, createReadStream, statSync } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -818,23 +817,28 @@ function publishHostUpdate(view: ReturnType<HostAppUpdates["view"]>) {
   return view;
 }
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
-const fallbackDir = fileURLToPath(new URL("../public/", import.meta.url));
-const appleIconPaths = new Set([
-  "/apple-touch-icon.png",
-  "/apple-touch-icon-precomposed.png",
-  "/tot-icon.png",
-  "/code/apple-touch-icon.png",
-  "/code/apple-touch-icon-precomposed.png",
-  "/code/tot-icon.png",
-]);
-const pwaMetadataPaths = new Set([
-  "/",
-  "/code",
-  "/code/",
-  "/manifest.webmanifest",
-  "/manifest-light.webmanifest",
-  "/code/manifest.webmanifest",
-]);
+const viewerBuildManifest = join(builtDir, "tot-client-build.json");
+let viewerBuildCache: { mtime: number; size: number; files: ReadonlySet<string> } | undefined;
+
+function viewerBuildFiles(): ReadonlySet<string> | undefined {
+  const stat = statSync(viewerBuildManifest, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return undefined;
+  if (viewerBuildCache?.mtime === stat.mtimeMs && viewerBuildCache.size === stat.size)
+    return viewerBuildCache.files;
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(readFileSync(viewerBuildManifest, "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(manifest) || !isRecord(manifest.files)) return undefined;
+  const files = new Set(Object.keys(manifest.files));
+  if (files.has("index.html") || !files.has("office.html") || !files.has("pdf-preview.html"))
+    return undefined;
+  viewerBuildCache = { mtime: stat.mtimeMs, size: stat.size, files };
+  return files;
+}
+
 let agentsCache: Awaited<ReturnType<typeof allAgents>> | null = null;
 let agentsRequest: ReturnType<typeof allAgents> | null = null;
 
@@ -987,6 +991,8 @@ const server = createServer(async (req, res) => {
     return;
   }
   const url = new URL(req.url ?? "/", origin);
+  if (/^\/api\/push(?:\/(?:focus|subscribe|unsubscribe))?$/.test(url.pathname))
+    return json(res, 404, { error: "Not found." });
   let finishOrder: ((accepted: boolean) => void) | undefined;
   let orderedAccepted = false;
   const nativeView = url.searchParams.get("native") === "1" && chatProvider.active();
@@ -1535,14 +1541,6 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/push/native")
       return json(res, 200, push.native.status(access.device?.deviceId));
-    if (req.method === "GET" && url.pathname === "/api/push") {
-      const clientOrigin = access.device?.origin ?? requestOrigin ?? origin;
-      return json(
-        res,
-        200,
-        push.status(push.owner(req, res, access, requestOrigin ?? origin), clientOrigin),
-      );
-    }
     if (req.method === "GET" && url.pathname === "/api/prompt-stash") {
       const known = url.searchParams.get("revision");
       return json(res, 200, promptStash.read(known === null ? null : Number(known)));
@@ -2259,25 +2257,6 @@ const server = createServer(async (req, res) => {
         push.native.focus(access.device?.deviceId, input.focused === true);
         return json(res, 200, { ok: true });
       }
-      if (url.pathname === "/api/push/focus")
-        return json(
-          res,
-          200,
-          push.focus(push.owner(req, res, access, requestOrigin ?? origin), {
-            focused: input.focused,
-          }),
-        );
-      if (["/api/push/subscribe", "/api/push/unsubscribe"].includes(url.pathname)) {
-        const owner = push.owner(req, res, access, requestOrigin ?? origin),
-          clientOrigin = access.device?.origin ?? requestOrigin ?? origin;
-        return json(
-          res,
-          200,
-          url.pathname.endsWith("/unsubscribe")
-            ? push.unsubscribe(owner, clientOrigin, { endpoint: input.endpoint })
-            : push.subscribe(owner, clientOrigin, access, { subscription: input.subscription }),
-        );
-      }
       if (url.pathname === "/api/chat/bootstrap") {
         if (!chatProvider.active() || !chatProvider.session())
           return json(res, 200, { native: false });
@@ -2809,9 +2788,18 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/interrupt")
         return json(res, 200, await chatProvider.interruptTurn(strings(input, ["sessionId", "epoch", "threadId", "runId"])));
       if (url.pathname === "/api/chat/setup") {
-        const result = await chatHandoff.setup();
-        await projects.initialize();
-        return json(res, 200, result);
+        let stage: "chat runtime and authorization" | "owned project initialization" =
+          "chat runtime and authorization";
+        try {
+          const result = await chatHandoff.setup();
+          stage = "owned project initialization";
+          await projects.initialize();
+          return json(res, 200, result);
+        } catch (error) {
+          if (process.env.TOT_HOST_RELEASE === "1")
+            console.error(`Tot Chat setup failed during ${stage}.`);
+          throw error;
+        }
       }
       if (url.pathname === "/api/chat/catalog")
         return json(res, 200, await chatProvider.discover());
@@ -3281,13 +3269,18 @@ const server = createServer(async (req, res) => {
       }
       throw new Error("Unknown action.");
     }
-    const pwaHead =
-      req.method === "HEAD" &&
-      (appleIconPaths.has(url.pathname) ||
-        pwaMetadataPaths.has(url.pathname) ||
-        /^\/assets\/pwa\/[\w.-]+\.png$/.test(url.pathname) ||
-        /^\/static\/manifest-[\w-]+\.webmanifest$/.test(url.pathname));
-    if (req.method !== "GET" && !pwaHead) return json(res, 405, { error: "Method not allowed." });
+    const hostArtwork = url.pathname === "/assets/tot-marble.png";
+    const viewerPath =
+      url.pathname === "/" && url.searchParams.has("pdf-preview")
+        ? "/pdf-preview.html"
+        : url.pathname;
+    const isViewerPath =
+      viewerPath === "/office.html" ||
+      viewerPath === "/pdf-preview.html" ||
+      /^\/static\/.+\.[\w-]+$/.test(viewerPath);
+    if (req.method !== "GET" &&
+        !(req.method === "HEAD" && (url.pathname === "/" || hostArtwork || isViewerPath)))
+      return json(res, 405, { error: "Method not allowed." });
     if (url.pathname === "/api/work/route")
       return json(
         res,
@@ -3765,19 +3758,6 @@ const server = createServer(async (req, res) => {
           limit: Number(url.searchParams.get("limit") ?? 20),
         }),
       );
-    if (url.pathname === "/theme-init.js") {
-      res.setHeader("content-type", "text/javascript; charset=utf-8");
-      return res.end(
-        runtimeSource(readFileSync(new URL("./theme-init.ts", import.meta.url), "utf8")),
-      );
-    }
-    if (url.pathname === "/push-worker.js") {
-      res.setHeader("content-type", "text/javascript; charset=utf-8");
-      res.setHeader("service-worker-allowed", "/");
-      return res.end(
-        runtimeSource(readFileSync(new URL("../public/push-worker.ts", import.meta.url), "utf8")),
-      );
-    }
     if (req.method === "GET" && url.pathname === "/api/act-as/delivery") {
       const { id, messageId, threadId, environmentId } = strings(
         Object.fromEntries(url.searchParams),
@@ -4252,7 +4232,7 @@ const server = createServer(async (req, res) => {
         "cache-control": "no-store",
       });
       res.end(
-        `<!doctype html><title>Tot project import</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}a{color:inherit}h1{line-height:1.2}</style><h1>Project import finished</h1><p>${result.imported.length} imported; ${result.unavailable.length} unavailable. Review folder details in Tot. Your existing T3 Code threads stay in place.</p><a href="/">Return to Tot</a>`,
+        `<!doctype html><title>Tot project import</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}h1{line-height:1.2}</style><h1>Project import finished</h1><p>${result.imported.length} imported; ${result.unavailable.length} unavailable. Switch back to the Tot app and choose Refresh projects in Settings → Projects. Your existing T3 Code threads stay in place.</p>`,
       );
       return;
     }
@@ -4267,49 +4247,31 @@ const server = createServer(async (req, res) => {
       res.end();
       return;
     }
-    if (appleIconPaths.has(url.pathname)) {
-      res.setHeader("content-type", "image/png");
+    if (hostArtwork) {
+      res.setHeader("cache-control", "private, max-age=86400");
       return sendResponse(
-        req,
-        res,
-        200,
-        readFileSync(new URL("../public/assets/pwa/tot-v4-180.png", import.meta.url)),
+        req, res, 200,
+        readFileSync(new URL("../public/assets/tot-marble.png", import.meta.url)),
+        "image/png",
       );
     }
-    if (url.pathname === "/code/manifest.webmanifest") {
-      res.writeHead(307, { location: "/manifest.webmanifest" });
-      res.end();
-      return;
-    }
-    // Old conversation bookmarks return to the same Tot conversation. Retired
-    // client chunks stay 404; they must never receive HTML or boot another app.
-    if (url.pathname === "/code" || url.pathname.startsWith("/code/")) {
-      if (extname(url.pathname)) return json(res, 404, { error: "Not found." });
-      res.writeHead(303, { location: "/" });
-      res.end();
-      return;
-    }
-    const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).slice(1);
-    // These versioned icons also belong to the host's push payload. Serve them with
-    // the host even when a development checkout has an older compiled web client.
-    const hostArtwork =
-      name === "assets/tot-marble.png" ||
-      /^assets\/pwa\/tot-v4-(?:32|180|192|512|maskable-512)\.png$/.test(name);
-    const publicDir =
-      !hostArtwork && existsSync(join(builtDir, "index.html")) ? builtDir : fallbackDir;
-    const path = resolve(publicDir, name);
-    if (
-      !path.startsWith(publicDir.endsWith(sep) ? publicDir : publicDir + sep) ||
-      !existsSync(path)
-    )
+    if (viewerPath === "/")
+      return sendResponse(
+        req, res, 200, "Tot host is running. Open Tot on your desktop or iPhone to continue.\n",
+        "text/plain; charset=utf-8",
+      );
+    const name = isViewerPath ? decodeURIComponent(viewerPath).slice(1) : "";
+    if (!name || !viewerBuildFiles()?.has(name))
       return json(res, 404, { error: "Not found." });
-    if (name.startsWith("assets/")) res.setHeader("cache-control", "private, max-age=86400");
-    else res.setHeader("cache-control", "no-cache");
+    const path = resolve(builtDir, name);
+    if (!path.startsWith(builtDir.endsWith(sep) ? builtDir : builtDir + sep) ||
+        !statSync(path, { throwIfNoEntry: false })?.isFile())
+      return json(res, 404, { error: "Not found." });
+    if (extname(name) !== ".html") res.setHeader("cache-control", "no-cache");
     res.setHeader(
       "content-type",
       {
         ".html": "text/html; charset=utf-8",
-        ".webmanifest": "application/manifest+json",
         ".js": "text/javascript; charset=utf-8",
         ".wasm": "application/wasm",
         ".mjs": "text/javascript; charset=utf-8",

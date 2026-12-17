@@ -2,7 +2,7 @@ import { reviewNotice } from "./outcome-review.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
 import { effortOption } from "../shared/reasoning-effort.ts";
-import type { ProjectBotModel } from "../../web/src/lib/api.ts";
+import type { ProjectBotModel } from "../../native-viewers/src/lib/api.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { projectStep } from "./activity.ts";

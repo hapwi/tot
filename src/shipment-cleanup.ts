@@ -5,7 +5,7 @@ import {
   environmentClient,
   workerEnvironmentIds,
 } from "./shipment-closeout.ts";
-import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type { ReleaseEvent } from "../native-viewers/src/lib/api.ts";
 import type {
   CleanupReceipt,
   CleanupOutcome,

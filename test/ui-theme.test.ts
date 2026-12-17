@@ -9,7 +9,7 @@ import {
   customizeRequest,
   personaInvocation,
   retainedPersonaSelection,
-} from "../web/src/lib/persona-routing.ts";
+} from "../native-viewers/src/lib/persona-routing.ts";
 import { changeTopics } from "../src/state-feed.ts";
 
 test("custom interface CSS sets, undoes, resets and refuses remote loads", async () => {

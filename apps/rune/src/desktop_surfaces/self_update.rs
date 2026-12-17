@@ -39,7 +39,7 @@ const NOTE_LENGTH: usize = 1200;
 const NOTE_TOTAL: usize = 12_000;
 
 // ---------------------------------------------------------------------------
-// Version parsing & comparison (mirrors desktop/release-version.ts)
+// Version parsing & comparison (mirrors src/desktop-support/release-version.ts)
 // ---------------------------------------------------------------------------
 
 fn parse_non_neg_segment(seg: &str) -> Option<u64> {
@@ -107,7 +107,7 @@ fn os_version_at_least(actual: &str, minimum: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Release notes sanitization (mirrors desktop/updates.ts)
+// Release notes sanitization (mirrors test/fixtures/desktop-contracts/updates.ts)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]

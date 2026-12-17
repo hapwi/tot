@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
-import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type { ReleaseEvent } from "../native-viewers/src/lib/api.ts";
 import type { Settings } from "./shared/settings.ts";
 import type { T3 } from "./t3.ts";
 

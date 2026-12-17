@@ -1,20 +1,8 @@
 import { ownerRequestId } from "./request-owner.ts";
 import { projectRoutineScope } from "./chat/project-routines.ts";
-import { NativePush } from "./native-push.ts";
+import { NativePush, type NativePushSend } from "./native-push.ts";
 import type { T3 } from "./t3.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
-import type { PairedDevice } from "./shared/pairing.ts";
-import { isRecord, objectJson } from "./shared/json.ts";
-type PushAccess = { device?: Pick<PairedDevice, "deviceId"> | null };
-type Subscription = webpush.PushSubscription & { expirationTime: number | null };
-type SubscriptionRow = {
-  id: string;
-  owner: string;
-  origin: string;
-  device_id: string | null;
-  subscription: string;
-  created_at: number;
-};
 type PushTarget = WorkerRecord & {
   workId: string;
   environmentId: string;
@@ -29,31 +17,19 @@ type PushEvent = {
   runId?: string;
   workId?: string;
   requestKey?: string;
-  /** Task events name no worker run; they carry their own text and are not tied to a live worker. */
-  body?: string;
   title?: string;
   projectTitle?: string;
   routineRunId?: string;
   routineId?: string;
   occurredAt?: number;
 };
-// A device that reported it is looking at Tot this recently needs no notification.
-const FOCUS_FRESH_MS = 45000;
-type PushSend = (
-  subscription: webpush.PushSubscription,
-  payload: string,
-  options: webpush.RequestOptions,
-) => Promise<unknown>;
-type VapidDetails = NonNullable<webpush.RequestOptions["vapidDetails"]>;
-import { createECDH, createHash, randomBytes } from "node:crypto";
-import * as webpush from "web-push";
+import { createHash } from "node:crypto";
 import { workerEnvironment } from "./connections.ts";
 import { environmentClient, workerEnvironmentIds } from "./shipment-closeout.ts";
 import { taskResumeAuthorization, taskReview } from "./task-lifecycle.ts";
 import { continuationGate } from "./autonomous-coordination.ts";
 import { isExplicitLink } from "./task-pull-requests.ts";
 import { brief, humanText } from "./work-labels.ts";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Pairing } from "./pairing.ts";
 import type { PendingInputConnections } from "./pending-input.ts";
 import type { Store } from "./store.ts";
@@ -71,65 +47,11 @@ const copy: Record<string, string> = {
   "needs-human": "Work needs something from you. Open Tot to take a look.",
   "pr-ready": "A pull request is ready for your review. Open Tot to look at it.",
 };
-const pushHosts = new Set([
-  "fcm.googleapis.com",
-  "updates.push.services.mozilla.com",
-  "web.push.apple.com",
-]);
-
-export function checkedSubscription(input: unknown): Subscription {
-  if (!isRecord(input) || typeof input.endpoint !== "string" || !isRecord(input.keys))
-    throw new Error("Invalid push subscription.");
-  const url = new URL(input.endpoint);
-  if (
-    url.protocol !== "https:" ||
-    url.port ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    url.href.length > 4096 ||
-    !pushHosts.has(url.hostname)
-  )
-    throw new Error("Use a supported browser push subscription.");
-  for (const [key, size] of [
-    ["p256dh", 65],
-    ["auth", 16],
-  ] as const) {
-    const value = input.keys?.[key];
-    if (
-      typeof value !== "string" ||
-      !/^[\w-]+$/.test(value) ||
-      Buffer.from(value, "base64url").length !== size
-    )
-      throw new Error("Invalid push subscription keys.");
-  }
-  const { p256dh, auth } = input.keys;
-  if (typeof p256dh !== "string" || typeof auth !== "string")
-    throw new Error("Invalid push subscription keys.");
-  if (Buffer.from(p256dh, "base64url")[0] !== 4) throw new Error("Invalid push public key.");
-  if (
-    input.expirationTime != null &&
-    (typeof input.expirationTime !== "number" ||
-      !Number.isSafeInteger(input.expirationTime) ||
-      input.expirationTime <= Date.now())
-  )
-    throw new Error("This push subscription expired. Enable notifications again.");
-  return {
-    endpoint: url.href,
-    keys: { p256dh, auth },
-    expirationTime: input.expirationTime ?? null,
-  };
-}
-
 export class PushNotifications {
   store: Store;
   worker: Pick<T3, "connection" | "call" | "catalog" | "roles">;
   pendingInputs: Pick<PendingInputConnections, "view">;
-  pairing: Pick<Pairing, "instanceId" | "devices" | "active">;
-  send: PushSend;
   now: () => number;
-  vapid: VapidDetails | null;
-  enabled: boolean;
   native: NativePush;
   polling: Promise<void> | null = null;
   closed = false;
@@ -143,134 +65,18 @@ export class PushNotifications {
     pairing: Pick<Pairing, "instanceId" | "devices" | "active">,
     {
       env = process.env,
-      send = webpush.sendNotification.bind(webpush),
+      send,
       now = Date.now,
-    }: { env?: NodeJS.ProcessEnv; send?: PushSend; now?: () => number } = {},
+    }: { env?: NodeJS.ProcessEnv; send?: NativePushSend; now?: () => number } = {},
   ) {
-    this.native = new NativePush(store, pairing, env);
+    this.native = new NativePush(store, pairing, env, send, now);
     this.store = store;
     this.worker = worker;
     this.pendingInputs = pendingInputs;
-    this.pairing = pairing;
-    this.send = send;
     this.now = now;
-    this.vapid =
-      env.TOT_PUSH_SUBJECT && env.TOT_PUSH_PUBLIC_KEY && env.TOT_PUSH_PRIVATE_KEY
-        ? {
-            subject: env.TOT_PUSH_SUBJECT,
-            publicKey: env.TOT_PUSH_PUBLIC_KEY,
-            privateKey: env.TOT_PUSH_PRIVATE_KEY,
-          }
-        : null;
-    this.enabled = false;
-    if (env.TOT_PUSH_ENABLED === "1" && this.vapid) {
-      try {
-        webpush.getVapidHeaders(
-          "https://web.push.apple.com",
-          this.vapid.subject,
-          this.vapid.publicKey,
-          this.vapid.privateKey,
-          "aes128gcm",
-        );
-        const curve = createECDH("prime256v1");
-        curve.setPrivateKey(Buffer.from(this.vapid.privateKey, "base64url"));
-        this.enabled = curve.getPublicKey().toString("base64url") === this.vapid.publicKey;
-      } catch {
-        /* Configuration is reported without exposing key material. */
-      }
-    }
-    store.db
-      .exec(`CREATE TABLE IF NOT EXISTS push_subscriptions (id TEXT PRIMARY KEY, owner TEXT NOT NULL, origin TEXT NOT NULL, device_id TEXT, subscription TEXT NOT NULL, created_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS push_events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, observed_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS push_deliveries (event_id TEXT NOT NULL, subscription_id TEXT NOT NULL, state TEXT NOT NULL, status_code INTEGER, PRIMARY KEY(event_id,subscription_id));`);
-    store.db.prepare("UPDATE push_deliveries SET state='uncertain' WHERE state='sending'").run();
-  }
-  owner(
-    req: IncomingMessage,
-    res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
-    access: PushAccess,
-    requestOrigin: string | undefined,
-  ) {
-    if (access.device) return `paired:${access.device.deviceId}`;
-    let token = req.headers.cookie?.match(/(?:^|;\s*)tot_push_device=([\w-]{43})(?:;|$)/)?.[1];
-    if (!token) {
-      token = randomBytes(32).toString("base64url");
-      res.setHeader(
-        "set-cookie",
-        `tot_push_device=${token}; Path=/api/push; HttpOnly; SameSite=Strict; Max-Age=31536000${requestOrigin?.startsWith("https:") ? "; Secure" : ""}`,
-      );
-    }
-    return `browser:${hash(token)}`;
-  }
-  status(owner: string, origin: string) {
-    const rows = this.store.db
-      .prepare("SELECT id,subscription FROM push_subscriptions WHERE owner=? AND origin=?")
-      .all(owner, origin);
-    return {
-      configured: this.enabled,
-      publicKey: this.enabled ? (this.vapid?.publicKey ?? null) : null,
-      subscriptions: rows.map((row) => {
-        const subscription = objectJson(String(row.subscription));
-        if (typeof subscription.endpoint !== "string")
-          throw new Error("The saved push subscription has no endpoint.");
-        return { id: String(row.id), endpoint: subscription.endpoint };
-      }),
-    };
-  }
-  subscribe(owner: string, origin: string, access: PushAccess, input: { subscription: unknown }) {
-    if (!this.enabled) throw new Error("Push is not configured on this Tot host.");
-    const subscription = checkedSubscription(input.subscription),
-      id = hash(subscription.endpoint);
-    const existing = this.store.db
-      .prepare("SELECT owner,origin FROM push_subscriptions WHERE id=?")
-      .get(id);
-    if (existing && (existing.owner !== owner || existing.origin !== origin))
-      throw new Error("This subscription belongs to another device. Disable it there first.");
-    if (
-      !existing &&
-      Number(
-        this.store.db
-          .prepare("SELECT count(*) AS n FROM push_subscriptions WHERE owner=?")
-          .get(owner)?.n ?? 0,
-      ) >= 8
-    )
-      throw new Error("Disable an older browser subscription first.");
-    if (
-      !existing &&
-      Number(this.store.db.prepare("SELECT count(*) AS n FROM push_subscriptions").get()?.n ?? 0) >=
-        128
-    )
-      throw new Error("This host has reached its push subscription limit.");
-    this.store.db
-      .prepare(
-        "INSERT INTO push_subscriptions VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET subscription=excluded.subscription",
-      )
-      .run(
-        id,
-        owner,
-        origin,
-        access.device?.deviceId ?? null,
-        JSON.stringify(subscription),
-        this.now(),
-      );
-    // First opt-in establishes a baseline, so historical terminal runs do not alert.
-    for (const target of this.targets()) {
-      const key =
-        `push-run:${hash([target.environmentId, target.threadId, target.runId])}` as const;
-      if (!this.store.get(key))
-        this.store.set(key, { status: target.status, done: terminal.has(target.status) });
-    }
-    for (const event of this.taskEvents()) this.store.set(`push-task-seen:${event.id}`, true);
-    return { id };
-  }
-  /** The device's own report that Tot is in front of the user, from the open app. */
-  focus(owner: string, input: { focused: unknown }) {
-    this.store.set(`push-focus:${owner}`, { focused: input.focused === true, at: this.now() });
-    return { ok: true };
-  }
-  focused(owner: string) {
-    const saved = this.store.get(`push-focus:${owner}`);
-    return Boolean(saved?.focused && this.now() - saved.at < FOCUS_FRESH_MS);
+    store.db.exec(
+      "CREATE TABLE IF NOT EXISTS push_events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, observed_at INTEGER NOT NULL)",
+    );
   }
   muted(kind: string) {
     return this.store.get<string[]>("push-muted-kinds", []).includes(kind);
@@ -292,7 +98,6 @@ export class PushNotifications {
       const wait = taskResumeAuthorization(this.store, taskId);
       if (!wait || done(taskId)) continue;
       const at = String("at" in wait ? wait.at : (wait.resetAt ?? ""));
-      const known = Number.isFinite(Date.parse(at));
       const probing = "probes" in wait && wait.probes !== undefined;
       const manual = "phase" in wait && wait.phase === "held";
       const exhausted = probing && /manually/i.test(String(wait.reason ?? ""));
@@ -302,11 +107,6 @@ export class PushNotifications {
         id: hash(["budget", taskId, wait.runId, exhausted || manual ? "manual" : at]),
         workId: taskId,
         kind: "budget-wait",
-        body: manual
-          ? "Work is paused for a usage limit. Open Tot to resume it manually."
-          : exhausted || !known
-            ? "Work is paused for a usage limit with no reset time. Open Tot to resume it."
-            : `Work is paused for a usage limit. It resumes at ${new Date(at).toUTCString()}.`,
       });
     }
     for (const row of this.store.db
@@ -320,7 +120,6 @@ export class PushNotifications {
           id: hash(["review", taskId, this.store.get(`task-review:${taskId}`)?.recordedAt]),
           workId: taskId,
           kind: "needs-human",
-          body: `Needs your check: ${brief(humanText(review.needs ?? ""), 120)}`,
         });
     }
     for (const row of this.store.db
@@ -335,7 +134,6 @@ export class PushNotifications {
           id: hash(["blocked", row.key, wake.error]),
           kind: "needs-human",
           workId: wake.workId,
-          body: `Delivery needs you: ${brief(humanText(wake.error ?? "Open Tot for details."), 120)}`,
         });
     }
     // A worker's own needs-input report, only while it is current: undelivered, from a live accepted
@@ -384,7 +182,6 @@ export class PushNotifications {
         kind: "needs-human",
         workId: event.workId,
         title: target.title,
-        body: `A worker is asking you something: ${brief(humanText(event.update.text ?? ""), 100)}`,
       });
     }
     for (const card of this.store.get("pull-request-cards", [])) {
@@ -421,37 +218,9 @@ export class PushNotifications {
           kind: "pr-ready",
           workId: owned.workId ?? undefined,
           title: card.title ?? undefined,
-          body: `Pull request ready: ${brief(humanText(card.title ?? ""), 80)}. Open Tot to review it. Nothing is merged.`,
         });
     }
     return events;
-  }
-  unsubscribe(owner: string, origin: string, input: { endpoint: unknown }) {
-    if (typeof input.endpoint !== "string") throw new Error("Choose this browser subscription.");
-    this.store.db
-      .prepare("DELETE FROM push_subscriptions WHERE id=? AND owner=? AND origin=?")
-      .run(hash(input.endpoint), owner, origin);
-    return { ok: true };
-  }
-  subscriptions() {
-    return (
-      this.store.db
-        .prepare("SELECT * FROM push_subscriptions")
-        .all() as unknown as SubscriptionRow[]
-    ).filter((row) => {
-      const subscription = JSON.parse(row.subscription) as Subscription;
-      const device = row.device_id
-        ? this.pairing.devices().find((device) => device.deviceId === row.device_id)
-        : null;
-      if (
-        (subscription.expirationTime && subscription.expirationTime <= this.now()) ||
-        (row.device_id && !this.pairing.active(device))
-      ) {
-        this.store.db.prepare("DELETE FROM push_subscriptions WHERE id=?").run(row.id);
-        return false;
-      }
-      return true;
-    });
   }
   /** Live worker runs on every connected computer, each identified by the environment that owns it. */
   targets() {
@@ -508,12 +277,9 @@ export class PushNotifications {
   async observe() {
     if (this.closed) return;
     await this.native.drain();
-    const subscriptions = [
-      ...(this.enabled ? this.subscriptions() : []),
-      ...this.native.subscriptions(),
-    ];
-    if ((!this.enabled && !this.native.configuration) || !subscriptions.length || this.closed)
-      return;
+    if (!this.native.configuration || this.closed) return;
+    const subscriptions = this.native.subscriptions();
+    if (!subscriptions.length) return;
     const targets = this.targets(),
       floor = Math.min(...subscriptions.map((row) => row.created_at));
     const observations = targets
@@ -615,9 +381,7 @@ export class PushNotifications {
       ...this.taskEvents(),
       ...this.coordinatorEvents(),
       ...directResults,
-      ...(this.native.configuration
-        ? this.routineEvents(Math.max(floor, this.now() - 3600000))
-        : []),
+      ...this.routineEvents(Math.max(floor, this.now() - 3600000)),
     ]) {
       const seen = `push-task-seen:${event.id}` as const;
       if (this.store.get(seen) || this.closed) continue;
@@ -643,7 +407,7 @@ export class PushNotifications {
   }
   async event(event: PushEvent) {
     if (
-      (!this.enabled && !this.native.configuration) ||
+      !this.native.configuration ||
       this.closed ||
       !copy[event.kind] ||
       this.muted(event.kind)
@@ -664,10 +428,6 @@ export class PushNotifications {
     this.store.db
       .prepare("INSERT OR IGNORE INTO push_events VALUES (?,?,?,?,?)")
       .run(event.id, event.kind, event.environmentId, event.threadId, at);
-    const saved = this.store.db
-      .prepare("SELECT observed_at FROM push_events WHERE id=?")
-      .get(event.id);
-    if (!saved || typeof saved.observed_at !== "number") return;
     const taskId = event.workId && (ownerRequestId(this.store, event.workId));
     const name = event.routineRunId
       ? event.title
@@ -689,73 +449,6 @@ export class PushNotifications {
       (event.kind === "completed" || event.kind === "failed") &&
       projectRoutineScope(this.store, event.workId);
     if (!routineWorker) await this.native.event(event, body, title);
-    if (event.routineRunId) return;
-    if (!this.enabled || !this.vapid) return;
-    for (const row of this.subscriptions()) {
-      if (this.closed || row.created_at > saved.observed_at) continue;
-      if (
-        workerEvent &&
-        !this.targets().some(
-          (target) =>
-            target.environmentId === event.environmentId &&
-            target.threadId === event.threadId &&
-            target.runId === event.runId,
-        )
-      )
-        continue;
-      if (!this.subscriptions().some((current) => current.id === row.id)) continue;
-      // A device that is showing Tot right now is told nothing, and the event is not retried for it.
-      if (this.focused(row.owner)) {
-        this.store.db
-          .prepare("INSERT OR IGNORE INTO push_deliveries VALUES (?,?,'focused',NULL)")
-          .run(event.id, row.id);
-        continue;
-      }
-      const claim = this.store.db
-        .prepare("INSERT OR IGNORE INTO push_deliveries VALUES (?,?,'sending',NULL)")
-        .run(event.id, row.id);
-      if (!claim.changes) continue;
-      const payload = JSON.stringify({
-        title: "Tot",
-        body: event.body ?? copy[event.kind],
-        tag: `tot-${event.id}`,
-        url: event.threadId
-          ? `/?${new URLSearchParams({ pushThread: event.threadId, pushEnvironment: event.environmentId, pushInstance: this.pairing.instanceId })}`
-          : "/",
-      });
-      try {
-        // eslint-disable-next-line react-doctor/async-await-in-loop -- each subscription is claimed and its delivery outcome recorded before the next send
-        await this.send(JSON.parse(row.subscription) as Subscription, payload, {
-          vapidDetails: this.vapid,
-          TTL: 3600,
-          urgency: "normal",
-          timeout: 10000,
-        });
-        this.finish(event.id, row.id, "accepted", 201);
-      } catch (error) {
-        const code =
-          isRecord(error) &&
-          typeof error.statusCode === "number" &&
-          Number.isInteger(error.statusCode)
-            ? error.statusCode
-            : null;
-        this.finish(
-          event.id,
-          row.id,
-          code === 404 || code === 410 ? "expired" : code ? "failed" : "uncertain",
-          code,
-        );
-        if (code === 404 || code === 410)
-          this.store.db.prepare("DELETE FROM push_subscriptions WHERE id=?").run(row.id);
-      }
-    }
-  }
-  finish(eventId: string, subscriptionId: string, state: string, code: number | null) {
-    this.store.db
-      .prepare(
-        "UPDATE push_deliveries SET state=?,status_code=? WHERE event_id=? AND subscription_id=?",
-      )
-      .run(state, code, eventId, subscriptionId);
   }
   close() {
     this.closed = true;

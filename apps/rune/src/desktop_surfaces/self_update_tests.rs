@@ -1079,7 +1079,7 @@ fn read_only_paired_client_can_check_local_update_but_cannot_update_host() {
 const APP_RUN_SCRIPT: &str =
     "#!/bin/sh\nset -eu\nAPPDIR=\"${APPDIR:-$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)}\"\nexec \"$APPDIR/tot\" \"$@\"\n";
 
-/// `desktop/appimage-launcher.ts` appImageLauncher(image, cache), as `scripts/desktop-install.ts` writes it.
+/// `src/desktop-support/appimage-launcher.ts` appImageLauncher(image, cache), as `scripts/desktop-install.ts` writes it.
 fn installer_appimage_launcher(image: &Path, cache: &Path) -> String {
     let q = |p: &Path| shell_single_quote(p.to_str().unwrap());
     let extracted = cache.join("extracted");

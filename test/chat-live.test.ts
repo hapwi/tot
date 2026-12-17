@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../web/src/lib/api.ts";
+import type { ChatMessage } from "../native-viewers/src/lib/api.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { LiveThread } from "../src/chat/live.ts";
@@ -6,7 +6,7 @@ import {
   applyThreadFrame,
   EMPTY_LIVE_THREAD,
   retireLiveThread,
-} from "../web/src/lib/live-thread.ts";
+} from "./fixtures/legacy-client-live-thread.ts";
 
 test("native work start drives the timer; steering retains exact activity ownership", () => {
   const live = new LiveThread();

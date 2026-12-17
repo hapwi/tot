@@ -1437,7 +1437,7 @@ impl ActivePairingCode {
     }
 }
 
-/// Build the exact `tot-pairing-v1` fragment link matching `desktop/pairing-link.ts`:
+/// Build the exact `tot-pairing-v1` fragment link matching `src/desktop-support/pairing-link.ts`:
 /// `<origin>/#tot-pair=<encodeURIComponent(JSON.stringify(payload))>`.
 /// Credentials stay in the URL fragment, which browsers do not send to the host.
 pub fn build_pairing_link(payload: &PairingCodePayload) -> Result<String, String> {

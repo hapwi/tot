@@ -3137,6 +3137,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let paced = message.id.as_deref().and_then(|id| s.stream_reveal.shown(id));
         let streaming = message.streaming || paced.is_some();
         let paced_body = paced_slice(&message.text, body, paced);
+        let show_files = !message.photos.is_empty()
+            && (message.role != "assistant" || !streaming);
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
         let trailing = mine || in_worker && handoff;
@@ -3194,7 +3196,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     item = item.child(user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
                         message.question_answers.as_deref().filter(|answers| !answers.is_empty())));
                 }
-                if !message.photos.is_empty() {
+                if show_files {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
                 }
                 if let Some(status) = message.queue_status {
@@ -3292,19 +3294,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .children(interrupted.then(|| row().w_full().justify_center().child(label("Interrupted", META, c.waiting))))
                         .child(content.w_full());
                     item = item.child(well(card, &c, 14.));
-                } else if inset && (!body.is_empty() || !message.photos.is_empty()) {
+                } else if inset && (!body.is_empty() || show_files) {
                     let mut bubble = col().key(format!("{entry}/agent-inset")).w(bubble_width).gap(8.);
                     if !body.is_empty() {
                         bubble = bubble.child(content.w_full());
                     }
-                    if !message.photos.is_empty() {
+                    if show_files {
                         bubble = bubble.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width - 28., false, &c));
                     }
                     item = item.child(message_bubble(bubble, true, &c).corners([16., 16., 16., 6.]));
                 } else if !body.is_empty() {
                     item = item.child(content.w_full());
                 }
-                if !inset && !message.photos.is_empty() {
+                if !inset && show_files {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
                 }
             }
