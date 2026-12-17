@@ -13,8 +13,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
+import { applyProjectionEvents } from "./ProjectionLogic.ts";
 import {
-  applyToProjection,
   emptyProjection,
   type ProjectionRecordField,
   type ProjectionRecordFilter,
@@ -211,14 +211,7 @@ export function createOrchestratorEvents(deps: OrchestratorServices) {
         projection = emptyProjection(created);
       }
 
-      for (const event of pending) {
-        if (event.type === "thread.created" && projection.thread.id === event.payload.id) {
-          projection = { ...projection, thread: event.payload, updatedAt: event.occurredAt };
-          continue;
-        }
-        projection = applyToProjection(projection, event);
-      }
-      return projection;
+      return applyProjectionEvents(projection, pending);
     });
 
   const makeSystemEvent = <Event extends OrchestrationV2DomainEvent>(event: Omit<Event, "id">) =>

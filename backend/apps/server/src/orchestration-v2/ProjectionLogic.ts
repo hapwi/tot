@@ -837,9 +837,10 @@ export function isQueuedProviderThreadPlaceholder(providerThread: OrchestrationV
   );
 }
 
-export function applyToProjection(
+function applyProjectionRecord(
   projection: OrchestrationV2ThreadProjection,
   event: OrchestrationV2DomainEvent,
+  refreshVisibility: typeof withLocalVisibleTurnItems,
 ): OrchestrationV2ThreadProjection {
   const base = {
     ...projection,
@@ -887,7 +888,7 @@ export function applyToProjection(
       };
     case "run.created":
     case "run.updated":
-      return withLocalVisibleTurnItems({
+      return refreshVisibility({
         ...base,
         runs: upsertById(
           base.runs,
@@ -911,7 +912,7 @@ export function applyToProjection(
       };
     case "run-attempt.created":
     case "run-attempt.updated":
-      return withLocalVisibleTurnItems({
+      return refreshVisibility({
         ...base,
         attempts: upsertById(base.attempts, event.payload),
       });
@@ -973,7 +974,7 @@ export function applyToProjection(
         messages: upsertById(base.messages, event.payload),
       };
     case "turn-item.updated":
-      return withLocalVisibleTurnItems({
+      return refreshVisibility({
         ...base,
         turnItems: upsertById(base.turnItems, event.payload),
       });
@@ -1006,6 +1007,29 @@ export function applyToProjection(
         contextTransfers: upsertById(base.contextTransfers, event.payload),
       };
   }
+}
+
+export function applyToProjection(
+  projection: OrchestrationV2ThreadProjection,
+  event: OrchestrationV2DomainEvent,
+): OrchestrationV2ThreadProjection {
+  return applyProjectionRecord(projection, event, withLocalVisibleTurnItems);
+}
+
+export function applyProjectionEvents(
+  projection: OrchestrationV2ThreadProjection,
+  events: ReadonlyArray<OrchestrationV2DomainEvent>,
+): OrchestrationV2ThreadProjection {
+  let visibilityChanged = false;
+  const deferVisibility: typeof withLocalVisibleTurnItems = (next) => {
+    visibilityChanged = true;
+    return next;
+  };
+  let next = projection;
+  for (const event of events) {
+    next = applyProjectionRecord(next, event, deferVisibility);
+  }
+  return visibilityChanged ? withLocalVisibleTurnItems(next) : next;
 }
 
 /**
