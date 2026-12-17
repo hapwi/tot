@@ -19,28 +19,25 @@ import {
 
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { normalizeClaudeTurnTokenUsage } from "../../provider/ClaudeTurnTokenUsage.ts";
-import {
-  type CanUseTool,
-  forkSession as forkClaudeSession,
-  type EffortLevel,
-  type ForkSessionOptions,
-  type ForkSessionResult,
-  getSubagentMessages,
-  query,
-  type Options as ClaudeQueryOptions,
-  type PermissionMode,
-  type PermissionResult,
-  type PermissionUpdate,
-  type Query as ClaudeQuery,
-  type Settings as ClaudeSdkSettings,
-  type SpawnOptions as ClaudeSpawnOptions,
-  type SpawnedProcess as ClaudeSpawnedProcess,
-  type SDKAssistantMessage,
-  type SDKAPIRetryMessage,
-  type SDKMessage,
-  type SDKRateLimitInfo,
-  type SDKResultMessage,
-  type SDKUserMessage,
+import type {
+  CanUseTool,
+  EffortLevel,
+  ForkSessionOptions,
+  ForkSessionResult,
+  Options as ClaudeQueryOptions,
+  PermissionMode,
+  PermissionResult,
+  PermissionUpdate,
+  Query as ClaudeQuery,
+  Settings as ClaudeSdkSettings,
+  SpawnOptions as ClaudeSpawnOptions,
+  SpawnedProcess as ClaudeSpawnedProcess,
+  SDKAssistantMessage,
+  SDKAPIRetryMessage,
+  SDKMessage,
+  SDKRateLimitInfo,
+  SDKResultMessage,
+  SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
   AskUserQuestionInput,
@@ -733,6 +730,10 @@ export const layerQueryRunner: Layer.Layer<
         });
         const logProtocolEvent = (event: ClaudeAgentSdkProtocolLogEvent) =>
           protocolLogger === undefined ? Effect.void : protocolLogger(event);
+        const { query } = yield* Effect.tryPromise({
+          try: () => import("@anthropic-ai/claude-agent-sdk"),
+          catch: (cause) => queryRunnerError(cause, "query"),
+        });
         const promptQueue = yield* Queue.unbounded<SDKUserMessage>();
         const prompt = Stream.fromQueue(promptQueue).pipe(
           Stream.catchCause((cause) =>
@@ -985,8 +986,12 @@ export const layerQueryRunner: Layer.Layer<
             options: input.options,
           },
         });
+        const { forkSession } = yield* Effect.tryPromise({
+          try: () => import("@anthropic-ai/claude-agent-sdk"),
+          catch: (cause) => queryRunnerError(cause, "forkSession"),
+        });
         const result = yield* Effect.tryPromise({
-          try: () => forkClaudeSession(input.sessionId, input.options),
+          try: () => forkSession(input.sessionId, input.options),
           catch: (cause) => queryRunnerError(cause, "forkSession"),
         });
         yield* logProtocolEvent({
@@ -1016,6 +1021,10 @@ export const layerQueryRunner: Layer.Layer<
               sessionId: input.sessionId,
               agentId: input.agentId,
             },
+          });
+          const { getSubagentMessages } = yield* Effect.tryPromise({
+            try: () => import("@anthropic-ai/claude-agent-sdk"),
+            catch: (cause) => queryRunnerError(cause, "getSubagentMessages"),
           });
           const messages = yield* Effect.tryPromise({
             try: () =>

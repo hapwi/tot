@@ -1,4 +1,3 @@
-import { forkSession, getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import * as Schema from "effect/Schema";
 
 // Nothing here may run on import: inside the executable `import.meta.main` is
@@ -20,13 +19,10 @@ export async function runClaudeHistoryWorker(
 ): Promise<void> {
   const options = decodeHistoryOptions(rawOptions ?? "{}");
   if (!sessionId) throw new Error("Claude history session id is required.");
-  const result =
-    method === "getSessionMessages"
-      ? await getSessionMessages(sessionId, options)
-      : method === "forkSession"
-        ? await forkSession(sessionId, options)
-        : (() => {
-            throw new Error("Unknown Claude history operation.");
-          })();
+  if (method !== "getSessionMessages" && method !== "forkSession") {
+    throw new Error("Unknown Claude history operation.");
+  }
+  const sdk = await import("@anthropic-ai/claude-agent-sdk");
+  const result = await sdk[method](sessionId, options);
   process.stdout.write(JSON.stringify(result));
 }

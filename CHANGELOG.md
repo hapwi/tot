@@ -22,6 +22,7 @@ Candidate: 2.30.2
 - Tot loads its app connection and Office tool clients on first use rather than at host startup.
 
 - Tot loads the Cursor SDK only when a Cursor operation needs it.
+- Tot loads the Claude SDK only when checking a Claude connection, starting a Claude session or reading its history.
 
 - The composer no longer shows a previous dictation state over recording, transcription or the draft.
 - The microphone and Send controls no longer cross over while typing or clearing a draft.
