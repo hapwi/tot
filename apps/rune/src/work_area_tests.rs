@@ -1204,6 +1204,25 @@ fn chrome_popovers_clear_the_sidebar_toggle() {
 }
 
 #[test]
+fn switching_chrome_popovers_leaves_no_overlapping_exiting_card() {
+    let mut rt = app(1440.);
+    settle_app(&mut rt);
+    click_app(&mut rt, "chrome-project-changes");
+    assert!(on(&rt, "changes-menu"));
+
+    // The outside press dismisses Changes. Reopen Terminals before a default
+    // .24 s exit fade would finish, with the same two pointer presses as the workspace.
+    crate::tests::press(&mut rt, "chrome-agent-terminals");
+    rt.frame(0.);
+    crate::tests::press(&mut rt, "chrome-agent-terminals");
+    rt.frame(0.05);
+    assert!(on(&rt, "terminals-menu"));
+    assert!(!rt.elements().iter().any(|node|
+        node.key.as_deref() == Some("changes-menu") && node.opacity * node.layer_opacity > 0.01
+    ), "the old card must not be painted over the new one");
+}
+
+#[test]
 fn work_area_double_click_stays_centered_and_dragged_width_stays_fixed() {
     let mut rt = app(1440.);
     rt.key(chord('e', false));
@@ -1576,6 +1595,28 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     assert!(narrow[1].0[0] > narrow[19].0[0] + 100. && narrow.iter().all(|(p, c)| p[2] > 0.99 && c.is_some()));
     settle_app(&mut rt);
     assert!(track(&rt, "conversation-pane").is_none());
+}
+
+#[test]
+fn reduced_motion_hides_the_conversation_on_the_first_full_width_work_frame() {
+    let mut rt = app(600.);
+    rt.poll = Some(reveal_poll);
+    rt.set_system_reduced_motion(true);
+    settle_app(&mut rt);
+    assert!(on(&rt, "conversation-pane"));
+
+    for _ in 0..2 {
+        rt.key(chord('e', false));
+        rt.frame(1. / 60.);
+        assert!(rt.state.work_area && on(&rt, "work-area-page"));
+        assert!(
+            !on(&rt, "conversation-pane"),
+            "a panel that is already at its final bounds must not leave a separate conversation mounted behind it"
+        );
+        rt.key(chord('e', false));
+        rt.frame(1. / 60.);
+        assert!(!rt.state.work_area && on(&rt, "conversation-pane"));
+    }
 }
 
 #[test]

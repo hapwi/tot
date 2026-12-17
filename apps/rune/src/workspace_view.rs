@@ -1769,7 +1769,7 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
-fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4]) -> El {
+fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool) -> El {
     let [top, right, bottom, left] = safe;
     let margin = if size.0 < 700. { 8. } else { 16. };
     let w = (size.0 - left - right - 2. * margin).clamp(0., 1100.);
@@ -1782,19 +1782,29 @@ fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4]) -> E
         .modal_tx(true, |s: &mut State, tx| {
             if s.surfaces.composer_model_open {
                 s.surfaces.close_composer_model_picker();
+                tx.instant();
             } else if s.surfaces.project_inspection.is_some() {
                 s.surfaces.cancel_project_delete();
+                tx.instant();
             } else {
                 s.surfaces.dismiss_settings();
             }
-            tx.instant();
         })
         .child(floating_surface(settings, c, 16.))
         .children(composer_model::overlays(s, c, (w, h)));
-    el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .transition(rune::Transition::none())
+    let contents = el().pin(Some(left), Some(top), Some(right), Some(bottom))
+        .center().instant_entrances().child(dialog);
+    let overlay = el().key("settings-overlay").pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .fill(Color::BLACK.alpha(if c.dark { 0.50 } else { 0.25 }))
-        .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
+        .child(contents);
+    if reduced_motion {
+        overlay.transition(rune::Transition::none())
+    } else {
+        overlay.transition(rune::Transition::opacity()).transition_motion(
+            rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.10, rune::Easing::EASE_IN),
+        )
+    }
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -2317,10 +2327,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bench_split = s.work_area && bench.split();
     let bench_width = bench.shown_width(bench_row);
     let pane_width = if bench.split() { bench_width } else { content_width };
+    let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
+    let work_lingering = !reduced_motion && s.work_area_state.reveal.lingering();
     let mini_eligible = s.work_area && !narrow && bench.overlay();
     // The conversation stays put under the panel while it slides, then moves into the mini chat.
     let mini = mini_eligible && s.work_area_state.mini_chat.open && conversation_shown_under_work_area(s)
-        && !s.work_area_state.reveal.lingering();
+        && !work_lingering;
     if !mini {
         s.browser.occlude(None);
     }
@@ -2330,11 +2342,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let window_band = !s.embedded;
     let show_work_tabs = window_band && s.work_area && !nav_only;
     let window_size = cx.window_size();
-    let reduced_motion = cx.is_reduced_motion() || cx.system_reduced_motion();
     // The Work area slides in from the right edge on the sidebar's spring while the
     // conversation resizes beside it (or stays under an overlay until the slide ends).
     let work_tabs_in_band = window_band;
-    let work_lingering = s.work_area_state.reveal.lingering();
     let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
     // Move whole surfaces on the same clock. The parked origin is the far edge
     // of the window, so the chat, resize grip, tabs and page travel equal distances.
@@ -2462,7 +2472,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if settings_open {
             let safe = [top + chrome_top, right, bottom.max(keyboard), left];
-            window = window.child(settings_dialog(s, &c, window_size, safe))
+            window = window.child(settings_dialog(s, &c, window_size, safe, reduced_motion))
                 .children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))

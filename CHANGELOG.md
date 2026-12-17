@@ -18,6 +18,8 @@ Candidate: 2.30.2
 
 ### Improved
 
+- Settings and its backdrop fade together, and switching Work menus no longer leaves the previous menu on-screen. With Reduce Motion, full-width Work swaps immediately.
+- The companion orb stops requesting animation frames on screens where it isn’t shown.
 - Switching conversations promptly closes the previous live connection, even on slow links.
 - The host loads live-voice code only when a call starts.
 - Conversation search does less work when many long messages match.

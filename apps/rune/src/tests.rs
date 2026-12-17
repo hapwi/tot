@@ -1231,6 +1231,54 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
 }
 
 #[test]
+fn settings_dialog_and_backdrop_share_one_fade_and_restore_focus() {
+    for reduced in [false, true] {
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_system_reduced_motion(reduced);
+        settle(&mut rt);
+        let alpha = |rt: &Runtime<State>, key| {
+            rt.elements().iter().find(|node| node.key.as_deref() == Some(key))
+                .map(|node| node.opacity * node.layer_opacity)
+        };
+        let same_alpha = |rt: &Runtime<State>| {
+            let shade = alpha(rt, "settings-overlay").expect("settings backdrop");
+            let dialog = alpha(rt, "settings-dialog").expect("settings dialog");
+            assert!((shade - dialog).abs() < 0.02, "backdrop {shade}, dialog {dialog}");
+            dialog
+        };
+
+        press(&mut rt, "settings");
+        rt.frame(0.05);
+        let opening = same_alpha(&rt);
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        if reduced {
+            assert_eq!(opening, 1.);
+        } else {
+            assert!((0.01..0.99).contains(&opening), "opening alpha {opening}");
+        }
+
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.presented_focus_key(), Some("settings"));
+        if reduced {
+            assert!(alpha(&rt, "settings-overlay").is_none());
+        }
+        // Reopen before the normal-motion fade-out could settle.
+        press(&mut rt, "settings");
+        rt.frame(0.05);
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        assert_eq!(rt.elements().iter().filter(|node| {
+            !node.exiting && node.key.as_deref() == Some("settings-dialog")
+        }).count(), 1);
+        let reopening = same_alpha(&rt);
+        assert!(reopening > 0.);
+        settle(&mut rt);
+        assert_eq!(same_alpha(&rt), 1.);
+    }
+}
+
+#[test]
 fn persona_sidebar_dock_matches_tot_chat_without_moving_the_centered_header() {
     for size in [(1440., 884.), (1180., 760.), (980., 620.)] {
         let mut tot = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));

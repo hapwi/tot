@@ -679,6 +679,7 @@ impl OrbController {
             && !self.system_reduced_motion.get()
             && self.window_focused
             && self.window_visible
+            && self.display_pt.get() > 0.
     }
 
     /// Called at the start of `view()` with Rune's system reduced-motion setting.
@@ -1151,6 +1152,18 @@ mod tests {
                     .any(|e| e.key.as_deref().is_some_and(|k| k.contains("tot-project"))),
             "Tot project channel must stay distinct from Tot chat orb"
         );
+
+        rt.set_viewport((430., 680.), 2.);
+        rt.update(|s, _| {
+            s.sidebar = false;
+            s.page = crate::Page::Project("tot-project".into());
+        });
+        rt.frame(0.1);
+        assert_eq!(rt.state.orb.display_pt.get(), 0.);
+        assert!(rt.state.orb.poll(1., &OrbEvidence::default(), true, 2.).is_none());
+        rt.update(|s, _| s.page = crate::Page::Main);
+        rt.frame(0.1);
+        assert!(rt.state.orb.poll(2., &OrbEvidence::default(), true, 2.).is_some());
 
         // Enabling system reduced motion pauses orb motion on the next view pass.
         rt.set_system_reduced_motion(true);
