@@ -670,8 +670,8 @@ mod tests {
             confirmed: usize,
         }
         let env = rune::Env::new(true, 1.);
-        let colors = ThemeColors::new(true);
-        let view = move |s: &Fixture, _: &mut rune::Cx<Fixture>| {
+        let view = |s: &Fixture, cx: &mut rune::Cx<Fixture>| {
+            let colors = ThemeColors::new(cx.system_dark());
             confirm_bar(
                 "fixture",
                 ConfirmText {
