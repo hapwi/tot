@@ -3,15 +3,21 @@ import * as NodeModule from "node:module";
 
 // Cursor's Webpack chunks and local helpers must stay beside the SDK entry.
 // createRequire also loads that disk-backed package from a Node SEA executable.
+// Evaluate the disk-backed SDK only when a Cursor operation needs it.
 const requireCursorSdk = NodeModule.createRequire(import.meta.url);
-export const {
-  Agent,
-  AuthenticationError,
-  createAgentPlatform,
-  Cursor,
-  CursorSdkError,
-  InMemoryCredentialStore,
-} = requireCursorSdk("@cursor/sdk") as typeof import("@cursor/sdk");
-export const { SqliteLocalAgentStore } = requireCursorSdk(
-  "@cursor/sdk/sqlite",
-) as typeof import("@cursor/sdk/sqlite");
+let cachedSdk: typeof import("@cursor/sdk") | undefined;
+let cachedSqlite: typeof import("@cursor/sdk/sqlite") | undefined;
+
+export function loadCursorSdk(): typeof import("@cursor/sdk") {
+  return (cachedSdk ??= requireCursorSdk("@cursor/sdk") as typeof import("@cursor/sdk"));
+}
+
+export function loadCursorSdkSqlite(): typeof import("@cursor/sdk/sqlite") {
+  return (cachedSqlite ??= requireCursorSdk(
+    "@cursor/sdk/sqlite",
+  ) as typeof import("@cursor/sdk/sqlite"));
+}
+
+export function getLoadedCursorSdk(): typeof import("@cursor/sdk") | undefined {
+  return cachedSdk;
+}

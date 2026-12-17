@@ -4985,7 +4985,7 @@ export const makeProjectionStoreSql: Effect.Effect<
       );
 
   const selectShellThreadRows = (
-    threadId?: ThreadId,
+    threadIds?: ThreadId | ReadonlyArray<ThreadId>,
     { location, projectId, unsettledOnly = false }: ShellSnapshotOptions = {},
   ) =>
     sql<ShellThreadRow>`
@@ -5172,7 +5172,11 @@ export const makeProjectionStoreSql: Effect.Effect<
               candidate.ordinal DESC, candidate.run_id DESC
             LIMIT 1
           ) AND blocked.status = 'failed'
-          WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}${
+          WHERE t.deleted_at IS NULL${threadIds === undefined
+            ? sql``
+            : typeof threadIds === "string"
+              ? sql` AND t.thread_id = ${threadIds}`
+              : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}${
             projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`
           }${
             location === "active"
@@ -5656,20 +5660,15 @@ export const makeProjectionStoreSql: Effect.Effect<
       const rowsByThreadId = new Map(
         targetThreadRows.map((row) => [ThreadId.make(row.thread_id), row] as const),
       );
-      const pendingSourceIds = targetThreadRows.flatMap((row) =>
-        row.forked_from_run_source_thread_id === null
-          ? []
-          : [ThreadId.make(row.forked_from_run_source_thread_id)],
-      );
-      while (pendingSourceIds.length > 0) {
-        const sourceId = pendingSourceIds.pop();
-        if (sourceId === undefined || rowsByThreadId.has(sourceId)) continue;
-        const source = (yield* selectShellThreadRows(sourceId))[0];
-        if (source === undefined) continue;
-        rowsByThreadId.set(sourceId, source);
-        if (source.forked_from_run_source_thread_id !== null) {
-          pendingSourceIds.push(ThreadId.make(source.forked_from_run_source_thread_id));
-        }
+      const loadedOrRequested = new Set(targetThreadIds);
+      let sourceIds = shellForkSourceIds(targetThreadRows);
+      while (sourceIds.length > 0) {
+        const missing = sourceIds.filter((id) => !loadedOrRequested.has(id));
+        if (missing.length === 0) break;
+        for (const id of missing) loadedOrRequested.add(id);
+        const sources = yield* selectShellThreadRows(missing);
+        for (const row of sources) rowsByThreadId.set(ThreadId.make(row.thread_id), row);
+        sourceIds = shellForkSourceIds(sources);
       }
       const threadRows = [...rowsByThreadId.values()];
       const threadIds = [...rowsByThreadId.keys()];
