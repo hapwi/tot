@@ -1239,6 +1239,57 @@ fn provider_extensions_never_offer_actions_for_a_previous_profile() {
 }
 
 #[test]
+fn extensions_show_configured_servers_first_and_respect_read_only_access() {
+    for read_only in [false, true] {
+        let scopes = scopes_vec(&["read", "chat:write"]);
+        let client = if read_only {
+            DesktopClient::new("https://tot.example", "inst-fixture", "token", None, Some(&scopes))
+        } else {
+            DesktopClient::new("http://127.0.0.1:1", "", "", None, None)
+        }.unwrap();
+        let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+        s.settings_tab = SettingsTab::Apps;
+        s.apps_subtab = AppsSubTab::DirectConnections;
+        s.app_connections_data = Some(serde_json::from_str(
+            r#"{
+                "connections":[{"id":"fixture","name":"An intentionally long workspace collaboration server name","status":"connected","detail":"Connected over HTTPS"}],
+                "sessions":[{"threadId":"fixture-thread","environmentId":"fixture-env","providerInstanceId":"fixture-provider","title":"Workspace helper","supported":true}],
+                "discovered":[{"id":"another","name":"Local dev workspace","detail":"User configured","source":"Codex","available":true,"local":true}]
+            }"#,
+        ).unwrap());
+        let mut rt = Runtime::new(
+            HarnessState { surfaces: s },
+            |st: &HarnessState, cx| {
+                let c = st.surfaces.colors(cx.system_dark());
+                settings_integrations::settings_apps_body(
+                    &st.surfaces, |st: &mut HarnessState| &mut st.surfaces, &c, rune::col().gap(12.),
+                )
+            },
+            (320., 900.),
+            Env::new(false, 1.),
+        );
+        rt.frame(0.);
+        let elements = rt.elements();
+        let find = |key: &str| elements.iter().find(|el| el.key.as_deref() == Some(key));
+        assert!(find("app-conn-row-fixture").is_some());
+        assert!(find("app-grant-fixture-fixture-thread").is_some());
+        if read_only {
+            assert!(find("mcp-found-another").is_none());
+            assert!(find("app-conn-add").is_none());
+        } else {
+            assert!(find("app-conn-row-fixture").unwrap().rect[1] < find("mcp-found-another").unwrap().rect[1]);
+            assert!(find("mcp-found-another").unwrap().rect[1] < find("app-conn-add").unwrap().rect[1]);
+        }
+        for el in elements.iter().filter(|el| matches!(el.role, "button" | "switch" | "radio" | "textbox")) {
+            assert!(
+                el.rect[0] >= 0. && el.rect[0] + el.rect[2] <= 321.,
+                "mcp control {:?} overflows: {:?}", el.key, el.rect,
+            );
+        }
+    }
+}
+
+#[test]
 fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker() {
     let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
     let mut surfaces =
@@ -2779,18 +2830,35 @@ fn desktop_font_controls_apply_and_reset_without_host_write_access() {
             (if narrow { 375. } else { 1100. }, 820.),
             Env::new(false, 1.),
         );
+        for font in crate::APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families("Inter", "OpenMono");
         rt.frame(0.);
+        let preview = |rt: &Runtime<HarnessState>, ui, thread| {
+            let elements = rt.elements();
+            for (key, family) in [
+                ("appearance-font-preview", ui),
+                ("appearance-thread-font-preview", thread),
+            ] {
+                let sample = elements.iter().find(|el| el.key.as_deref() == Some(key)).unwrap();
+                assert_eq!(sample.text_style.as_ref().and_then(|style| style.family.as_deref()), Some(family), "{key}");
+                assert!(!sample.text_cut, "{key} is cut off");
+            }
+        };
         let fonts = |rt: &Runtime<HarnessState>| {
             let appearance = rt.state.surfaces.appearance();
             (appearance.uses_inter(), appearance.thread_uses_inter())
         };
         assert_eq!(fonts(&rt), (true, false));
+        preview(&rt, "Inter", "OpenMono");
         click_key(&mut rt, "appearance-font-OpenMono");
         assert_eq!(fonts(&rt), (false, false));
+        preview(&rt, "OpenMono", "OpenMono");
         click_key(&mut rt, "appearance-thread-font-Inter");
         assert_eq!(fonts(&rt), (false, true));
+        preview(&rt, "OpenMono", "Inter");
         click_key(&mut rt, "appearance-font-reset");
         assert_eq!(fonts(&rt), (true, false));
+        preview(&rt, "Inter", "OpenMono");
         assert!(!rt.state.surfaces.appearance().has_device_override());
         assert!(rt.state.surfaces.settings_error.is_none());
     }

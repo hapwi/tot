@@ -49,6 +49,9 @@ fn font_preview(interface_inter: bool, thread_inter: bool, c: &ThemeColors) -> E
                 .child(rune::icon(&MESSAGE_SQUARE_TEXT, 14.).color(c.secondary))
                 .child(txt("Sample conversation", META.family(ui), c.secondary)
                     .key("appearance-font-preview").grow(1.).min_w(0.).wrap()))
+            .child(row().w_full().justify_end()
+                .child(txt("Is the build ready?", BODY.family(thread), c.text)
+                    .wrap().px(10.).py(5.).radius(7.).fill(c.pill)))
             .child(settings_group(
                 col().w_full().gap(5.).px(10.).py(9.)
                     .child(txt("Tot", LABEL.family(ui), c.text))
@@ -426,7 +429,7 @@ pub fn settings_general_body<S: 'static>(
         "Conversation", "Set when Tot speaks up and how much detail it shares.",
         preference_group([
         toggle_row(
-            "Detailed replies", "Include extra context and reasoning in Tot’s replies.",
+            "Detailed replies", "Include more background and explain decisions in Tot’s replies.",
             "settings-detailed-replies", s.host_prefs.detailed_replies, DesktopSurfacesState::toggle_detailed_replies,
         ),
         toggle_row(
@@ -492,7 +495,7 @@ pub fn settings_memory_body<S: 'static>(
 
     if !can_write {
         body = body.child(super::ui::permission_note(
-            "This connection can browse memories, but only a connection with settings access can edit them.",
+            "You can browse memories on this connection. Editing them requires permission to change host settings.",
             c,
         ));
     }

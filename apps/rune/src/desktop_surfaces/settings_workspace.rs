@@ -52,7 +52,7 @@ pub fn settings_projects_body<S: 'static>(
     }
 
     let projects = s.projects_data.as_ref().map(|snapshot| snapshot.projects.as_slice());
-    let can_group = projects.is_some_and(|entries| entries.iter().filter(|p| !p.id.starts_with("tot-group:")).take(2).count() == 2);
+    let can_group = projects.is_some_and(|entries| entries.iter().filter(|p| !p.id.starts_with("tot-group:")).nth(1).is_some());
     body = body.child(row().w_full().flex_wrap().gap(12.).items_center()
         .child(collection_heading(
             "Registered projects", "Folders on this host that Tot can work in.",
@@ -143,7 +143,7 @@ pub fn settings_projects_body<S: 'static>(
                 let open = s.project_detail.as_ref() == Some(&id);
                 let mut item = col().w_full().min_w(0.)
                     .child(super::ui::neutral_focus(row(), c).key(format!("project-row-{id}")).role("button").label(&project.title).expanded(open)
-                        .focusable(true).cursor(rune::Cursor::Pointer).hover_fill(c.hover).focus_fill(c.hover)
+                        .focusable(true).press_on_return().cursor(rune::Cursor::Pointer).hover_fill(c.hover).focus_fill(c.hover)
                         .radius(8.).continuous_corners()
                         .w_full().min_h(48.).px(10.).py(6.).gap(10.).items_center()
                         .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 24., c))
@@ -694,6 +694,7 @@ fn schedule_summary(schedule: Option<&serde_json::Value>) -> Option<String> {
                 m => format!("Every {m} min"),
             }
         }
+        "file_watch" => "When watched files change".into(),
         "fixed_time" => {
             let at = clock(schedule.get("timeOfDay")?.as_str()?);
             let days: Vec<u64> = schedule.get("weekdays").and_then(|v| v.as_array())
@@ -724,7 +725,8 @@ fn run_outcome(status: &str) -> Option<(&'static str, bool)> {
         "failed" => ("Last run failed", true),
         "cancelled" => ("Last run cancelled", false),
         "skipped" => ("Last run skipped", false),
-        "running" | "pending" => ("Running now", false),
+        "running" => ("Running now", false),
+        "pending" => ("Run pending", false),
         "unconfirmed" => ("Last run unconfirmed", true),
         _ => return None,
     })
@@ -809,13 +811,18 @@ pub fn settings_routines_body<S: 'static>(
         let mut parts: Vec<(String, Option<String>, bool)> = Vec::new();
         if let Some(when) = schedule_summary(routine.schedule.as_ref()) {
             parts.push((when, routine.time_zone.clone(), false));
+            if routine.schedule.as_ref().and_then(|s| s.get("type")?.as_str()) == Some("fixed_time")
+                && let Some(zone) = &routine.time_zone
+            {
+                parts.push((zone.clone(), None, false));
+            }
         }
         parts.push((format!("Runs as {owner}"), None, false));
         if !is_paused && let Some(next) = routine.next_run_at.as_deref() {
             if let Some(when) = relative(next, now) {
                 parts.push((format!("Next: {when}"), Some(next.to_owned()), false));
             }
-        } else if !is_paused && routine.next_run_at.is_none() {
+        } else if !is_paused && routine.schedule.as_ref().and_then(|s| s.get("type")?.as_str()) != Some("event") {
             parts.push(("Next run pending".into(), None, false));
         }
         if let Some((outcome, warn)) = routine.last_run_status.as_deref().and_then(run_outcome) {
@@ -986,7 +993,11 @@ pub fn settings_hapstack_body<S: 'static>(
                             )),
                     )
                     .child(txt(
-                        "Give project workers a shared set of skills, playbooks, and engineering principles.",
+                        if s.host_prefs.hapstack {
+                            "Tot can include bundle guidance when assigning work to project workers."
+                        } else {
+                            "Tot won’t include Hapstack guidance in new worker assignments."
+                        },
                         META,
                         c.secondary,
                     ).w_full().wrap()),
@@ -1045,7 +1056,7 @@ pub fn settings_hapstack_body<S: 'static>(
     }
 
     body = body.child(col().w_full().gap(8.)
-        .child(collection_heading("Hapstack on this host", "Control what guidance Tot supplies to project workers.", None, c))
+        .child(collection_heading("Hapstack on this host", "A shared bundle of skills, playbooks, and engineering principles.", None, c))
         .child(settings_group(header_card, c, 10.)));
 
     if let Some(contents) = s.hapstack.as_ref().and_then(|h| h.contents.as_ref()) {
