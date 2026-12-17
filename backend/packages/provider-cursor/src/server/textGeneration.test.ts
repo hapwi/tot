@@ -33,9 +33,13 @@ const cursorSdkMock = vi.hoisted(() => ({
 }));
 
 vi.mock("./sdk.ts", () => ({
-  Agent: { create: cursorSdkMock.create },
-  createAgentPlatform: vi.fn(),
-  SqliteLocalAgentStore: { open: cursorSdkMock.storeOpen },
+  loadCursorSdk: () => ({
+    Agent: { create: cursorSdkMock.create },
+    createAgentPlatform: vi.fn(),
+  }),
+  loadCursorSdkSqlite: () => ({
+    SqliteLocalAgentStore: { open: cursorSdkMock.storeOpen },
+  }),
 }));
 
 let hasCustomPolicy = false;
