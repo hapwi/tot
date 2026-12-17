@@ -319,7 +319,6 @@ pub(super) fn fetch_latest_history(
 ) -> UpdateHistory {
     let fetch = || {
         let target = platform.target_slug()?;
-        let base = snapshot_updates::feed_base().ok()?;
         let key = snapshot_updates::verifier().ok()?;
         let http = direct_cdn_client().ok()?;
         let start = Instant::now();
@@ -334,15 +333,18 @@ pub(super) fn fetch_latest_history(
                     .checked_sub(start.elapsed())?
                     .min(Duration::from_secs(5));
                 let url = snapshot
-                    .asset_url(&base, &format!("history-{target}-{page}.json"))
+                    .download_url(&http, &format!("history-{target}-{page}.json"), remaining)
                     .ok()?;
                 let response = http
                     .get(url)
-                    .timeout(remaining)
+                    .timeout(MAX_TIME.checked_sub(start.elapsed())?.min(remaining))
                     .send()
                     .ok()?
                     .error_for_status()
                     .ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
                 let mut bytes = Vec::new();
                 response
                     .take(MAX_METADATA_BYTES + 1)

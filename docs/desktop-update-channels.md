@@ -148,8 +148,9 @@ A queued run whose commit is no longer the tip skips packaging. Runs serialize
 with each other, not with Stable. Use **Run workflow** on `main` only when
 authorized to check sooner. Do not build Latest locally.
 
-Each platform skips an unchanged commit when GitHub records a successful job
-and upload for that exact commit and target in this workflow. A failed, canceled
+For private staging, each platform skips an unchanged commit when GitHub records
+a successful job and upload for that exact commit and target. On the public
+GitHub feed, a successful signed pointer determines what is already delivered. A failed, canceled
 or incomplete platform can retry on the next tick even when the other platform
 is already current. If GitHub cannot read build history, the check fails before
 queuing either build. An authorized rerun of failed jobs uses the original
@@ -165,23 +166,66 @@ used by Stable in that environment. The planning job reads the repository
 variables without access to signing secrets. Each target must
 pass package verification and isolated startup before the workflow signs its
 descriptor and uploads it with its payloads. A Mac build without a valid
-Developer ID signature and a stapled notarization ticket fails. Neither a
-successful job nor downloading its artifact changes Latest.
+Developer ID signature and a stapled notarization ticket fails. Building or downloading an artifact alone does not change Latest; the separate
+gated publishing job controls the GitHub feed.
 
-### Publishing Latest snapshots
+### Automatic public Latest on GitHub
 
-After separate authorization to distribute that exact run, copy each platform's
-versioned files to `snapshots/<sequence>-<commit>/` below the configured HTTPS
-base. Do not overwrite existing bytes at these immutable paths. Verify remote
-bytes against the signed descriptor, verify HEAD returns the actual manifest and
-installer sizes without redirects, then replace that platform's
-`latest-<target>.json` last and atomically. Do not move a pointer backwards.
-Keep Linux and Mac files in a shared snapshot directory if they come from the
-same commit, but promote each platform independently. Do not reuse a stable
-tag, installer URL, or versioned GitHub release to publish these files. A
-withdrawal removes the affected pointer and publishes a correction at a later
-main commit rather than replaying a previous pointer. This workflow does not
-publish the pointer, start builds on merge, deploy code, or install an update.
+Tot can use the existing public `hapwi/tot-releases` downloads repository for
+both channels. Stable continues to use the GitHub Latest release. Latest uses
+signed `latest-<target>.json` files on the dedicated protected `latest-feed`
+branch. Verified packages are published as separate immutable prereleases with
+tags `snapshot-<sequence>-<commit>-<target>` and are never marked Stable or
+Latest in GitHub. Built by Pete should continue to read Stable downloads from
+the existing GitHub Latest endpoint; no website proxy or separate file
+hosting is required.
+
+One-time setup:
+
+1. Protect `latest-feed` against force pushes and deletion on
+   `hapwi/tot-releases` and enable immutable releases there before approving
+   public delivery. Review that setting before enabling it: it applies to
+   future releases in that repository, including future Stable releases.
+2. In `hapwi/tot`, set repository variables `TOT_SNAPSHOT_BASE_URL` to
+   `https://raw.githubusercontent.com/hapwi/tot-releases/latest-feed/` and
+   `TOT_SNAPSHOT_PUBLIC_KEY` to the matching public key. Keep
+   `TOT_SNAPSHOT_SIGNING_KEY` and a fine-grained `TOT_RELEASES_TOKEN` in the
+   main-only `release-signing` environment. The token is scoped only to
+   `hapwi/tot-releases`, with Contents write and Administration read. The
+   planning job does not have either secret.
+3. On `main`, manually run **Tot Latest snapshots** with `verifySigningOnly`
+   selected to test both platforms without uploading artifacts, changing a
+   pointer, or publishing a release. Then deliver one authorized signed
+   Stable bootstrap with the built-in public key
+   and pinned GitHub feed URL. Existing clients do not silently change origins.
+   Verify it opens Stable normally and can check Latest.
+4. Only after authorizing ongoing public snapshots, set
+   `TOT_GITHUB_LATEST_ENABLED=true` as a repository Actions variable. Leave
+   it unset for an inactive channel. This setting authorizes the scheduled
+   workflow to make signed installer artifacts public without a manual
+   upload for each snapshot; it does not pass approval to Stable releases.
+
+The workflow builds each platform independently, verifies its exact signed
+bytes, finishes an immutable prerelease, then updates that platform's branch
+pointer using the previous file revision. If publication fails, the next tick
+can reuse a retained exact artifact. An unchanged current-main pointer can be
+renewed near expiry only after verifying the same signature and immutable
+release assets. Before withdrawing a snapshot, disable automatic publication
+so the next tick does not recreate it, then remove the pointer and publish a
+correction at a newer main commit before re-enabling. Never move the pointer
+backwards. Apps still verify signed hashes and reject downgrade attempts;
+the GitHub transport only permits the official release URL and its verified
+GitHub asset CDN hop.
+
+### External HTTPS feeds
+
+Private staging remains compatible with the existing no-redirect HTTPS feed.
+After authorization for the exact artifact, copy versioned files to
+`snapshots/<sequence>-<commit>/` without overwriting bytes. Verify the live
+sizes and hashes against the signed descriptor before replacing each
+`latest-<target>.json` atomically. A new feed origin or verification key still
+requires a trusted bootstrap. This workflow does not auto-publish to an
+external HTTPS origin.
 
 ## What’s new
 
