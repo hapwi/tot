@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import test from "node:test";
 import { signSnapshot } from "../scripts/desktop-snapshot.ts";
-import { planLatestSnapshots } from "../scripts/plan-latest-snapshots.ts";
+import { planLatestSnapshots, planPublicLatest } from "../scripts/plan-latest-snapshots.ts";
 import { assertSnapshotConfig, snapshotIdentity } from "../scripts/snapshot-identity.ts";
 
 test("scheduled and manual snapshots use the clean exact main commit and first-parent order", () => {
@@ -142,4 +142,70 @@ test("the Latest descriptor signs the exact commit, platform and asset bytes wit
     false,
   );
   assert.throws(() => signSnapshot(payload, pem, "wrong"), /pinned Ed25519/);
+});
+
+test("public Latest skips current targets, renews near expiry, and never rolls a pointer backward", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pub = publicKey.export({ format: "jwk" }).x!;
+  const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+  const sha = "a".repeat(40);
+  const now = 2_000_000;
+  const payload = {
+    schemaVersion: 1, channel: "snapshot", sourceRepository: "hapwi/tot", sourceBranch: "main",
+    sourceCommit: sha, sequence: 20, target: "linux-x64",
+    issuedAt: now - 100, expiresAt: now + 3 * 86400,
+  };
+  const published = (fields: Record<string, unknown> = {}) =>
+    signSnapshot({ ...payload, ...fields }, pem, pub);
+  const read = () => [{ check_runs: [] }];
+  const plan = (linux: unknown) =>
+    planPublicLatest(sha, 20, pub, read, (t) => t === "linux-x64" ? linux : undefined, now);
+  assert.deepEqual(plan(published()), {
+    include: [{ target: "darwin-arm64", runner: "macos-15" }],
+    promote: [{ target: "darwin-arm64", mode: "build" }],
+  });
+  assert.deepEqual(plan(published({ expiresAt: now + 60 })).promote, [
+    { target: "linux-x64", mode: "renew" }, { target: "darwin-arm64", mode: "build" },
+  ]);
+  assert.throws(() => plan(published({ sequence: 21 })), /conflicts/);
+  assert.throws(() => plan(published({ sourceCommit: "b".repeat(40) })), /conflicts/);
+  assert.throws(() => plan(published({ target: "darwin-arm64" })), /Invalid signed/);
+  assert.throws(() => plan({ ...published(), signature: "invalid" }), /Invalid Latest signature/);
+});
+
+test("public Latest retries publication using the exact retained package rather than rebuilding it", () => {
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const pub = publicKey.export({ format: "jwk" }).x!;
+  const sha = "a".repeat(40);
+  const target = "linux-x64";
+  const read = (path: string) => {
+    if (path.includes("check-runs")) {
+      if (!new URL(path, "https://api.github.com/").searchParams.get("check_name")!.includes(target))
+        return [{ check_runs: [] }];
+      return [{ check_runs: [{
+        conclusion: "success", app: { slug: "github-actions" },
+        details_url: "https://github.com/hapwi/tot/actions/runs/19/job/4",
+      }] }];
+    }
+    if (path.endsWith("/runs/19")) return {
+      path: ".github/workflows/latest-snapshots.yml", event: "schedule",
+      head_sha: sha, head_branch: "main", head_repository: { full_name: "hapwi/tot" },
+    };
+    if (path.endsWith("/jobs/4")) return {
+      run_id: 19, head_sha: sha, name: `Build Latest snapshot (${target})`, conclusion: "success",
+      steps: [{ name: "Upload verified Latest snapshot", conclusion: "success" }],
+    };
+    if (path.includes("/runs/19/artifacts")) return [{ artifacts: [
+      { name: `latest-${sha}-${target}-2`, id: 100, expired: true },
+      { name: `latest-${sha}-${target}-1`, id: 99, expired: false },
+      { name: `latest-${"b".repeat(40)}-${target}-9`, id: 98, expired: false },
+    ] }];
+    assert.fail(path);
+  };
+  const plan = planPublicLatest(sha, 20, pub, read, () => undefined);
+  assert.deepEqual(plan.include, [{ target: "darwin-arm64", runner: "macos-15" }]);
+  assert.deepEqual(plan.promote, [
+    { target, mode: "reuse", runId: 19, artifactId: 99 },
+    { target: "darwin-arm64", mode: "build" },
+  ]);
 });
