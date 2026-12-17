@@ -21,6 +21,7 @@ import {
   projectTurnItemForWire,
   projectTurnItemForDetail,
   projectDomainEventForWire,
+  projectStoredEventForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -387,6 +388,45 @@ describe("orchestration V2 wire projection", () => {
     expect(JSON.stringify(projected)).not.toContain("PRIVATE_BODY");
     expect(event.payload.output).toBe(output);
     expect(projectDomainEventForWire(projected)).toEqual(projected);
+  });
+
+  it("shares an immutable stored projection across readers without sharing newer payloads", () => {
+    const stored = {
+      sequence: 21,
+      commandId: null,
+      event: {
+        id: EventId.make("wire-cache"),
+        type: "turn-item.updated" as const,
+        threadId: base.threadId,
+        occurredAt: base.updatedAt,
+        payload: {
+          ...base,
+          output: { structuredContent: { threadId: "example-one", text: "full tool result" } },
+        },
+      },
+    };
+    const first = projectStoredEventForWire(stored);
+    expect(projectStoredEventForWire(stored)).toBe(first);
+    expect(first.event).toEqual(projectDomainEventForWire(stored.event));
+    expect(first.event.payload).toMatchObject({ output: { threadId: "example-one" } });
+    expect(JSON.stringify(first)).not.toContain("full tool result");
+
+    const secondPass = projectStoredEventForWire(first);
+    expect(secondPass.event).toEqual(projectDomainEventForWire(first.event));
+    expect(projectStoredEventForWire(first)).toBe(secondPass);
+
+    const next = projectStoredEventForWire({
+      ...stored,
+      sequence: 22,
+      event: {
+        ...stored.event,
+        payload: {
+          ...base,
+          output: { structuredContent: { threadId: "example-two" } },
+        },
+      },
+    });
+    expect(next.event.payload).toMatchObject({ output: { threadId: "example-two" } });
   });
 
   it("does not serialize raw dynamic output to discard it", () => {
