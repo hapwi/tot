@@ -2215,6 +2215,11 @@ pub fn settings_updates_body<S: 'static>(
         }
         settings_group(card, c, 10.)
     };
+    // When a background hosting desktop on this exact computer owns the updater, do not show
+    // a duplicate "This desktop" card that would race it; show one unified card for this computer.
+    if !delegated_local {
+        body = body.child(client_self_update_section(s, write, c));
+    }
     let host_target = plan.hosts.iter().find(|t| t.peer.is_none());
     // This desktop runs the host itself: the desktop card above already names this computer and
     // its version, so a second identical card appears only when the host has its own news.
@@ -2228,11 +2233,6 @@ pub fn settings_updates_body<S: 'static>(
     for peer in &s.fleet.peers {
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));
         body = body.child(render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(), peer.version.as_deref(), peer.error.as_deref(), target, !peer.control));
-    }
-    // When a background hosting desktop on this exact computer owns the updater, do not show
-    // a duplicate "This desktop" card that would race it; show one unified card for this computer.
-    if !delegated_local {
-        body = body.child(client_self_update_section(s, write, c));
     }
     if s.preparation_request_pending() {
         body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
