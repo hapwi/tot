@@ -167,6 +167,30 @@ describe("toolOutputIndicatesFailure", () => {
       expect(toolOutputIndicatesFailure(text)).toBe(true);
   });
 
+  it("preserves shell failure boundaries and nonadjacent PowerShell diagnostics", () => {
+    const build = "Successful build step\n".repeat(1000);
+    const cases = [
+      ["", false],
+      [build, false],
+      [`${build}found 20 files; exit code: 0`, false],
+      [`${build}EXIt CoDE:\t127`, true],
+      [`${build}exit code: 9rpm`, false],
+      [`${build}Exited with exit code 9rpm`, true],
+      ["exit code: +9", false],
+      ["exit code: 01", false],
+      ["<exited with exit code\r\n7\u00a0>", true],
+      ["'a' Because it does not exist.\nCannot find path", true],
+      ["is not recognized.\nThe term 'one'", true],
+      ["The term ’one’ is not recognized", false],
+      ["command not\nfound", false],
+      ["exit code: １", false],
+    ] as const;
+    for (const _ of [0, 1]) {
+      for (const [output, expected] of cases)
+        expect(toolOutputIndicatesFailure(output)).toBe(expected);
+    }
+  });
+
   it("does not mark successful exit codes or incomplete failure phrases", () => {
     for (const text of [
       "Done",
