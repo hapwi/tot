@@ -21,7 +21,7 @@ export function notarize(submission: string, target: string, notary: MacNotaryCo
 
 // Use the same already signed, stapled app as the updater. The Applications
 // shortcut belongs on the disk image only, never in the updater's ZIP.
-export async function buildMacDiskImage(bundle: string, image: string, identity: string, notary: MacNotaryConfig) {
+export async function buildMacDiskImage(bundle: string, image: string, identity: string, notary: MacNotaryConfig, keychain?: string) {
   const stage = await mkdtemp(join(dirname(image), ".tot-dmg-"));
   try {
     run("/usr/bin/ditto", bundle, join(stage, "Tot.app"));
@@ -31,7 +31,8 @@ export async function buildMacDiskImage(bundle: string, image: string, identity:
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
-  run("/usr/bin/codesign", "--timestamp", "--sign", identity, "--identifier", "com.hapwi.tot.dmg", image);
+  run("/usr/bin/codesign", "--timestamp", "--sign", identity,
+    ...(keychain ? ["--keychain", keychain] : []), "--identifier", "com.hapwi.tot.dmg", image);
   notarize(image, image, notary);
 }
 
