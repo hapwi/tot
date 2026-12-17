@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.30.2
+Candidate: 2.30.3
 
 ### Changed
 

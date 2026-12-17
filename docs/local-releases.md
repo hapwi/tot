@@ -10,7 +10,7 @@ Only after release approval, run `vp run release:pair --publish VERSION FULL_MAI
 
 ## Individual steps
 
-For the **2.30.2 Latest bootstrap only**, use reviewed source commit `6213acd2b111a1cc5b1e79dfd8df9b6300424597`. It is based on the published 2.30.1 source and changes only the signed GitHub feed client and version metadata. Keep it in main ancestry, but build the bootstrap commit itself, **not** the main tip. Use the individual local steps and the pinned `TOT_SNAPSHOT_BASE_URL` and `TOT_SNAPSHOT_PUBLIC_KEY` on both builders. The normal hosted Stable workflow still packages the main commit; it cannot substitute for this bootstrap.
+For the **2.30.3 Latest bootstrap only**, use reviewed source commit `240f3f330f2892e16585ca7236e907c00d0a2560`. It is based on the published 2.30.1 source and changes only the signed GitHub feed client, Mac signing and packaging, and version metadata. Keep it in main ancestry, but build the bootstrap commit itself, **not** the main tip. Use the individual local steps and the pinned `TOT_SNAPSHOT_BASE_URL` and `TOT_SNAPSHOT_PUBLIC_KEY` on both builders. The normal hosted Stable workflow still packages the main commit; it cannot substitute for this bootstrap.
 
 Reuse a dedicated clean build checkout on each machine, checked out at the exact merged release commit, rather than creating a permanent directory for every version. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 24 or newer, [Vite+](https://viteplus.dev) (`vp`), Go 1.27.3, and Git. Vite+ runs the pinned Bun for Tot and the pinned pnpm 11.10.0 for the backend. Only the publishing machine needs authenticated `gh`.
 
@@ -97,6 +97,8 @@ Build locks prevent overlapping local releases and cleanup during packaging. Nor
 errors release locks. If the machine or build process is killed, preserve its logs, confirm that
 no build is still running, and remove the stale `out/.build-*.lock` before retrying; do not delete
 another running build's lock. An interrupted staging directory can then be removed explicitly.
+
+When multiple local certificates share the same Developer ID name, set `TOT_MAC_SIGN_KEYCHAIN` for the build to select one keychain without changing the search list.
 
 ## Public Stable downloads
 
