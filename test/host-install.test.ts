@@ -166,10 +166,16 @@ test("failed Mac host activation restores both databases and services, including
   let wrongInstance = true;
   let wrongVersion = false;
   let slowReadiness = false;
+  let failureDuringSetup = false;
   t.mock.method(
     globalThis,
     "fetch",
-    async (_url: Parameters<typeof fetch>[0], options?: RequestInit) => {
+    async (url: Parameters<typeof fetch>[0], options?: RequestInit) => {
+      if (String(url).endsWith("/api/chat/setup")) {
+        assert.equal(options?.method, "POST");
+        assert.equal(failureDuringSetup, true);
+        return Response.json({ error: "private fixture details" }, { status: 409 });
+      }
       if (++fetches === 1)
         throw new TypeError("fetch failed", {
           cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
@@ -177,6 +183,7 @@ test("failed Mac host activation restores both databases and services, including
       if (slowReadiness) await delay(1100, undefined, { signal: options?.signal ?? undefined });
       return Response.json({
         ...identity,
+        ...(failureDuringSetup ? { chatEnvironmentId: null } : {}),
         instanceId: wrongInstance ? "wrong-instance" : identity.instanceId,
         host: wrongVersion ? oldHost : runningHost,
       });
@@ -220,6 +227,22 @@ test("failed Mac host activation restores both databases and services, including
   );
 
   wrongVersion = false;
+  const receipt = await readFile(join(base, "installation.json"), "utf8");
+  const { chatEnvironmentId: _chat, ...pendingSetup } = JSON.parse(receipt);
+  await writeFile(join(base, "installation.json"), JSON.stringify(pendingSetup));
+  failureDuringSetup = true;
+  fetches = 0;
+  await assert.rejects(installHost(bundle), (error: Error) => {
+    assert.match(error.message, /could not initialize Tot Chat \(HTTP 409\)/);
+    assert.doesNotMatch(error.message, /private fixture details/);
+    return true;
+  });
+  assert.equal(await readFile(units["tot-local.service"], "utf8"), "original host");
+  assert.equal(await readFile(units["tot-chat.service"], "utf8"), "original native");
+  assert.deepEqual(JSON.parse(await readFile(join(base, "installation.json"), "utf8")), pendingSetup);
+  await writeFile(join(base, "installation.json"), receipt);
+  failureDuringSetup = false;
+
   // A healthy machines response can exceed one second while inspecting private networking.
   slowReadiness = true;
   reconnectDuringInstall = true;
