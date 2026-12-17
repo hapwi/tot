@@ -1795,8 +1795,7 @@ fn settings_dialog(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], redu
             if s.surfaces.composer_model_open {
                 s.surfaces.close_composer_model_picker();
                 tx.instant();
-            } else if s.surfaces.project_inspection.is_some() {
-                s.surfaces.cancel_project_delete();
+            } else if s.surfaces.cancel_settings_confirmation() {
                 tx.instant();
             } else {
                 s.surfaces.dismiss_settings();

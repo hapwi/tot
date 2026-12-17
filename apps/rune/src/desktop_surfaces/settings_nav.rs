@@ -513,6 +513,32 @@ mod tests {
     }
 
     #[test]
+    fn settings_escape_cancels_confirmation_without_closing_or_submitting() {
+        use super::SettingsTab;
+        let mut initial = state("http://127.0.0.1:1", false);
+        initial.surfaces.settings_tab = SettingsTab::Personas;
+        initial.surfaces.open_settings();
+        initial.surfaces.persona_confirm_delete_id = Some("demo".into());
+        let mut rt: Runtime<State> =
+            Runtime::new(initial, workspace_view::view, (1360., 780.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+        let escape = KeyEvent { key: Key::Escape, mods: Mods::default() };
+        rt.key(escape);
+        settle(&mut rt);
+        assert!(find(&rt, "settings-page").is_some());
+        assert!(rt.state.surfaces.persona_confirm_delete_id.is_none());
+        assert!(!rt.state.surfaces.mutation.is_pending());
+        rt.state.surfaces.persona_confirm_delete_id = Some("demo".into());
+        rt.state.surfaces.select_settings_tab(SettingsTab::Appearance);
+        assert!(rt.state.surfaces.persona_confirm_delete_id.is_none());
+        settle(&mut rt);
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        settle(&mut rt);
+        assert!(rt.state.surfaces.active().is_none());
+    }
+
+    #[test]
     fn settings_search_keyboard_routes_to_visible_pages_at_both_sizes() {
         use super::SettingsTab;
         for width in [1360., 375.] {

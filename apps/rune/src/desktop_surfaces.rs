@@ -672,8 +672,40 @@ impl DesktopSurfacesState {
         }
     }
 
+    /// Cancel a visible confirmation before dismissing the Settings surface.
+    /// This only clears UI intent; it never submits or rolls back a host operation.
+    pub(crate) fn cancel_settings_confirmation(&mut self) -> bool {
+        match self.settings_tab {
+            SettingsTab::Memory => self.memory_confirm_forget_id.take().is_some(),
+            SettingsTab::Projects if self.project_inspection.is_some() => {
+                self.cancel_project_delete();
+                true
+            }
+            SettingsTab::Personas => self.persona_confirm_delete_id.take().is_some(),
+            SettingsTab::Routines => self.routine_confirm_delete_id.take().is_some(),
+            SettingsTab::Providers => {
+                self.provider_confirm_update_id.take().is_some()
+                    | self.provider_confirm_remove_id.take().is_some()
+            }
+            SettingsTab::Apps => self.app_conn_confirm_remove_id.take().is_some(),
+            SettingsTab::HostDevices => {
+                self.device_confirm_revoke_id.take().is_some()
+                    | self.env_confirm_remove_key.take().is_some()
+                    | self.host_link_confirm_remove_id.take().is_some()
+            }
+            SettingsTab::Updates => {
+                self.fleet.confirm.take().is_some()
+                    | std::mem::take(&mut self.client_update_confirm_install)
+            }
+            _ => false,
+        }
+    }
+
     pub fn close(&mut self) -> bool {
         self.settings_over_usage = false;
+        if self.active == Some(DesktopSurface::Settings) {
+            self.cancel_settings_confirmation();
+        }
         self.close_composer_model_picker();
         self.pending_credit_redeem = None;
         self.active_pairing = None;
@@ -687,6 +719,9 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab) {
+        if tab != self.settings_tab {
+            self.cancel_settings_confirmation();
+        }
         self.close_composer_model_picker();
         self.fleet.confirm = None;
         self.client_update_confirm_install = false;
