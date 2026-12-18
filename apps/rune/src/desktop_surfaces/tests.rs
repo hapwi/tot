@@ -2360,7 +2360,8 @@ fn workspace_settings_collection_shows_actions_and_explains_empty_states() {
                 "type": "fixed_time", "timeOfDay": "08:30", "weekdays": [1, 2, 3, 4, 5]
             }));
             surfaces.hapstack = Some(serde_json::from_value(serde_json::json!({
-                "version":"1.2.0", "source":"bundled", "update":{"status":"up_to_date"}, "usage":{"workerCount":4},
+                "version":"0.8.0", "source":"app-managed", "update":{"status":"up_to_date"},
+                "usage":{"workerCount":4, "lastVersion":"0.6.0"},
                 "contents":{"skills":[
                     {"name":"control","title":"Control QA","description":"Test native interface changes with a small, repeatable check."},
                     {"name":"patcher","title":"Patch review","description":"Keep changes focused and check the resulting diff."}
@@ -2383,6 +2384,12 @@ fn workspace_settings_collection_shows_actions_and_explains_empty_states() {
                 .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{width} {tab:?} missing {key}"));
             let action = find(&rt, key);
             assert!(action.focusable && action.rect == action.visible, "{width} {tab:?} clipped or disabled: {:?}", action.rect);
+            if tab == SettingsTab::Hapstack {
+                for label in ["Host pin: v0.8.0", "Last worker pin: v0.6.0"] {
+                    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)),
+                        "{width}px {tab:?}: missing {label}");
+                }
+            }
 
             if let Some(dir) = &captures {
                 let gpu = rune::Gpu::headless();

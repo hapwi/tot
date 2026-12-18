@@ -1039,20 +1039,16 @@ pub fn settings_hapstack_body<S: 'static>(
                             .items_center()
                             .flex_wrap()
                             .child(txt("Worker guidance", LABEL, c.text))
-                            .child(badge_pill(
+                            .children(
                                 s.hapstack
                                     .as_ref()
                                     .and_then(|h| h.version.as_deref())
-                                    .map(|v| format!("v{v}"))
-                                    .as_deref()
-                                    .unwrap_or("Bundled"),
-                                c.pill,
-                                c.secondary,
-                            )),
+                                    .map(|v| badge_pill(&format!("Host pin: v{v}"), c.pill, c.secondary)),
+                            ),
                     )
                     .child(txt(
                         if s.host_prefs.hapstack {
-                            "Tot can include bundle guidance when assigning work to project workers."
+                            "New requests start with this host’s pin. Existing work can retain an earlier pin."
                         } else {
                             "Tot won’t include Hapstack guidance in new worker assignments."
                         },
@@ -1109,7 +1105,13 @@ pub fn settings_hapstack_body<S: 'static>(
             } else {
                 "No project worker has received Hapstack guidance yet.".into()
             };
-            header_card = header_card.child(txt(&line, META, c.secondary).w_full().wrap());
+            header_card = header_card.child(
+                col().w_full().gap(2.)
+                    .child(txt(&line, META, c.secondary).w_full().wrap())
+                    .children(usage.last_version.as_deref().map(|version| {
+                        txt(&format!("Last worker pin: v{version}"), META, c.secondary).w_full().wrap()
+                    })),
+            );
         }
     }
 

@@ -54,7 +54,7 @@ import {
   privateWorkflowGuidance,
   requestWorkflow,
 } from "../hapstack-context.ts";
-import { projectWorkerHapMode } from "./project-worker-hapmode.ts";
+import { projectWorkerHapMode, projectWorkerWorkflow } from "./project-worker-hapmode.ts";
 import { defaultWorkerSelection } from "./requested-provider.ts";
 import {
   projectDelegateDescription,
@@ -1688,7 +1688,8 @@ export class NativeMcp {
       const pin = (delegate || followup) && bot?.sourceWorkId
         ? requestWorkflow(this.chat.store, bot.sourceWorkId)
         : null;
-      const workflow = delegate && pin && bot?.sourceWorkId && typeof args.task === "string"
+      const workflow = pin ? projectWorkerWorkflow(pin) : "";
+      const workflowRoute = delegate && pin && bot?.sourceWorkId && typeof args.task === "string"
         ? projectWorkerHapMode(pin, this.chat.work(bot.sourceWorkId)?.request ?? "", args.task, args.role)
         : "";
       const environmentId = bot ? this.chat.requireSession().environmentId : "";
@@ -1712,8 +1713,9 @@ export class NativeMcp {
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
               task: projectWorkerBrief(brief(args.task), [
-                workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task),
                 workflow,
+                workflowRoute,
+                workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task),
                 projectContextBrief(this.chat.store, environmentId, projection.thread.projectId),
               ].filter(Boolean).join("\n\n")),
             }
@@ -1722,7 +1724,8 @@ export class NativeMcp {
             : name === "t3_thread_send"
               ? {
                   ...(followup ? asyncArgs : args),
-                  ...(followup && plan && typeof args.message === "string" ? { message: brief(args.message) } : {}),
+                  ...(followup && (plan || workflow) && typeof args.message === "string"
+                    ? { message: projectWorkerBrief(brief(args.message), workflow) } : {}),
                   mode: afterCurrent || args.mode === "queue" ? "queue" : "auto",
                   ...(followup && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
                     ? { clientRequestId: createHash("sha256")
