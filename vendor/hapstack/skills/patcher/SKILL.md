@@ -27,13 +27,13 @@ Perform patcher work with the same agent in the current working directory and br
 
 ## Portable configuration
 
-Read [the runtime contract](../hap-mode/references/runtime.md) for host features, action authority, and T3 PR registration/watching.
+Read [the runtime contract](../hap-mode/references/runtime.md) for host features, action authority, and Tot or T3 integration. PR tools apply only when delivery is separately requested.
 
 Read [configuration](../setup-hapstack/references/configuration.md) when that bundled file is available. Project settings take precedence over global settings. With no configuration, preserve the current tooling, follow repository checks, and offer optional changelog policy setup only when the user requests it. If this skill was installed alone, these defaults are sufficient. A configured tooling preference does not authorize migration or dependency changes.
 
 ## Project changelog policy setup
 
-The changelog policy and its setup belong to the bundled [changelog skill](../changelog/SKILL.md). On every run, check the project's policy with that skill's **Keep the project policy current** step. Pass `--update` only on runs that may edit files; read-only runs report an available update instead. Offer a missing policy only when the user requests policy setup or has selected that preference in the package configuration. Offer it once alongside other setup choices, reuse prior acceptance or refusal in the conversation, and continue independent diagnostics while awaiting a choice. An explicit request such as "patcher, set up the changelog policy" runs the changelog skill's setup without diagnostics. Diagnosis, review, and status-only requests leave policy files alone. Authorization for code fixes is not consent to install the policy. When the project keeps a changelog, add Unreleased entries for the fixes per the changelog skill.
+The changelog policy and its setup belong to the bundled [changelog skill](../changelog/SKILL.md). On every run, check the project's policy with that skill's **Keep the project policy current** step. Pass `--update` only on runs that may edit files; read-only runs report an available update instead. Offer a missing policy only when the user requests policy setup or has selected that preference in the package configuration. Offer it once alongside other setup choices, reuse prior acceptance or refusal in the conversation, and continue independent diagnostics while awaiting a choice. An explicit request such as "patcher, set up the changelog policy" runs the changelog skill's setup without diagnostics. Diagnosis, review, and status-only requests leave policy files alone. Authorization for code fixes is not consent to install the policy. When the project keeps a changelog, add Unreleased entries only for fixes that qualify under the changelog skill.
 
 ## Detect the project and agree on setup
 

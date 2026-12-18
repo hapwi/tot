@@ -278,6 +278,7 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly threadId?: string;
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
   readonly projectRoot?: string;
@@ -294,7 +295,7 @@ function makeLocalCommandHarness(input: {
   readonly failReadsAfterRunning?: boolean;
 }) {
   const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
-  const threadId = ThreadId.make("thread-native-account-command");
+  const threadId = ThreadId.make(input.threadId ?? "thread-native-account-command");
   const runId = RunId.make("run-native-account-command");
   const rootNodeId = NodeId.make("root-native-account-command");
   const attemptId = RunAttemptId.make("attempt-native-account-command");
@@ -1224,6 +1225,26 @@ effectIt.effect(
       expect(projection.providerTurns).toEqual([]);
       expect(projection.checkpoints).toEqual([]);
     }),
+);
+
+effectIt.effect("delivers Tot skill invocation to a provider instead of interpreting it as a provider command", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      for (const text of ["catchup", "/skill:hapstack:catch-up"]) {
+        const harness = makeLocalCommandHarness({
+          text, threadId: "tot-chat:fixture", failReadsAfterRunning: true,
+        });
+        yield* harness.start;
+        expect(harness.tryHandlePromptCommand).not.toHaveBeenCalled();
+        expect(harness.startRootRun).toHaveBeenCalledOnce();
+        expect(harness.startRootRun.mock.calls[0]![0].message.text).toContain(
+          '{"action":"invoke","id":"hapstack:catch-up"}',
+        );
+        expect(harness.projection().messages[0]?.text).toBe(text);
+      }
+    } finally { vi.unstubAllEnvs(); }
+  }),
 );
 
 effectIt.effect("persists a failed sign-out without starting a provider turn", () =>

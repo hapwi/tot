@@ -85,3 +85,32 @@ test("shared skills keep versioned instructions, references and runnable files i
   store.set("preferences", { hapstack: false });
   assert.deepEqual(search("next", "hapstack:"), []);
 });
+
+test("all included Hapstack skills invoke from the shipped local release, without fetching", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "tot-bundled-skills-"));
+  const store = new Store(root);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const noNetwork = t.mock.method(globalThis, "fetch", () => { throw new Error("Offline"); });
+  const invoke = (id: string) => callSharedSkill(store, "offline", { action: "invoke", id });
+  const page = (offset: number) => JSON.parse(callSharedSkill(store, "offline", { action: "search", offset }).content[0]!.text);
+  const first = page(0), second = page(first.nextOffset);
+  const skills = [...first.skills, ...second.skills].filter(({ id }) => id.startsWith("hapstack:"));
+  assert.equal(skills.length, 34);
+  assert.equal(new Set(skills.map(({ id }) => id)).size, 34);
+  for (const { id } of skills) {
+    const result = invoke(id);
+    assert.equal(result.structuredContent?.id, id);
+    assert.equal(result.structuredContent?.invoked, true);
+    assert.equal(result.structuredContent?.local, true);
+    assert.equal(result.structuredContent?.revision, "49d3875f16c94025d5bbe041ec626e54151878b6");
+    assert.match(result.content[1]!.text, /^---/);
+  }
+  assert.equal(invoke("catchup").structuredContent?.id, "hapstack:catch-up");
+  assert.equal(invoke("ship").structuredContent?.id, "hapstack:ship");
+  assert.throws(() => invoke("not-installed"), /not available/);
+  assert.throws(() => callSharedSkill(store, "offline", { action: "invoke", id: "ship", file: "../LICENSE" }), /supporting files/);
+  assert.equal(noNetwork.mock.callCount(), 0);
+  store.set("preferences", { hapstack: false });
+  assert.throws(() => invoke("catchup"), /not available/);
+  assert.equal(invoke("builtin:shadcn").structuredContent?.id, "builtin:shadcn");
+});

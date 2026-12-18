@@ -51,6 +51,15 @@ export function safeBundlePath(name: string) {
     name.split("/").every((part) => part && part !== ".." && part !== "." && part !== ".git")
   );
 }
+function compareVersions(left: string, right: string) {
+  const a = left.split(".").map(Number), b = right.split(".").map(Number);
+  for (let index = 0; index < 3; index++) {
+    const delta = (a[index] ?? 0) - (b[index] ?? 0);
+    if (delta) return delta;
+  }
+  return 0;
+}
+
 export function nativeHapstackCompatible(
   bundle: { version: string; commit: string },
   native: { version?: string; commit?: string } | null | undefined,
@@ -215,7 +224,7 @@ export class HapstackUpdates {
     };
     this.active = this.fallback;
     for (const candidate of [store.get("hapstack-active"), store.get("hapstack-previous")]) {
-      if (!candidate) continue;
+      if (!candidate || compareVersions(candidate.version, this.fallback.version) < 0) continue;
       try {
         this.verify(candidate);
         this.active = candidate;
@@ -339,8 +348,8 @@ export class HapstackUpdates {
           ).stdout.split(/\s/)[0];
       if (!/^[a-f0-9]{40}$/.test(commit))
         throw new Error("Official Hapstack main could not be resolved to an exact commit.");
-      if (this.active.commit === commit && this.active.source === "app-managed") {
-        this.verify(this.active);
+      if (this.active.commit === commit) {
+        if (this.active.source === "app-managed") this.verify(this.active);
         this.store.set("hapstack-update", {
           status: "up_to_date",
           lastChecked: new Date().toISOString(),
@@ -355,11 +364,7 @@ export class HapstackUpdates {
         ? await this.transport.download(commit)
         : await downloadBundle(this.root, commit);
       const manifest = validateHapstackFiles(files);
-      const versionParts = (value: string) => value.split(".").map(Number);
-      const before = versionParts(this.active.version),
-        after = versionParts(manifest.version);
-      const changed = after.findIndex((part, index: number) => part !== before[index]);
-      if (changed >= 0 && after[changed] < before[changed])
+      if (compareVersions(manifest.version, this.active.version) < 0)
         throw new Error("Incompatible Hapstack downgrade; keeping the last known good bundle.");
       const candidate: InstalledHapstackBundle = {
         name: "hapstack",

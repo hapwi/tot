@@ -144,3 +144,29 @@ test('ordinary Git removal refuses dirty and locked fixture worktrees', t => {
   }
   assert.equal(readFileSync(join(dirty, 'private'), 'utf8'), 'retain\n');
 });
+
+test('default audit leaves stale tracking refs untouched and skips forge access', t => {
+  const f = fixture(t);
+  f.git(f.repo, 'remote', 'add', 'origin', f.repo);
+  f.git(f.repo, 'update-ref', 'refs/remotes/origin/main', f.base);
+  f.git(f.repo, 'commit', '--allow-empty', '-m', 'newer');
+  writeFileSync(join(f.root, 'bin/gh'), '#!/bin/sh\ntouch "$MARKER"\n');
+  const marker = join(f.root, 'forge');
+  const result = spawnSync('bash', [audit, f.repo], { env: { ...f.env, MARKER: marker }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/main'), f.base);
+  assert(!existsSync(marker));
+});
+
+test('explicit GitHub hints flag an open PR without refreshing Git refs', t => {
+  const f = fixture(t);
+  if (spawnSync('jq', ['--version'], { env: f.env }).status !== 0) return t.skip('jq unavailable');
+  f.worktree('feature');
+  writeFileSync(join(f.root, 'bin/gh'), `#!/bin/sh
+echo '[{"headRefName":"feature","number":23,"state":"OPEN"}]'
+`);
+  const result = spawnSync('bash', [audit, '--github', '-b', 'main', f.repo], { env: f.env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /#23\/OPEN.*hold-open-pr/);
+  assert(!existsSync(join(f.repo, '.git/FETCH_HEAD')));
+});

@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Tot ships all Hapstack skills for offline use and keeps them current separately. Type `catchup` or name a skill to load the local version without changing active work.
+
 - Desktop Updates shows release notes and device versions together. Ready desktop updates install and relaunch in one step from Settings or the sidebar; switching to Stable and updating multiple devices still ask for review.
 
 - Desktop Settings opens as a page in the same window, with a section list for narrow windows. Back returns to your workspace without losing your draft.

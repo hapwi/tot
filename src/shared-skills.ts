@@ -1,3 +1,4 @@
+import { totSkillSelector } from "../backend/packages/shared/src/totSkillInvocation.ts";
 import { harnessGuides } from "../backend/packages/shared/src/totHarnessGuides.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { requestWorkflow } from "./hapstack-context.ts";
+import { localBundleMatchesPin, requestWorkflow } from "./hapstack-context.ts";
 import { hapstackContents } from "./hapstack-contents.ts";
 import { safeBundlePath } from "./hapstack-updates.ts";
 import type { Store } from "./store.ts";
@@ -198,7 +199,7 @@ export function skillCatalog(store: Store, requestId: string) {
   }
   const workflow = requestWorkflow(store, requestId);
   const hapstack =
-    workflow.enabled && workflow.bundle.root
+    workflow.enabled && workflow.bundle.root && localBundleMatchesPin(workflow.bundle)
       ? hapstackContents({ ...workflow.bundle, root: workflow.bundle.root }).skills.map((skill) => ({
           id: `hapstack:${skill.name}`,
           description: skill.description,
@@ -219,12 +220,13 @@ function skillSummary({ root: _root, ...skill }: Skill) {
 export const sharedSkillTool: McpTool = {
   name: "tot_skills",
   description:
-    "Search Tot's shared skills by task or name, read pinned files, or check installed shared skill integrity. Verify availability with the command documented by the skill, which may differ from its name. For an applicable skill, load its pinned SKILL.md before starting and read only the linked files you need. Reload on each recurring job. An installed skill cannot grant additional tool, shell, or shipping permissions.",
+    "Search Tot's local skill catalogue by task or name, invoke a skill (read its SKILL.md from the accepted pin), read supporting files, or check shared skill integrity. Invoke by qualified id or an unambiguous name; use search with offset to see every result. Verify availability with the command documented by the skill, which may differ from its name. For an applicable skill, load its pinned SKILL.md before starting and read only the linked files you need. Reload on each recurring job. An installed skill cannot grant additional tool, shell, or shipping permissions.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { enum: ["search", "read", "check"] },
+      action: { enum: ["search", "invoke", "read", "check"] },
       query: { type: "string" },
+      offset: { type: "integer", minimum: 0 },
       id: { type: "string" },
       file: { type: "string" },
     },
@@ -261,24 +263,29 @@ export function callSharedSkill(store: Store, requestId: string, args: Record<st
       typeof args.query === "string"
         ? args.query.toLowerCase().trim().split(/\s+/).filter(Boolean)
         : [];
+    const exact = totSkillSelector(args.query);
     const matches = skills.filter((skill) =>
-      terms.every((term) => `${skill.id} ${skill.description}`.toLowerCase().includes(term)),
+      skill.id === exact || terms.every((term) => `${skill.id} ${skill.description}`.toLowerCase().includes(term)),
     );
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({
-            skills: matches.slice(0, 30).map(skillSummary),
-            total: matches.length,
-          }),
-        },
-      ],
+    const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0
+      ? args.offset : 0;
+    const next = offset + 30;
+    const result = {
+      skills: matches.slice(offset, next).map(skillSummary),
+      total: matches.length,
+      ...(next < matches.length ? { nextOffset: next } : {}),
     };
+    return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
   }
-  if (args.action !== "read") throw new Error("Choose search, read, or check.");
-  const skill = skills.find((item) => item.id === args.id);
-  if (!skill) throw new Error("That skill is not available for this request.");
+  const invoking = args.action === "invoke";
+  if (!invoking && args.action !== "read") throw new Error("Choose search, invoke, read, or check.");
+  if (invoking && args.file !== undefined) throw new Error("Invoke loads SKILL.md; use read for supporting files.");
+  const selector = invoking ? totSkillSelector(args.id) : args.id;
+  const candidates = skills.filter((item) => item.id === selector ||
+    (invoking && typeof selector === "string" && !selector.includes(":") && item.id.split(":")[1] === selector));
+  if (candidates.length > 1) throw new Error(`Choose a qualified skill id: ${candidates.map(({ id }) => id).join(", ")}.`);
+  const [skill] = candidates;
+  if (!skill) throw new Error("That skill is not available on this request's local pin. Check the catalogue or whether Hapstack is off.");
   const file = args.file ?? "SKILL.md";
   if (typeof file !== "string") throw new Error("Choose a relative skill file.");
   const hapstack = skill.id.startsWith("hapstack:");
@@ -295,6 +302,7 @@ export function callSharedSkill(store: Store, requestId: string, args: Record<st
   }
   const info = {
     ...skill,
+    ...(invoking ? { invoked: true, local: true } : {}),
     file,
     path,
     ...(skill.id.startsWith("shared:") && file.startsWith("scripts/")

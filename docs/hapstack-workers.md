@@ -12,6 +12,16 @@ Native apps, plugins and web tools remain provider capabilities. Workers should 
 
 Focused integration checks cover initial dispatch, retained pins after reconstruction, changed pins, OFF behavior and native launch/send contracts. They do not establish that every provider successfully authenticated to every service.
 
+## Catch Up
+
+`catchup` (or `/catch-up`) invokes the locally bundled skill to assess a named existing thread or PR using the Catch Up skill from Hapstack 0.9.0. A recap stays read-only. The worker checks whether to continue or drop and hands back evidence; Tot coordinates any separately approved changes through the existing tools. If the pin lacks the skill, a PR belongs to other work, or a required step has not been confirmed, Tot reports the gap and does not settle the thread. Installed updates apply to new work without replacing accepted pins.
+
+## Local skill catalogue
+
+Desktop hosts ship the complete Hapstack skill catalogue in Tot’s own bundle. Use `/skill:NAME`, `$hapstack:NAME`, or `use skill NAME` to explicitly select any bundled skill. The model uses `tot_skills` to search metadata, invoke the pinned local `SKILL.md`, and read supporting files as needed. Tot does not install anything in personal or project skill folders. Paired iPhone clients use their connected host’s catalogue.
+
+Release checks update the local catalogue independently of running a skill. The app can use its bundled release offline, prefers a newer verified cached release, and does not alias an older request to a different version. A missing original version is reported rather than downloaded mid-invocation.
+
 ## Engineering references
 
 The read-only T3 reference at [`c82e1ba515c88922306a92a42c5ff1b0f686205f`](https://github.com/pingdotgg/t3code/tree/c82e1ba515c88922306a92a42c5ff1b0f686205f) separates shared Codex configuration from auth overlays and preserves Claude configuration without changing HOME/keychain identity. Those distinctions support using existing provider tools rather than introducing another runtime.

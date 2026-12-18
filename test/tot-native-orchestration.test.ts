@@ -325,6 +325,12 @@ test("a continued engineering request gets the same pin from workflow, guide and
     Array(4).fill(prior.bundle.commit),
   );
   assert.equal(entry.structuredContent.path, prior.bundle.entryPath);
+  const catchUp = (await f.invoke("tot_skills", { action: "invoke", id: "catchup" })).result;
+  assert.equal(catchUp.structuredContent?.revision, prior.bundle.commit);
+  assert.equal(catchUp.structuredContent?.id, "hapstack:catch-up");
+  assert.equal(catchUp.structuredContent?.local, true);
+  assert.match(catchUp.content[1].text, /# Catch Up/);
+
   assert.match(runtime.content[1].text, /project/i);
   assert.match(playbook.content[1].text, /reproduc/i);
   assert.ok(guide.guidance.includes(prior.bundle.commit));
@@ -335,6 +341,7 @@ test("a continued engineering request gets the same pin from workflow, guide and
   assert.equal((await context("workflow")).enabled, false);
   assert.match((await context("guide", "workers")).guidance, /Hapstack is OFF/);
   assert.equal((await read()).isError, true);
+  assert.equal((await f.invoke("tot_skills", { action: "invoke", id: "catchup" })).result.isError, true);
   assert.equal((await f.invoke("tot_skills", { action: "read", id: "builtin:shadcn" })).result.structuredContent.id, "builtin:shadcn");
 
   f.store.set("preferences", { hapstack: true });
@@ -8123,12 +8130,20 @@ test("a signed project worker reads the same shared skills as its accepted reque
   assert.match((await f.invoke("tot_skills", args, claims)).result.content[0].text, /accepted request/);
   bindActingFor(f.store, { environmentId: "native", threadId, runId, projectId, route: "worker", originId: "input", dispatch: "fixture-accepted" });
   assert.deepEqual((await f.invoke("tot_skills", args, claims)).result, expected);
+  const catchUpArgs = { action: "invoke", id: "catchup" };
+  const workerCatchUp = (await f.invoke("tot_skills", catchUpArgs, claims)).result;
+  assert.equal(workerCatchUp.structuredContent?.id, "hapstack:catch-up");
+  const workerPin = effectiveWorkflow(f.store);
+  assert.ok(workerPin.enabled);
+  assert.equal(workerCatchUp.structuredContent?.revision, workerPin.bundle.commit);
+  assert.match(workerCatchUp.content[1].text, /# Catch Up/);
+
   assert.equal(f.store.get("request-shared-skills:worker-input"), null, "lookups use the original request's pin");
   f.store.set("ordered-work", { items: [{ workId: "input", title: "Fixture", gate: "deferred" }] });
-  assert.match((await f.invoke("tot_skills", args, claims)).result.content[0].text, /was held/);
+  assert.match((await f.invoke("tot_skills", catchUpArgs, claims)).result.content[0].text, /was held/);
   f.store.delete("ordered-work");
   f.store.set("stop:input", true);
-  assert.match((await f.invoke("tot_skills", args, claims)).result.content[0].text, /stopped/);
+  assert.match((await f.invoke("tot_skills", catchUpArgs, claims)).result.content[0].text, /stopped/);
 });
 
 test("persona browser discovery does not wait for its provider projection during MCP startup", async (t) => {

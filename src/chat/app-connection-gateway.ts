@@ -447,7 +447,9 @@ export async function appConnectionGateway(
             continuationGate(chat.store, owner.originId) || (owner.taskId && continuationGate(chat.store, owner.taskId)))
           throw new Error("The worker's accepted request changed, stopped or was held.");
         result = callSharedSkill(chat.store, owner.originId, args);
-        if (args.action === "read" && ["hapstack:hap-mode", "hapstack:patcher", "hapstack:ship"].some(id => args.id === id) &&
+        if ((args.action === "read" || args.action === "invoke") &&
+            result.structuredContent && "id" in result.structuredContent &&
+            typeof result.structuredContent.id === "string" && result.structuredContent.id.startsWith("hapstack:") &&
             (args.file === undefined || args.file === "SKILL.md")) {
           const pin = requestWorkflow(chat.store, owner.originId);
           if (pin.enabled) chat.store.set(`project-worker-workflow-supplied:${identity.environmentId}:${thread.id}`, {

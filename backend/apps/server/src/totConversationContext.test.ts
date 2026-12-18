@@ -13,6 +13,37 @@ const fact = (id: string, text: string, offset = 0) => ({
 }) as unknown as OrchestrationV2ConversationMessage;
 
 describe("Tot conversation context", () => {
+  it("requests the pinned local skill only on explicit Tot turns", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const store = { getThreadRecords() { throw new Error("Unexpected history read"); } };
+      const user = { ...fact("id", "catchup"), createdBy: "user" as const, role: "user" as const };
+      for (const id of ["tot-chat:fixture", "tot-project-bot:fixture", "tot-persona:fixture"]) {
+        const input = await Effect.runPromise(totConversationInput(store, id as typeof user.threadId, user));
+        expect(input).toContain('{"action":"invoke","id":"hapstack:catch-up"}');
+        expect(input).toContain("User request:\ncatchup");
+      }
+      const named = await Effect.runPromise(totConversationInput(store, user.threadId, { ...user, text: "/skill:ship" }));
+      expect(named).toContain('{"action":"invoke","id":"ship"}');
+      expect(named).not.toMatch(/^\//);
+      const typedMain = await Effect.runPromise(totConversationInput(store, user.threadId, { ...user, creationSource: "web" }));
+      expect(typedMain).toContain('{"action":"invoke","id":"hapstack:catch-up"}');
+      const typedElsewhere = await Effect.runPromise(totConversationInput(store,
+        "tot-project-bot:fixture" as typeof user.threadId, { ...user, creationSource: "web" }));
+      expect(typedElsewhere).toBe("catchup");
+      for (const message of [
+        { ...user, createdBy: "agent" as const },
+        { ...user, text: 'They said "catchup"' },
+      ]) expect(await Effect.runPromise(totConversationInput(store, user.threadId, message))).not.toContain("tot_skills");
+      const privateInput = { ...user, text: "Private dispatch wrapper", context: {
+        version: 1 as const, records: [], totDirectChat: true as const, totSkill: "hapstack:catch-up",
+      } };
+      const persona = "tot-persona:fixture" as typeof user.threadId;
+      expect(await Effect.runPromise(totConversationInput(store, persona, privateInput))).toContain('"id":"hapstack:catch-up"');
+      expect(user.text).toBe("catchup");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("gives voice guidance only to host-originated messages in main Tot chat", async () => {
     vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
     try {

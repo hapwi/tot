@@ -1,7 +1,7 @@
 ---
 name: hap-mode
 description: Route requested Hapstack engineering tasks to playbooks and skills, including
-  patch-to-score and shipping. Use for hap-mode or explicit Hapstack mode requests.
+  patch-to-score and shipping. Use for hap-mode, explicit Hapstack mode, full send or full stop requests.
 license: MIT
 ---
 
@@ -18,7 +18,7 @@ Bundled skills live at `../<name>/SKILL.md` from this file, so put this file's a
 
 - `hap-mode patch`, `patcher`, `patch to 100`, or a React Doctor score request: read and follow [patcher](../patcher/SKILL.md). It owns the local diagnosis/fix/check workflow. Do not add generic how, architect, no-comments, PR creation, or shipping steps unless the user also requested them.
 - `hap-mode ship`, `ship this`, or `release this`: read and follow [ship](../ship/SKILL.md). It owns version preparation, remote selection, checks, delivery, and cleanup. Do not replace it with the upstream shipping recipe or add a general review.
-- `full send`, `full-send`, or "take this to merged while I'm away": run [Full send](playbooks/full-send.md). `full stop` runs the same playbook and stops when the PR is merge-ready. These are the only phrases that grant end-to-end autonomy.
+- For `full send` or `full stop`, apply the [runtime limits](references/runtime.md#full-send-and-full-stop) and follow [Full send](playbooks/full-send.md).
 - `changelog`, "add a changelog entry", "set up a changelog", or "is our changelog up to date": read and follow the [changelog skill](../changelog/SKILL.md).
 - A combined `patch to 100 then ship`: complete patcher's requested acceptance criteria first, then ship the resulting scoped work. If patching is blocked, do not ship a partial result without a scope decision. Never claim an unverified score.
 - Other tasks use the retained playbooks below. A request for independent stack verification can explicitly select the retained Shipping playbook; its final delivery still uses the ship skill.
@@ -105,7 +105,7 @@ Use the host mappings in [the runtime contract](references/runtime.md), the oper
 
 You own each delegate's results. Inspect the actual artifact and report your conclusion. A second opinion uses the same original brief against another available model when configured; do not invent diversity.
 
-Each new T3 review round gets a fresh task with the original brief, prior findings, responses, and unresolved objections. Retain its task ID. Reuse an existing native agent only when its live process or local state is needed and the host supports that continuation safely.
+Each new Tot or T3 review round gets a fresh task with the original brief, prior findings, responses, and unresolved objections. Retain its task ID. Reuse an existing native agent only when its live process or local state is needed and the host supports that continuation safely.
 
 ## Writing the reply
 
@@ -145,7 +145,7 @@ A large or cross-cutting effort (a migration across many call sites, an ambitiou
 - **Eval.** Testing how a skill, structure, or prompt change affects agent behavior before promoting it.
 - **Babysit.** Driving a PR or a stack to merge-ready: conflicts, review threads, CI.
 - **Shipping.** Independent stack verification when explicitly requested or required by repository policy, followed by delivery through the bundled ship skill. Ordinary shipping routes directly to ship. Select the forge from the actual remote per the runtime contract.
-- **Full send.** One change taken to a merged PR with nobody watching: prove, review, file, babysit, merge. `full stop` is the same run ending at merge-ready.
+- **Full send.** Prove, review, file and monitor one change. Merge only within the runtime grant. `full stop` is the same run ending at merge-ready.
 - **Autonomous run.** A long task to drive to completion without stopping ("run until done", "continue until X").
 - **Session pickup.** Resuming or taking over a prior agent's in-flight work from a transcript, cloud-agent URL, or pushed branch.
 - **Pause safely.** Suspending in-flight work cleanly so it can be resumed, on an explicit pause, going offline, a host restart, or imminent context compaction. The complement to Session pickup.

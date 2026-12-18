@@ -2,6 +2,7 @@ import { readPinnedWorkflow } from "../hapstack-context.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 
 const patch = /^(?:hap-mode patch|patcher|patch to 100)(?:,?\s+then\s+ship)?[.!]?$/i;
+const catchUp = /^(?:\/?catch-?up|run catch-?up)(?:\s+(#[1-9]\d*))?[.!]?$/i;
 const ship = /^(?:hap-mode ship|ship this|release this)[.!]?$/i;
 
 export function projectWorkerWorkflow(pin: WorkflowPin) {
@@ -14,10 +15,23 @@ export function projectWorkerWorkflow(pin: WorkflowPin) {
 export function projectWorkerHapMode(
   pin: WorkflowPin, request: string, task: string, role: unknown,
 ) {
-  if (!pin.enabled || role !== "implementation") return "";
+  if (!pin.enabled) return "";
   const original = request.trim();
   const assignment = task.trim().split(/\r?\n/, 1)[0].trimEnd();
   const matches = (pattern: RegExp) => pattern.test(original) && pattern.test(assignment);
+  const requestedCatchUp = catchUp.exec(original);
+  const assignedCatchUp = catchUp.exec(assignment);
+  if (requestedCatchUp && assignedCatchUp && requestedCatchUp[1] === assignedCatchUp[1]
+      && (role === "research" || role === "review")) {
+    try {
+      readPinnedWorkflow(pin, "catch-up/SKILL.md");
+      readPinnedWorkflow(pin, "leaving-pr-comments/SKILL.md");
+    } catch {
+      return "Pinned Catch Up is unavailable for this assignment. Report current state without changing the pin or taking action.";
+    }
+    return 'Pinned Catch Up: call tot_skills {action:"invoke",id:"hapstack:catch-up"}. Inspect the exact task, linked PR, and current base. Give Tot your CONTINUE or DROP recommendation with evidence and blockers. This is a read-only assessment: Tot owns any separately authorized GitHub changes, rebase or push, cleanup, and settlement.';
+  }
+  if (role !== "implementation") return "";
   const route = matches(patch) ? "patcher" : matches(ship) ? "ship" : null;
   if (!route) return "";
 
