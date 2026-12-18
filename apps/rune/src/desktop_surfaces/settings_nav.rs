@@ -199,7 +199,7 @@ fn clear_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
     tx.scroll_to_instant("settings-nav-scroll", 0., 0.);
 }
 
-fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState) -> El {
+fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: bool) -> El {
     col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.)
         .on_key_preview(move |root: &mut S, ev, tx| {
             if ev.mods.shift || ev.mods.alt { return false; }
@@ -209,16 +209,25 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState) -> El {
                 return true;
             }
             if ev.mods.ctrl || ev.mods.cmd { return false; }
+            if ev.key == Key::Escape {
+                let state = write(root);
+                if !state.settings_search.text.is_empty() {
+                    clear_search(state, tx);
+                } else if state.composer_model_open {
+                    state.close_composer_model_picker();
+                } else if !state.cancel_settings_confirmation() {
+                    state.dismiss_settings();
+                    tx.focus_when_shown(if narrow { "message" } else { "settings" }, tx.by_keys());
+                }
+                tx.instant();
+                return true;
+            }
             let Some(key) = tx.focused() else { return false; };
             let search = key == "settings-search";
             if !search && key != "settings-search-clear" && !key.starts_with("settings-tab-") {
                 return false;
             }
             let s = write(root);
-            if ev.key == Key::Escape && !s.settings_search.text.is_empty() {
-                clear_search(s, tx);
-                return true;
-            }
             if !matches!(ev.key, Key::Down | Key::Up | Key::Home | Key::End) { return false; }
             let tabs = results(&s.settings_search.text);
             let next = if search {
@@ -404,12 +413,9 @@ pub fn settings_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(row().w_full().gap(12.).items_center().min_h(HEADER_HEIGHT)
             .child(title.grow(1.))
-            .children((!narrow && updates).then(|| settings_updates_actions(s, write, c)))
+            .children(updates.then(|| settings_updates_actions(s, write, c)))
             .children((!narrow).then(|| close_button(write, c))))
-        .child(description)
-        .children((narrow && updates).then(|| {
-            settings_updates_actions(s, write, c).w_full().flex_wrap().justify_end().pt(4.)
-        }));
+        .child(description);
     let mut content = col().w_full().gap(22.).pt(20.).pb(32.);
 
     let error = s.settings_error.as_ref().or_else(|| s.settings_read_errors.get(&s.settings_tab));
@@ -456,7 +462,7 @@ pub fn settings_view<S: 'static>(
                     tx.focus_when_shown("settings-search", tx.by_keys());
                 })
         };
-        return surface(write).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
+        return surface(write, narrow).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
             .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center()
                 .child(browse).child(el().grow(1.)).child(close_button(write, c)))
             .child(search(s, write, c, narrow))
@@ -472,7 +478,7 @@ pub fn settings_view<S: 'static>(
             .child(txt("Settings", NAV_TITLE, c.text)))
         .child(search(s, write, c, narrow))
         .child(directory(s, write, c, narrow));
-    surface(write).items_center()
+    surface(write, narrow).items_center()
         .child(row().key("settings-layout").w_full().h_full().min_h(0.)
             .child(nav)
             .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.)
