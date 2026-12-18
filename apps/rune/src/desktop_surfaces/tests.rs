@@ -2759,7 +2759,7 @@ fn settings_visual_fixture() {
                 s.surfaces.updates_data = None;
             });
             inspect(&mut rt, "latest-available");
-            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("1.11.0-latest.1.0123456"))));
+            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("1.11.0-latest.19700101.000001"))));
 
             let mut sidebar = Runtime::new(
                 rt.state,
@@ -2774,7 +2774,7 @@ fn settings_visual_fixture() {
             assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-open-settings")));
             assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")),
                 "an exact same-version Latest build can join a fleet update");
-            assert!(sidebar.elements().iter().any(|el| el.text.as_deref() == Some("1.11.0-latest.1.0123456")));
+            assert!(sidebar.elements().iter().any(|el| el.text.as_deref() == Some("1.11.0-latest.19700101.000001")));
             sidebar.update(|s, tx| {
                 tx.instant();
                 s.surfaces.client_update_phase = ClientUpdatePhase::Downloading {

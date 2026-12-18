@@ -1577,24 +1577,16 @@ fn client_self_update_section<S: 'static>(
         .children(has_target.then(|| txt("→", META, c.secondary).a11y_hidden()))
         .children(has_target.then(|| txt(&format!("v{version}"), LABEL.mono(), c.action)
             .key("client-updates-target-version").min_w(0.).shrink().wrap_anywhere()));
-    let adaptive = if let Some(action) = action {
-        row().items_center().gap(6.).flex_wrap()
-            .child(secondary_button("client-updates-check".into(), if checking { "Checking…" } else { "Check again" },
-                false, checking || s.update_controls_locked() || !can_read, c,
-                move |root: &mut S| write(root).refresh_update_page()))
-            .child(action)
-    } else {
-        settings_updates_actions(s, write, c)
-    };
+    let adaptive = row().w(188.).min_w(0.).items_center()
+        .child(action.unwrap_or_else(|| settings_updates_actions(s, write, c)).w_full());
     let mut card = col().key("client-updates-card").w_full()
         .child(row().w_full().flex_wrap().gap(10.).items_center().padding(12.).instant_changes()
             .child(col().grow(1.).min_w(160.).gap(4.)
                 .child(version_line)
-                .child(desktop_update_status_for(s, false, c)))
+                .child(desktop_update_status_for(s, false, c).min_h(76.)))
             .child(adaptive))
-        .children((!s.desktop_update_transfer_active() && !s.client_update_confirm_install)
-            .then(|| desktop_update_channel_row(s, write, c).padding(12.)
-                .border_sides([1., 0., 0., 0.], super::ui::hairline(c))));
+        .child(desktop_update_channel_row(s, write, c).padding(12.)
+            .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
 
     let confirm_offer = match phase {
         ClientUpdatePhase::Ready { offer, .. } => Some(offer),
@@ -2261,7 +2253,7 @@ pub fn settings_updates_body<S: 'static>(
             .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
     }
     let show_update_all = plan.count() > 1 && !confirming;
-    let computer_heading = row().w_full().flex_wrap().gap(8.).items_center().px(3.)
+    let computer_heading = row().w_full().min_h(34.).flex_wrap().gap(8.).items_center().px(3.)
         .child(txt("Connected computers", SETTINGS_HEADING, c.text).grow(1.).min_w(0.)
             .wrap().role("heading").level(2))
         .children(show_update_all.then(|| {
