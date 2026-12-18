@@ -343,6 +343,8 @@ pub struct HapstackUpdateInfo {
 pub struct HapstackUsageInfo {
     #[serde(default)]
     pub worker_count: u64,
+    #[serde(default)]
+    pub last_version: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

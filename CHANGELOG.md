@@ -19,6 +19,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Project workers get the host-recorded Hapstack pin even when a copied handoff names an older version. Desktop Settings distinguishes the host pin from the last recorded worker pin.
+
 - A finished reply no longer gets stuck as running when a delegated result arrives. Stop can clear the stale state without interrupting the already-finished provider turn.
 
 - Desktop Settings stays below the macOS window controls, which remain clickable while it is open.

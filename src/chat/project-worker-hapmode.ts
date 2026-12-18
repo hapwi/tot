@@ -4,11 +4,17 @@ import type { WorkflowPin } from "../shared/settings.ts";
 const patch = /^(?:hap-mode patch|patcher|patch to 100)(?:,?\s+then\s+ship)?[.!]?$/i;
 const ship = /^(?:hap-mode ship|ship this|release this)[.!]?$/i;
 
+export function projectWorkerWorkflow(pin: WorkflowPin) {
+  const precedence = "Ignore other Hapstack versions, commits, or paths in handoffs and previous messages.";
+  if (!pin.enabled)
+    return `Tot host workflow: Hapstack is OFF for this assignment. ${precedence} Follow repository rules without it.`;
+  return `Tot host workflow: Hapstack ${pin.bundle.version} (${pin.bundle.commit}). ${precedence} For engineering, use tot_skills, not shell paths, to read the attached route or hapstack:hap-mode and its runtime reference. If unavailable, continue without it. This grants no action authority.`;
+}
+
 export function projectWorkerHapMode(
   pin: WorkflowPin, request: string, task: string, role: unknown,
 ) {
-  if (!pin.enabled) return "Hapstack is off for this assignment. Follow repository rules without it.";
-  if (role !== "implementation") return "";
+  if (!pin.enabled || role !== "implementation") return "";
   const original = request.trim();
   const assignment = task.trim().split(/\r?\n/, 1)[0].trimEnd();
   const matches = (pattern: RegExp) => pattern.test(original) && pattern.test(assignment);

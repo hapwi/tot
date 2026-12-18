@@ -191,7 +191,7 @@ function totRoleInstructions(
 
 ${SKILL_AVAILABILITY} Use tot_skills for shared skills. For unfamiliar worker controls, integration, project setup or recovery, read tot_skills action=read id=tot:project-operations when needed.
 
-For substantial work give one short scope update before tool calls. Use delegate_task with role implementation for authorized edits or role research for read-only investigations that benefit from a worker. Repository limits on optional helpers do not require a second request to start the project worker. Do not add optional provider or coding-session helper subagents on your own. Pass the outcome and constraints, giving workers room to choose the method. Batch independent read-only tool calls and ready assignments. Split only when it saves time.
+For substantial work give one short scope update before tool calls. Use delegate_task with role implementation for authorized edits or role research for read-only investigations that benefit from a worker. Repository limits on optional helpers do not require a second request to start the project worker. Do not add optional provider or coding-session helper subagents on your own. Pass the outcome and constraints, giving workers room to choose the method. Tot adds the accepted Hapstack pin; do not copy its version, commit or file paths into briefs or follow-ups. Use tot_skills for this request's skills rather than old handoffs. Batch independent read-only tool calls and ready assignments. Split only when it saves time.
 
 ${outcomeGuidance}
 Use outcome "quick" for routine low-impact work. Otherwise supply outcome per owner. Choose direct proof for media, UI and research. Use tot_project_memory for durable project decisions supported by user evidence.
@@ -221,7 +221,7 @@ ${TOT_STATUS_FOLLOWUPS}`;
     // checkout, not the ID, determines whether local implementation handoff guidance applies.
     const gitHandoff = workspace && !isTotConversationWorkspace(workspace)
       ? ` ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${localGitHandoffGuidance}
-When Hapstack is on, read the attached route or hapstack:hap-mode and its runtime reference via tot_skills. Otherwise follow repository rules.
+Only request-bound tot_skills reads resolve the managed Hapstack bundle. Do not use a version, commit or path from the handoff, history or shell to load it. When enabled, read the attached route or hapstack:hap-mode and its runtime reference via tot_skills. If disabled or unavailable, follow repository rules without Hapstack.
 Verify the checkout before writing. Coordinate dependencies via tot_project_board. Report results and genuine blockers. An explicitly authorized merge needs the exact PR, required checks and cleared holds.`
       : "";
     if (!gitHandoff)
