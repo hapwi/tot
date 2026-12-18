@@ -418,7 +418,7 @@ fn addressed_label(s: &State, to: &composer_commands::Recipient, key: String, c:
 
 /// Lit selection used on the chrome rail and inside panels.
 /// Selection on the window chrome: a quiet lifted row, lighter than an inset panel's edge.
-fn rail_selected(node: El, c: &Colors) -> El {
+pub(crate) fn rail_selected(node: El, c: &Colors) -> El {
     selected_fill(node, c)
 }
 

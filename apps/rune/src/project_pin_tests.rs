@@ -30,7 +30,7 @@ fn test_state(endpoint: &str, embedded: bool, can_chat: bool, bots: serde_json::
     }))
     .unwrap();
     state.catalog_loaded = true;
-    state.order_visited_projects();
+    state.order_projects_by_activity();
     state
 }
 

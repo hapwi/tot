@@ -2514,15 +2514,7 @@ const server = createServer(async (req, res) => {
         );
         if (!project?.projectId || !environmentId)
           return json(res, 404, { error: "Project is unavailable on this host." });
-        const { activity, changed } = rememberProjectActivity(store, {
-          environmentId, latestByProject: { [project.projectId]: new Date().toISOString() },
-        });
-        if (agentsCache?.projectActivity.environmentId === environmentId)
-          agentsCache.projectActivity = activity;
-        if (changed) {
-          actAs.changed();
-          notify(["agents"]);
-        }
+        // Older clients still report opens. Acknowledge them without changing recency.
         return json(res, 200, { ok: true });
       }
       if (url.pathname === "/api/projects/group") {
@@ -3458,7 +3450,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
     if (url.pathname === "/api/projects") {
       const environment = t3.connection()?.environmentId;
-      const recent = environment ? savedProjectActivity(store, environment) : {};
+      const recent = environment ? savedProjectActivity(store, environment, true) : {};
       return json(res, 200, {
         ready: t3.connection()?.owner === "tot",
         error: store.get("tot-project-error"),
@@ -3834,7 +3826,7 @@ const server = createServer(async (req, res) => {
       const environment = store.get("chat-t3-runtime")?.environmentId;
       if (environment && (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 5000))
         void refreshAgents().catch(() => {});
-      const recent = environment ? savedProjectActivity(store, environment) : {};
+      const recent = environment ? savedProjectActivity(store, environment, true) : {};
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       const projectBots = actAs.projectBots();
       const personas = actAs.list();

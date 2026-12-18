@@ -404,7 +404,6 @@ struct RootView: View {
 
     private func openPhoneChannel(_ channel: TotStore.PhoneChannel) {
         closeChannels()
-        if let projectID = channel.projectId { store.visitPhoneProject(projectID) }
         phoneChannel = channel
     }
 

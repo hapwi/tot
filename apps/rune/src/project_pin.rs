@@ -51,11 +51,11 @@ pub struct ProjectPinState {
 }
 
 /// Orders project channels with pinned projects first, preserving recency
-/// (host activity or local visit) inside both pinned and unpinned groups.
+/// from observed messages inside both pinned and unpinned groups.
 pub fn sort_projects(channels: &mut [Channel], visits: &HashMap<String, u64>) {
     channels.sort_by_cached_key(|channel| (
         !channel.pinned,
-        std::cmp::Reverse(channel.observed_activity_ms().max(*visits.get(&channel.id).unwrap_or(&0))),
+        std::cmp::Reverse(channel.last_activity_at_ms.max(*visits.get(&channel.id).unwrap_or(&0))),
         channel.name.to_lowercase(),
         channel.id.clone(),
     ));

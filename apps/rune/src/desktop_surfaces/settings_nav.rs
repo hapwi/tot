@@ -279,7 +279,7 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
         })
     };
     super::ui::field_box(row().key("settings-search-box").w_full().h(36.).px(9.).gap(7.).items_center(), c, 8.)
-        .focus_within_ring(1., -1., c.focus)
+        .focus_within_ring(1., -1., c.secondary.alpha(if c.dark { 0.58 } else { 0.72 }))
         .focus_ring_radius(8.)
         .child(icon(&icons::SEARCH, 15.).color(c.secondary))
         .child(
@@ -312,22 +312,20 @@ fn directory<S: 'static>(
         for &tab in tabs {
             let active = s.settings_tab == tab;
             let fg = if active { c.text } else { c.secondary };
-            let wash = c.panel.mix(c.accent, if c.dark { 0.12 } else { 0.075 });
             let subtitle = target(tab, &query).map_or(summary(tab), |target| target.label);
             let title = txt(tab.label(), if active { super::ui::LABEL_STRONG } else { BODY }, fg).truncate();
             let mut item = row().key(tab.key()).w_full().min_h(34.).px(10.).py(6.).gap(9.).items_center()
                 .radius(8.).continuous_corners()
                 .role("tab").label(tab.label()).help(subtitle).checked(active)
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
-                .hover_fill(if active { wash.mix(c.accent, 0.04) } else { c.hover })
-                .press_fill(c.active).focus_ring(1.5, 1., c.focus)
+                .hover_fill(if active { c.active } else { c.hover })
+                .press_fill(c.active).focus_ring(1.5, 1., c.secondary)
                 .child(icon(tab_icon(tab), 16.).color(fg))
                 .child(col().min_w(0.).grow(1.).gap(2.).child(title)
                     .children((searching || narrow).then(|| txt(subtitle, META, c.secondary).wrap())))
                 .on_press_tx(move |root: &mut S, tx| open_page(write(root), tab, narrow, tx));
             if active {
-                item = item.fill(wash).border(1., c.accent.alpha(if c.dark { 0.24 } else { 0.20 }))
-                    .child(el().size(2., 14.).radius(1.).fill(c.accent).a11y_hidden());
+                item = crate::workspace_view::rail_selected(item, c);
             }
             entries = entries.child(item);
         }

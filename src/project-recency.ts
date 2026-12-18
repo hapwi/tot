@@ -2,14 +2,18 @@ import type { Store } from "./store.ts";
 
 type Activity = { environmentId: string | null; latestByProject: Record<string, string> };
 
-export function savedProjectActivity(store: Pick<Store, "get">, environment: string) {
-  return store.get<Record<string, string>>(`project-recency:${environment}`, {});
+function activityKey(environment: string, messagesOnly: boolean) {
+  return `${messagesOnly ? "project-message-recency" : "project-recency"}:${environment}`;
+}
+
+export function savedProjectActivity(store: Pick<Store, "get">, environment: string, messagesOnly = false) {
+  return store.get<Record<string, string>>(activityKey(environment, messagesOnly), {});
 }
 
 /** A delayed inventory or a completed thread disappearing must never move a project backwards. */
-export function rememberProjectActivity(store: Pick<Store, "get" | "set">, activity: Activity) {
+export function rememberProjectActivity(store: Pick<Store, "get" | "set">, activity: Activity, messagesOnly = false) {
   if (!activity.environmentId) return { changed: false, activity };
-  const saved = savedProjectActivity(store, activity.environmentId);
+  const saved = savedProjectActivity(store, activity.environmentId, messagesOnly);
   const latest = new Map(Object.entries(saved));
   let changed = false;
   for (const [id, value] of Object.entries(activity.latestByProject)) {
@@ -21,7 +25,7 @@ export function rememberProjectActivity(store: Pick<Store, "get" | "set">, activ
     }
   }
   const latestByProject = changed ? Object.fromEntries(latest) : saved;
-  if (changed) store.set(`project-recency:${activity.environmentId}`, latestByProject);
+  if (changed) store.set(activityKey(activity.environmentId, messagesOnly), latestByProject);
   return { changed, activity: { ...activity, latestByProject } };
 }
 
@@ -75,6 +79,7 @@ export function ownedShellProjectActivity(
   threads: readonly ShellActivityThread[],
   registered: ReadonlySet<string>,
   ownerProject: (threadId: string) => string | undefined,
+  messagesOnly = false,
 ): Activity {
   const dates = new Map<string, string>();
   const owners = new Map<string, string | undefined>();
@@ -92,7 +97,7 @@ export function ownedShellProjectActivity(
       thread.latestUserAuthoredMessageAt,
       thread.latestVisibleMessage?.role === "user" || thread.latestVisibleMessage?.role === "assistant"
         ? thread.latestVisibleMessage.updatedAt : null,
-      ...(sawRun ? [thread.latestRunRequestedAt, thread.latestRunStartedAt,
+      ...(sawRun && !messagesOnly ? [thread.latestRunRequestedAt, thread.latestRunStartedAt,
         thread.latestRunCompletedAt, thread.activityRunStartedAt] : []),
     ]) {
       if (!date) continue;

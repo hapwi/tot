@@ -336,7 +336,6 @@ pub struct WorkAreaState {
     selection_job: Latest<(crate::Page, Result<String, String>)>,
     last_selection: std::collections::HashSet<String>,
     office_job: Latest<(u64, Result<String, String>)>,
-    project_visits: Vec<String>,
     pending_simulator_capture: Option<Vec<u8>>,
     /// The header's Close action; the app closes the Work area and keeps its tabs as they are.
     close_requested: bool,
@@ -695,7 +694,6 @@ impl WorkAreaState {
             office_job: Latest::default(),
             selection_job: Latest::default(),
             last_selection: Default::default(),
-            project_visits: Vec::new(),
             pending_simulator_capture: None,
             close_requested: false,
             mini_chat: MiniChat::default(),
@@ -826,7 +824,7 @@ impl WorkAreaState {
                 result.push(p.clone());
             }
         }
-        // The shared catalog already reflects the user's pinned and recently visited projects.
+        // The shared catalog is already ordered by pins and message recency.
         let ranks: std::collections::HashMap<_, _> = self.catalog_projects.iter().enumerate()
             .map(|(index, p)| (p.id.as_str(), index)).collect();
         result.sort_by_key(|p| (ranks.get(p.id.as_str()).copied().unwrap_or(usize::MAX), p.title.to_lowercase()));
@@ -876,9 +874,6 @@ impl WorkAreaState {
 
     pub fn select_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
-            if self.active != Some(index) && let WorkTabKind::Project(project) = &self.tabs[index].kind {
-                self.project_visits.push(project.project_id.clone());
-            }
             self.picker = None;
             self.active = Some(index);
         }
@@ -938,13 +933,8 @@ impl WorkAreaState {
         std::mem::take(&mut self.close_requested)
     }
 
-    pub fn take_project_visits(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.project_visits)
-    }
-
     pub fn open_project(&mut self, project_id: &str, project_title: &str) {
         self.picker = None;
-        self.project_visits.push(project_id.to_owned());
         if let Some(i) = self.tabs.iter().position(|t| match &t.kind {
             WorkTabKind::Project(p) => p.project_id == project_id,
             _ => false,

@@ -19,7 +19,7 @@ pub struct ProjectVisits {
 impl ProjectVisits {
     pub fn for_host(identity: &str) -> Option<Self> {
         if let Some(root) = crate::development_directory() {
-            return Some(Self::in_root(&root.join("project-visits"), identity));
+            return Some(Self::in_root(&root.join("project-message-recency"), identity));
         }
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let root = if cfg!(any(target_os = "macos", target_os = "ios")) {
@@ -31,7 +31,7 @@ impl ProjectVisits {
                 .unwrap_or_else(|| home.join(".config"))
                 .join("tot-rune")
         };
-        Some(Self::in_root(&root.join("project-visits"), identity))
+        Some(Self::in_root(&root.join("project-message-recency"), identity))
     }
 
     fn in_root(root: &Path, identity: &str) -> Self {
@@ -181,64 +181,40 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn project_recency_orders_old_catalog_after_work_area_visits_and_host_failures() {
+    fn project_recency_ignores_work_area_browsing_and_preserves_host_messages_after_restart() {
         use crate::{Page, host::Catalog, tests::state};
         use serde_json::json;
 
-        let root =
-            std::env::temp_dir().join(format!("tot-project-visits-ui-{}", uuid::Uuid::new_v4()));
-        let fixture = || {
-            serde_json::from_value::<Catalog>(json!({
-                "projectBots":[
-                    {"id":"zeta","projectId":"proj-zeta","name":"Zeta"},
-                    {"id":"alpha","projectId":"proj-alpha","name":"Alpha","pinned":true},
-                    {"id":"beta","projectId":"proj-beta","name":"Beta"},
-                    {"id":"worker","projectId":"proj-worker","name":"Worker",
-                       "workers":[{"threadId":"run","title":"Work","status":"completed",
-                           "timing":{"startMs":5,"endMs":50}}]}
-                ]
-            }))
-            .unwrap()
-        };
+        let root = std::env::temp_dir().join(format!("tot-message-recency-{}", uuid::Uuid::new_v4()));
+        let fixture = |worker_activity| serde_json::from_value::<Catalog>(json!({
+            "projectBots":[
+                {"id":"zeta","projectId":"proj-zeta","name":"Zeta"},
+                {"id":"alpha","projectId":"proj-alpha","name":"Alpha","pinned":true},
+                {"id":"beta","projectId":"proj-beta","name":"Beta"},
+                {"id":"worker","projectId":"proj-worker","name":"Worker","lastActivityAtMs":worker_activity,
+                   "workers":[{"threadId":"run","title":"Work","status":"completed",
+                       "timing":{"startMs":5,"endMs":900}}]}
+            ]
+        })).unwrap();
+        let ids = |state: &crate::State| state.catalog.project_bots.iter()
+            .map(|channel| channel.id.clone()).collect::<Vec<_>>();
         let mut first = state("http://127.0.0.1:9/", false);
         first.can_chat = false;
-        first.catalog = fixture();
+        first.catalog = fixture(50);
         first.visit_storage = Some(ProjectVisits::in_root(&root, "host-one"));
-        first.order_visited_projects();
-        let ids = |state: &crate::State| {
-            state
-                .catalog
-                .project_bots
-                .iter()
-                .map(|channel| channel.id.clone())
-                .collect::<Vec<_>>()
-        };
+        first.order_projects_by_activity();
         assert_eq!(ids(&first), ["alpha", "worker", "beta", "zeta"]);
-        first.open(Page::Project("beta".into()));
-        // A second visit in the next clock tick sorts independently of input catalog order.
-        let earliest = first.visits["beta"];
-        while std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64
-            <= earliest
-        {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        first.open(Page::Project("zeta".into()));
         first.work_area_state.open_project("proj-zeta", "Zeta");
-        for visit in first.work_area_state.take_project_visits() {
-            assert!(first.visit_work_area_project(&visit));
-        }
-        assert_eq!(ids(&first), ["alpha", "zeta", "beta", "worker"]);
         first.refreshed(Err("The old host temporarily stopped responding".into()));
-        assert_eq!(ids(&first), ["alpha", "zeta", "beta", "worker"]);
-        drop(first);
+        assert_eq!(ids(&first), ["alpha", "worker", "beta", "zeta"]);
+        assert!(!first.visits.contains_key("zeta"));
 
-        let mut restored = state("http://127.0.0.1:9/", false);
-        restored.catalog = fixture();
-        restored.visits = ProjectVisits::in_root(&root, "host-one").read();
-        restored.order_visited_projects();
-        assert_eq!(ids(&restored), ["alpha", "zeta", "beta", "worker"]);
+        let mut restarted = state("http://127.0.0.1:9/", false);
+        restarted.catalog = fixture(0);
+        restarted.visits = ProjectVisits::in_root(&root, "host-one").read();
+        restarted.order_projects_by_activity();
+        assert_eq!(ids(&restarted), ["alpha", "worker", "beta", "zeta"]);
         assert!(ProjectVisits::in_root(&root, "host-two").read().is_empty());
         fs::remove_dir_all(root).unwrap();
     }

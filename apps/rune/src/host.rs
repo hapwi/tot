@@ -197,16 +197,6 @@ pub struct Timing {
     start_ms: u64,
     end_ms: Option<u64>,
 }
-impl Channel {
-    /// Old catalogs may omit lastActivityAtMs even when they include verified worker timings.
-    pub fn observed_activity_ms(&self) -> u64 {
-        let from_run = |run: &Run| run.timing.as_ref().map(|t| t.end_ms.unwrap_or(t.start_ms));
-        self.workers.iter().filter_map(|worker| from_run(&worker.run))
-            .chain(self.teams.iter().filter_map(|team| team.owner_run.as_ref().and_then(from_run)))
-            .max().unwrap_or_default().max(self.last_activity_at_ms)
-    }
-}
-
 impl Timing {
     pub fn is_live(&self) -> bool { self.end_ms.is_none() }
     pub fn elapsed(&self, host_now_ms: u64) -> String {
@@ -1137,13 +1127,6 @@ impl Host {
         }
     }
 
-    pub fn project_opened(&self, id: &str) -> Result<(), String> {
-        let _: Value = self.execute(
-            self.client.post(self.origin.join("/api/projects/opened").unwrap())
-                .header("x-tot-request", "1").json(&json!({ "id": id })),
-        )?;
-        Ok(())
-    }
     /// A single-use ticket and the socket address for one Live Voice call with the main Tot chat.
     pub(crate) fn voice_ticket(&self, project_id: Option<&str>) -> Result<(Url, String), String> {
         #[derive(Deserialize)]

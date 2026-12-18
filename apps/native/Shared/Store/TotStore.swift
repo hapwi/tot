@@ -737,17 +737,6 @@ final class TotStore {
     }
 
     private var allPhonePersonaActivities: [String: PersonaActivity] = [:]
-    private var phoneVisits: [String: Double] = [:]
-    private var phoneVisitsKey: String? { connection.map { "tot.projects.visited." + $0.instanceId } }
-
-    func visitPhoneProject(_ id: String) {
-        guard let key = phoneVisitsKey else { return }
-        var visits = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        visits[id] = Date.now.timeIntervalSince1970 * 1000
-        phoneVisits = visits
-        UserDefaults.standard.set(visits, forKey: key)
-    }
-
     struct DrawerProjectChannel: Identifiable {
         let id: String
         let title: String
@@ -760,18 +749,15 @@ final class TotStore {
     func drawerProjectChannels(folders: [ProjectFolder]) -> [DrawerProjectChannel] {
         var titles = Dictionary(folders.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
         for (id, bot) in projectBotActivities { titles[id] = bot.name }
-        _ = phoneVisits
-        let visits = phoneVisitsKey.flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: Double] } ?? [:]
         return titles.map { id, title in
             let thread = personaEnvironment.flatMap { environment in
                 projectBotActivities[id]?.mainProjectThread?.reference(title: title, environment: environment)
             }
             let activity = projectBotActivities[id]
             let channel = activity.map { PhoneChannel(id: $0.id, title: title, projectId: id, thread: thread) }
-            let visited = UInt64(max(0, visits[id] ?? 0))
             return DrawerProjectChannel(id: id, title: title, channel: channel,
                 pinned: activity?.pinned ?? false, working: activity?.isWorking ?? false,
-                lastActivityAtMs: max(visited, activity?.lastActivityAtMs ?? 0))
+                lastActivityAtMs: activity?.lastActivityAtMs ?? 0)
         }.sorted {
             if $0.pinned != $1.pinned { return $0.pinned }
             if $0.lastActivityAtMs != $1.lastActivityAtMs { return $0.lastActivityAtMs > $1.lastActivityAtMs }
@@ -1687,7 +1673,6 @@ final class TotStore {
         projectBotActivities = [:]
         phoneTeamHistory = [:]
         allPhonePersonaActivities = [:]
-        phoneVisits = [:]
         personaImages = []
         personaNames = [:]
         personaSummaries = []

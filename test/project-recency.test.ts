@@ -70,3 +70,35 @@ test("the owned Tot shell records real project work without relying on external 
     a: "2026-12-02T02:00:00Z", b: "2026-12-02T03:00:00Z",
   } });
 });
+
+test("message recency ignores visits and run-only events and moves projects on actual messages", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tot-project-message-recency-"));
+  const store = new Store(dir);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const host = "tot-host";
+  const projects = ["a", "b", "c"].map((id) => ({ id, projectId: id, name: id }));
+  const registered = new Set(projects.map((p) => p.id));
+  const observed = (threads: Parameters<typeof ownedShellProjectActivity>[1]) =>
+    rememberProjectActivity(store, ownedShellProjectActivity(host, threads, registered, (id) => id, true), true);
+  const order = () => sortProjectChannels([...projects], savedProjectActivity(store, host, true),
+    pinnedProjects(store, host)).map((p) => p.id);
+  const shell = (id: string) => ({
+    id, projectId: id, deletedAt: null, latestRunId: "run", activeRunId: null,
+    lineage: { parentThreadId: null, relationshipToParent: null },
+    latestVisibleMessage: null, latestRunCompletedAt: "2026-12-18T12:00:00Z",
+  });
+  setProjectPinned(store, host, "a", true);
+  setProjectPinned(store, host, "b", true);
+  // Legacy recency mixed in navigation writes and cannot be migrated as message evidence.
+  rememberProjectActivity(store, { environmentId: host, latestByProject: { b: "2026-12-18T14:00:00Z" } });
+  assert.deepEqual(order(), ["a", "b", "c"]);
+  assert.equal(observed([shell("b"), shell("c")]).changed, false);
+  assert.deepEqual(order(), ["a", "b", "c"]);
+  assert.equal(observed([{ ...shell("b"), latestUserAuthoredMessageAt: "2026-12-18T12:05:00Z" }]).changed, true);
+  assert.deepEqual(order(), ["b", "a", "c"]);
+  assert.equal(observed([{ ...shell("a"), latestVisibleMessage: { role: "assistant", updatedAt: "2026-12-18T12:06:00Z" } }]).changed, true);
+  assert.deepEqual(order(), ["a", "b", "c"]);
+  assert.equal(observed([{ ...shell("b"), latestVisibleMessage: { role: "system", updatedAt: "2026-12-18T12:08:00Z" } }]).changed, false);
+  assert.equal(observed([{ ...shell("a"), latestUserAuthoredMessageAt: "2026-12-18T12:04:00Z" }]).changed, false);
+  assert.deepEqual(order(), ["a", "b", "c"]);
+});

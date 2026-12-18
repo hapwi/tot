@@ -846,27 +846,26 @@ fn worker_threads_show_recorded_reasoning_without_a_composer() {
 }
 
 #[test]
-fn project_order_follows_visits_and_newer_host_work() {
+fn project_order_ignores_browsing_and_moves_projects_only_on_host_messages() {
     let mut s = state("http://127.0.0.1:1", false);
-    let payload = |new_work| serde_json::from_value(json!({"projectBots": [
-        {"id":"z", "name":"Z", "lastActivityAtMs":new_work},
-        {"id":"a", "name":"A"}
+    let payload = |a, z, pinned_a| serde_json::from_value(json!({"projectBots": [
+        {"id":"p1", "name":"Pinned 1", "pinned":true, "lastActivityAtMs":10},
+        {"id":"p2", "name":"Pinned 2", "pinned":true, "lastActivityAtMs":pinned_a},
+        {"id":"z", "name":"Z", "lastActivityAtMs":z},
+        {"id":"a", "name":"A", "lastActivityAtMs":a}
     ]})).unwrap();
-    s.refreshed(Ok(payload(5u64)));
-    assert_eq!(s.catalog.project_bots[0].id, "z");
-    let (send, receive) = std::sync::mpsc::channel();
-    s.visit_sender = Some(send);
+    let ids = |s: &crate::State| s.catalog.project_bots.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    s.refreshed(Ok(payload(0, 5, 0)));
+    assert_eq!(ids(&s), ["p1", "p2", "z", "a"]);
     s.open(Page::Project("a".into()));
-    assert_eq!(receive.try_recv().unwrap(), "a");
-    s.refreshed(Ok(payload(5)));
-    assert_eq!(s.catalog.project_bots[0].id, "a");
-    let newer = s.visits["a"] + 1;
-    s.refreshed(Ok(payload(newer)));
-    assert_eq!(s.catalog.project_bots[0].id, "z");
-    s.open(Page::Worker { project: "z".into(), thread: "worker".into() });
-    assert_eq!(receive.try_recv().unwrap(), "z");
-    s.open(Page::Main);
-    assert!(receive.try_recv().is_err());
+    s.open(Page::Project("p2".into()));
+    s.open(Page::Worker { project: "a".into(), thread: "worker".into() });
+    s.refreshed(Ok(payload(0, 5, 0)));
+    assert_eq!(ids(&s), ["p1", "p2", "z", "a"]);
+    s.refreshed(Ok(payload(15, 5, 0)));
+    assert_eq!(ids(&s), ["p1", "p2", "a", "z"]);
+    s.refreshed(Ok(payload(15, 5, 25)));
+    assert_eq!(ids(&s), ["p2", "p1", "a", "z"]);
 }
 
 #[test]

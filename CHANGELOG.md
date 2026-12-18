@@ -5,13 +5,15 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Opening a project no longer moves it up the sidebar. Sent and received messages determine recency within pinned and unpinned projects.
+
 - Tot ships all Hapstack skills for offline use and keeps them current separately. Type `catchup` or name a skill to load the local version without changing active work.
 
 - Project settings open in a focused view instead of expanding the list. Project removal keeps the surrounding settings visible and lets you copy the exact confirmation name.
 
 - Desktop Updates uses a compact install card and shows release notes and device versions together. Ready desktop updates install and relaunch in one step from Settings or the sidebar; switching to Stable and updating multiple devices still ask for review.
 
-- Desktop Settings uses a dialog on roomy windows and a full page with a compact section picker on smaller windows. The close button returns to your workspace without losing your draft. The search field has one focus outline and shows the shortcut only in roomy dialogs. The close icon is smaller without making the button harder to hit.
+- Desktop Settings uses a dialog on roomy windows and a full page with a compact section picker on smaller windows. The close button returns to your workspace without losing your draft. The search field has a quiet focus outline and shows the shortcut only in roomy dialogs. The selected section uses the same raised style as the project sidebar. The close icon is smaller without making the button harder to hit.
 
 - Latest checks for new builds twice an hour, so a missed check can recover sooner without publishing on every merge.
 
