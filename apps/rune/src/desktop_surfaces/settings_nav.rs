@@ -9,7 +9,7 @@ use super::settings_integrations::{
 use super::settings_personal::{
     settings_appearance_body, settings_general_body, settings_memory_body,
 };
-use super::settings_system::{settings_host_devices_body, settings_updates_actions, settings_updates_body};
+use super::settings_system::{settings_host_devices_body, settings_updates_body};
 use super::settings_workspace::{
     settings_hapstack_body, settings_personas_body, settings_projects_body,
     settings_routines_body,
@@ -408,12 +408,10 @@ pub fn settings_view<S: 'static>(
         .child(txt(s.settings_tab.label(), TITLE, c.text).role("heading").level(1).wrap().min_w(0.))
         .children((s.settings_tab == SettingsTab::Apps).then(|| badge_pill("Alpha", c.paused_bg, c.paused)));
     let description = txt(page_description(s.settings_tab), BODY, c.secondary).w_full().wrap();
-    let updates = s.settings_tab == SettingsTab::Updates;
     let heading = col().key("settings-header").w_full().gap(5.).pb(if narrow { 12. } else { 17. })
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(row().w_full().gap(12.).items_center().min_h(HEADER_HEIGHT)
             .child(title.grow(1.))
-            .children(updates.then(|| settings_updates_actions(s, write, c)))
             .children((!narrow).then(|| close_button(write, c))))
         .child(description);
     let mut content = col().w_full().gap(22.).pt(20.).pb(32.);

@@ -3059,7 +3059,9 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         let rect = |key| elements.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key)).unwrap().rect;
         let status = rect("client-updates-status");
         let card = rect("client-updates-card");
-        empty_gaps.push((card[1] + card[3]) - (status[1] + status[3]) - 14.);
+        let track = rect("desktop-update-channel-row");
+        empty_gaps.push(track[1] - (status[1] + status[3]) - 12.);
+        assert!(track[1] + track[3] <= card[1] + card[3] + 1.);
 
         fail_check.store(true, Ordering::SeqCst);
         check(&mut rt);
