@@ -2148,7 +2148,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if s.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
-        if ev.is_command('f') && !ev.mods.shift && !ev.mods.alt {
+        if (ev.is_command('f') || ev.is_command('k')) && !ev.mods.shift && !ev.mods.alt {
             tx.focus("settings-search", true);
             tx.select_all_text("settings-search");
             return true;

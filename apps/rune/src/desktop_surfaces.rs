@@ -16,7 +16,7 @@ mod update_notes;
 mod self_update_tests;
 mod settings_integrations;
 mod settings_nav;
-pub(crate) use settings_nav::{NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH};
+pub(crate) use settings_nav::{settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH};
 mod settings_personal;
 mod settings_system;
 mod settings_workspace;
@@ -4090,7 +4090,7 @@ pub fn view<S: 'static>(
 ) -> El {
     let s = read(state);
     match s.active {
-        Some(DesktopSurface::Settings) => settings_nav::settings_view(s, write, c, narrow, marks, dock_room),
+        Some(DesktopSurface::Settings) => settings_view(s, write, c, narrow, marks, dock_room, false),
         Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow, dock_room),
         None => el().w_full().grow(1.),
     }

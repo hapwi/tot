@@ -1332,12 +1332,18 @@ fn settings_search_and_dialog_chrome_at_review_sizes() {
             settle(rt);
         };
         command(&mut rt, ',');
-        command(&mut rt, 'f');
+        command(&mut rt, 'k');
         assert_eq!(rt.presented_focus_key(), Some("settings-search"));
         assert!(find(&rt, "settings-search-clear").is_none());
+        assert_eq!(find(&rt, "settings-search-shortcut").is_some(), dialog);
+        let close = find(&rt, "settings-close").unwrap();
+        assert_eq!([close[2], close[3]], [36., 36.]);
+        let face = find(&rt, "settings-close-face").unwrap();
+        assert_eq!([face[2], face[3]], [28., 28.]);
         let search = find(&rt, "settings-search").unwrap();
         let field = find(&rt, "settings-search-box").unwrap();
-        assert!(search[0] > field[0] && field[0] + field[2] - search[0] - search[2] < 12.);
+        assert!(search[0] > field[0]);
+        if !dialog { assert!(field[0] + field[2] - search[0] - search[2] < 12.); }
         let ui = rt.elements();
         assert_eq!(ui.iter().find(|e| e.key.as_deref() == Some("settings-workspace")).unwrap().role, if dialog { "dialog" } else { "region" });
         capture(&mut rt, &format!("Tot Settings - {name} {w}x{h}"));
@@ -1355,9 +1361,14 @@ fn settings_search_and_dialog_chrome_at_review_sizes() {
         rt.key(rune::KeyEvent { key: rune::Key::Text("font".into()), mods: Default::default() });
         settle(&mut rt);
         assert!(find(&rt, "settings-tab-appearance").is_some());
+        assert!(find(&rt, "settings-search-shortcut").is_none());
         press(&mut rt, "settings-search-clear");
         assert!(rt.state.surfaces.settings_search.text.is_empty());
         assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        rt.pointer_down(close[0] + 2., close[1] + close[3] / 2.);
+        rt.pointer_up(close[0] + 2., close[1] + close[3] / 2.);
+        settle(&mut rt);
+        assert!(!rt.state.surfaces.is_open(), "the outer edge of the close button remains clickable");
     }
 }
 

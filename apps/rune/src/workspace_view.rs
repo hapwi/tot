@@ -1804,8 +1804,8 @@ fn settings_page(
         (width, height)
     };
     let narrow = settings_width < desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH;
-    let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
-        c, narrow, &s.marks, 0.);
+    let settings = desktop_surfaces::settings_view(&s.surfaces, |s: &mut State| &mut s.surfaces,
+        c, narrow, &s.marks, 0., dialog);
     let page = col().key("settings-workspace").label("Settings").no_window_drag()
         .child(settings)
         .children(composer_model::overlays(s, c, (settings_width, settings_height)));
