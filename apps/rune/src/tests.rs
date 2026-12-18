@@ -1152,11 +1152,11 @@ fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
             for font in APP_FONTS { rt.add_font(*font); }
             rt.set_font_families(family, APP_FAMILIES.1);
             settle(&mut rt);
-            let [x, y, width, height] = find(&rt, "settings-dialog").unwrap();
-            assert!(x > 0. && y > 0. && x + width < w && y + height < h);
+            let [x, y, width, height] = find(&rt, "settings-workspace").unwrap();
+            assert_eq!([x, y, width, height], [0., crate::workspace_view::desktop_titlebar().height(), w, h - y]);
             let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
             assert!(bw >= 164. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
-            if w >= 780. {
+            if w >= 740. {
                 let [_, _, tab, _] = find(&rt, "settings-tab-apps").unwrap();
                 // Reserve the icon, gap and both insets in addition to the longest label.
                 assert!(tab >= 16. + 9. + 20. + 18. * 8., "{family} at {w}: {tab}");
@@ -1170,7 +1170,7 @@ fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
 }
 
 #[test]
-fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
+fn sidebar_dock_keeps_clear_of_expanded_work_area_actions() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.set_titlebar_inset(76.);
     settle(&mut rt);
@@ -1199,116 +1199,81 @@ fn sidebar_dock_keeps_clear_of_expanded_work_area_actions_and_settings() {
         }
     }
 
-    press(&mut rt, "work-area");
-    settle(&mut rt);
-    rt.on_key = Some(on_key);
-    rt.state.editor = rune::TextEdit::new("Keep this draft");
-    rt.invalidate();
-    settle(&mut rt);
-    let pane = find(&rt, "conversation-pane").unwrap();
-    press(&mut rt, "settings");
-    settle(&mut rt);
-    let [x, y, w, h] = find(&rt, "settings-dialog").unwrap();
-    let band = crate::workspace_view::desktop_titlebar().height();
-    assert!(x > 0. && y > band && (x * 2. + w - 1180.).abs() < 1. && w == 1100. && h == 760. - band - 32.);
-    assert_eq!(find(&rt, "conversation-pane"), Some(pane));
-    assert!(find(&rt, "rail-space").is_some());
-    // Pressing outside dismisses without triggering the control underneath.
-    let [ux, uy, uw, uh] = find(&rt, "usage").unwrap();
-    // The wider dialog can cover the center of Usage. Press its exposed portion.
-    let outside = ux + uw.min(x - ux) / 2.;
-    assert!(outside > ux && outside < x);
-    rt.pointer_down(outside, uy + uh / 2.);
-    rt.pointer_up(outside, uy + uh / 2.);
-    rt.frame(0.);
-    settle(&mut rt);
-    assert!(!rt.state.surfaces.is_open() && !rt.state.rail_hidden);
-    press(&mut rt, "settings");
-    settle(&mut rt);
-    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
-    settle(&mut rt);
-    assert!(!rt.state.surfaces.is_open());
-    assert_eq!(rt.state.editor.text, "Keep this draft");
 }
 
 #[test]
-fn mac_settings_dialog_and_scrim_stay_below_native_chrome() {
+fn settings_replaces_the_workspace_without_losing_thread_or_draft() {
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.state.editor = rune::TextEdit::new("Keep this draft");
+    settle(&mut rt);
+    let page = rt.state.page.clone();
+    let pane = find(&rt, "conversation-pane").unwrap();
+
+    press(&mut rt, "settings");
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    assert!(find(&rt, "settings-workspace").is_some());
+    for key in ["settings-overlay", "settings-dialog", "chrome-agent-terminals", "sidebar-toggle"] {
+        assert!(find(&rt, key).is_none(), "{key} must not appear in Settings");
+    }
+    rt.pointer_down(1., 759.);
+    rt.pointer_up(1., 759.);
+    settle(&mut rt);
+    assert!(rt.state.surfaces.is_open());
+
+    press(&mut rt, "settings-close");
+    settle(&mut rt);
+    assert!(find(&rt, "settings-workspace").is_none());
+    assert_eq!(find(&rt, "conversation-pane"), Some(pane));
+    assert_eq!(rt.state.page, page);
+    assert_eq!(rt.state.editor.text, "Keep this draft");
+    assert_eq!(rt.presented_focus_key(), Some("settings"));
+}
+
+#[test]
+fn settings_page_fills_the_window_below_native_chrome() {
     let band = crate::workspace_view::desktop_titlebar().height();
-    for (size, titlebar, revealed_top, expected_top) in [
-        ((1180., 760.), 76., 0., band),
-        ((495., 420.), 76., 0., band),
-        ((1180., 760.), 0., 72., 72.),
-        ((1180., 760.), 0., 0., 0.),
+    for (size, titlebar, revealed_top) in [
+        ((1180., 760.), 76., 0.),
+        ((495., 420.), 76., 0.),
+        ((1180., 760.), 0., 72.),
+        ((1180., 760.), 0., 0.),
     ] {
         let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
-        rt.on_key = Some(on_key);
         rt.set_titlebar_inset(titlebar);
         rt.set_full_screen_top_inset(revealed_top);
         rt.state.surfaces.open(desktop_surfaces::DesktopSurface::Settings);
         rt.invalidate();
-        for _ in 0..12 {
-            rt.frame(1. / 60.);
-            let scrim = find(&rt, "settings-overlay").unwrap();
-            let dialog = find(&rt, "settings-dialog").unwrap();
-            assert_eq!(scrim, [0., expected_top, size.0, size.1 - expected_top]);
-            assert!(dialog[1] > expected_top && dialog[1] + dialog[3] < size.1,
-                "{size:?}: dialog {dialog:?} must fit below chrome {expected_top}");
-        }
-
-        // Clicking the remaining backdrop still dismisses without pressing the workspace.
-        rt.pointer_down(2., size.1 - 2.);
-        rt.pointer_up(2., size.1 - 2.);
         settle(&mut rt);
-        assert!(!rt.state.surfaces.is_open());
+
+        let expected_top = band + revealed_top;
+        assert_eq!(find(&rt, "settings-workspace"), Some([0., expected_top, size.0, size.1 - expected_top]));
+        let titlebar = find(&rt, "settings-titlebar").unwrap();
+        assert_eq!(titlebar, [0., 0., size.0, expected_top]);
     }
 }
 
 #[test]
-fn settings_dialog_and_backdrop_share_one_fade_and_restore_focus() {
-    for reduced in [false, true] {
-        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
-        rt.on_key = Some(on_key);
-        rt.set_system_reduced_motion(reduced);
-        settle(&mut rt);
-        let alpha = |rt: &Runtime<State>, key| {
-            rt.elements().iter().find(|node| node.key.as_deref() == Some(key))
-                .map(|node| node.opacity * node.layer_opacity)
-        };
-        let same_alpha = |rt: &Runtime<State>| {
-            let shade = alpha(rt, "settings-overlay").expect("settings backdrop");
-            let dialog = alpha(rt, "settings-dialog").expect("settings dialog");
-            assert!((shade - dialog).abs() < 0.02, "backdrop {shade}, dialog {dialog}");
-            dialog
-        };
-
-        press(&mut rt, "settings");
-        rt.frame(0.05);
-        let opening = same_alpha(&rt);
-        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
-        if reduced {
-            assert_eq!(opening, 1.);
-        } else {
-            assert!((0.01..0.99).contains(&opening), "opening alpha {opening}");
-        }
-
-        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
-        rt.frame(1. / 60.);
-        assert_eq!(rt.presented_focus_key(), Some("settings"));
-        if reduced {
-            assert!(alpha(&rt, "settings-overlay").is_none());
-        }
-        // Reopen before the normal-motion fade-out could settle.
-        press(&mut rt, "settings");
-        rt.frame(0.05);
-        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
-        assert_eq!(rt.elements().iter().filter(|node| {
-            !node.exiting && node.key.as_deref() == Some("settings-dialog")
-        }).count(), 1);
-        let reopening = same_alpha(&rt);
-        assert!(reopening > 0.);
-        settle(&mut rt);
-        assert_eq!(same_alpha(&rt), 1.);
-    }
+fn compact_settings_opens_a_directory_and_can_return_to_it() {
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (495., 420.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    settle(&mut rt);
+    rt.key(rune::KeyEvent { key: rune::Key::Command(','), mods: rune::Mods { cmd: true, ..Default::default() } });
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    assert!(find(&rt, "settings-nav-scroll").is_some());
+    assert!(find(&rt, "settings-page").is_none());
+    press(&mut rt, "settings-tab-general");
+    settle(&mut rt);
+    assert!(find(&rt, "settings-page").is_some());
+    assert!(find(&rt, "settings-nav-scroll").is_none());
+    press(&mut rt, "settings-directory-toggle");
+    settle(&mut rt);
+    assert!(find(&rt, "settings-nav-scroll").is_some());
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    settle(&mut rt);
+    assert!(!rt.state.surfaces.is_open());
 }
 
 #[test]

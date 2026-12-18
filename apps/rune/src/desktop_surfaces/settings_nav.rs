@@ -92,12 +92,17 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
 
 
 fn close_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
-    neutral_focus(el(), c).key("settings-close").size(30., 30.).center()
-        .radius(8.).border(1., super::ui::hairline(c)).hover_fill(c.hover).press_fill(c.active)
-        .role("button").label("Close settings").help("Close settings (Esc)")
+    neutral_focus(row(), c).key("settings-close").h(32.).px(9.).gap(5.).items_center()
+        .radius(8.).hover_fill(c.hover).press_fill(c.active)
+        .role("button").label("Back to workspace").help("Back to workspace (Esc)")
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .child(icon(&icons::CLEAR, 15.).color(c.secondary))
-        .on_press(move |root: &mut S| { write(root).dismiss_settings(); })
+        .child(icon(&icons::CHEVRON_LEFT, 14.).color(c.secondary))
+        .child(txt("Back", LABEL, c.text))
+        .on_press_tx(move |root: &mut S, tx| {
+            write(root).dismiss_settings();
+            tx.instant();
+            tx.focus_when_shown("settings", tx.by_keys());
+        })
 }
 
 fn summary(tab: SettingsTab) -> &'static str {
@@ -194,7 +199,7 @@ fn clear_search(s: &mut DesktopSurfacesState, tx: &mut Tx) {
     tx.scroll_to_instant("settings-nav-scroll", 0., 0.);
 }
 
-fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState) -> El {
+fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: bool) -> El {
     col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.)
         .on_key_preview(move |root: &mut S, ev, tx| {
             if ev.mods.shift || ev.mods.alt { return false; }
@@ -204,16 +209,25 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState) -> El {
                 return true;
             }
             if ev.mods.ctrl || ev.mods.cmd { return false; }
+            if ev.key == Key::Escape {
+                let state = write(root);
+                if !state.settings_search.text.is_empty() {
+                    clear_search(state, tx);
+                } else if state.composer_model_open {
+                    state.close_composer_model_picker();
+                } else if !state.cancel_settings_confirmation() {
+                    state.dismiss_settings();
+                    tx.focus_when_shown(if narrow { "message" } else { "settings" }, tx.by_keys());
+                }
+                tx.instant();
+                return true;
+            }
             let Some(key) = tx.focused() else { return false; };
             let search = key == "settings-search";
             if !search && key != "settings-search-clear" && !key.starts_with("settings-tab-") {
                 return false;
             }
             let s = write(root);
-            if ev.key == Key::Escape && !s.settings_search.text.is_empty() {
-                clear_search(s, tx);
-                return true;
-            }
             if !matches!(ev.key, Key::Down | Key::Up | Key::Home | Key::End) { return false; }
             let tabs = results(&s.settings_search.text);
             let next = if search {
@@ -399,12 +413,9 @@ pub fn settings_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(row().w_full().gap(12.).items_center().min_h(HEADER_HEIGHT)
             .child(title.grow(1.))
-            .children((!narrow && updates).then(|| settings_updates_actions(s, write, c)))
+            .children(updates.then(|| settings_updates_actions(s, write, c)))
             .children((!narrow).then(|| close_button(write, c))))
-        .child(description)
-        .children((narrow && updates).then(|| {
-            settings_updates_actions(s, write, c).w_full().flex_wrap().justify_end().pt(4.)
-        }));
+        .child(description);
     let mut content = col().w_full().gap(22.).pt(20.).pb(32.);
 
     let error = s.settings_error.as_ref().or_else(|| s.settings_read_errors.get(&s.settings_tab));
@@ -436,26 +447,24 @@ pub fn settings_view<S: 'static>(
 
     if narrow {
         let show_directory = s.settings_directory_open || !s.settings_search.text.trim().is_empty();
-        let label = if show_directory { "Back to page" } else { "All settings" };
-        let browse = neutral_focus(row(), c).key("settings-directory-toggle").h(HEADER_HEIGHT).px(10.).gap(7.).items_center()
-            .role("button").label(label).expanded(show_directory).focusable(true).press_on_return().cursor(Cursor::Pointer)
-            .radius(8.).fill(if show_directory { c.active } else { c.card })
-            .border(1., c.edge).hover_fill(c.hover).press_fill(c.active)
-            .child(icon(&icons::SETTINGS, 14.).color(c.secondary))
-            .child(txt(label, LABEL, c.text))
-            .child(icon(if show_directory { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13.).color(c.secondary))
-            .on_press_tx(move |root: &mut S, tx| {
-                tx.instant();
-                let state = write(root);
-                state.settings_directory_open = !show_directory;
-                if show_directory {
-                    state.settings_search = TextEdit::new("");
-                } else {
+        let browse = if show_directory {
+            txt("Settings", NAV_TITLE, c.text).role("heading").level(1)
+        } else {
+            neutral_focus(row(), c).key("settings-directory-toggle").h(HEADER_HEIGHT).px(10.).gap(6.).items_center()
+                .role("button").label("All settings").focusable(true).press_on_return().cursor(Cursor::Pointer)
+                .radius(8.).hover_fill(c.hover).press_fill(c.active)
+                .child(icon(&icons::CHEVRON_LEFT, 14.).color(c.secondary))
+                .child(txt("All settings", LABEL, c.text))
+                .on_press_tx(move |root: &mut S, tx| {
+                    tx.instant();
+                    write(root).settings_directory_open = true;
                     tx.scroll_to_instant("settings-nav-scroll", 0., 0.);
-                }
-            });
-        return surface(write).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
-            .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center().child(browse).child(el().grow(1.)).child(close_button(write, c)))
+                    tx.focus_when_shown("settings-search", tx.by_keys());
+                })
+        };
+        return surface(write, narrow).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
+            .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center()
+                .child(browse).child(el().grow(1.)).child(close_button(write, c)))
             .child(search(s, write, c, narrow))
             .child(if show_directory { directory(s, write, c, narrow) } else { page });
     }
@@ -469,7 +478,7 @@ pub fn settings_view<S: 'static>(
             .child(txt("Settings", NAV_TITLE, c.text)))
         .child(search(s, write, c, narrow))
         .child(directory(s, write, c, narrow));
-    surface(write).items_center()
+    surface(write, narrow).items_center()
         .child(row().key("settings-layout").w_full().h_full().min_h(0.)
             .child(nav)
             .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.)
@@ -565,7 +574,7 @@ mod tests {
             assert!(find(&rt, "settings-tab-apps").is_some());
             key(&mut rt, Key::Down);
             key(&mut rt, Key::Escape);
-            assert!(find(&rt, "settings-page").is_some());
+            assert_eq!(find(&rt, "settings-page").is_some(), width >= 740.);
             key(&mut rt, Key::Text("nothing matches".into()));
             assert!(find(&rt, "settings-empty").is_some());
             key(&mut rt, Key::Escape);
@@ -642,7 +651,7 @@ mod tests {
             rt.key(KeyEvent { key: Key::Command(','), mods: Mods { cmd: true, ..Mods::default() } });
             settle(&mut rt);
             rt.update(|s, _| {
-                s.surfaces.settings_tab = SettingsTab::Appearance;
+                s.surfaces.select_settings_tab(SettingsTab::Appearance);
                 s.surfaces.appearance_toast_until = Some(f64::MAX);
             });
             settle(&mut rt);
