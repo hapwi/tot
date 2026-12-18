@@ -1115,7 +1115,10 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         }
     });
     let gear = utility("settings", "Settings", c)
-        .on_press(|s: &mut State| s.open_surface(DesktopSurface::Settings));
+        .on_press_tx(|s: &mut State, tx| {
+            s.open_surface(DesktopSurface::Settings);
+            tx.focus_when_shown("settings-search", tx.by_keys());
+        });
     let gear = if settings { rail_selected(gear.radius(9.), c) } else { gear.radius(9.).hover_fill(c.hover) };
     let footer_bar = row()
         .w_full()
@@ -1781,45 +1784,26 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
-fn settings_dialog(
-    s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], chrome_clearance: f32, reduced_motion: bool,
+fn settings_page(
+    s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool,
 ) -> El {
     let [top, right, bottom, left] = safe;
-    let top = top.max(chrome_clearance);
-    let margin = if size.0 < 700. { 8. } else { 16. };
-    let w = (size.0 - left - right - 2. * margin).clamp(0., 1100.);
-    let h = (size.1 - top - bottom - 2. * margin).clamp(0., 820.);
+    let width = (size.0 - left - right).max(0.);
+    let height = (size.1 - top - bottom).max(0.);
     let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
-        c, w < 740., &s.marks, 0.);
-    // Keep the anchored model picker within the focus trap but outside the rounded clip.
-    let dialog = col().key("settings-dialog").role("dialog").label("Settings")
-        .size(w, h).no_window_drag()
-        .modal_tx(true, |s: &mut State, tx| {
-            if s.surfaces.composer_model_open {
-                s.surfaces.close_composer_model_picker();
-                tx.instant();
-            } else if s.surfaces.cancel_settings_confirmation() {
-                tx.instant();
-            } else {
-                s.surfaces.dismiss_settings();
-            }
-        })
-        .child(floating_surface(settings, c, 16.))
-        .children(composer_model::overlays(s, c, (w, h)));
-    let contents = el().pin(Some(left), Some(top - chrome_clearance), Some(right), Some(bottom))
-        .center().instant_entrances().child(dialog);
-    let overlay = el().key("settings-overlay").pin(Some(0.), Some(chrome_clearance), Some(0.), Some(0.))
-        .fill(Color::BLACK.alpha(if c.dark { 0.50 } else { 0.25 }))
-        .child(contents);
-    let overlay = if chrome_clearance > 0. { overlay.clip_rounded(0.) } else { overlay };
-    if reduced_motion {
-        overlay.transition(rune::Transition::none())
-    } else {
-        overlay.transition(rune::Transition::opacity()).transition_motion(
-            rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.10, rune::Easing::EASE_IN),
-        )
-    }
+        c, width < 740., &s.marks, 0.);
+    let page = col().key("settings-workspace").role("region").label("Settings")
+        .pin(Some(left), Some(top), Some(right), Some(bottom))
+        .fill(c.chrome).no_window_drag()
+        .child(settings)
+        .children(composer_model::overlays(s, c, (width, height)));
+    el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .fill(c.chrome)
+        .transition(rune::Transition::none())
+        .child(el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
+            .h(top).window_drag())
+        .child(page)
+        .children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -2385,6 +2369,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pt(content_y)
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
+        if s.surfaces.active() == Some(DesktopSurface::Settings) {
+            s.browser.voice_overlay(None);
+            // Keep the workspace mounted so returning preserves the transcript viewport.
+            // Its controls, overlays and accessibility tree are unavailable in Settings.
+            return col().w_full().h_full()
+                .child(window.inert().a11y_hidden().opacity(0.).opacity_motion(rune::Anim::INSTANT))
+                .child(settings_page(s, &c, window_size, [content_y, right, bottom.max(keyboard), left], reduced_motion))
+                .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
+        }
         let voice_overlay = if !(rail || narrow && s.sidebar) {
             let top = content_y;
             voice_strip::overlay(s, &c, window_size, [top, right, bottom.max(keyboard), left])
@@ -2398,16 +2391,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.surfaces.sidebar_update_open() {
             window = window.child(sidebar_update_overlay(s, &c, window_size));
         }
-        let settings_open = s.surfaces.active() == Some(DesktopSurface::Settings);
-        if !settings_open {
-            let available = (width, window_size.1 - keyboard - top - bottom);
-            window = window.children(composer_model::overlays(s, &c, available));
-        }
+        let available = (width, window_size.1 - keyboard - top - bottom);
+        window = window.children(composer_model::overlays(s, &c, available));
         if window_band {
             let sidebar_y = chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.;
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
-                .children((!settings_open).then(|| sidebar_toggle(s, &c, narrow).absolute(sidebar_x, sidebar_y)));
+                .child(sidebar_toggle(s, &c, narrow).absolute(sidebar_x, sidebar_y));
             // Usage belongs to the conversation. A full-width Work pane covers it.
             let thread_x = (width - right - inset - content_width).max(chrome_start);
             let tabs_x = (width - right - inset - pane_width).max(chrome_start);
@@ -2485,14 +2475,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 s, &c, window_size, [top, right, bottom.max(keyboard), left], narrow,
             ));
         }
-        if settings_open {
-            let safe = [chrome_y, right, bottom.max(keyboard), left];
-            let chrome_clearance = if window_band && cx.titlebar_inset() > 0. { content_y }
-                else if chrome_top > 0. { chrome_y } else { 0. };
-            window = window.child(settings_dialog(s, &c, window_size, safe, chrome_clearance, reduced_motion))
-                .children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
-        }
-        window.children(composer_files::viewer(s, &c, window_size, cx.env().scale))
+        col().w_full().h_full()
+            .child(window.children(composer_files::viewer(s, &c, window_size, cx.env().scale)))
     };
     // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
     let slot = |pane: El| pane.frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
