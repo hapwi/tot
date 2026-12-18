@@ -3330,7 +3330,7 @@ fn installed_update_labels_use_embedded_build_identity_with_optional_date() {
     assert_eq!(env.installed_build_date_label_for(&build), None);
     fs::write(env.channel_state_dir().join(format!("snapshot-label-{}", build.source_commit)),
         r#"{"stable_version":"1.11.4","issued_at":1796409000}"#).unwrap();
-    assert_eq!(env.installed_build_label_for(&build), "v1.12.0-latest.72.aaaaaaa");
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0-latest.20261204.183000");
     let date = env.installed_build_date_label_for(&build).unwrap();
     assert!(date.contains("Dec 4"));
     assert!(date.ends_with("6:30 PM UTC"));

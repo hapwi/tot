@@ -2524,7 +2524,7 @@ mod tests {
         let elements = rt.elements();
         let by_key = |key| elements.iter().find(|el| el.key.as_deref() == Some(key)).unwrap();
         let version = by_key("client-updates-target-version");
-        assert_eq!(version.text.as_deref(), Some("v2.30.2-latest.2111.ea02cf4"));
+        assert_eq!(version.text.as_deref(), Some("v2.30.2-latest.20261217.131736"));
         assert!(!elements.iter().any(|el| el.text.as_deref()
             .is_some_and(|text| text.contains("Feed signed"))));
         assert!(elements.iter().any(|el| el.text.as_deref() == Some("What’s new")));
@@ -2534,7 +2534,7 @@ mod tests {
 
         rt.update(|s, _| s.latest_notes = Some((snapshot, UpdateHistory {
             sections: vec![NoteSection {
-                title: "v2.30.2-latest.2111.ea02cf4".into(),
+                title: "v2.30.2-latest.20261217.131736".into(),
                 date_label: None,
                 notes: Some(SanitizedNotes {
                     items: vec!["The context window now separates provider usage from visible messages.".into()],
