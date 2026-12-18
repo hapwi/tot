@@ -30,11 +30,21 @@ export function effectiveWorkflow(store: Store): WorkflowPin {
     ? { enabled: false }
     : { enabled: true, bundle: store.get("hapstack-effective") ?? bundled };
 }
+function catchUpGuidance(workflow: WorkflowPin) {
+  try {
+    readPinnedWorkflow(workflow, "catch-up/SKILL.md");
+    readPinnedWorkflow(workflow, "leaving-pr-comments/SKILL.md");
+  } catch {
+    return "";
+  }
+  return " For an explicit /catch-up on identified existing work, read Catch Up from this pin and start with a read-only assessment. Ordinary recaps do not authorize changes. Keep external actions and settlement behind the existing owner, access and approval checks.";
+}
+
 export function workflowGuidance(workflow: WorkflowPin) {
   if (!workflow.enabled)
     return "Hapstack is OFF. Do not invoke or inject optional Hapstack workflows. Preserve normal tools and user/repository rules.";
   const bundle = workflow.bundle;
-  return `Hapstack is ON for engineering work. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically, then the applicable playbook. Ordinary chat/status needs no workflow. Use only this pin, never local copies; retain active task pins. User/repository rules, permissions and stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
+  return `Hapstack is ON for engineering work. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically, then the applicable playbook. Ordinary chat/status needs no workflow. Use only this pin, never local copies; retain active task pins. User/repository rules, permissions and stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.${catchUpGuidance(workflow)}`;
 }
 export function requestWorkflow(
   store: Store,
@@ -65,7 +75,7 @@ export function privateWorkflowGuidance(workflow: WorkflowPin) {
     /^[a-f0-9]{40}$/.test(bundle.commit)
       ? ` On another machine, read the same files under https://raw.githubusercontent.com/hapwi/hapstack/${bundle.commit}/skills/.`
       : "";
-  return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Start with Hap Mode at ${bundle.entryPath} and its references/runtime.md, choose the smallest applicable playbook, and apply its actual checks or decisions. Use only this pin.${remote} If unavailable, continue without Hapstack and say so in the handoff. Routine commands and status checks need no workflow. User and repository permissions still apply.`;
+  return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Start with Hap Mode at ${bundle.entryPath} and its references/runtime.md, choose the smallest applicable playbook, and apply its actual checks or decisions. Use only this pin.${remote} If unavailable, continue without Hapstack and say so in the handoff. Routine commands and status checks need no workflow. User and repository permissions still apply.${catchUpGuidance(workflow)}`;
 }
 
 export function readPinnedWorkflow(workflow: WorkflowPin, path: unknown = "hap-mode/SKILL.md") {
