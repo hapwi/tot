@@ -1815,7 +1815,7 @@ fn settings_page(
             .absolute(left + desktop_surfaces::SETTINGS_NAV_WIDTH - 1., 0.)
             .size(1., top).fill(c.edge_soft).a11y_hidden()));
     let layer = el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .transition(rune::Transition::none()).child(titlebar);
+        .transition(rune::Transition::none());
     let layer = if dialog {
         let dialog = floating_surface(page.role("dialog").size(settings_width, settings_height)
             .modal_tx(false, |s: &mut State, tx| {
@@ -1825,10 +1825,12 @@ fn settings_page(
                 }
                 tx.instant();
             }), c, 16.);
-        layer.child(el().key("settings-backdrop").pin(Some(left), Some(top), Some(right), Some(bottom))
-            .center().fill(Color::BLACK.alpha(if c.dark { 0.42 } else { 0.24 })).child(dialog))
+        layer.child(el().key("settings-backdrop").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .fill(Color::BLACK.alpha(if c.dark { 0.42 } else { 0.24 })).a11y_hidden())
+            .child(titlebar)
+            .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
     } else {
-        layer.fill(c.chrome).child(page.role("region")
+        layer.fill(c.chrome).child(titlebar).child(page.role("region")
             .pin(Some(left), Some(top), Some(right), Some(bottom)).fill(c.chrome))
     };
     layer.children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
@@ -2397,35 +2399,30 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pt(content_y)
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
-        if s.surfaces.active() == Some(DesktopSurface::Settings) {
+        let settings_open = s.surfaces.active() == Some(DesktopSurface::Settings);
+        let settings_top = if window_band { chrome_y + SETTINGS_CHROME_BAND_H } else { content_y };
+        let settings_safe = [settings_top, right, bottom.max(keyboard), left];
+        let settings_dialog = settings_open && settings_uses_dialog(s, window_size, settings_safe);
+        if settings_open {
             s.browser.voice_overlay(None);
-            let settings_top = if window_band { chrome_y + SETTINGS_CHROME_BAND_H } else { content_y };
-            let safe = [settings_top, right, bottom.max(keyboard), left];
-            let dialog = settings_uses_dialog(s, window_size, safe);
-            // Retain the conversation and its scroll position, but never expose its controls
-            // while Settings is active. Native browser content cannot paint over the dialog.
             s.browser.occlude(Some([0., 0., window_size.0, window_size.1]));
-            return col().w_full().h_full()
-                .child(window.inert().a11y_hidden().opacity(if dialog { 1. } else { 0. }).opacity_motion(rune::Anim::INSTANT))
-                .child(settings_page(s, &c, window_size, safe, reduced_motion))
-                .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
-        }
-        let voice_overlay = if !(rail || narrow && s.sidebar) {
-            let top = content_y;
-            voice_strip::overlay(s, &c, window_size, [top, right, bottom.max(keyboard), left])
         } else {
-            None
-        };
-        if voice_overlay.is_none() {
-            s.browser.voice_overlay(None);
+            let voice_overlay = if !(rail || narrow && s.sidebar) {
+                voice_strip::overlay(s, &c, window_size, [content_y, right, bottom.max(keyboard), left])
+            } else {
+                None
+            };
+            if voice_overlay.is_none() {
+                s.browser.voice_overlay(None);
+            }
+            window = window.children(voice_overlay);
+            if s.surfaces.sidebar_update_open() {
+                window = window.child(sidebar_update_overlay(s, &c, window_size));
+            }
+            let available = (width, window_size.1 - keyboard - top - bottom);
+            window = window.children(composer_model::overlays(s, &c, available));
         }
-        window = window.children(voice_overlay);
-        if s.surfaces.sidebar_update_open() {
-            window = window.child(sidebar_update_overlay(s, &c, window_size));
-        }
-        let available = (width, window_size.1 - keyboard - top - bottom);
-        window = window.children(composer_model::overlays(s, &c, available));
-        if window_band {
+        if window_band && (!settings_open || settings_dialog) {
             let sidebar_y = chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.;
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
@@ -2466,6 +2463,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(if show_work_tabs { lane } else { lane.inert() }));
             window = window.child(chrome_actions(s, &c).absolute(actions_x, action_y))
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
+        }
+        if settings_open {
+            return col().w_full().h_full()
+                .child(window.inert().a11y_hidden().opacity(if settings_dialog { 1. } else { 0. }).opacity_motion(rune::Anim::INSTANT))
+                .child(settings_page(s, &c, window_size, settings_safe, reduced_motion))
+                .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
         }
         // Above the chrome band and sidebar toggle, so neither shows through or takes a press.
         if s.changes_menu.open {

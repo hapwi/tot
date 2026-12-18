@@ -262,20 +262,18 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
 }
 
 fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
-    let action = if s.settings_search.text.is_empty() {
-        let shortcut = if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl F" };
-        el().px(4.).py(1.).radius(4.).border(1., c.edge).a11y_hidden()
-            .child(txt(shortcut, TextStyle::new(10., 500.).lh(15.), c.secondary))
-    } else {
+    let action = (!s.settings_search.text.is_empty()).then(|| {
         neutral_focus(el(), c).key("settings-search-clear").role("button").label("Clear search")
             .size(20., 20.).radius(5.).center().focusable(true).press_on_return().cursor(Cursor::Pointer)
             .hover_fill(c.hover).child(icon(&icons::CLEAR, 12.).color(c.secondary))
             .on_press_tx(move |root: &mut S, tx| clear_search(write(root), tx))
-    };
+    });
     super::ui::field_box(row().key("settings-search-box").w_full().h(36.).px(9.).gap(7.).items_center(), c, 8.)
+        .focus_within_ring(1., -1., c.focus)
+        .focus_ring_radius(8.)
         .child(icon(&icons::SEARCH, 15.).color(c.secondary))
         .child(
-            neutral_focus(text_input(&s.settings_search, BODY).single_line(), c)
+            text_input(&s.settings_search, BODY).single_line().no_focus_ring()
                 .key("settings-search").grow(1.).min_w(0.).h(30.).py(5.)
                 .label("Search settings").placeholder("Search settings", c.muted).color(c.text)
                 .help("Use the arrow keys to browse results. Enter opens a page. Esc clears the search.")
@@ -289,7 +287,7 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
                     }
                 }),
         )
-        .child(action)
+        .children(action)
 }
 
 fn directory<S: 'static>(

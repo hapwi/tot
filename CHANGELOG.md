@@ -11,7 +11,7 @@ Candidate: 2.30.2
 
 - Desktop Updates uses a compact install card and shows release notes and device versions together. Ready desktop updates install and relaunch in one step from Settings or the sidebar; switching to Stable and updating multiple devices still ask for review.
 
-- Desktop Settings uses a dialog on roomy windows and a full page with a compact section picker on smaller windows. The close button returns to your workspace without losing your draft.
+- Desktop Settings uses a dialog on roomy windows and a full page with a compact section picker on smaller windows. The close button returns to your workspace without losing your draft. The search field has one focus outline and keeps keyboard search without showing a shortcut badge.
 
 - Latest checks for new builds twice an hour, so a missed check can recover sooner without publishing on every merge.
 

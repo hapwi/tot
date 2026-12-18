@@ -1219,8 +1219,12 @@ fn settings_replaces_the_workspace_without_losing_thread_or_draft() {
     settle(&mut rt);
     assert_eq!(rt.presented_focus_key(), Some("settings-search"));
     assert!(find(&rt, "settings-workspace").is_some());
-    for key in ["settings-overlay", "settings-dialog", "chrome-agent-terminals", "sidebar-toggle"] {
+    for key in ["settings-overlay", "settings-dialog"] {
         assert!(find(&rt, key).is_none(), "{key} must not appear in Settings");
+    }
+    for key in ["chrome-agent-terminals", "sidebar-toggle"] {
+        assert!(rt.elements().iter().filter(|e| e.key.as_deref() == Some(key)).all(|e| e.inert),
+            "{key} must not be interactive in Settings");
     }
     rt.pointer_down(1., 759.);
     rt.pointer_up(1., 759.);
@@ -1281,7 +1285,7 @@ fn wide_settings_dialog_adapts_without_losing_the_tab_or_chat_draft() {
     assert_eq!(mode(&rt), "dialog");
     assert_eq!(find(&rt, "settings-workspace"), Some([160., 68., 1120., 808.]));
     assert!(find(&rt, "settings-titlebar-divider").is_none());
-    assert!(find(&rt, "sidebar-toggle").is_none());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-toggle") && e.inert));
     let close = find(&rt, "settings-close").unwrap();
     assert_eq!([close[2], close[3]], [36., 36.]);
     assert!(close[1] >= crate::workspace_view::desktop_titlebar().height());
@@ -1298,6 +1302,63 @@ fn wide_settings_dialog_adapts_without_losing_the_tab_or_chat_draft() {
     settle(&mut rt);
     assert!(!rt.state.surfaces.is_open());
     assert_eq!(rt.state.editor.text, "Keep this draft");
+}
+
+#[test]
+fn settings_search_and_dialog_chrome_at_review_sizes() {
+    for (name, w, h, dialog) in [("wide", 1360, 860, true), ("medium", 1000, 730, false), ("compact", 700, 660, false)] {
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (w as f32, h as f32), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_titlebar_inset(76.);
+        for font in crate::APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families("Inter", "OpenMono");
+        settle(&mut rt);
+        let sidebar = find(&rt, "sidebar-toggle").unwrap();
+        let mut snapshot = std::env::var_os("TOT_SURFACE_SNAPSHOTS").map(|dir| {
+            let gpu = rune::Gpu::headless();
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, w, h);
+            (std::path::PathBuf::from(dir), gpu, renderer, target)
+        });
+        let mut capture = |rt: &mut Runtime<State>, file: &str| {
+            if let Some((dir, gpu, renderer, target)) = &mut snapshot {
+                for _ in 0..3 { renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt); }
+                rune::render::write_png(&dir.join(format!("{file}.png")), w, h, &target.read(&gpu.device)).unwrap();
+            }
+        };
+        if dialog { capture(&mut rt, "Tot - Normal window 1360x860"); }
+        let command = |rt: &mut Runtime<State>, ch| {
+            rt.key(rune::KeyEvent { key: rune::Key::Command(ch), mods: rune::Mods { cmd: true, ..Default::default() } });
+            settle(rt);
+        };
+        command(&mut rt, ',');
+        command(&mut rt, 'f');
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        assert!(find(&rt, "settings-search-clear").is_none());
+        let search = find(&rt, "settings-search").unwrap();
+        let field = find(&rt, "settings-search-box").unwrap();
+        assert!(search[0] > field[0] && field[0] + field[2] - search[0] - search[2] < 12.);
+        let ui = rt.elements();
+        assert_eq!(ui.iter().find(|e| e.key.as_deref() == Some("settings-workspace")).unwrap().role, if dialog { "dialog" } else { "region" });
+        capture(&mut rt, &format!("Tot Settings - {name} {w}x{h}"));
+        if dialog {
+            let rail_hidden = rt.state.rail_hidden;
+            let [x, y, w, h] = sidebar;
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            settle(&mut rt);
+            assert_eq!(rt.state.rail_hidden, rail_hidden);
+            assert!(rt.state.surfaces.is_open());
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-toggle") && e.inert));
+        }
+        press(&mut rt, "settings-search");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("font".into()), mods: Default::default() });
+        settle(&mut rt);
+        assert!(find(&rt, "settings-tab-appearance").is_some());
+        press(&mut rt, "settings-search-clear");
+        assert!(rt.state.surfaces.settings_search.text.is_empty());
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    }
 }
 
 #[test]
