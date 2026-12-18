@@ -1153,7 +1153,12 @@ fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
             rt.set_font_families(family, APP_FAMILIES.1);
             settle(&mut rt);
             let [x, y, width, height] = find(&rt, "settings-workspace").unwrap();
-            assert_eq!([x, y, width, height], [0., crate::workspace_view::SETTINGS_CHROME_BAND_H, w, h - y]);
+            if w >= 1120. {
+                assert_eq!(width, 1120.);
+                assert!(x > 0. && y > crate::workspace_view::SETTINGS_CHROME_BAND_H && y + height < h);
+            } else {
+                assert_eq!([x, y, width, height], [0., crate::workspace_view::SETTINGS_CHROME_BAND_H, w, h - y]);
+            }
             let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
             assert!(bw >= 138. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
             if w >= 740. {
@@ -1235,10 +1240,10 @@ fn settings_replaces_the_workspace_without_losing_thread_or_draft() {
 fn settings_page_fills_the_window_below_native_chrome() {
     let band = crate::workspace_view::SETTINGS_CHROME_BAND_H;
     for (size, titlebar, revealed_top) in [
-        ((1180., 760.), 76., 0.),
+        ((1060., 760.), 76., 0.),
         ((495., 420.), 76., 0.),
         ((1180., 760.), 0., 72.),
-        ((1180., 760.), 0., 0.),
+        ((1100., 760.), 0., 0.),
     ] {
         let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
         rt.set_titlebar_inset(titlebar);
@@ -1259,6 +1264,40 @@ fn settings_page_fills_the_window_below_native_chrome() {
             assert!(seam.is_none(), "compact Settings has no sidebar divider");
         }
     }
+}
+
+#[test]
+fn wide_settings_dialog_adapts_without_losing_the_tab_or_chat_draft() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.editor = TextEdit::new("Keep this draft");
+    let mut rt = Runtime::new(s, view, (1440., 900.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.set_titlebar_inset(76.);
+    settle(&mut rt);
+    press(&mut rt, "settings");
+    settle(&mut rt);
+    let mode = |rt: &Runtime<State>| rt.elements().iter().find(|e|
+        e.key.as_deref() == Some("settings-workspace") && !e.exiting).unwrap().role;
+    assert_eq!(mode(&rt), "dialog");
+    assert_eq!(find(&rt, "settings-workspace"), Some([160., 68., 1120., 808.]));
+    assert!(find(&rt, "settings-titlebar-divider").is_none());
+    assert!(find(&rt, "sidebar-toggle").is_none());
+    let close = find(&rt, "settings-close").unwrap();
+    assert_eq!([close[2], close[3]], [36., 36.]);
+    assert!(close[1] >= crate::workspace_view::desktop_titlebar().height());
+    press(&mut rt, "settings-tab-appearance");
+    settle(&mut rt);
+    rt.set_viewport((640., 690.), 1.);
+    settle(&mut rt);
+    assert_eq!(mode(&rt), "region");
+    assert_eq!(rt.state.surfaces.settings_tab, desktop_surfaces::SettingsTab::Appearance);
+    rt.set_viewport((1440., 900.), 1.);
+    settle(&mut rt);
+    assert_eq!(mode(&rt), "dialog");
+    press(&mut rt, "settings-close");
+    settle(&mut rt);
+    assert!(!rt.state.surfaces.is_open());
+    assert_eq!(rt.state.editor.text, "Keep this draft");
 }
 
 #[test]

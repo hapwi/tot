@@ -1786,30 +1786,52 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
+fn settings_uses_dialog(s: &State, size: (f32, f32), safe: [f32; 4]) -> bool {
+    let [top, right, bottom, left] = safe;
+    !s.embedded && size.0 - left - right >= 1120. && size.1 - top - bottom >= 650.
+}
+
 fn settings_page(
     s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool,
 ) -> El {
     let [top, right, bottom, left] = safe;
     let width = (size.0 - left - right).max(0.);
     let height = (size.1 - top - bottom).max(0.);
-    let narrow = width < desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH;
+    let dialog = settings_uses_dialog(s, size, safe);
+    let (settings_width, settings_height) = if dialog {
+        ((width - 64.).min(1120.), (height - 48.).min(820.))
+    } else {
+        (width, height)
+    };
+    let narrow = settings_width < desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH;
     let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
         c, narrow, &s.marks, 0.);
-    let page = col().key("settings-workspace").role("region").label("Settings")
-        .pin(Some(left), Some(top), Some(right), Some(bottom))
-        .fill(c.chrome).no_window_drag()
+    let page = col().key("settings-workspace").label("Settings").no_window_drag()
         .child(settings)
-        .children(composer_model::overlays(s, c, (width, height)));
-    el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .fill(c.chrome)
-        .transition(rune::Transition::none())
-        .child(el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
-            .h(top).window_drag()
-            .children((!narrow).then(|| el().key("settings-titlebar-divider")
-                .absolute(left + desktop_surfaces::SETTINGS_NAV_WIDTH - 1., 0.)
-                .size(1., top).fill(c.edge_soft).a11y_hidden())))
-        .child(page)
-        .children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
+        .children(composer_model::overlays(s, c, (settings_width, settings_height)));
+    let titlebar = el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
+        .h(top).window_drag()
+        .children((!dialog && !narrow && !s.embedded).then(|| el().key("settings-titlebar-divider")
+            .absolute(left + desktop_surfaces::SETTINGS_NAV_WIDTH - 1., 0.)
+            .size(1., top).fill(c.edge_soft).a11y_hidden()));
+    let layer = el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::none()).child(titlebar);
+    let layer = if dialog {
+        let dialog = floating_surface(page.role("dialog").size(settings_width, settings_height)
+            .modal_tx(false, |s: &mut State, tx| {
+                if !s.surfaces.cancel_settings_confirmation() {
+                    s.surfaces.dismiss_settings();
+                    tx.focus_when_shown("settings", tx.by_keys());
+                }
+                tx.instant();
+            }), c, 16.);
+        layer.child(el().key("settings-backdrop").pin(Some(left), Some(top), Some(right), Some(bottom))
+            .center().fill(Color::BLACK.alpha(if c.dark { 0.42 } else { 0.24 })).child(dialog))
+    } else {
+        layer.fill(c.chrome).child(page.role("region")
+            .pin(Some(left), Some(top), Some(right), Some(bottom)).fill(c.chrome))
+    };
+    layer.children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -2378,12 +2400,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.surfaces.active() == Some(DesktopSurface::Settings) {
             s.browser.voice_overlay(None);
             let settings_top = if window_band { chrome_y + SETTINGS_CHROME_BAND_H } else { content_y };
-            // Keep the workspace mounted so returning preserves the transcript viewport.
-            // Its controls, overlays and accessibility tree are unavailable in Settings.
+            let safe = [settings_top, right, bottom.max(keyboard), left];
+            let dialog = settings_uses_dialog(s, window_size, safe);
+            // Retain the conversation and its scroll position, but never expose its controls
+            // while Settings is active. Native browser content cannot paint over the dialog.
+            s.browser.occlude(Some([0., 0., window_size.0, window_size.1]));
             return col().w_full().h_full()
-                .child(window.inert().a11y_hidden().opacity(0.).opacity_motion(rune::Anim::INSTANT))
-                .child(settings_page(s, &c, window_size,
-                    [settings_top, right, bottom.max(keyboard), left], reduced_motion))
+                .child(window.inert().a11y_hidden().opacity(if dialog { 1. } else { 0. }).opacity_motion(rune::Anim::INSTANT))
+                .child(settings_page(s, &c, window_size, safe, reduced_motion))
                 .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
         }
         let voice_overlay = if !(rail || narrow && s.sidebar) {

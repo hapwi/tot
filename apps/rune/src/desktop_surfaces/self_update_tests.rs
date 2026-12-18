@@ -3582,7 +3582,7 @@ fn native_settings_and_update_popover_capture_fixture() {
         let [_, ready_card_y, _, _] = rect("client-updates-card");
         assert!(button_y - ready_card_y <= 78., "the primary action should remain near the top of the card");
         assert_eq!(rt.elements().iter().filter(|el| el.role == "button"
-            && el.label.as_deref() == Some("Done") && !el.exiting).count(), 1);
+            && el.label.as_deref() == Some("Close settings") && !el.exiting).count(), 1);
         assert_eq!(crate::tests::find(&rt, "settings-directory-toggle").is_some(), width < 740);
         crate::tests::capture_surface(&mut rt, &format!("Tot Settings - {width}x{height}"), width, height);
         let install_calls = Arc::new(Mutex::new(Vec::<String>::new()));

@@ -92,12 +92,13 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
 }
 
 
-fn done_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
-    neutral_focus(row(), c).key("settings-close").h(32.).px(9.).gap(5.).items_center()
-        .radius(8.).hover_fill(c.hover).press_fill(c.active)
-        .role("button").label("Done").help("Return to your workspace (Esc)")
+fn close_settings_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
+    neutral_focus(row(), c).key("settings-close").size(36., 36.).center()
+        .radius(9.).continuous_corners().fill(c.card).border(1., super::ui::hairline(c))
+        .hover_fill(c.hover).press_fill(c.active)
+        .role("button").label("Close settings").help("Close settings (Esc)")
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .child(txt("Done", LABEL, c.text))
+        .child(icon(&icons::CLEAR, 14.).color(c.text).a11y_hidden())
         .on_press_tx(move |root: &mut S, tx| {
             write(root).dismiss_settings();
             tx.instant();
@@ -401,9 +402,26 @@ pub fn settings_view<S: 'static>(
     marks: &std::collections::HashMap<String, Option<rune::Image>>,
     dock_room: f32,
 ) -> El {
-    if s.settings_tab == SettingsTab::Projects && let Some(insp) = &s.project_inspection {
-        return super::settings_workspace::remove_dialog(s, insp, write, c);
+    let content = settings_content(s, write, c, narrow, marks, dock_room);
+    if s.settings_tab != SettingsTab::Projects {
+        return content;
     }
+    let inspection = s.project_inspection.as_ref();
+    col().key("settings-project-review").w_full().h_full().min_h(0.)
+        .child(if inspection.is_some() { content.inert().a11y_hidden() } else { content })
+        .children(inspection.map(|inspection| el().key("project-review-scrim").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .center().padding(14.).fill(rune::Color::BLACK.alpha(if c.dark { 0.44 } else { 0.24 }))
+            .child(super::settings_workspace::remove_dialog(s, inspection, write, c))))
+}
+
+fn settings_content<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    narrow: bool,
+    marks: &std::collections::HashMap<String, Option<rune::Image>>,
+    dock_room: f32,
+) -> El {
     let title = row().items_center().gap(8.).flex_wrap().min_w(0.)
         .child(txt(s.settings_tab.label(), TITLE, c.text).role("heading").level(1).wrap().min_w(0.))
         .children((s.settings_tab == SettingsTab::Apps).then(|| badge_pill("Alpha", c.paused_bg, c.paused)));
@@ -412,7 +430,7 @@ pub fn settings_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(row().w_full().gap(12.).items_center().min_h(HEADER_HEIGHT)
             .child(title.grow(1.))
-            .children((!narrow).then(|| done_button(write, c, narrow))))
+            .children((!narrow).then(|| close_settings_button(write, c, narrow))))
         .child(description);
     let mut content = col().w_full().gap(22.).pt(20.).pb(32.);
 
@@ -462,7 +480,7 @@ pub fn settings_view<S: 'static>(
         };
         return surface(write, narrow).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
             .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center()
-                .child(browse).child(el().grow(1.)).child(done_button(write, c, narrow)))
+                .child(browse).child(el().grow(1.)).child(close_settings_button(write, c, narrow)))
             .child(search(s, write, c, narrow))
             .child(if show_directory { directory(s, write, c, narrow) } else { page });
     }

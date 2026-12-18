@@ -89,6 +89,11 @@ pub fn settings_projects_body<S: 'static>(
     }
 
     let projects = s.projects_data.as_ref().map(|snapshot| snapshot.projects.as_slice());
+    if let Some(project) = s.project_detail.as_ref().and_then(|id| {
+        projects?.iter().find(|project| &project.id == id)
+    }) {
+        return project_detail_body(s, project, write, c, body, marks, can_manage);
+    }
     let can_group = projects.is_some_and(|entries| entries.iter().filter(|p| !p.id.starts_with("tot-group:")).nth(1).is_some());
     body = body.child(row().w_full().flex_wrap().gap(12.).items_center()
         .child(collection_heading(
@@ -191,79 +196,29 @@ pub fn settings_projects_body<S: 'static>(
         } else {
             for project in &snapshot.projects {
                 let id = project.id.clone();
-                let open = s.project_detail.as_ref() == Some(&id);
-                let mut item = col().w_full().min_w(0.)
-                    .child(super::ui::neutral_focus(row(), c).key(format!("project-row-{id}")).role("button").label(&project.title).expanded(open)
-                        .focusable(true).press_on_return().cursor(rune::Cursor::Pointer).hover_fill(c.hover).focus_fill(c.hover)
-                        .radius(8.).continuous_corners()
-                        .w_full().min_h(48.).px(10.).py(6.).gap(10.).items_center()
-                        .child(crate::workspace_view::identity_mark(&project.title, marks.get(&id).and_then(Option::as_ref), None, 24., c))
-                        .child(col().grow(1.).min_w(0.).gap(2.)
-                            .child(txt(&project.title, LABEL, c.text).truncate())
-                            .child(if project.id.starts_with("tot-group:") {
-                                txt("Repository group", META, c.secondary)
-                            } else {
-                                txt(&project.workspace_root, META, c.secondary).truncate().help(&project.workspace_root)
-                            }))
-                        .child(rune::icon(if open { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT }, 12.).color(c.muted))
-                        .on_press(move |root: &mut S| {
-                            let s = write(root);
-                            s.project_detail = (!open).then(|| id.clone());
-                            s.project_profile = None;
-                            if !open { s.project_preferences(id.clone(), None); }
-                            s.storage_report = None;
-                            s.storage_selection.clear();
-                        }));
-                if open {
-                    if let Some(p) = s.project_profile.as_ref().filter(|p| p.project_id == project.id) {
-                        item = item.child(profile_editor(s, p, write, c, busy || !can_manage));
-                    } else if s.mutation.is_pending() {
-                        item = item.child(txt("Loading project preferences…", META, c.secondary).px(12.).py(8.).role("status"));
-                    }
-                    let storage = project.id.clone();
-                    let remove = project.id.clone();
-                    item = item.child(row().w_full().flex_wrap().px(12.).pb(8.).gap(8.)
-                        .child(secondary_button(format!("project-clean-{storage}"), "Review storage…", false, !can_manage || busy, c,
-                            move |root: &mut S| write(root).review_project_storage(storage.clone(), true)))
-                        .child(secondary_button(format!("project-inspect-{remove}"), "Remove project…", false, !can_manage || busy, c,
-                            move |root: &mut S| write(root).inspect_project_for_delete(remove.clone()))));
-                    if let Some(report) = &s.storage_report && report.project_id == project.id {
-                        let mut review = col().w_full().padding(12.).gap(8.)
-                            .child(txt("Managed worktrees", LABEL, c.text));
-                        if report.entries.is_empty() {
-                            review = review.child(txt("This project has no managed worktrees.", META, c.secondary));
-                        }
-                        let eligible: Vec<_> = report.entries.iter().filter(|e| e.eligible).filter_map(|e| e.path.clone()).collect();
-                        for (i, entry) in report.entries.iter().enumerate() {
-                            let mut line = row().w_full().gap(8.).items_center().child(col().grow(1.).min_w(0.)
-                                .child(txt(entry.thread_title.as_deref().unwrap_or("Worktree"), LABEL, c.text).wrap_anywhere())
-                                .child(txt(entry.path.as_deref().unwrap_or(""), META, c.secondary).wrap_anywhere())
-                                .child(txt(&entry.reason, META, c.muted).wrap_anywhere()));
-                            if entry.eligible && let Some(path) = entry.path.clone() {
-                                line = line.child(toggle_pill(format!("storage-select-{i}"), "Select worktree",
-                                    s.storage_selection.contains(&path), busy, c, move |root: &mut S| {
-                                        let selected = &mut write(root).storage_selection;
-                                        if !selected.remove(&path) { selected.insert(path.clone()); }
-                                    }));
-                            }
-                            review = review.child(line);
-                        }
-                        if !eligible.is_empty() {
-                            let all = eligible.iter().all(|p| s.storage_selection.contains(p));
-                            let pid = project.id.clone();
-                            review = review.child(row().w_full().flex_wrap().gap(8.).justify_end()
-                                .child(secondary_button("storage-select-all".into(), if all { "Clear selection" } else { "Select all eligible" }, false, busy, c,
-                                    move |root: &mut S| { let sel = &mut write(root).storage_selection; sel.clear(); if !all { sel.extend(eligible.iter().cloned()); } }))
-                                .child(danger_button("storage-remove-selected", &format!("Remove selected ({})", s.storage_selection.len()),
-                                    busy || s.storage_selection.is_empty(), c, move |root: &mut S| write(root).review_project_storage(pid.clone(), false))));
-                        }
-                        item = item.child(well_box(review, c, 8.));
-                    }
-                }
-                // Rows round their hover like the sidebar's, inset from the card's corners;
-                // an open project keeps its settings in one quiet rounded group.
-                let item = if open { item.radius(9.).continuous_corners().fill(c.well_hover.alpha(0.35)).pb(4.) } else { item };
-                list = list.child(item);
+                let blocked = s.mutation.is_pending();
+                list = list.child(super::ui::neutral_focus(row(), c)
+                    .key(format!("project-row-{id}")).role("button").label(&project.title)
+                    .focusable(true).press_on_return().disabled(blocked)
+                    .cursor(if blocked { rune::Cursor::Default } else { rune::Cursor::Pointer })
+                    .hover_fill(c.well_hover).press_fill(c.active)
+                    .radius(7.).continuous_corners()
+                    .w_full().min_h(48.).px(10.).py(6.).gap(10.).items_center()
+                    .child(crate::workspace_view::identity_mark(&project.title,
+                        marks.get(&id).and_then(Option::as_ref), None, 24., c))
+                    .child(col().grow(1.).min_w(0.).gap(2.)
+                        .child(txt(&project.title, LABEL, c.text).truncate())
+                        .child(if project.id.starts_with("tot-group:") {
+                            txt("Repository group", META, c.secondary)
+                        } else {
+                            txt(&project.workspace_root, META, c.secondary).truncate().help(&project.workspace_root)
+                        }))
+                    .child(crate::icons::steady(&crate::icons::CHEVRON_RIGHT, 12., c.muted).a11y_hidden())
+                    .on_press_tx(move |root: &mut S, tx| {
+                        write(root).open_project_details(id.clone());
+                        tx.scroll_to_instant("settings-scroll", 0., 0.);
+                        tx.focus_when_shown("project-detail-back", tx.by_keys());
+                    }));
             }
             list = settings_group(list.gap(2.).padding(4.), c, 12.);
         }
@@ -400,11 +355,111 @@ pub fn settings_projects_body<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
+fn project_detail_body<S: 'static>(
+    s: &DesktopSurfacesState,
+    project: &super::models::ProjectEntry,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    mut body: El,
+    marks: &std::collections::HashMap<String, Option<rune::Image>>,
+    can_manage: bool,
+) -> El {
+    let busy = s.mutation.is_pending();
+    let row_key = format!("project-row-{}", project.id);
+    let back = super::ui::neutral_focus(row(), c)
+        .key("project-detail-back").role("button").label("All projects")
+        .focusable(true).press_on_return().disabled(busy)
+        .self_start().items_center().gap(4.).min_h(28.).px(6.).radius(6.)
+        .hover_fill(c.well_hover)
+        .cursor(if busy { rune::Cursor::Default } else { rune::Cursor::Pointer })
+        .child(crate::icons::steady(&crate::icons::CHEVRON_LEFT, 13., c.secondary).a11y_hidden())
+        .child(txt("All projects", META, c.secondary))
+        .on_press_tx(move |root: &mut S, tx| {
+            write(root).close_project_details();
+            tx.scroll_into_view_in("settings-scroll", &row_key);
+            tx.focus_when_shown(row_key.clone(), tx.by_keys());
+        });
+    let profile = s.project_profile.as_ref().filter(|p| p.project_id == project.id);
+    let title = profile.map_or(project.title.as_str(), |p| p.title.as_str());
+    let subtitle = if project.id.starts_with("tot-group:") { "Repository group" } else { &project.workspace_root };
+    body = body.child(col().key("project-detail-header").w_full().gap(8.)
+        .child(back)
+        .child(row().w_full().gap(10.).items_center()
+            .child(crate::workspace_view::identity_mark(title,
+                marks.get(&project.id).and_then(Option::as_ref), None, 36., c))
+            .child(collection_heading(title, subtitle, None, c))));
+    if can_manage {
+        if let Some(profile) = profile {
+            body = body.child(profile_editor(s, profile, write, c, busy || !can_manage));
+        } else if busy {
+            body = body.child(txt("Loading project preferences…", BODY, c.secondary)
+                .key("project-preferences-loading").role("status").wrap());
+        } else {
+            let id = project.id.clone();
+            body = body.child(settings_group(row().w_full().padding(12.).gap(8.).items_center().flex_wrap()
+                .child(txt("Project preferences aren’t loaded.", BODY, c.secondary).grow(1.).wrap())
+                .child(secondary_button("project-profile-retry".into(), "Load preferences", false, false, c,
+                    move |root: &mut S| write(root).project_preferences(id.clone(), None))), c, 10.));
+        }
+    }
+
+    let storage = project.id.clone();
+    body = body.child(settings_group(row().w_full().padding(12.).gap(10.).items_center().flex_wrap()
+        .child(col().grow(1.).min_w(148.).gap(3.)
+            .child(txt("Storage", LABEL, c.text).role("heading").level(3))
+            .child(txt("Review worktrees that Tot created for this project.", META, c.secondary).w_full().wrap()))
+        .child(secondary_button(format!("project-clean-{storage}"), "Review storage…", false, !can_manage || busy, c,
+            move |root: &mut S| write(root).review_project_storage(storage.clone(), true))), c, 10.));
+    if let Some(report) = &s.storage_report && report.project_id == project.id {
+        let mut review = col().w_full().padding(12.).gap(8.)
+            .child(txt("Managed worktrees", LABEL, c.text));
+        if report.entries.is_empty() {
+            review = review.child(txt("This project has no managed worktrees.", META, c.secondary));
+        }
+        let eligible: Vec<_> = report.entries.iter().filter(|e| e.eligible).filter_map(|e| e.path.clone()).collect();
+        for (i, entry) in report.entries.iter().enumerate() {
+            let mut line = row().w_full().gap(8.).items_center().child(col().grow(1.).min_w(0.)
+                .child(txt(entry.thread_title.as_deref().unwrap_or("Worktree"), LABEL, c.text).wrap_anywhere())
+                .child(txt(entry.path.as_deref().unwrap_or(""), META, c.secondary).wrap_anywhere())
+                .child(txt(&entry.reason, META, c.muted).wrap_anywhere()));
+            if entry.eligible && let Some(path) = entry.path.clone() {
+                line = line.child(toggle_pill(format!("storage-select-{i}"), "Select worktree",
+                    s.storage_selection.contains(&path), busy, c, move |root: &mut S| {
+                        let selected = &mut write(root).storage_selection;
+                        if !selected.remove(&path) { selected.insert(path.clone()); }
+                    }));
+            }
+            review = review.child(line);
+        }
+        if !eligible.is_empty() {
+            let all = eligible.iter().all(|p| s.storage_selection.contains(p));
+            let pid = project.id.clone();
+            review = review.child(row().w_full().flex_wrap().gap(8.).justify_end()
+                .child(secondary_button("storage-select-all".into(), if all { "Clear selection" } else { "Select all eligible" }, false, busy, c,
+                    move |root: &mut S| { let sel = &mut write(root).storage_selection; sel.clear(); if !all { sel.extend(eligible.iter().cloned()); } }))
+                .child(danger_button("storage-remove-selected", &format!("Remove selected ({})", s.storage_selection.len()),
+                    busy || s.storage_selection.is_empty(), c, move |root: &mut S| write(root).review_project_storage(pid.clone(), false))));
+        }
+        body = body.child(settings_group(review, c, 10.));
+    }
+
+    let remove = project.id.clone();
+    let checking_removal = s.project_pending_inspection.as_deref() == Some(remove.as_str());
+    body.child(settings_group(row().w_full().padding(12.).gap(10.).items_center().flex_wrap()
+        .child(col().grow(1.).min_w(148.).gap(3.)
+            .child(txt("Remove from Tot", LABEL, c.text).role("heading").level(3))
+            .child(txt("Removes this registration and its threads. Your files stay on disk.", META, c.secondary).w_full().wrap()))
+        .child(secondary_button(format!("project-inspect-{remove}"), if checking_removal { "Checking…" } else { "Remove project…" }, false, !can_manage || busy, c,
+            move |root: &mut S| write(root).inspect_project_for_delete(remove.clone()))), c, 10.))
+}
+
 fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::ProjectProfile,
     write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, busy: bool) -> El {
     let id = p.project_id.clone();
     let changed = s.profile_title.text != p.title || s.profile_icon.text != p.icon;
     let missing_name = s.profile_title.text.trim().is_empty();
+    let (title_conflict, icon_conflict) = s.project_identity_conflicts();
+    let review_needed = title_conflict || icon_conflict;
     let identity = col().w_full().gap(10.)
         .child(txt("Identity", LABEL, c.text).role("heading").level(3))
         .child(row().w_full().flex_wrap().items_start().gap(10.)
@@ -412,17 +467,35 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
                 "Display name", c, move |root| &mut write(root).profile_title).disabled(busy), c).min_w(158.).grow(1.))
             .child(editor_field("Repository icon (optional)", input_field("project-profile-icon", &s.profile_icon, "Repository icon",
                 "Automatic, or a path such as public/icon.png", c, move |root| &mut write(root).profile_icon).disabled(busy), c).min_w(158.).grow(1.)))
-        .child(editor_footer(if missing_name { "Enter a project name." } else if changed { "Unsaved identity changes" } else { "No unsaved identity changes" },
+        .children(review_needed.then(|| {
+            let mut review = col().key("project-identity-conflict").w_full().gap(4.).role("status")
+                .child(txt("The host changed a field you’re editing.", LABEL, c.text).w_full().wrap());
+            if title_conflict {
+                review = review.child(txt(&format!("Name on host: {}", p.title), META, c.secondary)
+                    .w_full().wrap_anywhere().max_lines(2).help(&p.title));
+            }
+            if icon_conflict {
+                let host_icon = if p.icon.is_empty() { "Automatic" } else { &p.icon };
+                review = review.child(txt(&format!("Icon on host: {host_icon}"), META, c.secondary)
+                    .w_full().wrap_anywhere().max_lines(2).help(host_icon));
+            }
+            review
+        }))
+        .child(editor_footer(if review_needed { "Keep your edits or reset to the host values." }
+            else if missing_name { "Enter a project name." } else if changed { "Unsaved identity changes" }
+            else { "Changes apply to this project." },
             editor_actions()
-                .child(secondary_button("project-profile-reset".into(), "Reset", false, busy || !changed, c, {
-                    let (title, icon) = (p.title.clone(), p.icon.clone());
-                    move |root: &mut S| {
-                        let s = write(root);
-                        s.profile_title = TextEdit::new(&title);
-                        s.profile_icon = TextEdit::new(&icon);
-                    }
+                .child(secondary_button("project-profile-reset".into(), if review_needed { "Use host changes" } else { "Reset" },
+                    false, busy || !changed, c, {
+                        let (project, revision) = (id.clone(), p.revision.clone());
+                        move |root: &mut S| write(root).resolve_project_identity(&project, &revision, false)
+                    }))
+                .children(review_needed.then(|| {
+                    let (project, revision) = (id.clone(), p.revision.clone());
+                    secondary_button("project-profile-keep-draft".into(), "Keep my edits", false, busy, c,
+                        move |root: &mut S| write(root).resolve_project_identity(&project, &revision, true))
                 }))
-                .child(primary_button("project-profile-save", "Save identity", busy || missing_name || !changed, c, move |root| {
+                .child(primary_button("project-profile-save", "Save identity", busy || missing_name || !changed || review_needed, c, move |root| {
                     let s = write(root);
                     s.project_preferences(id.clone(), Some(serde_json::json!({"kind":"identity","title":s.profile_title.text,"icon":s.profile_icon.text})));
                 })), c));
@@ -460,42 +533,78 @@ fn profile_editor<S: 'static>(s: &DesktopSurfacesState, p: &super::models::Proje
             .child(secondary_button("project-actions-inherit".into(),"Use host actions",false,busy,c,move |root| write(root).project_preferences(inherit.clone(),Some(serde_json::json!({"kind":"inheritActions"}))))));
     let section = |title: &str, control: El| col().w_full().gap(6.).items_start()
         .child(txt(title, LABEL, c.text).role("heading").level(3)).child(control);
-    col().key("project-preferences-editor").w_full().px(12.).pt(8.).pb(12.).gap(14.)
-        .child(well_box(identity.padding(12.), c, 8.))
-        .child(well_box(col().w_full().padding(12.).gap(10.)
+    col().key("project-preferences-editor").w_full().gap(10.)
+        .child(settings_group(identity.padding(12.), c, 10.))
+        .child(settings_group(col().w_full().padding(12.).gap(10.)
             .child(txt("Worker defaults", LABEL, c.text).role("heading").level(3))
             .child(row().w_full().flex_wrap().items_start().gap(12.)
                 .child(editor_field("Default checkout", checkout, c).min_w(198.).grow(1.).items_start())
                 .child(editor_field("Auto-pull default branch", pull, c).min_w(144.).grow(1.).items_start()))
-            .child(txt("These choices are saved as you change them.", META, c.secondary).w_full().wrap()), c, 8.))
-        .child(well_box(section("Project actions", actions).padding(12.), c, 8.))
+            .child(txt("These choices are saved as you change them.", META, c.secondary).w_full().wrap()), c, 10.))
+        .child(settings_group(section("Project actions", actions).padding(12.), c, 10.))
 }
 
 pub(super) fn remove_dialog<S: 'static>(s: &DesktopSurfacesState, insp: &super::models::ProjectInspection,
     write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
     let id = insp.project_id.clone();
     let busy = s.mutation.is_pending();
+    let blocked = busy || !s.scopes().can_manage_limits || insp.active_work > 0;
+    let active = if insp.threads == 1 { "thread" } else { "threads" };
+    let archived = if insp.archived_threads == 1 { "archived thread" } else { "archived threads" };
+    let impact = if insp.threads == 0 && insp.archived_threads == 0 {
+        "This removes the registration. Your files stay on disk.".to_owned()
+    } else {
+        format!("This removes the registration, {} {active}, and {} {archived}. Your files stay on disk.",
+            insp.threads, insp.archived_threads)
+    };
+    let title = insp.title.clone();
+    let copy_label = if s.project_name_copied { "Copied" } else { "Copy name" };
+    let copy = super::ui::inset_control(row().key(format!("project-delete-copy-{id}"))
+        .radius(6.).h(28.).px(8.).gap(5.).items_center(), false, busy, c)
+        .role("button").label("Copy project name").help("Copy the exact project name")
+        .focusable(true).press_on_return().disabled(busy)
+        .cursor(if busy { rune::Cursor::Default } else { rune::Cursor::Pointer })
+        .child(crate::icons::steady(&crate::hugeicons::COPY, 13., c.secondary).a11y_hidden())
+        .child(txt(copy_label, META, c.text))
+        .on_press_tx(move |root: &mut S, tx| {
+            tx.copy(title.clone());
+            write(root).project_name_copied = true;
+        });
+    let confirm_key = format!("project-delete-input-{id}");
+    let cancel_key = format!("project-delete-cancel-{id}");
     let mut dialog = col().key(format!("project-delete-panel-{id}")).role("dialog")
-        .label("Remove project").w_full().max_w(428.).padding(22.).gap(12.)
-        .child(editor_heading(&crate::hugeicons::DELETE,
-            txt(&format!("Remove {} from Tot?", insp.title), SETTINGS_HEADING, c.text).wrap_anywhere(),
-            "Removing a registration cannot be undone.", c))
-        .child(txt(&format!("This removes the registration, {} threads and {} archived threads. Your folder stays on disk.", insp.threads, insp.archived_threads), BODY, c.secondary).wrap())
-        .child(well_box(txt(&insp.workspace_root, META.mono(), c.secondary).w_full().wrap_anywhere().padding(10.), c, 8.));
+        .label("Remove project").w_full().max_w(428.).min_w(0.).padding(18.).gap(10.)
+        .focus_return(format!("project-inspect-{id}"))
+        .modal_tx(false, move |root: &mut S, _| {
+            if !write(root).mutation.is_pending() { write(root).cancel_project_delete(); }
+        })
+        .child(txt("Remove project?", SETTINGS_HEADING, c.text).role("heading").level(3))
+        .child(txt(&impact, BODY, c.secondary).w_full().wrap())
+        .child(row().w_full().flex_wrap().gap(6.).items_center()
+            .child(txt(&insp.title, LABEL, c.text).key("project-delete-name-preview").grow(1.).min_w(0.)
+                .wrap_anywhere().max_lines(2).help(&insp.title))
+            .child(copy))
+        .children((!insp.workspace_root.is_empty()).then(|| {
+            txt(&insp.workspace_root, META.mono(), c.muted).key("project-delete-path-preview")
+                .w_full().truncate().help(&insp.workspace_root)
+        }));
     if insp.active_work > 0 {
         dialog = dialog.child(banner("Stop the active work before removing this project.", false, c));
     }
-    dialog = dialog.child(editor_field("Enter the project name to confirm",
-        input_field(format!("project-delete-input-{id}"), &s.project_delete_confirm, "Confirm project name", &insp.title, c,
-            move |root: &mut S| &mut write(root).project_delete_confirm)
-            .disabled(busy || !s.scopes().can_manage_limits || insp.active_work > 0), c))
-        .child(editor_actions().w_full().pt(10.).border_sides([1., 0., 0., 0.], c.edge_soft)
-            .child(secondary_button(format!("project-delete-cancel-{id}"), "Cancel", false, busy, c,
+    let input = input_field(confirm_key.clone(), &s.project_delete_confirm, "Confirm project name",
+        "Type the project name", c, move |root: &mut S| &mut write(root).project_delete_confirm)
+        .disabled(blocked);
+    dialog = dialog.child(editor_field("Enter the project name to confirm", input, c))
+        .child(editor_actions().w_full().pt(8.).border_sides([1., 0., 0., 0.], c.edge_soft)
+            .child(secondary_button(cancel_key.clone(), "Cancel", false, busy, c,
                 move |root: &mut S| write(root).cancel_project_delete()))
             .child(danger_button(format!("project-delete-confirm-{id}"), "Remove project",
-                busy || !s.scopes().can_manage_limits || insp.active_work > 0 || s.project_delete_confirm.text != insp.title,
-                c, move |root: &mut S| write(root).confirm_delete_project(id.clone()))));
-    col().w_full().h_full().padding(16.).center().fill(c.well).child(settings_group(dialog, c, 12.))
+                blocked || s.project_delete_confirm.text != insp.title,
+                c, move |root: &mut S| write(root).confirm_delete_project(id.clone()))))
+        .on_mount(move |_: &mut S, tx| {
+            tx.focus_when_shown(if blocked { cancel_key.clone() } else { confirm_key.clone() }, true);
+        });
+    super::ui::card_box(dialog, c, 12.)
 }
 
 // Personas

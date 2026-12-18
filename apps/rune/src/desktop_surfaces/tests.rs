@@ -2280,6 +2280,8 @@ fn workspace_project_picker_profile_removal_and_import_use_only_mock_host() {
         panic!("mock project request timed out");
     };
 
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
     settle(&mut rt);
     click(&mut rt, "projects-browse");
     complete(&mut rt);
@@ -2300,6 +2302,11 @@ fn workspace_project_picker_profile_removal_and_import_use_only_mock_host() {
     click(&mut rt, "project-row-p1");
     complete(&mut rt);
     assert!(!node(&rt, "project-profile-save").focusable);
+    assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("project-row-p1") || el.exiting));
+    click(&mut rt, "project-detail-back");
+    click(&mut rt, "project-row-p1");
+    assert!(!rt.state.surfaces.mutation.is_pending(), "reopening a fresh profile must not reload it");
+    assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("project-preferences-editor") && !el.exiting));
     rt.update(|s, _| s.surfaces.profile_title = rune::TextEdit::new("Work in progress"));
     settle(&mut rt);
     assert!(node(&rt, "project-profile-save").focusable);
@@ -2315,12 +2322,17 @@ fn workspace_project_picker_profile_removal_and_import_use_only_mock_host() {
     click(&mut rt, "project-inspect-p1");
     complete(&mut rt);
     assert!(!node(&rt, "project-delete-confirm-p1").focusable);
-    rt.update(|s, _| s.surfaces.project_delete_confirm = rune::TextEdit::new("Tot"));
+    click_key(&mut rt, "project-delete-copy-p1");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("Tot"));
+    assert!(rt.state.surfaces.project_delete_confirm.text.is_empty(), "copy never fills or submits the confirmation");
+    click_key(&mut rt, "project-delete-input-p1");
+    rt.paste("Tot");
     settle(&mut rt);
     assert!(node(&rt, "project-delete-confirm-p1").focusable);
-    click(&mut rt, "project-delete-cancel-p1");
+    click_key(&mut rt, "project-delete-cancel-p1");
+    settle(&mut rt);
     assert!(rt.state.surfaces.project_inspection.is_none());
-    click(&mut rt, "project-row-p1");
+    click(&mut rt, "project-detail-back");
     click(&mut rt, "projects-import-connect");
     complete(&mut rt);
     click(&mut rt, "projects-import-run");
@@ -2329,10 +2341,179 @@ fn workspace_project_picker_profile_removal_and_import_use_only_mock_host() {
     let writes = requests.lock().unwrap();
     assert!(writes.iter().any(|(path, data)| path == "/api/projects/storage-review" && data["preview"] == true));
     assert!(writes.iter().any(|(path, _)| path == "/api/projects/import"));
+    assert_eq!(writes.iter().filter(|(path, _)| path == "/api/projects/preferences").count(), 1);
     assert!(!writes.iter().any(|(path, _)| path == "/api/projects/delete" || path == "/api/projects/add"));
     drop(writes);
     let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
     server.join().unwrap();
+}
+
+
+#[test]
+fn workspace_project_reentry_revalidates_expired_and_missing_profiles_without_losing_drafts() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seen = reads.clone();
+    let (origin, server) = spawn_disposable_http(move |method, path, body| match (method, path) {
+        ("GET", "/api/projects") => (200, r#"{"projects":[{"id":"p1","title":"Tot","workspaceRoot":"/fixture/tot"}]}"#.into()),
+        ("POST", "/api/projects/preferences") => {
+            assert_eq!(serde_json::from_str::<Value>(body).unwrap(), serde_json::json!({"projectId":"p1"}));
+            let revision = seen.fetch_add(1, Ordering::SeqCst) + 1;
+            (200, serde_json::json!({
+                "projectId": "p1", "title": "Tot", "icon": format!("icon-{revision}.png"),
+                "checkout": "worktree", "pull": true, "actions": [], "revision": format!("r{revision}"),
+            }).to_string())
+        }
+        _ => (200, "{}".into()),
+    });
+    let mut surfaces = populated_settings();
+    surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let profile: ProjectProfile = serde_json::from_str(
+        r#"{"projectId":"p1","title":"Tot","icon":"old.png","checkout":"inherit","pull":null,"actions":[],"revision":"r0"}"#,
+    ).unwrap();
+    surfaces.project_detail = Some("p1".into());
+    surfaces.apply_project_profile(profile.clone(), None);
+    surfaces.profile_title = TextEdit::new("My unsaved name");
+    surfaces.action_name = TextEdit::new("Unfinished action");
+    surfaces.project_profiles.insert(
+        profile.project_id.clone(),
+        (std::time::Instant::now() - Duration::from_secs(61), profile),
+    );
+    let complete = |surfaces: &mut DesktopSurfacesState| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            surfaces.poll(-1.);
+            assert!(std::time::Instant::now() < deadline, "mock project request timed out");
+            if !surfaces.mutation.is_pending() && !surfaces.projects_load.is_pending() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(surfaces.settings_error.is_none(), "{:?}", surfaces.settings_error);
+    };
+
+    surfaces.select_settings_tab(SettingsTab::Projects);
+    complete(&mut surfaces);
+    assert_eq!(surfaces.project_profile.as_ref().unwrap().revision, "r1");
+    assert_eq!(surfaces.profile_title.text, "My unsaved name");
+    assert_eq!(surfaces.profile_icon.text, "icon-1.png");
+    assert_eq!(surfaces.action_name.text, "Unfinished action");
+
+    surfaces.close();
+    surfaces.project_profiles.remove("p1");
+    surfaces.open(DesktopSurface::Settings);
+    complete(&mut surfaces);
+    assert_eq!(surfaces.project_profile.as_ref().unwrap().revision, "r2");
+    assert_eq!(surfaces.profile_title.text, "My unsaved name");
+    assert_eq!(surfaces.profile_icon.text, "icon-2.png");
+    assert_eq!(surfaces.action_name.text, "Unfinished action");
+
+    surfaces.select_settings_tab(SettingsTab::Projects);
+    complete(&mut surfaces);
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "fresh reentry must not start another profile request");
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    server.join().unwrap();
+}
+
+#[test]
+fn workspace_project_identity_conflict_requires_review_at_the_shown_revision() {
+    let mut surfaces = populated_settings();
+    surfaces.client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
+    surfaces.settings_tab = SettingsTab::Projects;
+    surfaces.project_detail = Some("p1".into());
+    let make_profile = |title: &str, icon: &str, revision: &str| {
+        serde_json::from_value::<ProjectProfile>(serde_json::json!({
+            "projectId": "p1", "title": title, "icon": icon, "revision": revision,
+            "checkout": "inherit", "pull": null, "actions": [],
+        })).unwrap()
+    };
+    surfaces.apply_project_profile(make_profile("Tot", "old.png", "r0"), None);
+    surfaces.profile_title = TextEdit::new("Local name");
+    surfaces.profile_icon = TextEdit::new("local.png");
+    surfaces.action_name = TextEdit::new("Unfinished action");
+    surfaces.apply_project_profile(make_profile("Remote name", "old.png", "r1"), None);
+    assert_eq!(surfaces.project_identity_conflicts(), (true, false));
+    assert_eq!(surfaces.profile_title.text, "Local name");
+    assert_eq!(surfaces.profile_icon.text, "local.png");
+
+    let attempted = serde_json::json!({"kind":"identity","title":"Local name","icon":"local.png"});
+    surfaces.project_preferences("p1".into(), Some(attempted.clone()));
+    assert!(!surfaces.mutation.is_pending(), "a conflict must not dispatch against the rebased revision");
+    surfaces.apply_project_profile(make_profile("Remote name", "old.png", "r2"), None);
+    surfaces.resolve_project_identity("p1", "r1", true);
+    assert_eq!(surfaces.project_identity_conflicts(), (true, false), "stale review cannot approve a newer revision");
+    surfaces.project_preferences("p1".into(), Some(attempted));
+    assert!(!surfaces.mutation.is_pending());
+
+    surfaces.resolve_project_identity("p1", "r2", false);
+    assert_eq!(surfaces.profile_title.text, "Remote name");
+    assert_eq!(surfaces.profile_icon.text, "local.png", "accepting the conflict only resets affected fields");
+    assert_eq!(surfaces.action_name.text, "Unfinished action");
+    assert_eq!(surfaces.project_identity_conflicts(), (false, false));
+
+    surfaces.apply_project_profile(make_profile("Remote name", "remote.png", "r3"), None);
+    assert_eq!(surfaces.project_identity_conflicts(), (false, true));
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            rune::col().w_full().h_full().fill(c.panel)
+                .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.))
+        },
+        (1260., 960.), Env::new(false, 1.),
+    );
+    for _ in 0..24 { rt.frame(1. / 60.); }
+    let save_enabled = |rt: &Runtime<HarnessState>| rt.elements().iter().any(|e|
+        !e.exiting && e.key.as_deref() == Some("project-profile-save") && e.focusable);
+    assert!(!save_enabled(&rt));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("project-identity-conflict")));
+    click_key(&mut rt, "project-profile-keep-draft");
+    assert_eq!(rt.state.surfaces.profile_icon.text, "local.png");
+    assert_eq!(rt.state.surfaces.project_identity_conflicts(), (false, false));
+    assert!(save_enabled(&rt));
+    assert!(!rt.state.surfaces.mutation.is_pending(), "resolving a conflict never sends a write on its own");
+}
+
+#[test]
+fn workspace_project_remove_review_stays_compact_and_escape_cancels_at_small_viewport() {
+    let mut surfaces = populated_settings();
+    surfaces.settings_tab = SettingsTab::Projects;
+    surfaces.project_detail = Some("p1".into());
+    let title = "AnUnusuallyLongProjectName".repeat(6);
+    surfaces.project_inspection = Some(ProjectInspection {
+        project_id: "p1".into(),
+        title,
+        workspace_root: format!("/fixture/{}", "long-directory/".repeat(100)),
+        threads: 26,
+        archived_threads: 6,
+        active_work: 1,
+    });
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            rune::col().w_full().h_full().fill(c.panel)
+                .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, true, &Default::default(), 0.))
+        },
+        (375., 390.), Env::new(false, 1.),
+    );
+    for _ in 0..24 {
+        rt.frame(1. / 60.);
+    }
+    let node = |rt: &Runtime<HarnessState>, key| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
+    let [x, y, width, height] = node(&rt, "project-delete-panel-p1").rect;
+    assert!(x >= 0. && y >= 0. && x + width <= 375. && y + height <= 390.);
+    assert!(node(&rt, "project-delete-name-preview").rect[3] <= 44.);
+    assert!(node(&rt, "project-delete-path-preview").rect[3] <= 22.);
+    let cancel = node(&rt, "project-delete-cancel-p1").rect;
+    assert!(cancel[1] + cancel[3] <= y + height);
+    assert!(!node(&rt, "project-delete-confirm-p1").focusable);
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    rt.frame(1. / 60.);
+    assert!(rt.state.surfaces.project_inspection.is_none());
+    assert_eq!(rt.state.surfaces.active(), Some(DesktopSurface::Settings));
+    assert_eq!(rt.state.surfaces.project_detail.as_deref(), Some("p1"));
+    assert!(!rt.state.surfaces.mutation.is_pending());
 }
 
 #[test]
