@@ -1792,8 +1792,9 @@ fn settings_page(
     let [top, right, bottom, left] = safe;
     let width = (size.0 - left - right).max(0.);
     let height = (size.1 - top - bottom).max(0.);
+    let narrow = width < desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH;
     let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
-        c, width < 740., &s.marks, 0.);
+        c, narrow, &s.marks, 0.);
     let page = col().key("settings-workspace").role("region").label("Settings")
         .pin(Some(left), Some(top), Some(right), Some(bottom))
         .fill(c.chrome).no_window_drag()
@@ -1803,7 +1804,10 @@ fn settings_page(
         .fill(c.chrome)
         .transition(rune::Transition::none())
         .child(el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
-            .h(top).window_drag())
+            .h(top).window_drag()
+            .children((!narrow).then(|| el().key("settings-titlebar-divider")
+                .absolute(left + desktop_surfaces::SETTINGS_NAV_WIDTH - 1., 0.)
+                .size(1., top).fill(c.edge_soft).a11y_hidden())))
         .child(page)
         .children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
 }

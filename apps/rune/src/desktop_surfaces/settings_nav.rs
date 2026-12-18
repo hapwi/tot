@@ -57,7 +57,8 @@ const GROUPS: &[SettingsGroup] = &[
 
 const TITLE: TextStyle = TextStyle::new(22., 600.).lh(28.);
 const NAV_TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
-const NAV_WIDTH: f32 = 232.;
+pub(crate) const NAV_WIDTH: f32 = 232.;
+pub(crate) const SETTINGS_SIDEBAR_MIN_WIDTH: f32 = 740.;
 const NARROW_SIDE: f32 = 14.;
 const NARROW_TOP: f32 = 10.;
 const WIDE_SIDE: f32 = 12.;

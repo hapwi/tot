@@ -16,6 +16,7 @@ mod update_notes;
 mod self_update_tests;
 mod settings_integrations;
 mod settings_nav;
+pub(crate) use settings_nav::{NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH};
 mod settings_personal;
 mod settings_system;
 mod settings_workspace;

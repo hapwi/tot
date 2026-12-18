@@ -1251,6 +1251,13 @@ fn settings_page_fills_the_window_below_native_chrome() {
         assert_eq!(find(&rt, "settings-workspace"), Some([0., expected_top, size.0, size.1 - expected_top]));
         let titlebar = find(&rt, "settings-titlebar").unwrap();
         assert_eq!(titlebar, [0., 0., size.0, expected_top]);
+        let seam = find(&rt, "settings-titlebar-divider");
+        if size.0 >= desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH {
+            let [x, y, width, _] = find(&rt, "settings-nav-sidebar").unwrap();
+            assert_eq!(seam, Some([x + width - 1., 0., 1., y]));
+        } else {
+            assert!(seam.is_none(), "compact Settings has no sidebar divider");
+        }
     }
 }
 
