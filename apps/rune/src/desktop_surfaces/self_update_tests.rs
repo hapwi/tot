@@ -2218,7 +2218,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             .find(|el| !el.exiting && el.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key} at {width}×{height}"));
         let install = element(&rt, "sidebar-update-confirm");
-        assert_eq!(install.label.as_deref(), Some("Install & restart"));
+        assert_eq!(install.label.as_deref(), Some("Install & relaunch"));
         for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
             let [x, y, w, h] = element(&rt, key).rect;
             assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
@@ -3483,5 +3483,69 @@ fn fleet_preparation_settings_keep_progress_and_cancel_visible_at_two_widths() {
             requests.lock().unwrap().iter().any(|r| r.path == "/api/host-app-update-stage")
         });
         assert!(!requests.lock().unwrap().iter().any(|r| r.method == "POST" && r.path == "/api/host-app-update"));
+    }
+}
+
+#[test]
+fn native_settings_and_update_popover_capture_fixture() {
+    if std::env::var_os("TOT_SURFACE_SNAPSHOTS").is_none() { return; }
+    use super::update_notes::{NoteSection, UpdateHistory};
+    let scratch = ScratchDir::new("native-surface");
+    let mode = std::env::var("TOT_NATIVE_SURFACE").unwrap_or_else(|_| "desktop".into());
+    let (width, height) = if mode == "small" { (640, 690) } else { (1180, 760) };
+    {
+        let mut state = crate::tests::state("http://127.0.0.1:1", false);
+        let mut surfaces = DesktopSurfacesState::with_stores(
+            DesktopClient::new("http://127.0.0.1:1", "fixture", "", None, None).unwrap(),
+            AppearanceStore::new(None),
+            fleet_test_env(scratch.path().join("work"), "1.14.0"),
+        );
+        surfaces.fleet.coordinates_local_host_override = Some(false);
+        surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
+        if let ClientUpdatePhase::Ready { offer, .. } = &mut surfaces.client_update_phase {
+            offer.history = UpdateHistory {
+                sections: vec![NoteSection {
+                    title: "v1.14.1".into(), date_label: None,
+                    notes: Some(SanitizedNotes {
+                        items: vec!["See installed and available versions at a glance.".into(),
+                            "Install a ready update from the sidebar.".into()],
+                        more: 0, shortened: false,
+                    }),
+                    shortened: false, full_notes_url: None,
+                }], ..Default::default()
+            };
+        }
+        surfaces.updates_data = Some(UpdatesSnapshot {
+            host_update: Some(serde_json::from_value(json!({
+                "instanceId": "fixture", "hostName": "Studio host", "backendVersion": "1.14.0", "available": true
+            })).unwrap()),
+            release_check: Some(Ok(DesktopReleaseCheck::default())),
+        });
+        state.surfaces = surfaces;
+        let mut rt = Runtime::new(state, crate::workspace_view::view, (width as f32, height as f32), Env::new(true, 1.));
+        rt.on_key = Some(crate::on_key);
+        rt.set_titlebar_inset(76.);
+        for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
+        rt.set_font_families("Inter", "OpenMono");
+        if mode == "sidebar" {
+            rt.update(|s, _| { s.surfaces.fleet.sidebar_open = true; s.surfaces.fleet.sidebar_notes_open = true; });
+            crate::tests::settle(&mut rt);
+            assert!(crate::tests::find(&rt, "sidebar-update-confirm").is_some());
+            crate::tests::capture_surface(&mut rt, "Tot - Sidebar update", width, height);
+            return;
+        }
+        rt.update(|s, _| {
+            s.surfaces.settings_tab = SettingsTab::Updates;
+            s.surfaces.active = Some(DesktopSurface::Settings);
+            s.surfaces.updates_data.as_mut().unwrap().release_check = Some(Ok(DesktopReleaseCheck {
+                available: true, version: Some("1.14.1".into()), ..Default::default()
+            }));
+        });
+        crate::tests::settle(&mut rt);
+        assert!(crate::tests::find(&rt, "settings-workspace").is_some());
+        assert!(crate::tests::find(&rt, "client-updates-install").is_some());
+        crate::tests::capture_surface(&mut rt,
+            if width > 720 { "Tot - Updates desktop" } else { "Tot - Updates small window" },
+            width, height);
     }
 }

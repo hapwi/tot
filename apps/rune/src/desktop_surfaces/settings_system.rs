@@ -1634,7 +1634,7 @@ fn client_self_update_section<S: 'static>(
     }
 
     card = card.children(confirmation)
-        .children(offer.map(|offer| desktop_notes_inset(s, offer, write, c)));
+        .children(offer.and_then(|offer| desktop_notes_inset(s, offer, write, c)));
     settings_group(card, c, 10.)
 }
 
@@ -1746,13 +1746,19 @@ fn earlier_desktop_notes<S: 'static>(
         false, loading, c, move |root: &mut S| write(root).load_earlier_latest_notes()))
 }
 
+fn show_update_notes(history: &super::update_notes::UpdateHistory) -> bool {
+    history.notice.is_some() || history.continuation.is_some()
+        || history.sections.iter().any(|section| section.notes.is_some() || section.full_notes_url.is_some())
+}
+
 fn desktop_notes_inset<S: 'static>(
     s: &DesktopSurfacesState,
     offer: &super::self_update::ClientUpdateOffer,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
-) -> El {
+) -> Option<El> {
     let history = s.offer_history(offer);
+    if offer.snapshot.is_none() && !history.is_some_and(show_update_notes) { return None; }
     let key = "client-updates-notes";
     let pending = s.latest_notes_load.is_pending();
     let footer = earlier_desktop_notes(key, s, history, write, c)
@@ -1763,11 +1769,11 @@ fn desktop_notes_inset<S: 'static>(
         update_notes_panel::<S>(format!("{key}-scroll"), history, pending, |_: &mut S| {}, 224., c, write)
             .scroll_edge_fade(12.)
     };
-    col().key(key).w_full().pt(10.).gap(7.)
+    Some(col().key(key).w_full().pt(10.).gap(7.)
         .border_sides([1., 0., 0., 0.], super::ui::hairline(c))
         .child(txt("What’s new", super::ui::SECTION_TITLE, c.text).w_full().wrap().role("heading").level(3))
         .child(notes)
-        .children(footer.map(|button| row().child(button)))
+        .children(footer.map(|button| row().child(button))))
 }
 
 fn retry_latest_notes<S: 'static>(
@@ -1822,6 +1828,7 @@ pub(super) fn desktop_notes_disclosure<S: 'static>(
     let open = s.fleet.sidebar_notes_open;
     let key = "sidebar-update-notes";
     let history = s.offer_history(offer);
+    if offer.snapshot.is_none() && !history.is_some_and(show_update_notes) { return None; }
     let button = super::ui::neutral_focus(row(), c).key(key).w_full().min_h(34.)
         .px(10.).gap(8.).items_center().justify_between().radius(8.)
         .role("button").label("What’s new").expanded(open).focusable(true)
@@ -2220,7 +2227,9 @@ pub fn settings_updates_body<S: 'static>(
             {
                 if !local_hosted || !s.desktop_offer_for_notes().is_some_and(|offer| offer.version == version) {
                     let history = super::update_notes::stable_history(check, &view.backend_version, false);
-                    card = card.child(notes_inset(Some(&history), false, "host-updates-notes", write, c, None));
+                    if history.sections.iter().any(|section| section.notes.is_some() || section.full_notes_url.is_some()) {
+                        card = card.child(notes_inset(Some(&history), false, "host-updates-notes", write, c, None));
+                    }
                 }
             } else {
                 card = card.child(host_notes_disclosure(s, write, c, key, &view.backend_version, version, 255.));
@@ -2228,7 +2237,7 @@ pub fn settings_updates_body<S: 'static>(
         } else if key == "updates-start-host" && delegated_local
             && let Some(offer) = s.desktop_offer_for_notes()
         {
-            card = card.child(desktop_notes_inset(s, offer, write, c));
+            card = card.children(desktop_notes_inset(s, offer, write, c));
         }
         card
     };
