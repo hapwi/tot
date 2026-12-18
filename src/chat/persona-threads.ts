@@ -1622,13 +1622,15 @@ export class PersonaThreads {
       ? [...item.snapshot.threads, ...(item.snapshot.archivedThreads ?? [])]
       : [item.thread];
     const registered = new Set(this.actAs.projectBots().flatMap((bot) => bot.projectId ? [bot.projectId] : []));
-    const recency = ownedShellProjectActivity(environmentId, threads, registered, (id) => {
+    const ownerProject = (id: string) => {
       const owner = ownerOf(id);
       return owner?.projectBot ? owner.projectId : undefined;
-    });
-    if (Object.keys(recency.latestByProject).length &&
-        rememberProjectActivity(this.main.store, recency).changed)
-      this.actAs.changed();
+    };
+    const activity = ownedShellProjectActivity(environmentId, threads, registered, ownerProject);
+    const messages = ownedShellProjectActivity(environmentId, threads, registered, ownerProject, true);
+    const activityChanged = rememberProjectActivity(this.main.store, activity).changed;
+    const messagesChanged = rememberProjectActivity(this.main.store, messages, true).changed;
+    if (activityChanged || messagesChanged) this.actAs.changed();
   }
 
   private recordProjectReply(threadId: string, id: string, at: string) {

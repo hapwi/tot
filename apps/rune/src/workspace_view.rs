@@ -81,6 +81,7 @@ const ACTIVITY_CARD_SLOT: f32 = ACTIVITY_CARD_HEIGHT + 2. * ACTIVITY_CARD_INSET;
 /// Keep the native button inset in sync with the T3 desktop reference (16pt from the left,
 /// 14pt buttons centred in the 52pt band).
 const CHROME_BAND_H: f32 = 52.;
+pub(crate) const SETTINGS_CHROME_BAND_H: f32 = 44.;
 const CHROME_LIGHT_DIAMETER: f32 = 14.;
 const CHROME_LIGHTS_X: f32 = 16.;
 const CHROME_LIGHTS_MID_Y: f32 = CHROME_BAND_H / 2.;
@@ -417,7 +418,7 @@ fn addressed_label(s: &State, to: &composer_commands::Recipient, key: String, c:
 
 /// Lit selection used on the chrome rail and inside panels.
 /// Selection on the window chrome: a quiet lifted row, lighter than an inset panel's edge.
-fn rail_selected(node: El, c: &Colors) -> El {
+pub(crate) fn rail_selected(node: El, c: &Colors) -> El {
     selected_fill(node, c)
 }
 
@@ -1785,26 +1786,54 @@ fn flight_content(s: &State, c: &Colors, narrow: bool) -> El {
         .child(col().grow(1.).shrink().min_h(0.).w_full().pb(side).child(list))
 }
 
+fn settings_uses_dialog(s: &State, size: (f32, f32), safe: [f32; 4]) -> bool {
+    let [top, right, bottom, left] = safe;
+    !s.embedded && size.0 - left - right >= 1120. && size.1 - top - bottom >= 650.
+}
+
 fn settings_page(
     s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], reduced_motion: bool,
 ) -> El {
     let [top, right, bottom, left] = safe;
     let width = (size.0 - left - right).max(0.);
     let height = (size.1 - top - bottom).max(0.);
-    let settings = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces,
-        c, width < 740., &s.marks, 0.);
-    let page = col().key("settings-workspace").role("region").label("Settings")
-        .pin(Some(left), Some(top), Some(right), Some(bottom))
-        .fill(c.chrome).no_window_drag()
+    let dialog = settings_uses_dialog(s, size, safe);
+    let (settings_width, settings_height) = if dialog {
+        ((width - 64.).min(1120.), (height - 48.).min(820.))
+    } else {
+        (width, height)
+    };
+    let narrow = settings_width < desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH;
+    let settings = desktop_surfaces::settings_view(&s.surfaces, |s: &mut State| &mut s.surfaces,
+        c, narrow, &s.marks, 0., dialog);
+    let page = col().key("settings-workspace").label("Settings").no_window_drag()
         .child(settings)
-        .children(composer_model::overlays(s, c, (width, height)));
-    el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .fill(c.chrome)
-        .transition(rune::Transition::none())
-        .child(el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
-            .h(top).window_drag())
-        .child(page)
-        .children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
+        .children(composer_model::overlays(s, c, (settings_width, settings_height)));
+    let titlebar = el().key("settings-titlebar").pin(Some(0.), Some(0.), Some(0.), None)
+        .h(top).window_drag()
+        .children((!dialog && !narrow && !s.embedded).then(|| el().key("settings-titlebar-divider")
+            .absolute(left + desktop_surfaces::SETTINGS_NAV_WIDTH - 1., 0.)
+            .size(1., top).fill(c.edge_soft).a11y_hidden()));
+    let layer = el().key("settings-window").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::none());
+    let layer = if dialog {
+        let dialog = floating_surface(page.role("dialog").size(settings_width, settings_height)
+            .modal_tx(false, |s: &mut State, tx| {
+                if !s.surfaces.cancel_settings_confirmation() {
+                    s.surfaces.dismiss_settings();
+                    tx.focus_when_shown("settings", tx.by_keys());
+                }
+                tx.instant();
+            }), c, 16.);
+        layer.child(el().key("settings-backdrop").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .fill(Color::BLACK.alpha(if c.dark { 0.42 } else { 0.24 })).a11y_hidden())
+            .child(titlebar)
+            .child(el().pin(Some(left), Some(top), Some(right), Some(bottom)).center().child(dialog))
+    } else {
+        layer.fill(c.chrome).child(titlebar).child(page.role("region")
+            .pin(Some(left), Some(top), Some(right), Some(bottom)).fill(c.chrome))
+    };
+    layer.children(s.surfaces.appearance_toast(c, top + 8., reduced_motion))
 }
 
 fn close_flight_inspector(s: &mut State, tx: &mut rune::Tx) {
@@ -2370,31 +2399,30 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pt(content_y)
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
-        if s.surfaces.active() == Some(DesktopSurface::Settings) {
+        let settings_open = s.surfaces.active() == Some(DesktopSurface::Settings);
+        let settings_top = if window_band { chrome_y + SETTINGS_CHROME_BAND_H } else { content_y };
+        let settings_safe = [settings_top, right, bottom.max(keyboard), left];
+        let settings_dialog = settings_open && settings_uses_dialog(s, window_size, settings_safe);
+        if settings_open {
             s.browser.voice_overlay(None);
-            // Keep the workspace mounted so returning preserves the transcript viewport.
-            // Its controls, overlays and accessibility tree are unavailable in Settings.
-            return col().w_full().h_full()
-                .child(window.inert().a11y_hidden().opacity(0.).opacity_motion(rune::Anim::INSTANT))
-                .child(settings_page(s, &c, window_size, [content_y, right, bottom.max(keyboard), left], reduced_motion))
-                .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
-        }
-        let voice_overlay = if !(rail || narrow && s.sidebar) {
-            let top = content_y;
-            voice_strip::overlay(s, &c, window_size, [top, right, bottom.max(keyboard), left])
+            s.browser.occlude(Some([0., 0., window_size.0, window_size.1]));
         } else {
-            None
-        };
-        if voice_overlay.is_none() {
-            s.browser.voice_overlay(None);
+            let voice_overlay = if !(rail || narrow && s.sidebar) {
+                voice_strip::overlay(s, &c, window_size, [content_y, right, bottom.max(keyboard), left])
+            } else {
+                None
+            };
+            if voice_overlay.is_none() {
+                s.browser.voice_overlay(None);
+            }
+            window = window.children(voice_overlay);
+            if s.surfaces.sidebar_update_open() {
+                window = window.child(sidebar_update_overlay(s, &c, window_size));
+            }
+            let available = (width, window_size.1 - keyboard - top - bottom);
+            window = window.children(composer_model::overlays(s, &c, available));
         }
-        window = window.children(voice_overlay);
-        if s.surfaces.sidebar_update_open() {
-            window = window.child(sidebar_update_overlay(s, &c, window_size));
-        }
-        let available = (width, window_size.1 - keyboard - top - bottom);
-        window = window.children(composer_model::overlays(s, &c, available));
-        if window_band {
+        if window_band && (!settings_open || settings_dialog) {
             let sidebar_y = chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.;
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
@@ -2435,6 +2463,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(if show_work_tabs { lane } else { lane.inert() }));
             window = window.child(chrome_actions(s, &c).absolute(actions_x, action_y))
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
+        }
+        if settings_open {
+            return col().w_full().h_full()
+                .child(window.inert().a11y_hidden().opacity(if settings_dialog { 1. } else { 0. }).opacity_motion(rune::Anim::INSTANT))
+                .child(settings_page(s, &c, window_size, settings_safe, reduced_motion))
+                .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
         }
         // Above the chrome band and sidebar toggle, so neither shows through or takes a press.
         if s.changes_menu.open {

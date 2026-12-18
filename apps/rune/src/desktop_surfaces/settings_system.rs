@@ -1580,10 +1580,10 @@ fn client_self_update_section<S: 'static>(
     let adaptive = row().w(188.).min_w(0.).items_center()
         .child(action.unwrap_or_else(|| settings_updates_actions(s, write, c)).w_full());
     let mut card = col().key("client-updates-card").w_full()
-        .child(row().w_full().flex_wrap().gap(10.).items_center().padding(12.).instant_changes()
+        .child(row().w_full().flex_wrap().gap(10.).items_start().padding(12.).instant_changes()
             .child(col().grow(1.).min_w(160.).gap(4.)
                 .child(version_line)
-                .child(desktop_update_status_for(s, false, c).min_h(76.)))
+                .child(desktop_update_status_for(s, false, c)))
             .child(adaptive))
         .child(desktop_update_channel_row(s, write, c).padding(12.)
             .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));

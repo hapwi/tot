@@ -57,11 +57,12 @@ const GROUPS: &[SettingsGroup] = &[
 
 const TITLE: TextStyle = TextStyle::new(22., 600.).lh(28.);
 const NAV_TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
-const NAV_WIDTH: f32 = 232.;
-const NARROW_SIDE: f32 = 16.;
-const NARROW_TOP: f32 = 14.;
+pub(crate) const NAV_WIDTH: f32 = 232.;
+pub(crate) const SETTINGS_SIDEBAR_MIN_WIDTH: f32 = 740.;
+const NARROW_SIDE: f32 = 14.;
+const NARROW_TOP: f32 = 10.;
 const WIDE_SIDE: f32 = 12.;
-const WIDE_TOP: f32 = 24.;
+const WIDE_TOP: f32 = 14.;
 const HEADER_HEIGHT: f32 = 36.;
 
 const MEMORY: Icon = hugeicons::BRAIN;
@@ -91,17 +92,19 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
 }
 
 
-fn close_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
-    neutral_focus(row(), c).key("settings-close").h(32.).px(9.).gap(5.).items_center()
-        .radius(8.).hover_fill(c.hover).press_fill(c.active)
-        .role("button").label("Back to workspace").help("Back to workspace (Esc)")
+fn close_settings_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
+    neutral_focus(row(), c).key("settings-close").size(36., 36.).center()
+        .radius(8.).continuous_corners().hover_group()
+        .role("button").label("Close settings").help("Close settings (Esc)")
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .child(icon(&icons::CHEVRON_LEFT, 14.).color(c.secondary))
-        .child(txt("Back", LABEL, c.text))
+        .child(el().key("settings-close-face").size(28., 28.).center().radius(7.)
+            .continuous_corners().fill(c.card).border(1., super::ui::hairline(c))
+            .group_opacity(0.72, 1.).a11y_hidden()
+            .child(icon(&icons::CLEAR, 13.).color(c.text)))
         .on_press_tx(move |root: &mut S, tx| {
             write(root).dismiss_settings();
             tx.instant();
-            tx.focus_when_shown("settings", tx.by_keys());
+            tx.focus_when_shown(if narrow { "message" } else { "settings" }, tx.by_keys());
         })
 }
 
@@ -203,7 +206,7 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
     col().key("settings-surface").grow(1.).min_w(0.).w_full().h_full().min_h(0.)
         .on_key_preview(move |root: &mut S, ev, tx| {
             if ev.mods.shift || ev.mods.alt { return false; }
-            if ev.is_command('f') {
+            if ev.is_command('f') || ev.is_command('k') {
                 tx.focus("settings-search", true);
                 tx.select_all_text("settings-search");
                 return true;
@@ -260,21 +263,27 @@ fn surface<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, narrow: b
         })
 }
 
-fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
-    let action = if s.settings_search.text.is_empty() {
-        let shortcut = if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl F" };
-        el().px(4.).py(1.).radius(4.).border(1., c.edge).a11y_hidden()
-            .child(txt(shortcut, TextStyle::new(10., 500.).lh(15.), c.secondary))
-    } else {
+fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool, show_shortcut: bool) -> El {
+    let action = if !s.settings_search.text.is_empty() {
+        Some(
         neutral_focus(el(), c).key("settings-search-clear").role("button").label("Clear search")
             .size(20., 20.).radius(5.).center().focusable(true).press_on_return().cursor(Cursor::Pointer)
             .hover_fill(c.hover).child(icon(&icons::CLEAR, 12.).color(c.secondary))
-            .on_press_tx(move |root: &mut S, tx| clear_search(write(root), tx))
+            .on_press_tx(move |root: &mut S, tx| clear_search(write(root), tx)))
+    } else {
+        show_shortcut.then(|| {
+            let shortcut = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
+            el().key("settings-search-shortcut").px(4.).h(18.).center().radius(4.)
+                .border(1., super::ui::hairline(c)).a11y_hidden()
+                .child(txt(shortcut, TextStyle::new(10., 500.).lh(14.), c.secondary))
+        })
     };
     super::ui::field_box(row().key("settings-search-box").w_full().h(36.).px(9.).gap(7.).items_center(), c, 8.)
+        .focus_within_ring(1., -1., c.secondary.alpha(if c.dark { 0.58 } else { 0.72 }))
+        .focus_ring_radius(8.)
         .child(icon(&icons::SEARCH, 15.).color(c.secondary))
         .child(
-            neutral_focus(text_input(&s.settings_search, BODY).single_line(), c)
+            text_input(&s.settings_search, BODY).single_line().no_focus_ring()
                 .key("settings-search").grow(1.).min_w(0.).h(30.).py(5.)
                 .label("Search settings").placeholder("Search settings", c.muted).color(c.text)
                 .help("Use the arrow keys to browse results. Enter opens a page. Esc clears the search.")
@@ -288,7 +297,7 @@ fn search<S: 'static>(s: &DesktopSurfacesState, write: fn(&mut S) -> &mut Deskto
                     }
                 }),
         )
-        .child(action)
+        .children(action)
 }
 
 fn directory<S: 'static>(
@@ -303,22 +312,20 @@ fn directory<S: 'static>(
         for &tab in tabs {
             let active = s.settings_tab == tab;
             let fg = if active { c.text } else { c.secondary };
-            let wash = c.panel.mix(c.accent, if c.dark { 0.12 } else { 0.075 });
             let subtitle = target(tab, &query).map_or(summary(tab), |target| target.label);
             let title = txt(tab.label(), if active { super::ui::LABEL_STRONG } else { BODY }, fg).truncate();
             let mut item = row().key(tab.key()).w_full().min_h(34.).px(10.).py(6.).gap(9.).items_center()
                 .radius(8.).continuous_corners()
                 .role("tab").label(tab.label()).help(subtitle).checked(active)
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
-                .hover_fill(if active { wash.mix(c.accent, 0.04) } else { c.hover })
-                .press_fill(c.active).focus_ring(1.5, 1., c.focus)
+                .hover_fill(if active { c.active } else { c.hover })
+                .press_fill(c.active).focus_ring(1.5, 1., c.secondary)
                 .child(icon(tab_icon(tab), 16.).color(fg))
                 .child(col().min_w(0.).grow(1.).gap(2.).child(title)
                     .children((searching || narrow).then(|| txt(subtitle, META, c.secondary).wrap())))
                 .on_press_tx(move |root: &mut S, tx| open_page(write(root), tab, narrow, tx));
             if active {
-                item = item.fill(wash).border(1., c.accent.alpha(if c.dark { 0.24 } else { 0.20 }))
-                    .child(el().size(2., 14.).radius(1.).fill(c.accent).a11y_hidden());
+                item = crate::workspace_view::rail_selected(item, c);
             }
             entries = entries.child(item);
         }
@@ -400,10 +407,29 @@ pub fn settings_view<S: 'static>(
     narrow: bool,
     marks: &std::collections::HashMap<String, Option<rune::Image>>,
     dock_room: f32,
+    dialog: bool,
 ) -> El {
-    if s.settings_tab == SettingsTab::Projects && let Some(insp) = &s.project_inspection {
-        return super::settings_workspace::remove_dialog(s, insp, write, c);
+    let content = settings_content(s, write, c, narrow, marks, dock_room, dialog);
+    if s.settings_tab != SettingsTab::Projects {
+        return content;
     }
+    let inspection = s.project_inspection.as_ref();
+    col().key("settings-project-review").w_full().h_full().min_h(0.)
+        .child(if inspection.is_some() { content.inert().a11y_hidden() } else { content })
+        .children(inspection.map(|inspection| el().key("project-review-scrim").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .center().padding(14.).fill(rune::Color::BLACK.alpha(if c.dark { 0.44 } else { 0.24 }))
+            .child(super::settings_workspace::remove_dialog(s, inspection, write, c))))
+}
+
+fn settings_content<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    narrow: bool,
+    marks: &std::collections::HashMap<String, Option<rune::Image>>,
+    dock_room: f32,
+    dialog: bool,
+) -> El {
     let title = row().items_center().gap(8.).flex_wrap().min_w(0.)
         .child(txt(s.settings_tab.label(), TITLE, c.text).role("heading").level(1).wrap().min_w(0.))
         .children((s.settings_tab == SettingsTab::Apps).then(|| badge_pill("Alpha", c.paused_bg, c.paused)));
@@ -412,7 +438,7 @@ pub fn settings_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(row().w_full().gap(12.).items_center().min_h(HEADER_HEIGHT)
             .child(title.grow(1.))
-            .children((!narrow).then(|| close_button(write, c))))
+            .children((!narrow).then(|| close_settings_button(write, c, narrow))))
         .child(description);
     let mut content = col().w_full().gap(22.).pt(20.).pb(32.);
 
@@ -439,7 +465,7 @@ pub fn settings_view<S: 'static>(
     };
 
     let page = col().key("settings-page").role("region").label(s.settings_tab.label())
-        .w_full().max_w(760.).grow(1.).min_h(0.).child(heading)
+        .w_full().max_w(820.).grow(1.).min_h(0.).child(heading)
         .child(col().key("settings-scroll").w_full().grow(1.).min_h(0.)
             .scroll(ScrollSpec { stick_bottom: false }).child(content));
 
@@ -449,10 +475,10 @@ pub fn settings_view<S: 'static>(
             txt("Settings", NAV_TITLE, c.text).role("heading").level(1)
         } else {
             neutral_focus(row(), c).key("settings-directory-toggle").h(HEADER_HEIGHT).px(10.).gap(6.).items_center()
-                .role("button").label("All settings").focusable(true).press_on_return().cursor(Cursor::Pointer)
+                .role("button").label("Browse settings sections").focusable(true).press_on_return().cursor(Cursor::Pointer)
                 .radius(8.).hover_fill(c.hover).press_fill(c.active)
-                .child(icon(&icons::CHEVRON_LEFT, 14.).color(c.secondary))
-                .child(txt("All settings", LABEL, c.text))
+                .child(icon(&hugeicons::PANEL_LEFT, 15.).color(c.secondary))
+                .child(txt("Settings", LABEL, c.text))
                 .on_press_tx(move |root: &mut S, tx| {
                     tx.instant();
                     write(root).settings_directory_open = true;
@@ -462,25 +488,25 @@ pub fn settings_view<S: 'static>(
         };
         return surface(write, narrow).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
             .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center()
-                .child(browse).child(el().grow(1.)).child(close_button(write, c)))
-            .child(search(s, write, c, narrow))
+                .child(browse).child(el().grow(1.)).child(close_settings_button(write, c, narrow)))
+            .child(search(s, write, c, narrow, false))
             .child(if show_directory { directory(s, write, c, narrow) } else { page });
     }
 
     let nav = col().key("settings-nav-sidebar").w(NAV_WIDTH).h_full().min_h(0.)
         .px(WIDE_SIDE).pt(WIDE_TOP).gap(12.).items_start()
-        .fill(c.panel.mix(c.chrome, 0.65)).border_sides([0., 1., 0., 0.], c.edge_soft)
+        .border_sides([0., 1., 0., 0.], c.edge_soft)
         .child(row().px(3.).h(HEADER_HEIGHT).items_center().gap(9.)
             .child(el().size(28., 28.).center().radius(8.).fill(c.card)
                 .border(1., super::ui::hairline(c)).child(icon(&icons::SETTINGS, 15.).color(c.text)))
             .child(txt("Settings", NAV_TITLE, c.text)))
-        .child(search(s, write, c, narrow))
+        .child(search(s, write, c, narrow, dialog))
         .child(directory(s, write, c, narrow));
     surface(write, narrow).items_center()
         .child(row().key("settings-layout").w_full().h_full().min_h(0.)
             .child(nav)
             .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.)
-                .px(28.).pt(WIDE_TOP).items_center().child(page)))
+                .px(24.).pt(WIDE_TOP).items_center().child(page)))
 }
 
 #[cfg(test)]

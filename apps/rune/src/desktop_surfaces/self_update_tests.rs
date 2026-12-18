@@ -2109,6 +2109,35 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
 }
 
 #[test]
+fn sidebar_installs_one_ready_desktop_without_a_second_review() {
+    let scratch = ScratchDir::new("sidebar-ready");
+    let mut surfaces = DesktopSurfacesState::with_stores(
+        DesktopClient::new("http://127.0.0.1:1", "sidebar-ready", "", None, None).unwrap(),
+        AppearanceStore::new(None),
+        fleet_test_env(scratch.path().join("work"), "1.14.0"),
+    );
+    surfaces.fleet.coordinates_local_host_override = Some(false);
+    surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook = calls.clone();
+    surfaces.fleet.desktop_install_override = Some(Arc::new(move |staged| {
+        assert_eq!(staged.version, "1.14.1");
+        hook.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    surfaces.fleet.sidebar_open = true;
+    let mut rt = sidebar_popover_runtime(surfaces);
+    assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")
+        && el.label.as_deref() == Some("Install & relaunch")));
+    click_key(&mut rt, "sidebar-update-confirm");
+    let s = &mut rt.state.surfaces;
+    poll_surfaces_until(s, &mut 0., |s| s.pending_quit);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!s.client_update_confirm_install && s.fleet.confirm.is_none());
+    assert!(s.active().is_none());
+}
+
+#[test]
 fn sidebar_retries_this_desktop_without_opening_settings() {
     let scratch = ScratchDir::new("sidebar-retry");
     let mut surfaces = DesktopSurfacesState::with_stores(
@@ -3488,12 +3517,15 @@ fn fleet_preparation_settings_keep_progress_and_cancel_visible_at_two_widths() {
 
 #[test]
 fn native_settings_and_update_popover_capture_fixture() {
-    if std::env::var_os("TOT_SURFACE_SNAPSHOTS").is_none() { return; }
     use super::update_notes::{NoteSection, UpdateHistory};
-    let scratch = ScratchDir::new("native-surface");
-    let mode = std::env::var("TOT_NATIVE_SURFACE").unwrap_or_else(|_| "desktop".into());
-    let (width, height) = if mode == "small" { (640, 690) } else { (1180, 760) };
-    {
+    let mode = std::env::var("TOT_NATIVE_SURFACE").unwrap_or_default();
+    let sizes: &[(u32, u32)] = match mode.as_str() {
+        "desktop" | "sidebar" => &[(1180, 760)],
+        "small" => &[(640, 690)],
+        _ => &[(1440, 900), (640, 690), (360, 520)],
+    };
+    for &(width, height) in sizes {
+        let scratch = ScratchDir::new("native-surface");
         let mut state = crate::tests::state("http://127.0.0.1:1", false);
         let mut surfaces = DesktopSurfacesState::with_stores(
             DesktopClient::new("http://127.0.0.1:1", "fixture", "", None, None).unwrap(),
@@ -3542,10 +3574,30 @@ fn native_settings_and_update_popover_capture_fixture() {
             }));
         });
         crate::tests::settle(&mut rt);
-        assert!(crate::tests::find(&rt, "settings-workspace").is_some());
-        assert!(crate::tests::find(&rt, "client-updates-install").is_some());
-        crate::tests::capture_surface(&mut rt,
-            if width > 720 { "Tot - Updates desktop" } else { "Tot - Updates small window" },
-            width, height);
+        let rect = |key| crate::tests::find(&rt, key).unwrap_or_else(|| panic!("missing {key} at {width}×{height}"));
+        let [button_x, button_y, button_w, button_h] = rect("client-updates-install");
+        let [_, status_y, _, status_h] = rect("client-updates-status");
+        assert!(button_x + button_w <= width as f32 && button_y + button_h <= height as f32);
+        assert!(button_y - status_y - status_h <= 12., "install is detached from the status at {width}×{height}");
+        let [_, ready_card_y, _, _] = rect("client-updates-card");
+        assert!(button_y - ready_card_y <= 78., "the primary action should remain near the top of the card");
+        assert_eq!(rt.elements().iter().filter(|el| el.role == "button"
+            && el.label.as_deref() == Some("Close settings") && !el.exiting).count(), 1);
+        assert_eq!(crate::tests::find(&rt, "settings-directory-toggle").is_some(), width < 740);
+        crate::tests::capture_surface(&mut rt, &format!("Tot Settings - {width}x{height}"), width, height);
+        let install_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        rt.update(|s, _| {
+            let calls = install_calls.clone();
+            s.surfaces.fleet.desktop_install_override = Some(Arc::new(move |staged| {
+                calls.lock().unwrap().push(staged.version.clone());
+                Ok(())
+            }));
+        });
+        crate::tests::press(&mut rt, "client-updates-install");
+        assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Installing { .. }));
+        assert!(!rt.state.surfaces.client_update_confirm_install);
+        assert!(!rt.state.surfaces.sidebar_update_open());
+        assert_eq!(&*install_calls.lock().unwrap(), &["1.14.1"]);
+        assert!(rt.state.surfaces.take_pending_quit());
     }
 }

@@ -846,27 +846,26 @@ fn worker_threads_show_recorded_reasoning_without_a_composer() {
 }
 
 #[test]
-fn project_order_follows_visits_and_newer_host_work() {
+fn project_order_ignores_browsing_and_moves_projects_only_on_host_messages() {
     let mut s = state("http://127.0.0.1:1", false);
-    let payload = |new_work| serde_json::from_value(json!({"projectBots": [
-        {"id":"z", "name":"Z", "lastActivityAtMs":new_work},
-        {"id":"a", "name":"A"}
+    let payload = |a, z, pinned_a| serde_json::from_value(json!({"projectBots": [
+        {"id":"p1", "name":"Pinned 1", "pinned":true, "lastActivityAtMs":10},
+        {"id":"p2", "name":"Pinned 2", "pinned":true, "lastActivityAtMs":pinned_a},
+        {"id":"z", "name":"Z", "lastActivityAtMs":z},
+        {"id":"a", "name":"A", "lastActivityAtMs":a}
     ]})).unwrap();
-    s.refreshed(Ok(payload(5u64)));
-    assert_eq!(s.catalog.project_bots[0].id, "z");
-    let (send, receive) = std::sync::mpsc::channel();
-    s.visit_sender = Some(send);
+    let ids = |s: &crate::State| s.catalog.project_bots.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    s.refreshed(Ok(payload(0, 5, 0)));
+    assert_eq!(ids(&s), ["p1", "p2", "z", "a"]);
     s.open(Page::Project("a".into()));
-    assert_eq!(receive.try_recv().unwrap(), "a");
-    s.refreshed(Ok(payload(5)));
-    assert_eq!(s.catalog.project_bots[0].id, "a");
-    let newer = s.visits["a"] + 1;
-    s.refreshed(Ok(payload(newer)));
-    assert_eq!(s.catalog.project_bots[0].id, "z");
-    s.open(Page::Worker { project: "z".into(), thread: "worker".into() });
-    assert_eq!(receive.try_recv().unwrap(), "z");
-    s.open(Page::Main);
-    assert!(receive.try_recv().is_err());
+    s.open(Page::Project("p2".into()));
+    s.open(Page::Worker { project: "a".into(), thread: "worker".into() });
+    s.refreshed(Ok(payload(0, 5, 0)));
+    assert_eq!(ids(&s), ["p1", "p2", "z", "a"]);
+    s.refreshed(Ok(payload(15, 5, 0)));
+    assert_eq!(ids(&s), ["p1", "p2", "a", "z"]);
+    s.refreshed(Ok(payload(15, 5, 25)));
+    assert_eq!(ids(&s), ["p2", "p1", "a", "z"]);
 }
 
 #[test]
@@ -1153,7 +1152,12 @@ fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
             rt.set_font_families(family, APP_FAMILIES.1);
             settle(&mut rt);
             let [x, y, width, height] = find(&rt, "settings-workspace").unwrap();
-            assert_eq!([x, y, width, height], [0., crate::workspace_view::desktop_titlebar().height(), w, h - y]);
+            if w >= 1120. {
+                assert_eq!(width, 1120.);
+                assert!(x > 0. && y > crate::workspace_view::SETTINGS_CHROME_BAND_H && y + height < h);
+            } else {
+                assert_eq!([x, y, width, height], [0., crate::workspace_view::SETTINGS_CHROME_BAND_H, w, h - y]);
+            }
             let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
             assert!(bw >= 138. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
             if w >= 740. {
@@ -1214,8 +1218,12 @@ fn settings_replaces_the_workspace_without_losing_thread_or_draft() {
     settle(&mut rt);
     assert_eq!(rt.presented_focus_key(), Some("settings-search"));
     assert!(find(&rt, "settings-workspace").is_some());
-    for key in ["settings-overlay", "settings-dialog", "chrome-agent-terminals", "sidebar-toggle"] {
+    for key in ["settings-overlay", "settings-dialog"] {
         assert!(find(&rt, key).is_none(), "{key} must not appear in Settings");
+    }
+    for key in ["chrome-agent-terminals", "sidebar-toggle"] {
+        assert!(rt.elements().iter().filter(|e| e.key.as_deref() == Some(key)).all(|e| e.inert),
+            "{key} must not be interactive in Settings");
     }
     rt.pointer_down(1., 759.);
     rt.pointer_up(1., 759.);
@@ -1233,12 +1241,12 @@ fn settings_replaces_the_workspace_without_losing_thread_or_draft() {
 
 #[test]
 fn settings_page_fills_the_window_below_native_chrome() {
-    let band = crate::workspace_view::desktop_titlebar().height();
+    let band = crate::workspace_view::SETTINGS_CHROME_BAND_H;
     for (size, titlebar, revealed_top) in [
-        ((1180., 760.), 76., 0.),
+        ((1060., 760.), 76., 0.),
         ((495., 420.), 76., 0.),
         ((1180., 760.), 0., 72.),
-        ((1180., 760.), 0., 0.),
+        ((1100., 760.), 0., 0.),
     ] {
         let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
         rt.set_titlebar_inset(titlebar);
@@ -1251,7 +1259,125 @@ fn settings_page_fills_the_window_below_native_chrome() {
         assert_eq!(find(&rt, "settings-workspace"), Some([0., expected_top, size.0, size.1 - expected_top]));
         let titlebar = find(&rt, "settings-titlebar").unwrap();
         assert_eq!(titlebar, [0., 0., size.0, expected_top]);
+        let seam = find(&rt, "settings-titlebar-divider");
+        if size.0 >= desktop_surfaces::SETTINGS_SIDEBAR_MIN_WIDTH {
+            let [x, y, width, _] = find(&rt, "settings-nav-sidebar").unwrap();
+            assert_eq!(seam, Some([x + width - 1., 0., 1., y]));
+        } else {
+            assert!(seam.is_none(), "compact Settings has no sidebar divider");
+        }
     }
+}
+
+#[test]
+fn wide_settings_dialog_adapts_without_losing_the_tab_or_chat_draft() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.editor = TextEdit::new("Keep this draft");
+    let mut rt = Runtime::new(s, view, (1440., 900.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.set_titlebar_inset(76.);
+    settle(&mut rt);
+    press(&mut rt, "settings");
+    settle(&mut rt);
+    let mode = |rt: &Runtime<State>| rt.elements().iter().find(|e|
+        e.key.as_deref() == Some("settings-workspace") && !e.exiting).unwrap().role;
+    assert_eq!(mode(&rt), "dialog");
+    assert_eq!(find(&rt, "settings-workspace"), Some([160., 68., 1120., 808.]));
+    assert!(find(&rt, "settings-titlebar-divider").is_none());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-toggle") && e.inert));
+    let close = find(&rt, "settings-close").unwrap();
+    assert_eq!([close[2], close[3]], [36., 36.]);
+    assert!(close[1] >= crate::workspace_view::desktop_titlebar().height());
+    press(&mut rt, "settings-tab-appearance");
+    settle(&mut rt);
+    rt.set_viewport((640., 690.), 1.);
+    settle(&mut rt);
+    assert_eq!(mode(&rt), "region");
+    assert_eq!(rt.state.surfaces.settings_tab, desktop_surfaces::SettingsTab::Appearance);
+    rt.set_viewport((1440., 900.), 1.);
+    settle(&mut rt);
+    assert_eq!(mode(&rt), "dialog");
+    press(&mut rt, "settings-close");
+    settle(&mut rt);
+    assert!(!rt.state.surfaces.is_open());
+    assert_eq!(rt.state.editor.text, "Keep this draft");
+}
+
+#[test]
+fn settings_search_and_dialog_chrome_at_review_sizes() {
+    for (name, w, h, dialog) in [("wide", 1360, 860, true), ("medium", 1000, 730, false), ("compact", 700, 660, false)] {
+        let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (w as f32, h as f32), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_titlebar_inset(76.);
+        for font in crate::APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families("Inter", "OpenMono");
+        settle(&mut rt);
+        let sidebar = find(&rt, "sidebar-toggle").unwrap();
+        let mut snapshot = std::env::var_os("TOT_SURFACE_SNAPSHOTS").map(|dir| {
+            let gpu = rune::Gpu::headless();
+            let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, w, h);
+            (std::path::PathBuf::from(dir), gpu, renderer, target)
+        });
+        let mut capture = |rt: &mut Runtime<State>, file: &str| {
+            if let Some((dir, gpu, renderer, target)) = &mut snapshot {
+                for _ in 0..3 { renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt); }
+                rune::render::write_png(&dir.join(format!("{file}.png")), w, h, &target.read(&gpu.device)).unwrap();
+            }
+        };
+        if dialog { capture(&mut rt, "Tot - Normal window 1360x860"); }
+        let command = |rt: &mut Runtime<State>, ch| {
+            rt.key(rune::KeyEvent { key: rune::Key::Command(ch), mods: rune::Mods { cmd: true, ..Default::default() } });
+            settle(rt);
+        };
+        command(&mut rt, ',');
+        command(&mut rt, 'k');
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        assert!(find(&rt, "settings-search-clear").is_none());
+        assert_eq!(find(&rt, "settings-search-shortcut").is_some(), dialog);
+        let close = find(&rt, "settings-close").unwrap();
+        assert_eq!([close[2], close[3]], [36., 36.]);
+        let face = find(&rt, "settings-close-face").unwrap();
+        assert_eq!([face[2], face[3]], [28., 28.]);
+        let search = find(&rt, "settings-search").unwrap();
+        let field = find(&rt, "settings-search-box").unwrap();
+        assert!(search[0] > field[0]);
+        if !dialog { assert!(field[0] + field[2] - search[0] - search[2] < 12.); }
+        let ui = rt.elements();
+        assert_eq!(ui.iter().find(|e| e.key.as_deref() == Some("settings-workspace")).unwrap().role, if dialog { "dialog" } else { "region" });
+        capture(&mut rt, &format!("Tot Settings - {name} {w}x{h}"));
+        if dialog {
+            let rail_hidden = rt.state.rail_hidden;
+            let [x, y, w, h] = sidebar;
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            settle(&mut rt);
+            assert_eq!(rt.state.rail_hidden, rail_hidden);
+            assert!(rt.state.surfaces.is_open());
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-toggle") && e.inert));
+        }
+        press(&mut rt, "settings-search");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("font".into()), mods: Default::default() });
+        settle(&mut rt);
+        assert!(find(&rt, "settings-tab-appearance").is_some());
+        assert!(find(&rt, "settings-search-shortcut").is_none());
+        press(&mut rt, "settings-search-clear");
+        assert!(rt.state.surfaces.settings_search.text.is_empty());
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        rt.pointer_down(close[0] + 2., close[1] + close[3] / 2.);
+        rt.pointer_up(close[0] + 2., close[1] + close[3] / 2.);
+        settle(&mut rt);
+        assert!(!rt.state.surfaces.is_open(), "the outer edge of the close button remains clickable");
+    }
+}
+
+#[test]
+fn embedded_settings_keeps_the_phone_safe_area() {
+    let mut s = state("http://127.0.0.1:1", true);
+    s.surfaces.open(desktop_surfaces::DesktopSurface::Settings);
+    let mut rt = Runtime::new(s, view, (390., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert_eq!(find(&rt, "settings-workspace"), Some([0., 6., 390., 754.]));
 }
 
 #[test]

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { rememberFact } from "../src/personal-memory.ts";
+import { savedProjectActivity } from "../src/project-recency.ts";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import type { PersonaThreads } from "../src/chat/persona-threads.ts";
@@ -479,6 +480,36 @@ test("two related Main requests keep separate work without stacking dispatch mes
   assert.equal((await mainHandoff(f, bot.id, "release-contents")).messageId, first.messageId);
   assert.equal(f.dispatches(), 2);
   assert.deepEqual(f.recorded, []);
+});
+
+test("the live project shell updates sidebar recency only when messages arrive", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  let onItem!: (item: unknown) => void;
+  t.mock.method(T3ChatClient.prototype, "request", (
+    tag: string, _input: unknown, options: { onItem: (item: unknown) => void },
+  ) => {
+    assert.equal(tag, "orchestration.subscribeShell");
+    onItem = options.onItem;
+    return new Promise(() => {});
+  });
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  const receipt = await f.threads.send(bot.id, "Check the calendar.", "recency-send", "recency-send");
+  assert.ok(receipt.threadId);
+  const thread = { ...nativeThread(receipt.threadId), ...f.projectThreads.get(receipt.threadId) };
+  const recent = () => savedProjectActivity(f.store, "host", true).calendar;
+  const update = (changes: object) => onItem({
+    kind: "thread.updated", location: "active", thread: { ...thread, ...changes },
+  });
+  onItem({ kind: "snapshot", snapshot: { threads: [thread] } });
+  assert.equal(recent(), undefined);
+  update({ title: "A newer title", latestRunId: "run", latestRunStartedAt: "2026-12-18T12:30:00Z" });
+  assert.equal(recent(), undefined);
+
+  update({ latestUserAuthoredMessageAt: "2026-12-18T12:31:00Z" });
+  assert.equal(recent(), "2026-12-18T12:31:00Z");
+  update({ latestVisibleMessage: { id: "reply", role: "assistant", updatedAt: "2026-12-18T12:32:00Z", text: "Ready." } });
+  assert.equal(recent(), "2026-12-18T12:32:00Z");
 });
 
 test("project bot receipt stays internal through native start and terminal reply", async (t) => {

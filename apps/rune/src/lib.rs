@@ -313,7 +313,6 @@ struct State {
     palette: workspace_view::project_palette::Palette,
     visits: HashMap<String, u64>,
     visit_storage: Option<project_visits::ProjectVisits>,
-    visit_sender: Option<std::sync::mpsc::Sender<String>>,
     pins: project_pin::ProjectPinState,
     changes_menu: workspace_view::changes_menu::ChangesMenu,
     add_project: workspace_view::add_project::AddProject,
@@ -740,7 +739,7 @@ impl State {
         if let Some(mut catalog) = catalog {
             catalog.activity_workers_current = Some(false);
             self.catalog = catalog;
-            self.order_visited_projects();
+            self.order_projects_by_activity();
         }
         let projects: Vec<String> = self.catalog.project_bots.iter()
             .filter_map(|channel| channel.project_id.clone()).collect();
@@ -1143,7 +1142,7 @@ impl State {
                 let first_load = !std::mem::replace(&mut self.catalog_loaded, true);
                 let cleared_error = self.catalog_error.take().is_some();
                 self.catalog_received = std::time::Instant::now();
-                self.order_visited_projects();
+                self.order_projects_by_activity();
                 self.initialize_read_receipts();
                 if changed_environment || self.target() != previous_target {
                     self.unread_visit = None;
@@ -1236,9 +1235,9 @@ impl State {
             Artwork::Persona(id, version) => { self.persona_marks.insert(id, (version, image)); }
         }
     }
-    fn order_visited_projects(&mut self) {
+    fn order_projects_by_activity(&mut self) {
         let changed = project_visits::merge(&mut self.visits, self.catalog.project_bots.iter()
-            .map(|channel| (channel.id.as_str(), channel.observed_activity_ms())));
+            .map(|channel| (channel.id.as_str(), channel.last_activity_at_ms)));
         if changed {
             self.persist_project_order();
         }
@@ -1249,31 +1248,6 @@ impl State {
         if let Some(storage) = &self.visit_storage {
             let _ = storage.save(&self.visits);
         }
-    }
-
-    fn visit_project(&mut self, bot_id: &str) {
-        if !self.catalog.project_bots.iter().any(|channel| channel.id == bot_id) {
-            return;
-        }
-        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default().as_millis() as u64;
-        if project_visits::merge(&mut self.visits, [(bot_id, at)]) {
-            self.persist_project_order();
-        }
-        // This is not a new catalog response and must not overwrite an in-flight pin baseline.
-        project_pin::sort_projects(&mut self.catalog.project_bots, &self.visits);
-        self.work_area_state.sync_catalog(&self.catalog);
-        if let Some(sender) = &self.visit_sender {
-            let _ = sender.send(bot_id.to_owned());
-        }
-    }
-
-    fn visit_work_area_project(&mut self, project_id: &str) -> bool {
-        let Some(bot_id) = self.catalog.project_bots.iter().find(|channel|
-            channel.project_id.as_deref() == Some(project_id)).map(|channel| channel.id.clone())
-        else { return false; };
-        self.visit_project(&bot_id);
-        true
     }
 
     fn set_project_pinned(&mut self, project_id: &str, pinned: bool) -> bool {
@@ -1338,7 +1312,6 @@ impl State {
         if reopens { self.unread_visit = None; }
         let mut refresh_project = false;
         if let Page::Project(id) | Page::Worker { project: id, .. } = &page {
-            self.visit_project(id);
             refresh_project = !matches!(&self.page, Page::Project(current) | Page::Worker { project: current, .. } if current == id);
         }
         self.pins.close_menu();
@@ -2148,7 +2121,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if s.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Settings) {
-        if ev.is_command('f') && !ev.mods.shift && !ev.mods.alt {
+        if (ev.is_command('f') || ev.is_command('k')) && !ev.mods.shift && !ev.mods.alt {
             tx.focus("settings-search", true);
             tx.select_all_text("settings-search");
             return true;
@@ -2528,9 +2501,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.poll_work_area_reveal(now, tx);
     changed |= s.rail_reveal.poll(s.rail_hidden, now, tx);
-    for project_id in s.work_area_state.take_project_visits() {
-        changed |= s.visit_work_area_project(&project_id);
-    }
     if let Some(reference) = s.work_area_state.take_reference() {
         let references = s.references.entry(s.page.clone()).or_default();
         if !references.contains(&reference) { references.push(reference); }
@@ -2991,16 +2961,6 @@ fn poll_stream_reveal(s: &mut State, now: f64) -> (bool, Option<Duration>) {
 }
 
 fn setup_workspace(s: &mut State, w: rune::Waker) {
-    if s.can_chat {
-        let host = s.host.clone();
-        let (send, visits) = std::sync::mpsc::channel::<String>();
-        s.visit_sender = Some(send);
-        std::thread::spawn(move || {
-            for project in visits {
-                let _ = host.project_opened(&project);
-            }
-        });
-    }
     s.project_model_save.set_waker(w.clone());
     s.history.set_waker(w.clone());
     s.loading_mark.set_waker(w.clone());
@@ -3260,7 +3220,6 @@ impl State {
             palette: Default::default(),
             visits: HashMap::new(),
             visit_storage: None,
-            visit_sender: None,
             pins: project_pin::ProjectPinState::default(),
             changes_menu: Default::default(),
             add_project: Default::default(),

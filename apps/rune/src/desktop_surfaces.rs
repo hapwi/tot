@@ -16,6 +16,7 @@ mod update_notes;
 mod self_update_tests;
 mod settings_integrations;
 mod settings_nav;
+pub(crate) use settings_nav::{settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH};
 mod settings_personal;
 mod settings_system;
 mod settings_workspace;
@@ -65,7 +66,8 @@ pub(crate) enum MutationOutcome {
     },
     ProjectInspection(ProjectInspection),
     ProjectFolders(ProjectFolders),
-    ProjectProfile(ProjectProfile, bool),
+    ProjectProfile(ProjectProfile, Option<String>),
+    ProjectRemoved(String),
     ProjectStorage(ProjectStorageCleanupResult, bool),
     ProjectImportAuth(Option<String>),
     AppConnectionAdded,
@@ -169,7 +171,12 @@ pub struct DesktopSurfacesState {
     pub(crate) project_delete_confirm: TextEdit,
     pub(crate) project_detail: Option<String>,
     project_profile: Option<ProjectProfile>,
+    project_profiles: std::collections::HashMap<String, (std::time::Instant, ProjectProfile)>,
+    project_detail_revalidate: bool,
+    project_pending_inspection: Option<String>,
+    project_name_copied: bool,
     profile_title: TextEdit, profile_icon: TextEdit,
+    profile_title_conflict: bool, profile_icon_conflict: bool,
     action_name: TextEdit, action_command: TextEdit,
     pub(crate) project_folders: Option<ProjectFolders>,
     pub(crate) project_folder_filter: TextEdit,
@@ -423,7 +430,12 @@ impl DesktopSurfacesState {
             project_inspection: None,
             project_delete_confirm: TextEdit::new(""),
             project_detail: None, project_profile: None,
+            project_profiles: Default::default(),
+            project_detail_revalidate: false,
+            project_pending_inspection: None,
+            project_name_copied: false,
             profile_title: TextEdit::new(""), profile_icon: TextEdit::new(""),
+            profile_title_conflict: false, profile_icon_conflict: false,
             action_name: TextEdit::new(""), action_command: TextEdit::new(""),
             project_folders: None,
             project_folder_filter: TextEdit::new(""),
@@ -713,6 +725,7 @@ impl DesktopSurfacesState {
         self.settings_over_usage = false;
         if self.active == Some(DesktopSurface::Settings) {
             self.cancel_settings_confirmation();
+            self.project_pending_inspection = None;
         }
         self.close_composer_model_picker();
         self.pending_credit_redeem = None;
@@ -729,6 +742,7 @@ impl DesktopSurfacesState {
     pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab) {
         if tab != self.settings_tab {
             self.cancel_settings_confirmation();
+            self.project_pending_inspection = None;
         }
         self.close_composer_model_picker();
         self.fleet.confirm = None;
@@ -916,6 +930,20 @@ impl DesktopSurfacesState {
         if let Some(result) = self.projects_load.take() {
             match result {
                 Ok(data) => {
+                    if data.error.is_none() {
+                        self.project_profiles.retain(|id, (_, profile)| {
+                            data.projects.iter().any(|p| &p.id == id && p.title == profile.title)
+                        });
+                        if self.project_detail.as_ref().is_some_and(|id| {
+                            !data.projects.iter().any(|p| &p.id == id)
+                        }) {
+                            self.close_project_details();
+                        }
+                    }
+                    if data.error.is_none() {
+                        self.project_detail_revalidate = self.project_detail.as_deref()
+                            .is_some_and(|id| !self.project_profile_is_fresh(id));
+                    }
                     self.projects_data = Some(data);
                     self.set_settings_read_error(SettingsTab::Projects, None);
                 }
@@ -1324,22 +1352,52 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                     self.storage_report = Some(report);
                 }
-                Ok(MutationOutcome::ProjectProfile(profile, saved)) => {
-                    if self.project_detail.as_ref() == Some(&profile.project_id) {
-                        self.profile_title = TextEdit::new(&profile.title);
-                        self.profile_icon = TextEdit::new(&profile.icon);
-                        self.action_name = TextEdit::new("");
-                        self.action_command = TextEdit::new("");
-                        self.project_profile = Some(profile);
-                        self.settings_error = None;
-                        if saved { self.request_projects_load(); }
+                Ok(MutationOutcome::ProjectProfile(profile, operation)) => {
+                    if self.project_profiles.len() >= 16 && !self.project_profiles.contains_key(&profile.project_id)
+                        && let Some(oldest) = self.project_profiles.iter().min_by_key(|(_, (time, _))| *time)
+                            .map(|(id, _)| id.clone())
+                    {
+                        self.project_profiles.remove(&oldest);
                     }
+                    self.project_profiles.insert(profile.project_id.clone(), (std::time::Instant::now(), profile.clone()));
+                    if self.project_detail.as_ref() == Some(&profile.project_id) {
+                        self.apply_project_profile(profile, operation.as_deref());
+                        if self.active == Some(DesktopSurface::Settings) && self.settings_tab == SettingsTab::Projects {
+                            self.settings_error = None;
+                        }
+                    }
+                    if operation.as_deref() == Some("identity") { self.request_projects_load(); }
                 }
                 Ok(MutationOutcome::ProjectInspection(insp)) => {
-                    self.project_inspection = Some(insp);
-                    self.project_delete_confirm = TextEdit::new("");
-                    self.settings_error = None;
-                    self.settings_notice = None;
+                    let expected = self.project_pending_inspection.take();
+                    if expected.as_ref() == Some(&insp.project_id)
+                        && self.project_detail.as_ref() == Some(&insp.project_id)
+                        && self.active == Some(DesktopSurface::Settings)
+                        && self.settings_tab == SettingsTab::Projects
+                    {
+                        self.project_inspection = Some(insp);
+                        self.project_delete_confirm = TextEdit::new("");
+                        self.project_name_copied = false;
+                        self.settings_error = None;
+                        self.settings_notice = None;
+                    } else if expected.is_some() {
+                        self.settings_notice = None;
+                        self.settings_error = Some("The host returned a different project. Open the removal confirmation again.".into());
+                    }
+                }
+                Ok(MutationOutcome::ProjectRemoved(id)) => {
+                    self.project_profiles.remove(&id);
+                    if self.project_detail.as_ref() == Some(&id) {
+                        self.close_project_details();
+                    }
+                    if let Some(snapshot) = &mut self.projects_data {
+                        snapshot.projects.retain(|project| project.id != id);
+                    }
+                    if self.active == Some(DesktopSurface::Settings) && self.settings_tab == SettingsTab::Projects {
+                        self.settings_notice = Some("Project removed from Tot. Your files are unchanged.".into());
+                        self.settings_error = None;
+                    }
+                    self.request_projects_load();
                 }
                 Ok(MutationOutcome::ProjectImportAuth(url)) => {
                     self.project_import_auth_url = url;
@@ -1465,6 +1523,10 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                 }
                 Err(error) => {
+                    self.project_pending_inspection = None;
+                    if self.settings_tab == SettingsTab::Projects && let Some(id) = &self.project_detail {
+                        self.project_profiles.remove(id);
+                    }
                     self.pending_model = None;
                     if self.composer_model_switching || self.worker_model_picker_open {
                         self.composer_model_switching = false;
@@ -1475,6 +1537,21 @@ impl DesktopSurfacesState {
                 }
             }
             changed = true;
+        }
+
+        if self.project_detail_revalidate
+            && self.active == Some(DesktopSurface::Settings)
+            && self.settings_tab == SettingsTab::Projects
+            && !self.mutation.is_pending()
+            && self.project_inspection.is_none()
+        {
+            self.project_detail_revalidate = false;
+            if self.scopes().can_manage_limits && let Some(id) = self.project_detail.clone()
+                && !self.project_profile_is_fresh(&id)
+            {
+                self.project_preferences(id, None);
+                changed = true;
+            }
         }
 
         if now >= self.next_sync {
@@ -2158,20 +2235,120 @@ impl DesktopSurfacesState {
         });
     }
 
+    fn project_profile_is_fresh(&self, id: &str) -> bool {
+        self.project_profiles.get(id)
+            .is_some_and(|(time, _)| time.elapsed() < std::time::Duration::from_secs(60))
+    }
+
+    fn project_identity_conflicts(&self) -> (bool, bool) {
+        let Some(profile) = &self.project_profile else { return (false, false); };
+        (
+            self.profile_title_conflict && self.profile_title.text != profile.title,
+            self.profile_icon_conflict && self.profile_icon.text != profile.icon,
+        )
+    }
+
+    fn resolve_project_identity(&mut self, id: &str, revision: &str, keep_draft: bool) {
+        if self.project_detail.as_deref() != Some(id) || self.mutation.is_pending() || !self.scopes().can_manage_limits {
+            return;
+        }
+        let Some(profile) = self.project_profile.as_ref().filter(|p| p.project_id == id && p.revision == revision) else { return; };
+        if !keep_draft {
+            let (title_conflict, icon_conflict) = self.project_identity_conflicts();
+            let no_conflicts = !title_conflict && !icon_conflict;
+            if title_conflict || no_conflicts {
+                self.profile_title = TextEdit::new(&profile.title);
+            }
+            if icon_conflict || no_conflicts {
+                self.profile_icon = TextEdit::new(&profile.icon);
+            }
+        }
+        self.profile_title_conflict = false;
+        self.profile_icon_conflict = false;
+    }
+
+    fn apply_project_profile(&mut self, profile: ProjectProfile, operation: Option<&str>) {
+        fn reconcile(edit: &mut TextEdit, conflict: &mut bool, previous: Option<&str>, current: &str, saved: bool) {
+            if saved || previous.is_none_or(|p| edit.text == p) {
+                if edit.text != current { *edit = TextEdit::new(current); }
+                *conflict = false;
+            } else if edit.text == current {
+                *conflict = false;
+            } else if previous.is_some_and(|p| p != current) {
+                *conflict = true;
+            }
+        }
+        let identity_saved = operation == Some("identity");
+        let previous = self.project_profile.as_ref();
+        reconcile(&mut self.profile_title, &mut self.profile_title_conflict,
+            previous.map(|p| p.title.as_str()), &profile.title, identity_saved);
+        reconcile(&mut self.profile_icon, &mut self.profile_icon_conflict,
+            previous.map(|p| p.icon.as_str()), &profile.icon, identity_saved);
+        if operation == Some("addAction") {
+            self.action_name = TextEdit::new("");
+            self.action_command = TextEdit::new("");
+        }
+        self.project_profile = Some(profile);
+    }
+
+    fn prepare_project_details(&mut self, id: &str) {
+        if self.project_detail.as_deref() == Some(id) {
+            return;
+        }
+        self.close_project_details();
+        self.project_detail = Some(id.to_owned());
+        if self.project_profile_is_fresh(id) && let Some((_, profile)) = self.project_profiles.get(id) {
+            self.apply_project_profile(profile.clone(), None);
+        }
+    }
+
+    fn open_project_details(&mut self, id: String) {
+        if self.mutation.is_pending() { return; }
+        self.prepare_project_details(&id);
+        if self.scopes().can_manage_limits && !self.project_profile_is_fresh(&id) {
+            self.project_preferences(id, None);
+        }
+    }
+
+    fn close_project_details(&mut self) {
+        self.cancel_project_delete();
+        self.project_detail = None;
+        self.project_profile = None;
+        self.project_detail_revalidate = false;
+        self.profile_title = TextEdit::new("");
+        self.profile_icon = TextEdit::new("");
+        self.profile_title_conflict = false;
+        self.profile_icon_conflict = false;
+        self.action_name = TextEdit::new("");
+        self.action_command = TextEdit::new("");
+        self.storage_report = None;
+        self.storage_selection.clear();
+        self.settings_error = None;
+        self.settings_notice = None;
+    }
+
     fn project_preferences(&mut self, id: String, mut change: Option<serde_json::Value>) {
+        if self.project_detail.as_ref() != Some(&id) || self.mutation.is_pending() { return; }
         if let Some(value) = change.as_mut() {
-            let Some(profile) = &self.project_profile else { return };
+            if !self.scopes().can_manage_limits { return; }
+            let Some(profile) = &self.project_profile else { return; };
             if profile.project_id != id { return; }
+            let (title_conflict, icon_conflict) = self.project_identity_conflicts();
+            if value["kind"].as_str() == Some("identity") && (title_conflict || icon_conflict) { return; }
             value["revision"] = profile.revision.clone().into();
         }
         let client = self.client.clone();
-        let saved = change.is_some();
-        self.mutation.request((), move |_| client.project_profile(&id, change.clone()).map(|p| MutationOutcome::ProjectProfile(p, saved)));
+        let operation = change.as_ref().and_then(|v| v["kind"].as_str()).map(str::to_owned);
+        self.mutation.request((), move |_| {
+            let profile = client.project_profile(&id, change.clone())?;
+            if profile.project_id != id { return Err("The host returned preferences for a different project.".into()); }
+            Ok(MutationOutcome::ProjectProfile(profile, operation.clone()))
+        });
     }
 
     pub(crate) fn request_project_removal(&mut self, id: String) {
         self.select_settings_tab(SettingsTab::Projects);
-        self.project_detail = Some(id.clone());
+        self.prepare_project_details(&id);
         self.cancel_project_delete();
         self.inspect_project_for_delete(id);
     }
@@ -2183,38 +2360,48 @@ impl DesktopSurfacesState {
         if self.project_inspection.as_ref().is_some_and(|p| p.project_id == id) {
             return Ok(Some(serde_json::json!({"status":"accepted","surfaceId":"project-removal-confirmation"})));
         }
-        if self.mutation.is_pending() { return Ok(None); }
+        if self.project_pending_inspection.as_deref() == Some(id) { return Ok(None); }
         Err(self.settings_error.clone().unwrap_or_else(|| "The confirmation was dismissed.".into()))
     }
 
     pub(crate) fn inspect_project_for_delete(&mut self, project_id: String) {
+        if self.active != Some(DesktopSurface::Settings) || self.settings_tab != SettingsTab::Projects
+            || self.project_detail.as_ref() != Some(&project_id) || !self.scopes().can_manage_limits
+            || self.mutation.is_pending()
+        {
+            return;
+        }
         self.settings_error = None;
-        self.settings_notice = Some("Inspecting project…".into());
+        self.settings_notice = None;
+        self.project_pending_inspection = Some(project_id.clone());
         let client = self.client.clone();
-        self.mutation.request((), move |_| {
-            let insp = client.inspect_project(&project_id)?;
-            Ok(MutationOutcome::ProjectInspection(insp))
-        });
+        self.mutation.request((), move |_| client.inspect_project(&project_id).map(MutationOutcome::ProjectInspection));
     }
 
     pub(crate) fn cancel_project_delete(&mut self) {
         self.project_inspection = None;
+        self.project_pending_inspection = None;
         self.project_delete_confirm = TextEdit::new("");
+        self.project_name_copied = false;
     }
 
     pub(crate) fn confirm_delete_project(&mut self, project_id: String) {
-        let typed = self.project_delete_confirm.text.trim().to_owned();
-        self.project_inspection = None;
-        self.project_delete_confirm = TextEdit::new("");
+        let Some(inspection) = &self.project_inspection else { return; };
+        if self.active != Some(DesktopSurface::Settings) || self.settings_tab != SettingsTab::Projects
+            || self.project_detail.as_ref() != Some(&project_id) || !self.scopes().can_manage_limits
+            || self.mutation.is_pending() || inspection.project_id != project_id || inspection.active_work > 0
+            || self.project_delete_confirm.text != inspection.title
+        {
+            return;
+        }
+        let typed = self.project_delete_confirm.text.clone();
+        self.cancel_project_delete();
         self.settings_error = None;
-        self.settings_notice = Some("Deleting project…".into());
+        self.settings_notice = Some("Removing project…".into());
         let client = self.client.clone();
         self.mutation.request((), move |_| {
             client.delete_project(&project_id, &typed)?;
-            Ok(MutationOutcome::Notice {
-                message: "Project deleted.".into(),
-                reload: ReloadTarget::Projects,
-            })
+            Ok(MutationOutcome::ProjectRemoved(project_id.clone()))
         });
     }
 
@@ -3903,7 +4090,7 @@ pub fn view<S: 'static>(
 ) -> El {
     let s = read(state);
     match s.active {
-        Some(DesktopSurface::Settings) => settings_nav::settings_view(s, write, c, narrow, marks, dock_room),
+        Some(DesktopSurface::Settings) => settings_view(s, write, c, narrow, marks, dock_room, false),
         Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow, dock_room),
         None => el().w_full().grow(1.),
     }
