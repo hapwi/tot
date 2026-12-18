@@ -7,7 +7,7 @@ license: MIT
 
 # Control UI
 
-Read [the runtime contract](../hap-mode/references/runtime.md). Use browser/desktop controls supplied by the active host. Inspect the affected surface before interacting; prefer observed accessible locators over coordinates. On T3 start with `preview_status`, then `preview_open` if needed, and use the collaborative preview tools. Respect human tab ownership and explicitly requested or repository-required browser workflows.
+Read [the runtime contract](../hap-mode/references/runtime.md). Use browser/desktop controls supplied by the active host. Inspect the affected surface before interacting; prefer observed accessible locators over coordinates. On Tot follow the [browser and device mapping](../hap-mode/references/runtime.md#tot), starting with `tot_browser_status` for the browser or `device_list` for a simulator. On T3 start with `preview_status`, then `preview_open` if needed, and use the collaborative preview tools. Respect human tab ownership and explicitly requested or repository-required browser workflows.
 
 For a bug, reproduce the reported behavior, gather the smallest useful evidence, make authorized changes, and repeat the same interaction. For a visual task, inspect only the affected screen and capture its relevant state. A generated mockup, successful build, or another agent's report does not prove the real UI works.
 

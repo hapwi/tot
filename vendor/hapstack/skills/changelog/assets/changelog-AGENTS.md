@@ -1,27 +1,25 @@
-<!-- agent-changelog-start: Hapstack changelog policy v4 -->
+<!-- agent-changelog-start: Hapstack changelog policy v7 -->
 
 ## Changelog
 
-> Hapstack changelog policy, version 4. Hapstack updates this section automatically while its text is unchanged. To customize it, edit it here; Hapstack then leaves it alone and offers updates for you to review.
+> Hapstack changelog policy, version 7. Hapstack updates this section automatically while its text is unchanged. To customize it, edit it here; Hapstack then leaves it alone and offers updates for you to review.
 
-CHANGELOG.md is the public record of meaningful changes to this project. People
-who use the product read it, and many of them are not technical. Create the file
-if it is missing.
+CHANGELOG.md is a short public summary for people who use the product. Create the
+file if it is missing.
 
 Adding and editing entries under Unreleased is routine work and needs no
-approval. Add the entry in the same change as the work it describes.
+approval. When an entry qualifies, add it in the same change as the work it describes.
 
 ### What to record
 
-Record every meaningful change: new features, changed behavior, fixed problems,
-removed features, and behind-the-scenes work such as security hardening,
-updated underlying tools, and reliability or speed improvements. Leave out
-changes that mean nothing to a reader, such as formatting, code comments, typo
-fixes in code, and work that was undone before a release.
+Include changes that make a meaningful difference to how people use, access, or
+rely on the product. Skip routine maintenance, packaging, and minor polish with
+no concrete user impact. If nothing qualifies, skip the entry.
 
-Group entries under Action needed, New, Improved, Fixed, Removed, and Security,
-in that order, using only the headings that have entries. If the file already
-uses other headings, keep its style.
+Group Unreleased and new release entries under **New**, **Improved**, and
+**Fixed**, in that order, omitting empty sections. Put new capabilities under
+New, changes to existing behavior (including removals) under Improved, and
+corrections (including security fixes) under Fixed.
 
 ### How to write an entry
 
@@ -30,37 +28,42 @@ seeing the code:
 
 - Start with the result: "You can now…", "Search now finds…", "Fixed a problem
   where…".
+- Describe what changed in this product. Don't compare it to other products or
+  tell the story of where the work came from. Name another product only if users
+  need it to understand compatibility or an integration.
+  Keep credits and source pins in their designated files. Put upstream research
+  in PR descriptions or technical docs.
 - Use the names people see in the product. Internal names such as functions,
   files, and libraries mean nothing to most readers; use them only when readers
   type or see them, such as a command in a developer tool.
 - Describe a fix by the problem people saw, not its technical cause.
-- For behind-the-scenes work, say what it means for the reader: safer, faster,
-  more reliable, or supported longer.
 - Be specific. "Various bug fixes" tells the reader nothing; say what was fixed.
 - Use plain words, and explain a technical term in a few words when you need one.
-- Keep entries short, usually one or two sentences, and combine small related
-  changes into one entry.
+- Use one short entry per outcome. Combine changes that deliver the same outcome.
 - Leave out how the work was done: tests, reviews, AI or agent involvement,
   ticket or PR numbers, commit hashes, people's names, file paths, and hostnames.
   Readers care what changed, and these details can expose private information.
 
-When readers must do something, add an Action needed entry that says what
-changed, who is affected, and the exact steps to take. For a security fix, say
-what is now protected without describing how to attack it.
+State what changed and who or what it affects. Do not tell readers what to do.
+Keep migration, update, and setup instructions in separate documentation or
+support notices. For a security fix, say what is now protected without
+describing how to attack it.
 
-Record completed work only. Keep released sections, their dates, and other
-people's entries as they are unless asked to change them.
+Record completed work only. Review released entries without changing them unless
+the user explicitly requests a rewrite. Preserve release versions, dates,
+meaningful history, and historical notices even when editing is authorized.
 
 ### Releases
 
-Ordinary work adds entries under Unreleased and leaves the version alone. Prepare
+Ordinary work leaves the version alone and adds qualifying entries under Unreleased. Prepare
 a release when the user asks for one or when the project's versioning policy
 calls for it. Use the version the user gives. Otherwise choose patch for fixes,
-minor for new features, and major for changes that need reader action, following
+minor for new features, and major for breaking changes, following
 the project's pre-1.0 and prerelease conventions, and say why you chose it.
 
 At release, move the shipped entries into a new section headed with the version
-and a YYYY-MM-DD date, and leave an empty Unreleased section above it. Ask before
+and a YYYY-MM-DD date, and leave an empty Unreleased section above it. Use the
+same writing rules for release notes and highlights. Ask before
 creating tags, publishing releases, or deploying, because those reach people
 outside the repository.
 

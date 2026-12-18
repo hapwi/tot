@@ -41,11 +41,11 @@ Continue other authorized work where it does not depend on that decision.
 
 For a policy installation or update, create `CHANGELOG.md` if absent, using the
 layout in [the writing guide](writing.md). Follow the template's writing rules
-and the existing changelog's format. Installing or
-updating the policy alone needs no entry. If the same work changes product
-behavior, describe that behavior for users. Preserve history and unrelated
-entries. Do not backfill unrelated changes, bump versions, or perform release
-actions.
+and preserve the existing changelog's overall layout and release history.
+Installing or updating the policy alone needs no entry. If other work qualifies
+under the writing guide, include it.
+Preserve history and unrelated entries. Do not backfill unrelated changes,
+bump versions, or perform release actions.
 
 Check that the installed block matches the template, has exactly one marker pair,
 and that content outside the authorized edit is preserved. Report the affected

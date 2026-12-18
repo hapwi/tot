@@ -23,7 +23,7 @@ import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { buildRuntimeInstructions } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
 
-test("the bundled pin gives workers readable skills and a commit-specific remote fallback", (t) => {
+test("the bundled pin gives workers readable skills without an online fallback", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-hapstack-pin-"));
   const store = new Store(directory);
   t.after(() => {
@@ -46,11 +46,8 @@ test("the bundled pin gives workers readable skills and a commit-specific remote
   assert.throws(() => readPinnedWorkflow({ enabled: false }));
   const prompt = workerWorkflowContext("Inspect this change", pin);
   assert.ok(prompt.includes(pin.bundle.entryPath));
-  assert.ok(
-    prompt.includes(
-      `https://raw.githubusercontent.com/hapwi/hapstack/${pin.bundle.commit}/skills/`,
-    ),
-  );
+  assert.match(prompt, /Use tot_skills/);
+  assert.doesNotMatch(prompt, /raw\.githubusercontent/);
   assert.match(privateWorkflowGuidance(pin), /For engineering|ON for engineering/);
   assert.doesNotMatch(
     privateWorkflowGuidance({ enabled: false }),
@@ -81,7 +78,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   const workspace = join(dir, "coordinator");
   mkdirSync(workspace);
   let commit = "a".repeat(40),
-    version = "0.7.0",
+    version = "0.9.7",
     offline = false;
   const manager = new HapstackUpdates(store, dir, () => {}, {
     resolve: async () => {
@@ -187,7 +184,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   const originalPin = store.get("work-hapstack:input");
   assert.ok(originalPin);
   commit = "b".repeat(40);
-  version = "0.7.1";
+  version = "0.9.8";
   await manager.check();
   assert.equal(readFileSync(join(dir, "instructions.txt"), "utf8"), first);
   assert.equal(store.get("work-hapstack:input")?.commit, originalPin.commit);
@@ -212,7 +209,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   };
   await bridge.call(binding, "t3_thread_launch", launch);
   assert.equal(manager.view().usage.workerCount, 1);
-  assert.equal(manager.view().usage.lastVersion, "0.7.0");
+  assert.equal(manager.view().usage.lastVersion, "0.9.7");
   assert.ok(sent[0].arguments.message.includes(originalPin.commit));
   assert.ok(sent[0].arguments.message.includes(originalPin.entryPath));
   assert.ok(!sent[0].arguments.message.includes(commit));
@@ -301,14 +298,14 @@ test("managed workflow is injected automatically, carried by native worker calls
   await new Promise<void>((resolve) => setImmediate(resolve));
   await chat.instructionRefresh;
   assert.ok(readFileSync(join(dir, "instructions.txt"), "utf8").includes(commit));
-  assert.equal(workflow().version, "0.7.1");
+  assert.equal(workflow().version, "0.9.8");
   commit = "c".repeat(40);
-  version = "0.7.2";
+  version = "0.9.9";
   await manager.check();
   await new Promise<void>((resolve) => setImmediate(resolve));
   await chat.instructionRefresh;
   assert.ok(readFileSync(join(dir, "instructions.txt"), "utf8").includes(commit));
-  assert.equal(workflow().version, "0.7.2");
+  assert.equal(workflow().version, "0.9.9");
   assert.equal(store.get("work-hapstack:input")?.commit, originalPin.commit);
   const success = manager.view().update.lastSuccessfulAt;
   offline = true;

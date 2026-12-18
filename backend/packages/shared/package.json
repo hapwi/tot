@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./totSkillInvocation": "./src/totSkillInvocation.ts",
     "./totGroupThread": "./src/totGroupThread.ts",
     "./retiredProjectSession": "./src/retiredProjectSession.ts",
     "./idleThreadDeletion": "./src/idleThreadDeletion.ts",

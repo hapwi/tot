@@ -11,7 +11,7 @@ license: MIT
 Read the [package README](https://github.com/hapwi/hapstack/blob/main/README.md) and [runtime contract](../hap-mode/references/runtime.md). Answer the user's specific question with the relevant installed file; read it before describing its rules. Do not run a workflow merely because you are explaining it.
 
 - Setup and model/budget preferences: [setup-hapstack](../setup-hapstack/SKILL.md) and its configuration reference.
-- Task routing: [hap-mode](../hap-mode/SKILL.md). Patch-to-score and shipping route to patcher and ship, overriding generic playbook triggers. `full send` takes one change to a merged PR unattended; `full stop` ends at merge-ready.
+- Task routing: [hap-mode](../hap-mode/SKILL.md). Patch-to-score and shipping route to patcher and ship, overriding generic playbook triggers. `full send` requests an unattended merge subject to existing gates. `full stop` ends at merge-ready.
 - Principles: the 24 engineering principles live in [hap-mode's principles folder](../hap-mode/references/principles/). hap-mode reads them; they are not separate skills.
 - Understanding: how, why, teach, recall, ketchup, in-your-own-words.
 - Design and review: architect, interrogate, blast-radius.
@@ -20,7 +20,7 @@ Read the [package README](https://github.com/hapwi/hapstack/blob/main/README.md)
 - Long work and learning: figure-it-out, show-me-your-work, reflect, correct, automate-me, and the autonomous-run and full-send playbooks.
 - Every skill and principle: [catalogue](https://github.com/hapwi/hapstack/blob/main/CATALOG.md). Detailed guidance: [guide](https://github.com/hapwi/hapstack/blob/main/docs/guide/README.md).
 
-In Codex native plugins use `$hapstack:hap-mode` and `$hapstack:setup-hapstack`; linked standalone skills use `$hap-mode` and `$setup-hapstack`. Other hosts use their documented slash or plugin-qualified form. T3 consumes provider-discovered skills and supplies its existing MCP tools; Hapstack itself ships no MCP server. Host discovery and persistent custom modes vary. If a picker omits a skill, verify the actual installation path or explicitly point the agent to its file.
+In Codex native plugins use `$hapstack:hap-mode` and `$hapstack:setup-hapstack`; linked standalone skills use `$hap-mode` and `$setup-hapstack`. Other hosts use their documented slash or plugin-qualified form. On Tot use `tot_skills` for enabled pinned Hapstack workflows as described in the [runtime](../hap-mode/references/runtime.md#tot). T3 consumes provider-discovered skills and supplies its existing MCP tools; Hapstack itself ships no MCP server. Host discovery and persistent custom modes vary. If a picker omits a skill, verify the actual installation path or explicitly point the agent to its file.
 
 No configuration is required: current-model roles, on-request delegation, existing tooling, and project-defined versioning are defaults. Setup changes those preferences without activating jobs or granting external-write authority. There is no fixed Grok/Claude requirement. Deslop and host control adapters are bundled; private built-ins are not prerequisites.
 

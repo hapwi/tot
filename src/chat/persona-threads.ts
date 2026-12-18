@@ -1,3 +1,4 @@
+import { totSkillInvocation } from "../../backend/packages/shared/src/totSkillInvocation.ts";
 import { reviewNotice } from "./outcome-review.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
 import { isRecord } from "../shared/json.ts";
@@ -1239,6 +1240,7 @@ export class PersonaThreads {
       const handoff = Boolean(options.fromTot || options.room?.fromBot || options.jobKey || options.continuation || assignment);
       const queue = Boolean(options.room || options.jobKey || options.continuation || assignment);
       const directChat = options.directComposer && !queue && !options.fromTot && !options.voiceReadback;
+      const totSkill = directChat && !persona.projectBot ? totSkillInvocation(text) : null;
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
@@ -1293,7 +1295,7 @@ export class PersonaThreads {
             : {
                 text: brief + workflowNote + (options.room ? options.room.context + "\n" : "") + text + workerControlEvidence + peers,
                 ...(directChat
-                  ? { context: { ...(options.context ?? { version: 1, records: [] }), totDirectChat: true } }
+                  ? { context: { ...(options.context ?? { version: 1, records: [] }), totDirectChat: true, ...(totSkill ? { totSkill } : {}) } }
                   : options.context ? { context: options.context } : {}),
               }),
           attachments,

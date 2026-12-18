@@ -6,3 +6,7 @@ paths: pstack/, cursor-team-kit/skills/deslop/
 repository: https://github.com/t3dotgg/tstack
 commit: 11e37a74d0a6868c121cd0910ab2b3bd9873b92a
 paths: skills/full-send/, skills/full-stop/, skills/file-pr/, skills/babysit-pr/
+
+repository: https://github.com/t3dotgg/tstack
+commit: b4260d887cf22bd26617cdf86847138577d46414
+paths: skills/catch-up/, skills/leaving-pr-comments/

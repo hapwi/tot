@@ -1,5 +1,6 @@
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import type { OrchestrationV2ConversationMessage, OrchestrationV2ProviderThread, ThreadId } from "@t3tools/contracts";
+import { totSkillInvocation, totSkillInvocationGuidance, totSkillSelector } from "@t3tools/shared/totSkillInvocation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -65,6 +66,19 @@ ${encodeContext(callOverviews)}`] : []),
   };
 });
 
+export function conversationSkill(
+  threadId: ThreadId,
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy" | "creationSource" | "notification">,
+) {
+  if (!process.env.TOT_CHAT_GATEWAY_URL || message.notification || message.context?.totProjectHandoff
+    || message.createdBy !== "user" || !/^(?:tot-chat|tot-project-bot|tot-persona):/.test(threadId)) return null;
+  const directSource = message.creationSource === "server"
+    || (threadId.startsWith("tot-chat:") && message.creationSource === "web");
+  if (!directSource) return null;
+  return (message.context?.totDirectChat && threadId.startsWith("tot-persona:")
+    ? totSkillSelector(message.context.totSkill) : null) ?? totSkillInvocation(message.text);
+}
+
 export const totConversationInput = Effect.fn("totConversationInput")(function* (
   projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
@@ -76,6 +90,9 @@ export const totConversationInput = Effect.fn("totConversationInput")(function* 
   const projectDispatch = Boolean(process.env.TOT_CHAT_GATEWAY_URL) &&
     threadId.startsWith("tot-project-bot:") && message.creationSource === "server";
   const handoff = projectDispatch ? message.context?.totProjectHandoff : undefined;
+  const directSkill = totSkillInvocationGuidance(conversationSkill(threadId, message));
+  if (directSkill) text = `${directSkill}\n\nUser request:\n${text}`;
+
   let earlierContext = "";
   if (steering?.runId && steering.createdBy === "user" && process.env.TOT_CHAT_GATEWAY_URL &&
       (threadId.startsWith("tot-chat:") || threadId.startsWith("tot-project-bot:"))) {

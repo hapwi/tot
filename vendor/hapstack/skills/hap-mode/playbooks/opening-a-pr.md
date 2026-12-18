@@ -6,9 +6,9 @@ Use at the delivery step of an authorized implementation workflow. Read-only inv
 
 **Before filing.** Check whether a PR for this branch already exists, and update it instead of opening a second one. Review the diff against the base branch (usually `origin/<default>`) and confirm it matches the goal and nothing else.
 
-**Commits.** Commit liberally, then rebase into small, ordered commits before opening. Each commit is landable and tells part of the story. Amend when the fix belongs in a just-made commit. Commit bodies do not restate the subject.
+**Commits.** Prepare small, ordered commits. Preserve published history unless explicitly authorized to rewrite it. Each commit is landable and tells part of the story. Amend when the fix belongs in a just-made commit. Commit bodies do not restate the subject.
 
-**Changelog.** If the project keeps a changelog, add the Unreleased entry for this PR per the bundled [changelog skill](../../changelog/SKILL.md). Every meaningful change gets one, including behind-the-scenes work, written in plain words for people who use the product. Skip it only for noise such as formatting or code comments.
+**Changelog.** If the project keeps a changelog, use the bundled [changelog skill](../../changelog/SKILL.md) to decide whether the PR needs an Unreleased entry. Skip the entry if nothing qualifies.
 
 **Cleanup.** Run the bundled `/deslop` over the diff before commit and `/no-comments` before review. Write the title, description, and commit bodies with `/technical-writing` (every layer except Diátaxis), then apply `/unslop`.
 
@@ -35,12 +35,12 @@ Attach screenshots or video when they prove a claim. Full SHAs, review transcrip
 
 **Privacy.** Before submission, check the title, description, quotes, and attachments for secrets, private paths, and personal details.
 
-**Forge.** Select the actual remote's host and supported PR interface as documented by ship. On T3, register every created PR and stack layer with `link_pull_request` right away. If `gh pr create` fails because the GraphQL rate limit is used up, create it through REST: `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`.
+**Forge.** Select the actual remote's host and supported PR interface as documented by ship. On Tot follow the [runtime PR mapping](../references/runtime.md#tot) for creation and linking. On T3, register every created PR and stack layer with `link_pull_request` right away. If `gh pr create` fails because the GraphQL rate limit is used up, create it through REST: `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`.
 
-**Readiness.** Open every PR ready, never as a draft, so review bots run. With `gh`, omit `--draft`. If a PR still opens as a draft, mark it ready. Read the PR back before you report its status.
+**Readiness.** Open ready for review unless the user or repository requires a draft. Respect draft holds and obtain authority before marking an existing draft ready. Read the PR back before you report its status.
 
 **Size and stacks.** Prefer several narrow PRs to one large one. A stack is a base-branch chain: the root PR targets the default branch, and each child rebases onto its parent's exact tip and targets the parent branch (`gh pr create --base <parent-branch>`). Branch from the default branch only for independent work.
 
 **Babysit.** Opening a PR does not start a babysit. Post the URL and keep building. Run `playbooks/babysit.md` only when the user asks after the work exists, or as step 5 of a **Full send** run. A subagent that opens a PR posts the URL and returns to the parent without babysitting.
 
-**Comments.** Do not post a follow-up PR comment unless it serves the request. A comment posted on the user's behalf states what it is, stays short, and never pretends to be the user.
+**Comments.** Post follow-up comments only with explicit sending authority. A comment posted on the user's behalf states what it is, stays short, and never pretends to be the user.

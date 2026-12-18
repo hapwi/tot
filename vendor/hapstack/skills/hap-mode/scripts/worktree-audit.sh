@@ -5,7 +5,8 @@
 # deletes anything; ownership, delivery, usage, and removal gates live in the
 # worktree-cleanup playbook. No bucket is deletion authority.
 #
-# Usage: worktree-audit.sh [-b|--base <ref>] [repo-path]
+# Usage: worktree-audit.sh [--github] [-b|--base <ref>] [repo-path]
+# Uses local refs only. --github requests optional read-only GitHub PR hints.
 # Optional HAPSTACK_TRANSCRIPTS_DIR points at this workspace’s transcript directory.
 #   repo-path defaults to the current repo.
 #   -b sets the ref the MERGED column checks against (e.g. origin/integration).
@@ -14,9 +15,12 @@
 #   merge into; pass -b when they differ.
 set -u
 
+export GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0
+github=no
 base=""
 while [ $# -gt 0 ]; do
 	case "$1" in
+	--github) github=yes; shift ;;
 	-b|--base) [ $# -ge 2 ] || { echo "error: $1 needs a ref" >&2; exit 2; }; base="$2"; shift 2 ;;
 	-h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
 	-*) echo "error: unknown option: $1" >&2; exit 2 ;;
@@ -42,27 +46,26 @@ if [ -z "$base" ]; then
 	echo "warn: no -b given; MERGED checks against $base" >&2
 fi
 
-# The base drives the merge check. The fetch is best-effort (stale is fine for
-# a first pass) and runs before the check, since -b may name a branch not
-# fetched yet. The explicit refspec creates it even in a single-branch clone.
-case "$base" in
-origin/*) git fetch origin "+refs/heads/${base#origin/}:refs/remotes/$base" --quiet 2>/dev/null \
-	|| echo "warn: could not fetch $base; merged column may be stale" >&2 ;;
-esac
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1 || { echo "error: base ref not found: $base" >&2; exit 1; }
 
 # GitHub PR hints by branch, fetched once. Neither exact-head delivery proof
 # nor a complete dependency inventory; the playbook requires both separately.
-prs=$(mktemp)
-trap 'rm -f "$prs"' EXIT
-gh pr list --author "@me" --state all --limit 1000 \
-	--json number,state,headRefName 2>/dev/null > "$prs" || echo "[]" > "$prs"
+prs=""
+if [ "$github" = yes ]; then
+	if ! command -v jq >/dev/null || ! prs=$(gh pr list --author "@me" --state all --limit 1000 \
+		--json number,state,headRefName); then
+		echo "warn: GitHub PR hints unavailable" >&2
+		prs=""
+	fi
+fi
 
 # Optional in-scope transcript directory supplied by the operator.
 transcripts="${HAPSTACK_TRANSCRIPTS_DIR:-}"
 now=$(date +%s)
 
-echo "# base: $base"
+hints=unavailable
+[ -n "$prs" ] && hints=available
+echo "# base: $base (local refs may be stale; PR hints: $hints)"
 printf "SIZE\tAGE\tMERGED\tDIRTY\tREMOTE\tPR\tLAST_CHAT\tSTATE\tBUCKET\tWORKTREE\n"
 
 git worktree list --porcelain -z | while IFS= read -r -d '' field; do
@@ -107,8 +110,8 @@ done | while IFS= read -r -d '' wt && IFS= read -r -d '' state; do
 			|| remote="ahead$(git -C "$wt" rev-list --count "origin/$branch..HEAD" 2>/dev/null)"
 	else remote=no-remote; fi
 
-	pr=$([ -n "$branch" ] && jq -r --arg b "$branch" \
-		'.[] | select(.headRefName==$b) | "#\(.number)/\(.state)"' "$prs" 2>/dev/null | head -1)
+	pr=$([ -n "$prs" ] && [ -n "$branch" ] && jq -r --arg b "$branch" \
+		'.[] | select(.headRefName==$b) | "#\(.number)/\(.state)"' <<< "$prs" 2>/dev/null | head -1)
 	[ -z "$pr" ] && pr="-"
 
 	# Most recent chat whose transcript operated in this worktree. Match path

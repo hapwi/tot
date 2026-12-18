@@ -2,7 +2,7 @@ import { readPinnedWorkflow } from "../hapstack-context.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 
 const patch = /^(?:hap-mode patch|patcher|patch to 100)(?:,?\s+then\s+ship)?[.!]?$/i;
-const catchUp = /^(?:\/catch-up|catch-up|run catch-up)(?:\s+(#[1-9]\d*))?[.!]?$/i;
+const catchUp = /^(?:\/?catch-?up|run catch-?up)(?:\s+(#[1-9]\d*))?[.!]?$/i;
 const ship = /^(?:hap-mode ship|ship this|release this)[.!]?$/i;
 
 export function projectWorkerWorkflow(pin: WorkflowPin) {
@@ -29,7 +29,7 @@ export function projectWorkerHapMode(
     } catch {
       return "Pinned Catch Up is unavailable for this assignment. Report current state without changing the pin or taking action.";
     }
-    return 'Pinned Catch Up: read tot_skills {action:"read",id:"hapstack:catch-up",file:"SKILL.md"}. Inspect the exact task, linked PR, and current base. Give Tot your CONTINUE or DROP recommendation with evidence and blockers. This is a read-only assessment: Tot owns any separately authorized GitHub changes, rebase or push, cleanup, and settlement.';
+    return 'Pinned Catch Up: call tot_skills {action:"invoke",id:"hapstack:catch-up"}. Inspect the exact task, linked PR, and current base. Give Tot your CONTINUE or DROP recommendation with evidence and blockers. This is a read-only assessment: Tot owns any separately authorized GitHub changes, rebase or push, cleanup, and settlement.';
   }
   if (role !== "implementation") return "";
   const route = matches(patch) ? "patcher" : matches(ship) ? "ship" : null;

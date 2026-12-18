@@ -1,6 +1,6 @@
 import { isProjectWorkerThread } from "@t3tools/shared/projectWorkerQuestion";
 import { resumeWorkerAssignment } from "../../../../packages/shared/src/totOutcome.ts";
-import { prepareTotConversationOutcomes, totConversationInput } from "../totConversationContext.ts";
+import { conversationSkill, prepareTotConversationOutcomes, totConversationInput } from "../totConversationContext.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
@@ -388,7 +388,8 @@ export const layer: Layer.Layer<
           });
         },
       );
-      if (message.attachments.length === 0 && message.text.trimStart().startsWith("/")) {
+      if (message.attachments.length === 0 && message.text.trimStart().startsWith("/")
+          && !conversationSkill(projection.thread.id, message)) {
         const isEmptyCompaction =
           message.text.trim().toLowerCase() === "/compact" && !projection.hasConversation;
         // Preparing a run may already point the thread at a newly selected

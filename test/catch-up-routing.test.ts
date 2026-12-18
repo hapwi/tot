@@ -34,7 +34,7 @@ test("Catch Up routes only an explicit accepted request and exact worker assignm
     assert.match(hint, /separately authorized/);
   }
   for (const [request, task] of [
-    ["catch me up", "/catch-up"], ["/ketchup", "/catch-up"], ["/catch-up", "Ship this"],
+    ["what happened", "/catch-up"], ["/ketchup", "/catch-up"], ["/catch-up", "Ship this"],
     ['What does "/catch-up" mean?', "/catch-up"], ["/catch-up", "Review Catch Up"],
   ]) {
     assert.equal(projectWorkerHapMode(pin, request!, task!, "research"), "");

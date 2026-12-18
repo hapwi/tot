@@ -70,16 +70,23 @@ export function requestWorkflow(
 export function privateWorkflowGuidance(workflow: WorkflowPin) {
   if (!workflow.enabled) return workflowGuidance(workflow);
   const bundle = workflow.bundle;
-  const remote =
-    bundle.repository === "https://github.com/hapwi/hapstack" &&
-    /^[a-f0-9]{40}$/.test(bundle.commit)
-      ? ` On another machine, read the same files under https://raw.githubusercontent.com/hapwi/hapstack/${bundle.commit}/skills/.`
-      : "";
-  return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Start with Hap Mode at ${bundle.entryPath} and its references/runtime.md, choose the smallest applicable playbook, and apply its actual checks or decisions. Use only this pin.${remote} If unavailable, continue without Hapstack and say so in the handoff. Routine commands and status checks need no workflow. User and repository permissions still apply.${catchUpGuidance(workflow)}`;
+  return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Start with Hap Mode at ${bundle.entryPath} and its references/runtime.md, choose the smallest applicable playbook, and apply its actual checks or decisions. Use only this pin. Use tot_skills for its local files when available. If neither is available, say so and continue without Hapstack; do not fetch skill text from the web. Routine commands and status checks need no workflow. User and repository permissions still apply.${catchUpGuidance(workflow)}`;
+}
+
+export function localBundleMatchesPin(bundle: HapstackBundle) {
+  if (bundle.source !== "bundled") return true;
+  try {
+    const pinnedRoot = bundle.root ?? dirname(dirname(dirname(bundle.entryPath)));
+    const source = JSON.parse(readFileSync(join(pinnedRoot, "SOURCE.json"), "utf8"));
+    return source.commit === bundle.commit && source.version === bundle.version;
+  } catch {
+    return false;
+  }
 }
 
 export function readPinnedWorkflow(workflow: WorkflowPin, path: unknown = "hap-mode/SKILL.md") {
   if (!workflow.enabled) throw new Error("Hapstack is off for this request.");
+  if (!localBundleMatchesPin(workflow.bundle)) throw new Error("The original bundled Hapstack revision is no longer installed.");
   if (typeof path !== "string" || !/^(?:[a-zA-Z0-9_-]+\/)+[a-zA-Z0-9_.-]+\.md$/.test(path))
     throw new Error("Choose a Markdown document relative to the pinned skills folder.");
   const {root, entryPath} = workflow.bundle;

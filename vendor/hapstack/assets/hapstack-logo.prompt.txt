@@ -1,0 +1,5 @@
+Generated with the built-in image generation tool.
+
+Initial prompt: Use case: logo-brand. Create a polished square app icon for Hapstack, a portable engineering workflow toolkit. Interpret its existing green stacked H identity as one bold, simple geometric H made of layered interlocking forms. Rich emerald and mint green on a deep charcoal rounded-square field, refined subtle dimensionality, crisp edges, generous padding. Centered, distinctive, legible at 16 pixels. No text, no lettering other than the H shape, no watermark, no mockup.
+
+Edit prompt (transparent_background=true): Edit the generated Hapstack icon: remove the entire black and charcoal rounded-square background and make the surrounding area genuinely transparent. Preserve the green layered H symbol, its geometry, colors, dimensional shading and centered composition. No text, no added elements.

@@ -1,0 +1,11 @@
+# Verify and ship
+
+Verification checks the actual requested result. Use the relevant UI or CLI control surface and the smallest meaningful checks for the acceptance criteria and mandatory repository rules. A build, agent report, or mocked surface does not prove a live behavior works. Report gaps honestly.
+
+A project-specific [verification skill](../../skills/create-verification-skill/SKILL.md) can record launch, drive, evidence, cleanup, and feature-map instructions. Create one when requested and maintain it when the app changes.
+
+For delivery, hap-mode ship routes to [ship](../../skills/ship/SKILL.md). It resolves the actual remote and default branch, preserves unrelated changes, follows configured versioning and repository gates, handles PR/stack readiness, and verifies delivery before cleanup. When policy calls for a version, ship follows an explicit target or selects the recommended version from the included changes and project policy, then reports its rationale. It preserves prerelease progression and asks only for unresolved compatibility or conflicting release-policy decisions. Shipping does not imply deployment, registry publication, or notifications.
+
+Ship also cleans up proven task-owned, delivered implementation worktrees, including those created before shipping began. The shared [cleanup procedure](../../skills/hap-mode/playbooks/worktree-cleanup.md) checks ownership, squash/rebase delivery, extra commits, local files, stack dependencies, and active host bindings before removing a worktree, then considers branch deletion. Dirty, unrelated, protected, or in-use trees remain with a concrete reason. An active shipping worker leaves a private receipt for later cleanup from a surviving checkout after its host binding is released; that cleanup revalidates the same gates without shipping again.
+
+The retained [independent verification recipe](../../skills/hap-mode/playbooks/shipping.md) is available when independent verification is explicitly requested or required. It does not silently add an audit to ordinary shipping. On Tot or T3, follow the [runtime](../../skills/hap-mode/references/runtime.md#forge-and-pr-lifecycle) for PR registration and requested monitoring. End the turn with a confirmed watch active until the host wakes the workflow. Pending queues are not merged PRs.

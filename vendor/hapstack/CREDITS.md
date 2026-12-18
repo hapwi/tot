@@ -6,4 +6,6 @@ The deslop skill is adapted from cursor-team-kit in the same source repository a
 
 The Full send playbook and the PR filing and babysit rules adapt tstack by Theo Browne, published under the MIT license. Its full-send, full-stop, file-pr, and babysit-pr skills are folded into hap-mode playbooks rather than shipped as separate skills. The source revision is recorded in UPSTREAM.
 
+The Catch Up skill and its Leaving PR Comments dependency are included verbatim from tstack. Their separate source revision is recorded in UPSTREAM.
+
 Hapstack is independent and is not endorsed by Cursor, Lauren Tan, Theo Browne, or the original pstack or tstack projects.

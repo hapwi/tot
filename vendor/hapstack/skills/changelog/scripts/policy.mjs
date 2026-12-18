@@ -9,7 +9,7 @@ const LABELED_VERSION = /<!-- agent-changelog-start: Hapstack changelog policy v
 
 // The released template text, as a normalized hash. Changing the template fails the tests
 // until you bump its version label, move this entry into PREVIOUS, and record the new hash.
-export const CURRENT = { version: 4, hash: "eec4807c856e4d68f3cbb282bf94ce7132326919816c669951130999f5dcf848" };
+export const CURRENT = { version: 7, hash: "147da685aecc247fe513e3591a4ea42d335b2052c701a2559b7b8657435f7e04" };
 
 // Every earlier released template. A block that matches one was never edited by the project,
 // so it is safe to replace. Versions 1 to 3 predate the version label.
@@ -17,6 +17,9 @@ export const PREVIOUS = new Map([
 	["8640d84f96a43b56d89e46555daae3f02fe7adba1c294a9b87781acf48128ee4", 1],
 	["666cb6917aaba3d99b85129a4d61212c47799b7faf2924f5b0ce91f1d52751ff", 2],
 	["c7f16fd86165927f758ae7069de3e87d2de676915cc70cb74d2ff53ee08b6112", 3],
+	["eec4807c856e4d68f3cbb282bf94ce7132326919816c669951130999f5dcf848", 4],
+	["ae697bfb4a2b56a7b525f67022c2821a78e272aa9888b3eb17aabd76192f55b9", 5],
+	["b6c0e1f5757837846256bc91338960b96cdcb2a1ab59832cd735ae8317ae3870", 6],
 ]);
 
 export const normalize = (text) => text.replace(/\r\n/g, "\n").split("\n").map((line) => line.trimEnd()).join("\n").trim();

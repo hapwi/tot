@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hapstack",
+  "version": "0.9.0",
+  "description": "Portable engineering workflows, React diagnostics, and scoped shipping for coding agents.",
+  "author": {
+    "name": "Hapstack contributors"
+  },
+  "homepage": "https://github.com/hapwi/hapstack",
+  "repository": "https://github.com/hapwi/hapstack",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/setup-hapstack/SKILL.md",
+      "interface": {
+        "displayName": "Hapstack",
+        "shortDescription": "Engineering workflows, React diagnostics, and scoped shipping.",
+        "developerName": "Hapstack contributors",
+        "brandColor": "#2DCE96",
+        "logo": "./assets/hapstack-logo.png",
+        "composerIcon": "./assets/hapstack-logo.png"
+      }
+    }
+  },
+  "keywords": [
+    "skills",
+    "engineering",
+    "workflows",
+    "react-doctor",
+    "shipping"
+  ]
+}
