@@ -772,12 +772,9 @@ fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
     let pre_ver = Command::new(&old_exe).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&pre_ver.stdout).trim(), "tot-rune 0.80.0");
 
-    // Step C: User clicks Install & relaunch... -> confirm bar appears (still not applied).
-    click_key(&mut rt, "client-updates-install");
-    assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
+    // Exercise the helper with a dummy exiting PID rather than installing against the test runner.
+    assert!(!has_key(&rt, "client-updates-install-confirm-confirm"));
     assert!(!rt.state.surfaces.pending_quit);
-
-    // Step D: Execute detached swap helper against a short-lived dummy exiting PID.
     let staged = match &rt.state.surfaces.client_update_phase {
         ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
         other => panic!("expected Ready, got {other:?}"),
@@ -1555,15 +1552,14 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
             };
             fs::remove_dir_all(&staged.stage_dir).unwrap();
             click_key(&mut rt, "client-updates-install");
-            rt.update(|s, _| s.surfaces.confirm_client_update_install());
             rt.frame(1. / 60.);
             assert!(has_key(&rt, "client-updates-retry-download"));
             assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha);
             click_key(&mut rt, "client-updates-retry-download");
             pump_until(&mut rt, |s| matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
         }
-        click_key(&mut rt, "client-updates-install");
-        assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
+        assert!(has_key(&rt, "client-updates-install"));
+        assert!(!has_key(&rt, "client-updates-install-confirm-confirm"));
         match &rt.state.surfaces.client_update_phase {
             ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
             other => panic!("expected Ready, got {other:?}"),
@@ -2113,6 +2109,39 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
 }
 
 #[test]
+fn sidebar_retries_this_desktop_without_opening_settings() {
+    let scratch = ScratchDir::new("sidebar-retry");
+    let mut surfaces = DesktopSurfacesState::with_stores(
+        DesktopClient::new("http://127.0.0.1:1", "inst-42", "", None, None).unwrap(),
+        AppearanceStore::new(None),
+        fleet_test_env(scratch.path().join("work"), "1.14.0"),
+    );
+    surfaces.fleet.coordinates_local_host_override = Some(false);
+    let ClientUpdatePhase::Ready { offer, staged } = ready_desktop_phase(scratch.path(), "1.14.1") else {
+        unreachable!()
+    };
+    surfaces.client_update_phase = ClientUpdatePhase::Error {
+        context: ErrorContext::Install,
+        message: "Try the installation again.".into(),
+        retained_offer: Some(offer),
+        retained_staged: Some(staged),
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    surfaces.fleet.desktop_install_override = Some(Arc::new(move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    surfaces.fleet.sidebar_open = true;
+    let mut rt = sidebar_popover_runtime(surfaces);
+    click_key(&mut rt, "sidebar-update-confirm");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert!(rt.state.surfaces.pending_quit);
+    assert!(!rt.state.surfaces.client_update_confirm_install);
+    assert!(rt.state.surfaces.active().is_none());
+}
+
+#[test]
 fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes() {
     use super::update_notes::{NoteSection, UpdateHistory};
 
@@ -2127,7 +2156,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         );
         surfaces.fleet.coordinates_local_host_override = Some(true);
         surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
-        assert_eq!(surfaces.sidebar_ready_version(), Some("1.14.1"));
+        assert_eq!(surfaces.sidebar_ready_version().as_deref(), Some("1.14.1"));
         if let ClientUpdatePhase::Ready { staged, .. } = &mut surfaces.client_update_phase {
             staged.verified_summary = "Verified package signature, integrity, and version.".into();
         }

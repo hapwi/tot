@@ -3681,6 +3681,44 @@ impl DesktopSurfacesState {
         });
     }
 
+    fn local_install_offer(&self) -> Option<&self_update::ClientUpdateOffer> {
+        match &self.client_update_phase {
+            self_update::ClientUpdatePhase::Ready { offer, .. } => Some(offer),
+            self_update::ClientUpdatePhase::Error {
+                context: self_update::ErrorContext::Install,
+                retained_offer: Some(offer),
+                retained_staged: Some(_),
+                ..
+            } => Some(offer),
+            _ => None,
+        }
+    }
+
+    pub(super) fn local_update_action_allowed(&self, offer: &self_update::ClientUpdateOffer) -> bool {
+        self.scopes().can_read && self.client_update_env.manual_reason.is_none()
+            && !(offer.snapshot.is_some() && self.delegated_to_local_host())
+            && (!offer.returning_to_stable || self.stable_switch_scope().is_ok())
+    }
+
+    pub(super) fn request_client_update_install(&mut self, reviewed: &self_update::ClientUpdateOffer) {
+        if self.update_check_pending() || self.update_controls_locked() || self.mutation.is_pending() {
+            return;
+        }
+        let Some(offer) = self.local_install_offer() else { return; };
+        if !offer.same_target(reviewed) {
+            self.fleet.feedback = Some("The update changed. Review the new version before installing.".into());
+            return;
+        }
+        if !self.local_update_action_allowed(offer) {
+            return;
+        }
+        if offer.returning_to_stable {
+            self.client_update_confirm_install = true;
+        } else {
+            self.confirm_client_update_install();
+        }
+    }
+
     pub(crate) fn confirm_client_update_install(&mut self) {
         if self.update_check_pending() {
             return;

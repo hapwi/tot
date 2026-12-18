@@ -415,10 +415,7 @@ impl ClientUpdateEnvironment {
         self.installed_build_label_for(&snapshot_updates::installed_build())
     }
 
-    pub(super) fn installed_build_date_label(&self) -> Option<String> {
-        self.installed_build_date_label_for(&snapshot_updates::installed_build())
-    }
-
+    #[cfg(test)]
     pub(super) fn installed_build_date_label_for(&self, build: &snapshot_updates::InstalledBuild) -> Option<String> {
         if build.channel != "snapshot" || build.source_dirty {
             return None;
@@ -1007,10 +1004,6 @@ impl ClientUpdateOffer {
             None if self.returning_to_stable => format!("{} · Stable", self.version),
             None => self.version.clone(),
         }
-    }
-
-    pub(super) fn build_date_label(&self) -> Option<String> {
-        super::update_notes::build_date_label(self.snapshot.as_ref()?.issued_at)
     }
 
     pub(super) fn same_target(&self, other: &Self) -> bool {

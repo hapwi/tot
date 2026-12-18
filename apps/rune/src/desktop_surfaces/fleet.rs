@@ -877,6 +877,7 @@ impl DesktopSurfacesState {
             return false;
         }
         self.fleet.sidebar_open = false;
+        self.client_update_confirm_install = false;
         if self.fleet.run.as_ref().is_some_and(FleetRun::all_done) {
             self.fleet.run = None;
             clear_saved_run(&self.client_update_env.work_dir);
@@ -884,13 +885,18 @@ impl DesktopSurfacesState {
         true
     }
 
-    pub(crate) fn sidebar_ready_version(&self) -> Option<&str> {
+    pub(crate) fn sidebar_ready_version(&self) -> Option<String> {
         if self.fleet.run.is_some() || self.host_reconnecting() || self.delegated_to_local_host() {
             return None;
         }
         match &self.client_update_phase {
-            ClientUpdatePhase::Ready { offer, .. } if !offer.returning_to_stable && offer.snapshot.is_none()
-                && self.update_plan().count() == 1 => Some(&offer.version),
+            ClientUpdatePhase::Ready { offer, .. } if !offer.returning_to_stable
+                && self.local_update_action_allowed(offer) => {
+                let plan = self.update_plan();
+                (plan.count() == 1 && plan.desktop.as_deref() == Some(offer.version.as_str())
+                    && plan.desktop_snapshot == offer.snapshot.as_ref().map(HostSnapshotTarget::from_snapshot))
+                    .then(|| offer.display_version())
+            },
             _ => None,
         }
     }
@@ -2784,8 +2790,9 @@ pub(crate) fn sidebar_update_card<S: 'static>(
         .role("button")
         .label("Close updates")
         .focusable(true)
-        .on_press(move |root: &mut S| {
+        .on_press_tx(move |root: &mut S, tx| {
             write(root).close_sidebar_update_popover();
+            tx.focus_when_shown("sidebar-update", tx.by_keys());
         })
         .child(rune::icon(&crate::icons::CLEAR, 12.).color(c.secondary));
 
@@ -2818,7 +2825,13 @@ fn sidebar_offer_card<S: 'static>(
 
     let desktop_offer = s.desktop_offer_for_notes();
     let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
-    let track_offer = desktop_offer.filter(|offer| offer.returning_to_stable || offer.snapshot.is_some() && plan.desktop.is_none());
+    let staged_local = s.local_install_offer().filter(|offer| s.local_update_action_allowed(offer));
+    let retry_or_switch = staged_local.filter(|_| plan.desktop.is_none());
+    let downloadable_local = desktop_offer.filter(|offer| s.local_update_action_allowed(offer)
+        && plan.desktop.is_none()
+        && (matches!(s.client_update_phase, ClientUpdatePhase::Error {
+            context: ErrorContext::Download, retained_offer: Some(_), ..
+        }) || offer.returning_to_stable && matches!(s.client_update_phase, ClientUpdatePhase::Available { .. })));
     let ready_desktop = matches!(&s.client_update_phase, ClientUpdatePhase::Ready { offer, .. }
         if plan.desktop.as_deref() == Some(offer.version.as_str())
             && plan.desktop_snapshot == offer.snapshot.as_ref().map(HostSnapshotTarget::from_snapshot));
@@ -2848,7 +2861,7 @@ fn sidebar_offer_card<S: 'static>(
                     .map_or("host", |h| h.name.as_str())
             )
         }
-    } else if track_offer.is_some() {
+    } else if desktop_offer.is_some_and(|offer| offer.returning_to_stable) {
         "Switch to Stable".to_owned()
     } else if lifecycle_visible {
         "Desktop update".to_owned()
@@ -2860,10 +2873,6 @@ fn sidebar_offer_card<S: 'static>(
 
     let card = update_popover(&title, size, close_btn, c);
     let mut details = update_details();
-    if let Some(date) = latest_offer.and_then(ClientUpdateOffer::build_date_label) {
-        details = details.child(txt(&date, META, c.secondary).w_full().wrap());
-    }
-
     if let Some(msg) = &s.fleet.feedback {
         details = details.child(banner(msg, true, c));
     }
@@ -2970,14 +2979,9 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(card_box(skipped_box, c, 8.));
     }
 
-    if let Some(offer) = track_offer {
-        let note = if lifecycle_visible {
-            "Open Update settings to continue.".to_owned()
-        } else {
-            format!("Tot {}. Open Update settings to continue.", offer.display_version())
-        };
-        details = details.child(txt(&note, META, c.secondary).w_full().wrap());
-    } else if row_count == 0 && !checking && !lifecycle_visible && plan.skipped.is_empty() && s.fleet.feedback.is_none() {
+    if row_count == 0 && desktop_offer.is_none() && !checking && !lifecycle_visible
+        && plan.skipped.is_empty() && s.fleet.feedback.is_none()
+    {
         details = details.child(txt("No updates available", META, c.secondary).wrap());
     }
     // Other paired clients may not have a remote update controller.
@@ -2998,41 +3002,57 @@ fn sidebar_offer_card<S: 'static>(
         }
     }
 
-    let mut footer = row()
-        .key("sidebar-update-actions")
-        .w_full()
-        .flex_wrap()
-        .gap(8.)
-        .items_center()
-        .justify_between()
-        .pt(10.)
-        .border_sides([1., 0., 0., 0.], c.edge_soft)
-        .instant_changes()
-        .child(secondary_button(
-            "sidebar-update-open-settings".into(),
-            "Update settings",
-            false,
-            false,
-            c,
-            open_settings,
-        ));
+    let mut footer = row().key("sidebar-update-actions")
+        .w_full().flex_wrap().gap(8.).items_center().justify_end().pt(10.)
+        .border_sides([1., 0., 0., 0.], c.edge_soft).instant_changes();
+    let busy = checking || s.update_controls_locked() || s.mutation.is_pending();
 
-    if count > 0 {
-        let reviewed = plan.clone();
-        footer = footer.child(primary_button(
-            "sidebar-update-confirm",
-            if ready_to_install { "Install & restart" } else { "Update & restart" },
-            checking || s.update_controls_locked(),
-            c,
-            move |root: &mut S| {
-                let state = write(root);
-                if state.update_plan() == reviewed {
-                    state.confirm_sidebar_fleet_update();
-                } else {
-                    state.fleet.feedback = Some(PLAN_CHANGED.into());
-                }
-            },
-        ));
+    if s.client_update_confirm_install
+        && let Some(offer) = staged_local.filter(|offer| offer.returning_to_stable)
+    {
+        let summary = if local_hosted {
+            format!("Switch to v{} and restart Tot and its host on this computer?", offer.version)
+        } else {
+            format!("Switch this desktop to v{}? The connected host will not change.", offer.version)
+        };
+        details = details.child(txt(&summary, META, c.text).w_full().wrap());
+        footer = footer
+            .child(secondary_button("sidebar-update-cancel-stable".into(), "Cancel", false, false, c,
+                move |root: &mut S| write(root).client_update_confirm_install = false))
+            .child(primary_button("sidebar-update-switch-stable", "Install Stable & relaunch",
+                checking || s.fleet_busy() || s.mutation.is_pending(), c,
+                move |root: &mut S| write(root).confirm_client_update_install()));
+    } else {
+        if let Some(offer) = retry_or_switch {
+                let reviewed = offer.clone();
+                let label = if offer.returning_to_stable { "Review Stable switch" }
+                    else if matches!(s.client_update_phase, ClientUpdatePhase::Error { .. }) { "Retry install" }
+                    else { "Install & relaunch" };
+                footer = footer.child(primary_button("sidebar-update-confirm", label, busy, c,
+                    move |root: &mut S| write(root).request_client_update_install(&reviewed)));
+        } else if let Some(offer) = downloadable_local {
+            let label = if matches!(s.client_update_phase, ClientUpdatePhase::Error { .. }) { "Retry download" }
+                else if offer.returning_to_stable { "Download Stable" } else { "Download update" };
+            footer = footer.child(primary_button("sidebar-update-download", label, busy, c,
+                move |root: &mut S| write(root).request_client_update_download()));
+        }
+        if count > 0 {
+            let reviewed = plan.clone();
+            let key = if retry_or_switch.is_some() { "sidebar-update-review-fleet" } else { "sidebar-update-confirm" };
+            let label = if ready_to_install { "Install & relaunch" }
+                else if count > 1 { "Update devices & restart" } else { "Update & restart" };
+            footer = footer.child(primary_button(key, label,
+                busy || s.waiting_for_preparation(&plan), c, move |root: &mut S| {
+                    let state = write(root);
+                    if state.update_plan() != reviewed {
+                        state.fleet.feedback = Some(PLAN_CHANGED.into());
+                    } else {
+                        state.confirm_sidebar_fleet_update();
+                    }
+                }));
+        }
+        footer = footer.child(secondary_button("sidebar-update-open-settings".into(), "Update settings",
+            false, false, c, open_settings));
     }
 
     card.child(details).children(notes).child(footer)
