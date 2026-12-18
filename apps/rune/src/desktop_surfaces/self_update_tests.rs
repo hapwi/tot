@@ -772,12 +772,9 @@ fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
     let pre_ver = Command::new(&old_exe).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&pre_ver.stdout).trim(), "tot-rune 0.80.0");
 
-    // Step C: User clicks Install & relaunch... -> confirm bar appears (still not applied).
-    click_key(&mut rt, "client-updates-install");
-    assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
+    // Exercise the helper with a dummy exiting PID rather than installing against the test runner.
+    assert!(!has_key(&rt, "client-updates-install-confirm-confirm"));
     assert!(!rt.state.surfaces.pending_quit);
-
-    // Step D: Execute detached swap helper against a short-lived dummy exiting PID.
     let staged = match &rt.state.surfaces.client_update_phase {
         ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
         other => panic!("expected Ready, got {other:?}"),
@@ -1555,15 +1552,14 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
             };
             fs::remove_dir_all(&staged.stage_dir).unwrap();
             click_key(&mut rt, "client-updates-install");
-            rt.update(|s, _| s.surfaces.confirm_client_update_install());
             rt.frame(1. / 60.);
             assert!(has_key(&rt, "client-updates-retry-download"));
             assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha);
             click_key(&mut rt, "client-updates-retry-download");
             pump_until(&mut rt, |s| matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
         }
-        click_key(&mut rt, "client-updates-install");
-        assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
+        assert!(has_key(&rt, "client-updates-install"));
+        assert!(!has_key(&rt, "client-updates-install-confirm-confirm"));
         match &rt.state.surfaces.client_update_phase {
             ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
             other => panic!("expected Ready, got {other:?}"),
@@ -2113,6 +2109,39 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
 }
 
 #[test]
+fn sidebar_retries_this_desktop_without_opening_settings() {
+    let scratch = ScratchDir::new("sidebar-retry");
+    let mut surfaces = DesktopSurfacesState::with_stores(
+        DesktopClient::new("http://127.0.0.1:1", "inst-42", "", None, None).unwrap(),
+        AppearanceStore::new(None),
+        fleet_test_env(scratch.path().join("work"), "1.14.0"),
+    );
+    surfaces.fleet.coordinates_local_host_override = Some(false);
+    let ClientUpdatePhase::Ready { offer, staged } = ready_desktop_phase(scratch.path(), "1.14.1") else {
+        unreachable!()
+    };
+    surfaces.client_update_phase = ClientUpdatePhase::Error {
+        context: ErrorContext::Install,
+        message: "Try the installation again.".into(),
+        retained_offer: Some(offer),
+        retained_staged: Some(staged),
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    surfaces.fleet.desktop_install_override = Some(Arc::new(move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    surfaces.fleet.sidebar_open = true;
+    let mut rt = sidebar_popover_runtime(surfaces);
+    click_key(&mut rt, "sidebar-update-confirm");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert!(rt.state.surfaces.pending_quit);
+    assert!(!rt.state.surfaces.client_update_confirm_install);
+    assert!(rt.state.surfaces.active().is_none());
+}
+
+#[test]
 fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes() {
     use super::update_notes::{NoteSection, UpdateHistory};
 
@@ -2127,7 +2156,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         );
         surfaces.fleet.coordinates_local_host_override = Some(true);
         surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
-        assert_eq!(surfaces.sidebar_ready_version(), Some("1.14.1"));
+        assert_eq!(surfaces.sidebar_ready_version().as_deref(), Some("1.14.1"));
         if let ClientUpdatePhase::Ready { staged, .. } = &mut surfaces.client_update_phase {
             staged.verified_summary = "Verified package signature, integrity, and version.".into();
         }
@@ -2189,7 +2218,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             .find(|el| !el.exiting && el.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key} at {width}×{height}"));
         let install = element(&rt, "sidebar-update-confirm");
-        assert_eq!(install.label.as_deref(), Some("Install & restart"));
+        assert_eq!(install.label.as_deref(), Some("Install & relaunch"));
         for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
             let [x, y, w, h] = element(&rt, key).rect;
             assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
@@ -3301,7 +3330,7 @@ fn installed_update_labels_use_embedded_build_identity_with_optional_date() {
     assert_eq!(env.installed_build_date_label_for(&build), None);
     fs::write(env.channel_state_dir().join(format!("snapshot-label-{}", build.source_commit)),
         r#"{"stable_version":"1.11.4","issued_at":1796409000}"#).unwrap();
-    assert_eq!(env.installed_build_label_for(&build), "v1.12.0-latest.72.aaaaaaa");
+    assert_eq!(env.installed_build_label_for(&build), "v1.12.0-latest.20261204.183000");
     let date = env.installed_build_date_label_for(&build).unwrap();
     assert!(date.contains("Dec 4"));
     assert!(date.ends_with("6:30 PM UTC"));
@@ -3454,5 +3483,69 @@ fn fleet_preparation_settings_keep_progress_and_cancel_visible_at_two_widths() {
             requests.lock().unwrap().iter().any(|r| r.path == "/api/host-app-update-stage")
         });
         assert!(!requests.lock().unwrap().iter().any(|r| r.method == "POST" && r.path == "/api/host-app-update"));
+    }
+}
+
+#[test]
+fn native_settings_and_update_popover_capture_fixture() {
+    if std::env::var_os("TOT_SURFACE_SNAPSHOTS").is_none() { return; }
+    use super::update_notes::{NoteSection, UpdateHistory};
+    let scratch = ScratchDir::new("native-surface");
+    let mode = std::env::var("TOT_NATIVE_SURFACE").unwrap_or_else(|_| "desktop".into());
+    let (width, height) = if mode == "small" { (640, 690) } else { (1180, 760) };
+    {
+        let mut state = crate::tests::state("http://127.0.0.1:1", false);
+        let mut surfaces = DesktopSurfacesState::with_stores(
+            DesktopClient::new("http://127.0.0.1:1", "fixture", "", None, None).unwrap(),
+            AppearanceStore::new(None),
+            fleet_test_env(scratch.path().join("work"), "1.14.0"),
+        );
+        surfaces.fleet.coordinates_local_host_override = Some(false);
+        surfaces.client_update_phase = ready_desktop_phase(scratch.path(), "1.14.1");
+        if let ClientUpdatePhase::Ready { offer, .. } = &mut surfaces.client_update_phase {
+            offer.history = UpdateHistory {
+                sections: vec![NoteSection {
+                    title: "v1.14.1".into(), date_label: None,
+                    notes: Some(SanitizedNotes {
+                        items: vec!["See installed and available versions at a glance.".into(),
+                            "Install a ready update from the sidebar.".into()],
+                        more: 0, shortened: false,
+                    }),
+                    shortened: false, full_notes_url: None,
+                }], ..Default::default()
+            };
+        }
+        surfaces.updates_data = Some(UpdatesSnapshot {
+            host_update: Some(serde_json::from_value(json!({
+                "instanceId": "fixture", "hostName": "Studio host", "backendVersion": "1.14.0", "available": true
+            })).unwrap()),
+            release_check: Some(Ok(DesktopReleaseCheck::default())),
+        });
+        state.surfaces = surfaces;
+        let mut rt = Runtime::new(state, crate::workspace_view::view, (width as f32, height as f32), Env::new(true, 1.));
+        rt.on_key = Some(crate::on_key);
+        rt.set_titlebar_inset(76.);
+        for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
+        rt.set_font_families("Inter", "OpenMono");
+        if mode == "sidebar" {
+            rt.update(|s, _| { s.surfaces.fleet.sidebar_open = true; s.surfaces.fleet.sidebar_notes_open = true; });
+            crate::tests::settle(&mut rt);
+            assert!(crate::tests::find(&rt, "sidebar-update-confirm").is_some());
+            crate::tests::capture_surface(&mut rt, "Tot - Sidebar update", width, height);
+            return;
+        }
+        rt.update(|s, _| {
+            s.surfaces.settings_tab = SettingsTab::Updates;
+            s.surfaces.active = Some(DesktopSurface::Settings);
+            s.surfaces.updates_data.as_mut().unwrap().release_check = Some(Ok(DesktopReleaseCheck {
+                available: true, version: Some("1.14.1".into()), ..Default::default()
+            }));
+        });
+        crate::tests::settle(&mut rt);
+        assert!(crate::tests::find(&rt, "settings-workspace").is_some());
+        assert!(crate::tests::find(&rt, "client-updates-install").is_some());
+        crate::tests::capture_surface(&mut rt,
+            if width > 720 { "Tot - Updates desktop" } else { "Tot - Updates small window" },
+            width, height);
     }
 }

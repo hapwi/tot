@@ -2688,7 +2688,6 @@ fn settings_visual_fixture() {
                 offer: offer.clone(), progress: 99, stage: DownloadStage::Preparing,
             }),
             ("ready", ClientUpdatePhase::Ready { offer: offer.clone(), staged: staged.clone() }),
-            ("confirm", ClientUpdatePhase::Ready { offer: offer.clone(), staged: staged.clone() }),
             ("installing", ClientUpdatePhase::Installing { version: offer.version.clone() }),
             ("error", ClientUpdatePhase::Error {
                 context: ErrorContext::Install,
@@ -2707,7 +2706,6 @@ fn settings_visual_fixture() {
                 s.surfaces.client_update_phase = phase;
                 s.surfaces.installing_offer = (label == "installing").then(|| offer.clone());
                 s.surfaces.fleet.checking_desktop = label == "checking";
-                s.surfaces.client_update_confirm_install = label == "confirm";
             });
             if output.is_none() {
                 for _ in 0..20 { rt.frame(1. / 60.); }
@@ -2719,7 +2717,7 @@ fn settings_visual_fixture() {
                 assert!(!elements.iter().any(|el| el.text.as_deref().is_some_and(|text| text.contains("Fixture verified"))));
             }
             let current_top = find("updates-host-card").expect("host card").rect[1];
-            if label != "confirm" {
+            {
                 let host_top = if rt.state.surfaces.desktop_offer_for_notes().is_some() {
                     &mut host_top_with_offer
                 } else {
@@ -2728,7 +2726,7 @@ fn settings_visual_fixture() {
                 assert!((current_top - *host_top.get_or_insert(current_top)).abs() <= 1.,
                     "the host card must not shift within the same content group for {label} at {width}, got {current_top} vs {host_top:?}");
             }
-            assert_eq!(find("client-updates-install-confirm-box").is_some(), label == "confirm");
+            assert!(find("client-updates-install-confirm-box").is_none());
             if let Some(progress) = progress {
                 let track = find("client-updates-progress-track").expect("download has a track");
                 let fill = find("update-progress-fill").expect("download has a fill");
@@ -2761,7 +2759,7 @@ fn settings_visual_fixture() {
                 s.surfaces.updates_data = None;
             });
             inspect(&mut rt, "latest-available");
-            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("1.11.0-latest.1.0123456"))));
+            assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("1.11.0-latest.19700101.000001"))));
 
             let mut sidebar = Runtime::new(
                 rt.state,
@@ -2776,7 +2774,7 @@ fn settings_visual_fixture() {
             assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-open-settings")));
             assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")),
                 "an exact same-version Latest build can join a fleet update");
-            assert!(sidebar.elements().iter().any(|el| el.text.as_deref() == Some("1.11.0-latest.1.0123456")));
+            assert!(sidebar.elements().iter().any(|el| el.text.as_deref() == Some("1.11.0-latest.19700101.000001")));
             sidebar.update(|s, tx| {
                 tx.instant();
                 s.surfaces.client_update_phase = ClientUpdatePhase::Downloading {
@@ -3022,9 +3020,7 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         });
         inspect(&mut rt, "ready");
         click_key(&mut rt, "client-updates-install");
-        assert!(has_text(&rt, "Install version 1.12.0 and reopen Tot on this computer?"));
-        assert!(!rt.state.surfaces.pending_quit);
-        click_key(&mut rt, "client-updates-install-confirm-confirm");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("client-updates-install-confirm-box") && !e.exiting));
         inspect(&mut rt, "installing");
         assert!(has_text(&rt, "Installing and reopening Tot"));
         assert!(rt.state.surfaces.take_pending_quit());
@@ -3055,15 +3051,17 @@ fn updates_reopen_after_install_and_report_the_latest_check() {
         inspect(&mut rt, "current");
         assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Current { .. }));
         if snapshot_updates::installed_build().channel == "release" {
-            assert!(has_text(&rt, "This desktop · v1.12.0 · Stable"));
+            assert!(has_text(&rt, "v1.12.0 · Stable"));
         }
         checked_titles.push(title(&rt));
-        assert!(has_text(&rt, "Updated to Tot desktop v1.12.0."));
+        assert!(!has_text(&rt, "Updated to Tot desktop v1.12.0."));
         let elements = rt.elements();
         let rect = |key| elements.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key)).unwrap().rect;
         let status = rect("client-updates-status");
         let card = rect("client-updates-card");
-        empty_gaps.push((card[1] + card[3]) - (status[1] + status[3]) - 14.);
+        let track = rect("desktop-update-channel-row");
+        empty_gaps.push(track[1] - (status[1] + status[3]) - 12.);
+        assert!(track[1] + track[3] <= card[1] + card[3] + 1.);
 
         fail_check.store(true, Ordering::SeqCst);
         check(&mut rt);

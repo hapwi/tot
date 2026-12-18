@@ -159,6 +159,25 @@ pub(super) fn latest_label(
     label
 }
 
+pub(super) fn latest_display_label(
+    version: Option<&str>,
+    sequence: Option<u64>,
+    source_commit: &str,
+    issued_at: Option<u64>,
+) -> String {
+    let Some(date) = issued_at.filter(|&stamp| stamp > 0)
+        .and_then(|stamp| i64::try_from(stamp).ok())
+        .and_then(|stamp| time::OffsetDateTime::from_unix_timestamp(stamp).ok())
+    else {
+        return latest_label(version, sequence, source_commit);
+    };
+    let label = latest_label(version, None, "");
+    format!(
+        "{label}.{:04}{:02}{:02}.{:02}{:02}{:02}",
+        date.year(), u8::from(date.month()), date.day(), date.hour(), date.minute(), date.second()
+    )
+}
+
 pub(super) fn build_date_label(issued_at: u64) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -307,10 +326,11 @@ fn history_sections(
                 .collect::<Vec<_>>()
                 .join("\n");
             result.sections.push(NoteSection {
-                title: latest_label(
+                title: latest_display_label(
                     (entry.sequence == snapshot.sequence).then_some(snapshot.version.as_str()),
                     Some(entry.sequence),
                     &entry.source_commit,
+                    Some(entry.issued_at),
                 ),
                 date_label: build_date_label(entry.issued_at),
                 notes: sanitize_release_notes(Some(&raw), None),
@@ -479,6 +499,12 @@ mod tests {
         );
         assert_eq!(latest_label(None, Some(115), ""), "Latest.115");
         assert_eq!(build_date_label(0), None);
+        assert_eq!(
+            latest_display_label(Some("1.11.4"), Some(115), &"c".repeat(40), Some(DATE)),
+            "1.11.4-latest.20261204.183000"
+        );
+        assert_eq!(latest_display_label(None, Some(115), "", Some(0)), "Latest.115");
+        assert_eq!(latest_display_label(None, Some(115), "", Some(u64::MAX)), "Latest.115");
         let date = build_date_label(DATE).unwrap();
         assert!(date.starts_with("Dec 4"));
         assert!(date.ends_with("6:30 PM UTC"));
@@ -551,9 +577,9 @@ mod tests {
             ["Current snapshot", "Previous snapshot"]
         );
         assert_eq!(correct.notice, None);
-        assert_eq!(correct.sections[0].title, "1.12.0-latest.115.ccccccc");
+        assert_eq!(correct.sections[0].title, "1.12.0-latest.20261204.183000");
         assert_eq!(correct.sections[0].date_label, build_date_label(DATE));
-        assert_eq!(correct.sections[1].title, "Latest.114.bbbbbbb");
+        assert_eq!(correct.sections[1].title, "Latest.20261204.182820");
         let mut renewed = snapshot.clone();
         renewed.issued_at = DATE + 100;
         assert_eq!(

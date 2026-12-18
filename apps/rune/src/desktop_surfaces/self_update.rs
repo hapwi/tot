@@ -415,10 +415,7 @@ impl ClientUpdateEnvironment {
         self.installed_build_label_for(&snapshot_updates::installed_build())
     }
 
-    pub(super) fn installed_build_date_label(&self) -> Option<String> {
-        self.installed_build_date_label_for(&snapshot_updates::installed_build())
-    }
-
+    #[cfg(test)]
     pub(super) fn installed_build_date_label_for(&self, build: &snapshot_updates::InstalledBuild) -> Option<String> {
         if build.channel != "snapshot" || build.source_dirty {
             return None;
@@ -434,8 +431,9 @@ impl ClientUpdateEnvironment {
         }
         match build.channel.as_str() {
             "release" => format!("{label} · Stable"),
-            "snapshot" => format!("v{}", super::update_notes::latest_label(
+            "snapshot" if !build.source_dirty => format!("v{}", super::update_notes::latest_display_label(
                 Some(&self.app_version), build.sequence, &build.source_commit,
+                snapshot_updates::load_issued_at(&self.channel_state_dir(), &build.source_commit),
             )),
             _ if build.source_dirty => format!("{label} · Local changes"),
             _ => format!("{label} · Build"),
@@ -1001,16 +999,12 @@ pub struct ClientUpdateOffer {
 impl ClientUpdateOffer {
     pub fn display_version(&self) -> String {
         match &self.snapshot {
-            Some(snapshot) => super::update_notes::latest_label(
-                Some(&snapshot.version), Some(snapshot.sequence), &snapshot.source_commit,
+            Some(snapshot) => super::update_notes::latest_display_label(
+                Some(&snapshot.version), Some(snapshot.sequence), &snapshot.source_commit, Some(snapshot.issued_at),
             ),
             None if self.returning_to_stable => format!("{} · Stable", self.version),
             None => self.version.clone(),
         }
-    }
-
-    pub(super) fn build_date_label(&self) -> Option<String> {
-        super::update_notes::build_date_label(self.snapshot.as_ref()?.issued_at)
     }
 
     pub(super) fn same_target(&self, other: &Self) -> bool {

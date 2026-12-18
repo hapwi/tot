@@ -1058,7 +1058,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
             .on_press(|s: &mut State| s.surfaces.toggle_sidebar_update_popover())
             .child(glyph(&icons::UPDATE, 15., c.working))
             .child(label("Update ready", NAV, c.text).max_lines(1).min_w(0.).shrink().grow(1.))
-            .child(label(&format!("v{version}"), META, c.secondary).max_lines(1))
+            .child(label(&format!("v{version}"), META, c.secondary).max_lines(1).max_w(106.).shrink())
             .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary))
     });
     let update = (ready.is_none() && s.surfaces.sidebar_update_visible()).then(|| {
@@ -1156,9 +1156,10 @@ fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
     );
     let card = surface(card, c, 12.)
         .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Start, 8.)
-        .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
+        .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
             if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
                 s.surfaces.close_sidebar_update_popover();
+                tx.focus_when_shown("sidebar-update", true);
                 return true;
             }
             false

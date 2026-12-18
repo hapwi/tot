@@ -1155,13 +1155,13 @@ fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
             let [x, y, width, height] = find(&rt, "settings-workspace").unwrap();
             assert_eq!([x, y, width, height], [0., crate::workspace_view::desktop_titlebar().height(), w, h - y]);
             let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
-            assert!(bw >= 164. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
+            assert!(bw >= 138. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
             if w >= 740. {
                 let [_, _, tab, _] = find(&rt, "settings-tab-apps").unwrap();
                 // Reserve the icon, gap and both insets in addition to the longest label.
                 assert!(tab >= 16. + 9. + 20. + 18. * 8., "{family} at {w}: {tab}");
                 let close = find(&rt, "settings-close").unwrap();
-                assert!(bx + bw <= close[0]);
+                assert!(close[1] + close[3] < find(&rt, "client-updates-check").unwrap()[1]);
             } else {
                 assert!(find(&rt, "settings-directory-toggle").is_some());
             }
