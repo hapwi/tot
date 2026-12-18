@@ -81,6 +81,7 @@ const ACTIVITY_CARD_SLOT: f32 = ACTIVITY_CARD_HEIGHT + 2. * ACTIVITY_CARD_INSET;
 /// Keep the native button inset in sync with the T3 desktop reference (16pt from the left,
 /// 14pt buttons centred in the 52pt band).
 const CHROME_BAND_H: f32 = 52.;
+pub(crate) const SETTINGS_CHROME_BAND_H: f32 = 44.;
 const CHROME_LIGHT_DIAMETER: f32 = 14.;
 const CHROME_LIGHTS_X: f32 = 16.;
 const CHROME_LIGHTS_MID_Y: f32 = CHROME_BAND_H / 2.;
@@ -2372,11 +2373,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         window = window.child(root);
         if s.surfaces.active() == Some(DesktopSurface::Settings) {
             s.browser.voice_overlay(None);
+            let settings_top = if window_band { chrome_y + SETTINGS_CHROME_BAND_H } else { content_y };
             // Keep the workspace mounted so returning preserves the transcript viewport.
             // Its controls, overlays and accessibility tree are unavailable in Settings.
             return col().w_full().h_full()
                 .child(window.inert().a11y_hidden().opacity(0.).opacity_motion(rune::Anim::INSTANT))
-                .child(settings_page(s, &c, window_size, [content_y, right, bottom.max(keyboard), left], reduced_motion))
+                .child(settings_page(s, &c, window_size,
+                    [settings_top, right, bottom.max(keyboard), left], reduced_motion))
                 .children(composer_files::viewer(s, &c, window_size, cx.env().scale));
         }
         let voice_overlay = if !(rail || narrow && s.sidebar) {

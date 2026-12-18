@@ -58,10 +58,10 @@ const GROUPS: &[SettingsGroup] = &[
 const TITLE: TextStyle = TextStyle::new(22., 600.).lh(28.);
 const NAV_TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
 const NAV_WIDTH: f32 = 232.;
-const NARROW_SIDE: f32 = 16.;
-const NARROW_TOP: f32 = 14.;
+const NARROW_SIDE: f32 = 14.;
+const NARROW_TOP: f32 = 10.;
 const WIDE_SIDE: f32 = 12.;
-const WIDE_TOP: f32 = 24.;
+const WIDE_TOP: f32 = 14.;
 const HEADER_HEIGHT: f32 = 36.;
 
 const MEMORY: Icon = hugeicons::BRAIN;
@@ -91,17 +91,16 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
 }
 
 
-fn close_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
+fn done_button<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors, narrow: bool) -> El {
     neutral_focus(row(), c).key("settings-close").h(32.).px(9.).gap(5.).items_center()
         .radius(8.).hover_fill(c.hover).press_fill(c.active)
-        .role("button").label("Back to workspace").help("Back to workspace (Esc)")
+        .role("button").label("Done").help("Return to your workspace (Esc)")
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .child(icon(&icons::CHEVRON_LEFT, 14.).color(c.secondary))
-        .child(txt("Back", LABEL, c.text))
+        .child(txt("Done", LABEL, c.text))
         .on_press_tx(move |root: &mut S, tx| {
             write(root).dismiss_settings();
             tx.instant();
-            tx.focus_when_shown("settings", tx.by_keys());
+            tx.focus_when_shown(if narrow { "message" } else { "settings" }, tx.by_keys());
         })
 }
 
@@ -412,7 +411,7 @@ pub fn settings_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(row().w_full().gap(12.).items_center().min_h(HEADER_HEIGHT)
             .child(title.grow(1.))
-            .children((!narrow).then(|| close_button(write, c))))
+            .children((!narrow).then(|| done_button(write, c, narrow))))
         .child(description);
     let mut content = col().w_full().gap(22.).pt(20.).pb(32.);
 
@@ -439,7 +438,7 @@ pub fn settings_view<S: 'static>(
     };
 
     let page = col().key("settings-page").role("region").label(s.settings_tab.label())
-        .w_full().max_w(760.).grow(1.).min_h(0.).child(heading)
+        .w_full().max_w(820.).grow(1.).min_h(0.).child(heading)
         .child(col().key("settings-scroll").w_full().grow(1.).min_h(0.)
             .scroll(ScrollSpec { stick_bottom: false }).child(content));
 
@@ -449,10 +448,10 @@ pub fn settings_view<S: 'static>(
             txt("Settings", NAV_TITLE, c.text).role("heading").level(1)
         } else {
             neutral_focus(row(), c).key("settings-directory-toggle").h(HEADER_HEIGHT).px(10.).gap(6.).items_center()
-                .role("button").label("All settings").focusable(true).press_on_return().cursor(Cursor::Pointer)
+                .role("button").label("Browse settings sections").focusable(true).press_on_return().cursor(Cursor::Pointer)
                 .radius(8.).hover_fill(c.hover).press_fill(c.active)
-                .child(icon(&icons::CHEVRON_LEFT, 14.).color(c.secondary))
-                .child(txt("All settings", LABEL, c.text))
+                .child(icon(&hugeicons::PANEL_LEFT, 15.).color(c.secondary))
+                .child(txt("Settings", LABEL, c.text))
                 .on_press_tx(move |root: &mut S, tx| {
                     tx.instant();
                     write(root).settings_directory_open = true;
@@ -462,14 +461,14 @@ pub fn settings_view<S: 'static>(
         };
         return surface(write, narrow).px(NARROW_SIDE).pt(NARROW_TOP).gap(12.)
             .child(row().key("settings-nav-narrow").w_full().pl(dock_room).items_center()
-                .child(browse).child(el().grow(1.)).child(close_button(write, c)))
+                .child(browse).child(el().grow(1.)).child(done_button(write, c, narrow)))
             .child(search(s, write, c, narrow))
             .child(if show_directory { directory(s, write, c, narrow) } else { page });
     }
 
     let nav = col().key("settings-nav-sidebar").w(NAV_WIDTH).h_full().min_h(0.)
         .px(WIDE_SIDE).pt(WIDE_TOP).gap(12.).items_start()
-        .fill(c.panel.mix(c.chrome, 0.65)).border_sides([0., 1., 0., 0.], c.edge_soft)
+        .border_sides([0., 1., 0., 0.], c.edge_soft)
         .child(row().px(3.).h(HEADER_HEIGHT).items_center().gap(9.)
             .child(el().size(28., 28.).center().radius(8.).fill(c.card)
                 .border(1., super::ui::hairline(c)).child(icon(&icons::SETTINGS, 15.).color(c.text)))
@@ -480,7 +479,7 @@ pub fn settings_view<S: 'static>(
         .child(row().key("settings-layout").w_full().h_full().min_h(0.)
             .child(nav)
             .child(col().key("settings-main").grow(1.).min_w(0.).h_full().min_h(0.)
-                .px(28.).pt(WIDE_TOP).items_center().child(page)))
+                .px(24.).pt(WIDE_TOP).items_center().child(page)))
 }
 
 #[cfg(test)]

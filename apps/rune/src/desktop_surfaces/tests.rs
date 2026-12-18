@@ -2666,8 +2666,8 @@ fn settings_visual_fixture() {
             payload_is_dir: false,
             verified_summary: "Fixture verified".into(),
         };
-        let mut host_top_without_offer = None;
-        let mut host_top_with_offer = None;
+        let mut download_host_top = None;
+        let mut card_top = None;
         for (label, phase) in [
             ("idle", ClientUpdatePhase::Idle),
             ("checking", ClientUpdatePhase::Idle),
@@ -2716,15 +2716,14 @@ fn settings_visual_fixture() {
             if label == "ready" {
                 assert!(!elements.iter().any(|el| el.text.as_deref().is_some_and(|text| text.contains("Fixture verified"))));
             }
-            let current_top = find("updates-host-card").expect("host card").rect[1];
-            {
-                let host_top = if rt.state.surfaces.desktop_offer_for_notes().is_some() {
-                    &mut host_top_with_offer
-                } else {
-                    &mut host_top_without_offer
-                };
-                assert!((current_top - *host_top.get_or_insert(current_top)).abs() <= 1.,
-                    "the host card must not shift within the same content group for {label} at {width}, got {current_top} vs {host_top:?}");
+            let app = find("client-updates-card").expect("app card").rect;
+            let host = find("updates-host-card").expect("host card").rect;
+            assert!((app[1] - *card_top.get_or_insert(app[1])).abs() <= 1.,
+                "the app controls should stay anchored for {label} at {width}");
+            assert!(host[1] >= app[1] + app[3], "the host never overlaps the app card");
+            if progress.is_some() {
+                assert!((host[1] - *download_host_top.get_or_insert(host[1])).abs() <= 1.,
+                    "download stages must not move the host row at {width}");
             }
             assert!(find("client-updates-install-confirm-box").is_none());
             if let Some(progress) = progress {

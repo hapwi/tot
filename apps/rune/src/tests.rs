@@ -1153,7 +1153,7 @@ fn settings_labels_fit_both_desktop_fonts_and_compact_windows() {
             rt.set_font_families(family, APP_FAMILIES.1);
             settle(&mut rt);
             let [x, y, width, height] = find(&rt, "settings-workspace").unwrap();
-            assert_eq!([x, y, width, height], [0., crate::workspace_view::desktop_titlebar().height(), w, h - y]);
+            assert_eq!([x, y, width, height], [0., crate::workspace_view::SETTINGS_CHROME_BAND_H, w, h - y]);
             let [bx, _, bw, _] = find(&rt, "client-updates-check").unwrap();
             assert!(bw >= 138. && bx >= x && bx + bw <= x + width, "{family} at {w}: {bx} + {bw}");
             if w >= 740. {
@@ -1233,7 +1233,7 @@ fn settings_replaces_the_workspace_without_losing_thread_or_draft() {
 
 #[test]
 fn settings_page_fills_the_window_below_native_chrome() {
-    let band = crate::workspace_view::desktop_titlebar().height();
+    let band = crate::workspace_view::SETTINGS_CHROME_BAND_H;
     for (size, titlebar, revealed_top) in [
         ((1180., 760.), 76., 0.),
         ((495., 420.), 76., 0.),
@@ -1252,6 +1252,15 @@ fn settings_page_fills_the_window_below_native_chrome() {
         let titlebar = find(&rt, "settings-titlebar").unwrap();
         assert_eq!(titlebar, [0., 0., size.0, expected_top]);
     }
+}
+
+#[test]
+fn embedded_settings_keeps_the_phone_safe_area() {
+    let mut s = state("http://127.0.0.1:1", true);
+    s.surfaces.open(desktop_surfaces::DesktopSurface::Settings);
+    let mut rt = Runtime::new(s, view, (390., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert_eq!(find(&rt, "settings-workspace"), Some([0., 6., 390., 754.]));
 }
 
 #[test]
