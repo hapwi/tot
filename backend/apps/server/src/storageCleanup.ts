@@ -642,6 +642,30 @@ const make = Effect.gen(function* () {
       yield* removeEmptyQuarantine(path.dirname(quarantine));
       return null;
     });
+    const readGit = (cwd: string, args: string[]) => git.execute({
+      operation: "StorageCleanup.verifyCheckout", cwd, args,
+    }).pipe(Effect.map(result => result.stdout.trim()));
+    const common = (cwd: string) => readGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    // Local refs belong to a Git common directory. Different projects can use the
+    // same branch name, and two registrations can point at the same repository.
+    const anotherOwner = Effect.fnUntraced(function* (
+      snapshot: { threads: readonly OrchestrationV2ThreadShell[]; projects: readonly { id: string; workspaceRoot: string }[] },
+      checkout: ManagedWorktreeCleanup, commonDir: string, branches: readonly string[],
+    ) {
+      for (const owner of snapshot.threads) {
+        if (checkout.threadIds.includes(owner.id)) continue;
+        if (owner.worktreePath === checkout.path) return true;
+        if (!owner.branch || !branches.includes(owner.branch)) continue;
+        if (owner.projectId === checkout.projectId) return true;
+        const root = snapshot.projects.find(project => project.id === owner.projectId)?.workspaceRoot;
+        if (!root) return true;
+        for (const cwd of new Set([root, owner.worktreePath].filter((dir): dir is string => Boolean(dir)))) {
+          const other = yield* common(cwd).pipe(Effect.flatMap(dir => fs.realPath(dir)), Effect.orElseSucceed(() => null));
+          if (!other || pathKey(other) === pathKey(yield* fs.realPath(commonDir))) return true;
+        }
+      }
+      return false;
+    });
     const finalize = Effect.fnUntraced(function* (workspaceRoot: string, commonDir: string) {
       if (!target) return "missing exact closeout target";
       const saved = JSON.parse(yield* fs.readFileString(journalPath!)) as Journal;
@@ -685,15 +709,8 @@ const make = Effect.gen(function* () {
         )
           return "closeout owner resumed or changed";
       }
-      if (
-        current.threads.some(
-          (shell) =>
-            !targetThreadIds.has(shell.id) &&
-            (shell.worktreePath === target.path ||
-              shell.branch === target.branch ||
-              (saved.retainedBranch !== undefined && shell.branch === saved.retainedBranch)),
-        )
-      )
+      if (yield* anotherOwner(current, target, commonDir,
+        saved.retainedBranch ? [target.branch, saved.retainedBranch] : [target.branch]))
         return "branch or worktree has another owner";
       if (!saved.retainedBranch) {
         const inventory = yield* git.execute({
@@ -897,10 +914,6 @@ const make = Effect.gen(function* () {
           return keep("contains a project checkout");
         if ((yield* fs.stat(path.join(worktreePath, ".git"))).type !== "File")
           return keep("not a linked worktree");
-        const readGit = (cwd: string, args: string[]) => git.execute({
-          operation: "StorageCleanup.verifyCheckout", cwd, args,
-        }).pipe(Effect.map(result => result.stdout.trim()));
-        const common = (cwd: string) => readGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
         const commonDir = yield* common(project.workspaceRoot);
         if (commonDir !== (yield* common(worktreePath))) return keep("worktree belongs to another repository");
         const ownership = yield* readManagedWorktreeOwner((args) => readGit(worktreePath, args));
@@ -912,8 +925,7 @@ const make = Effect.gen(function* () {
           return keep("repository or branch changed");
         const retainedBranch = checkoutBranch === target.branch ? undefined : checkoutBranch;
         const branches = retainedBranch ? [target.branch, retainedBranch] : [target.branch];
-        if (snapshot.threads.some(owner => !targetThreadIds!.has(owner.id) &&
-          owner.branch !== null && branches.includes(owner.branch)))
+        if (yield* anotherOwner(snapshot, target, commonDir, branches))
           return keep("another native thread refers to a checkout branch");
         const remote = yield* git.resolvePrimaryRemoteName(project.workspaceRoot);
         const main = yield* git.resolveDefaultBranchName(project.workspaceRoot, remote);

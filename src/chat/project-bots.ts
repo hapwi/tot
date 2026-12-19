@@ -239,20 +239,25 @@ function countsAsActiveSubagent({ status, paused, heldQueueCount }: Pick<Workspa
   return activeWorkerStatuses.includes(status) && !paused && !(status === "queued" && heldQueueCount);
 }
 
-// Reuse the admission snapshot for direct messages. Include only this lead's
-// live owners. Titles are data, never evidence of authority to resume a hold.
+// Include finished runs with open reviews without counting them as running workers.
 export function activeProjectOwners(store: Pick<Store, "get">, lead: ShellThread, threads: readonly ShellThread[]) {
-  const owners = [];
+  const active = [], reviews = [];
   for (const row of threads) {
     if (row.projectId !== lead.projectId || row.lineage?.relationshipToParent !== "subagent" ||
         row.lineage.parentThreadId !== lead.id) continue;
     const state = workspaceWorkerActivity(store, row);
     if (state.closed || state.attention || state.snooze || state.heldQueueCount || state.paused ||
-        !activeWorkerStatuses.includes(state.status)) continue;
-    owners.push({ threadId: row.id, title: row.title?.slice(0, 120), status: state.status });
-    if (owners.length === 8) break;
+        (row.latestRunId && store.get(`stopped-run:${row.latestRunId}`))) continue;
+    const owner = { threadId: row.id, title: row.title?.slice(0, 120), status: state.status };
+    if (activeWorkerStatuses.includes(state.status)) {
+      active.push(owner);
+      if (active.length === 8) break;
+    } else if (state.status === "completed" && reviews.length < 8) {
+      const open = row.pullRequests?.filter(pr => pr.source !== "stack-dismissed" && pr.snapshot?.state === "open");
+      if (open?.length) reviews.push({ ...owner, openPullRequests: open.slice(0, 4).map(pr => pr.url) });
+    }
   }
-  return owners;
+  return [...active, ...reviews].slice(0, 8);
 }
 
 export function activeSubagentCounts(workers: ReadonlyMap<string, WorkspaceWorker> | null) {

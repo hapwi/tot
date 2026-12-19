@@ -2,7 +2,7 @@ import type { T3 } from "../t3.ts";
 import type { McpResult } from "../shared/worker-mcp.ts";
 import type { Settings } from "../shared/settings.ts";
 import { isRecord } from "../shared/json.ts";
-import { pullRequestIdentity, nativePrReference } from "../pull-requests.ts";
+import { associatePullRequest, pullRequestIdentity, nativePrReference } from "../pull-requests.ts";
 import { releaseEvents } from "../releases.ts";
 import type { Store } from "../store.ts";
 
@@ -47,34 +47,47 @@ export function rememberNativePullRequests(
       .find(Boolean);
   if (result.isError || !threadId || !isRecord(snapshot) || !Array.isArray(snapshot.pullRequests))
     return;
+  rememberWorkerPullRequests(store, {
+    workId, threadId, environmentId: worker.connection()?.environmentId,
+  }, snapshot.pullRequests);
+}
+
+/** Record an accepted link without turning a later read or an unverified URL into ownership. */
+export function rememberWorkerPullRequests(
+  store: Store,
+  owner: { workId: string; environmentId?: string; threadId: string; projectId?: string },
+  references: readonly unknown[],
+) {
+  const { workId, threadId, environmentId } = owner;
   const cards = [...store.get("pull-request-cards", [])];
-  for (const value of snapshot.pullRequests) {
+  let changed = false;
+  for (const value of references) {
     let pr;
     try {
       pr = nativePrReference(value);
     } catch {
       continue;
     }
+    if (pr.source === "stack-dismissed") continue;
     const id = pullRequestIdentity(pr);
     const previous = cards.find((card) => card.id === id);
     const card: Settings["pull-request-cards"][number] = {
-      ...previous,
-      ...pr,
+      // A link receipt is identity evidence. Keep richer details and their observation time.
+      ...(previous?.source === "github_live" ? previous : { ...previous, ...pr }),
+      source: previous?.source ?? "t3_snapshot",
+      checkedAt: previous?.checkedAt ?? new Date().toISOString(),
       id,
       workId: previous?.workId ?? workId,
       linkedThreadId: threadId,
-      linkedEnvironmentId: worker.connection()?.environmentId,
-      checkedAt: new Date().toISOString(),
-      source: "t3_snapshot",
-      checks: null,
-      review: null,
-      mergeState: null,
+      linkedEnvironmentId: environmentId,
+      associations: associatePullRequest(previous, owner),
     };
+    changed = true;
     const index = cards.findIndex((item) => item.id === id);
     if (index < 0) cards.push(card);
     else cards[index] = card;
   }
-  store.set("pull-request-cards", cards);
+  if (changed) store.set("pull-request-cards", cards);
 }
 
 /** Present only recorded references and verified shipment receipts; never infer a shipment. */
@@ -96,8 +109,11 @@ export function showResultCards(
           .get("pull-request-cards", [])
           .filter(
             (pr) =>
-              (!environmentId || pr.linkedEnvironmentId === environmentId) &&
-              (!assignmentWorkId || pr.workId === assignmentWorkId) &&
+              (pr.associations?.length ? pr.associations.some(link =>
+                (!environmentId || link.environmentId === environmentId) &&
+                (!assignmentWorkId || link.workId === assignmentWorkId)) :
+                (!environmentId || pr.linkedEnvironmentId === environmentId) &&
+                (!assignmentWorkId || pr.workId === assignmentWorkId)) &&
               (!url || pr.url === url),
           )
           .slice(-5);

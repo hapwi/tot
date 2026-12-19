@@ -1,3 +1,4 @@
+import { bindActingFor } from "../src/acting-for.ts";
 import { taskMatches } from "../src/shared/task-presentation.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { retainTaskIdentity } from "../src/task-identity.ts";
@@ -666,4 +667,23 @@ test("In flight does not retry ambiguous ownership or clear holds, stops, decisi
   assert.throws(() => manageInFlight(store, [], "regular", routes, command, now), /changed/);
   assert.ok(store.get("stop:login"));
   assert.equal(store.get("task-dismissal:login"), null);
+});
+
+test("a merged request shows its own project bot cleanup across follow-ups without borrowing another task's branch", t => {
+  const { store } = fixture(t);
+  bindActingFor(store, { originId: "login", environmentId: "regular", threadId: "child", route: "child",
+    taskId: "project-task", projectId: "app", dispatch: "project-bot-delegate:project-task" });
+  store.set("pull-request-cards", [{
+    id: "merged", state: "merged", source: "github_live", workId: "login", linkedThreadId: "fix-thread",
+    associations: [{ workId: "login", threadId: "child", environmentId: "regular", projectId: "app" }],
+  }] as never);
+  store.set("managed-closeout-worker-status:regular:child",
+    { outcome: "kept", reason: "Untracked draft", target: { projectId: "app" } });
+  const item = task(store, "login");
+  assert.equal(item.label, "Merged; cleanup pending");
+  assert.deepEqual(item.remaining, [{ title: "Untracked draft", gate: "cleanup" }]);
+  assert.equal(task(store, "fix").pullRequests.length, 0);
+  store.set("managed-closeout-worker-status:regular:child",
+    { outcome: "removed", reason: "Verified", target: { projectId: "app" } });
+  assert.equal(task(store, "login").label, "Merged");
 });

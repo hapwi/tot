@@ -1392,3 +1392,42 @@ for (const delivery of ["launch", "send"])
     assert.deepEqual(store.get("ordered-work"), before);
     assert.equal(store.get("task-lifecycle:readme"), null);
   });
+
+test("PR cards preserve both exact asks across a second worker and repeated observations", (t) => {
+  const { store, chat } = fixture(t);
+  const pr = { host: "github.com", repository: "owner/repo", number: 42,
+    url: "https://github.com/owner/repo/pull/42", state: "open" };
+  for (const workId of ["first", "second", "second"])
+    rememberNativePullRequests(store, chat.worker, workId, "worker-" + workId, {
+      structuredContent: { pullRequests: [pr] },
+    });
+  assert.equal(store.get("pull-request-cards", []).length, 1);
+  for (const workId of ["first", "second", "unrelated"]) {
+    const result = showResultCards(store, chat.worker, "status", { assignmentWorkId: workId });
+    assert.equal(result.pullRequests.length, workId === "unrelated" ? 0 : 1, workId);
+  }
+  assert.deepEqual(store.get("pull-request-cards", [])[0]!.associations?.map(item => item.workId), ["first", "second"]);
+});
+
+test("relinking an existing PR preserves live checks and keeps the host paired with the right ask", t => {
+  const { store } = fixture(t);
+  const pr = { host: "github.com", repository: "owner/repo", number: 8,
+    url: "https://github.com/owner/repo/pull/8" };
+  const original = { ...pr, id: "github.com/owner/repo#8", workId: "one", source: "github_live" as const,
+    checkedAt: "2026-12-01", linkedEnvironmentId: "alpha", linkedThreadId: "same",
+    state: "merged", checks: { passed: 2, total: 2, failed: 0, pending: 0 } };
+  store.set("pull-request-cards", [original]);
+  const connection = (environmentId: string) => ({ connection: () => ({ environmentId }) }) as never;
+  rememberNativePullRequests(store, connection("beta"), "two", "same", {
+    structuredContent: { pullRequests: [{ ...pr, state: "open" }, { ...pr, number: 9, source: "stack-dismissed" }] },
+  });
+  const cards = (host: string, workId: string) => showResultCards(store, connection(host), "display",
+    { assignmentWorkId: workId }).pullRequests;
+  assert.equal(cards("beta", "one").length + cards("alpha", "two").length, 0);
+  assert.equal(cards("alpha", "one").length, 1);
+  const current = cards("beta", "two");
+  assert.equal(current.length, 1);
+  assert.equal(current[0]!.state, "merged");
+  assert.equal(current[0]!.checks?.passed, 2);
+  assert.equal(current[0]!.checkedAt, original.checkedAt);
+});

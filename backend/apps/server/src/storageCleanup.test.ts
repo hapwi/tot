@@ -1208,7 +1208,7 @@ it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra
   })),
 );
 
-it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "pinned", "held", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "ignored-build-output", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"] as const)(
+it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "pinned", "held", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "ignored-build-output", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "separate-repo", "same-repo-alias", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"] as const)(
   "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -1230,6 +1230,20 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
     if (scenario === "unrelated") {
       yield* f.command(f.repo, ["worktree", "add", "-b", "unrelated", `${f.worktree}-other`]);
       owners.push({ ...other, branch: "unrelated", worktreePath: `${f.worktree}-other` });
+    }
+    if (scenario === "separate-repo" || scenario === "same-repo-alias") {
+      const directory = f.repo + "-second";
+      if (scenario === "separate-repo") {
+        yield* f.command(f.repo, ["init", "-b", "feature", directory]);
+        yield* f.fs.writeFileString(directory + "/draft", "other project");
+        yield* f.fs.writeFileString(f.repo + "/.git/info/exclude", "node_modules/\n");
+        yield* f.fs.makeDirectory(f.worktree + "/node_modules");
+        yield* f.fs.writeFileString(f.worktree + "/node_modules/cache", "x".repeat(1024 * 1024));
+      } else {
+        yield* f.command(f.repo, ["worktree", "add", "--detach", directory]);
+      }
+      f.setProjectRoots([f.repo, directory]);
+      owners.push({ ...other, projectId: ProjectId.make("project-2"), worktreePath: null });
     }
     if (scenario === "completed-unsettled") owners[0] = { ...root, settledAt: null };
     if (scenario === "running" || scenario === "discard-running") owners[0] = { ...root, status: "running", activeRunId: RunId.make("new-run") };
@@ -1298,11 +1312,15 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
       deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) as [ThreadId, ...ThreadId[]] : [root.id],
       ...(scenario.startsWith("discard-") ? { discardLocalChanges: true } : {}) });
-    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "clean", "completed-unsettled", "idle-session", "unrelated", "squash", "squash-main-advanced", "ignored-build-output"].includes(scenario);
+    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "clean", "completed-unsettled", "idle-session", "unrelated", "separate-repo", "squash", "squash-main-advanced", "ignored-build-output"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
     expect(report.entries[0]?.outcome, report.entries[0]?.reason).toBe(removed ? "removed" : scenario === "late-ref" ? "failed" : "kept");
     expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe(removed ? "" : scenario === "late-ref" ? "feature" : "+ feature");
+    if (scenario === "separate-repo") {
+      expect(yield* f.fs.readFileString(f.repo + "-second/draft")).toBe("other project");
+      expect(report.bytesFreed).toBeGreaterThanOrEqual(1024 * 1024);
+    }
     if (scenario === "unrelated") expect(yield* f.fs.exists(`${f.worktree}-other`)).toBe(true);
     expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(primaryHead);
     if (scenario === "archived-handoff")

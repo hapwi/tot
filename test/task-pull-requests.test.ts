@@ -252,3 +252,21 @@ test("Tot Chat lists its own thread's links and records a new one through T3's s
   await run("link", existing);
   assert.equal(commands.length, 5, "multiple children are never guessed from the task name");
 });
+
+test("unlinking the last explicit task keeps a separate worker's accepted link", async t => {
+  const f = fixture(t);
+  await f.run({ action: "link", taskId: "first", url: url(7) });
+  f.store.set("pull-request-cards", [{
+    id: "github.com/owner/repo#7", workId: "first", linkedThreadId: "tot-thread",
+    associations: [
+      { workId: "first", threadId: "tot-thread", environmentId: "tot-env" },
+      { workId: "second", threadId: "worker", environmentId: "tot-env" },
+    ],
+  }] as never);
+  await f.run({ action: "unlink", taskId: "first", url: url(7) });
+  const card = f.store.get("pull-request-cards", [])[0];
+  assert.equal(card?.workId, "second");
+  assert.equal(card?.linkedThreadId, "worker");
+  assert.equal(card?.linkedEnvironmentId, "tot-env");
+  assert.deepEqual(card?.associations?.map(link => link.workId), ["second"]);
+});

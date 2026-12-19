@@ -3,16 +3,29 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 type Run = (command: string, args: string[]) => Promise<string>;
 
+const runIn = (root: string): Run => async (command, args) =>
+  (await execute(command, args, { cwd: root, timeout: 20000, maxBuffer: 1024 * 1024 })).stdout.trim();
+
+/** Verify fetch and push identify one GitHub repository without contacting the remote. */
+export async function verifiedGitHubOrigin(root: string, run: Run = runIn(root)) {
+  const git = (...args: string[]) => run("git", ["--no-optional-locks", "-C", root, ...args]);
+  const pattern = /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/;
+  const repo = pattern.exec(await git("remote", "get-url", "--push", "--all", "origin"))?.[1];
+  if (!repo)
+    throw new Error("Remote cleanup requires a verified GitHub origin; other remotes are retained.");
+  const fetchRepo = pattern.exec(await git("remote", "get-url", "origin"))?.[1];
+  if (fetchRepo?.toLowerCase() !== repo.toLowerCase())
+    throw new Error("Fetch and push destinations differ; remote branch retained.");
+  return repo;
+}
+
 /** Only a selected delivered remote ref whose exact head was merged into the live default. */
 export async function cleanupRemoteBranch(
   root: string,
   branch: string,
   expectedHead: string,
   assertCurrent: () => void | Promise<void>,
-  run: Run = async (command, args) =>
-    (
-      await execute(command, args, { cwd: root, timeout: 20000, maxBuffer: 1024 * 1024 })
-    ).stdout.trim(),
+  run: Run = runIn(root),
   ownedRemoteRepository?: string,
 ) {
   if (
@@ -23,19 +36,7 @@ export async function cleanupRemoteBranch(
   )
     throw new Error("Choose an exact branch and inspected head.");
   const git = (...args: string[]) => run("git", ["--no-optional-locks", "-C", root, ...args]);
-  const url = await git("remote", "get-url", "--push", "--all", "origin");
-  const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/.exec(url);
-  if (!match)
-    throw new Error(
-      "Remote cleanup requires a verified GitHub origin; other remotes are retained.",
-    );
-  const fetchUrl = await git("remote", "get-url", "origin");
-  const fetchMatch = /^(?:https:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/.exec(
-    fetchUrl,
-  );
-  if (fetchMatch?.[1]?.toLowerCase() !== match[1]?.toLowerCase())
-    throw new Error("Fetch and push destinations differ; remote branch retained.");
-  const repo = match[1]!;
+  const repo = await verifiedGitHubOrigin(root, run);
   if (ownedRemoteRepository !== undefined && ownedRemoteRepository !== repo.toLowerCase())
     throw new Error("The push destination changed after Tot created this branch.");
   const gh = (...args: string[]) => run("gh", [...args, "--repo", repo]);

@@ -57,6 +57,39 @@ export function bindActingFor(
   return value;
 }
 
+/** Accepted project delegations and follow-ups, including intervening runs on a reused worker. */
+export function projectWorkerBindings(store: Pick<Store, "db">, environmentId: string, projectId?: string) {
+  const rows = store.db.prepare(`
+    SELECT value FROM settings
+    WHERE key GLOB 'acting-for:*'
+      AND json_extract(value, '$.environmentId') = ?
+      AND json_extract(value, '$.route') = 'child'
+      AND json_extract(value, '$.dispatch') GLOB 'project-bot-delegate:*'
+      AND (? IS NULL OR json_extract(value, '$.projectId') = ?)
+    ORDER BY rowid
+  `).all(environmentId, projectId ?? null, projectId ?? null);
+  return rows.map(row => JSON.parse(String(row.value)) as ActingFor)
+    .filter(owner => owner.projectId && owner.originId && owner.threadId);
+}
+
+/** A steer can replace the active run binding. Its earlier accepted asks are history only. */
+export function projectWorkerHistory(store: Pick<Store, "db">, environmentId: string, projectId: string) {
+  const history = store.db.prepare(`
+    SELECT owner.value FROM settings AS s, json_each(s.value) AS owner
+    WHERE s.key GLOB 'request-owners:*'
+      AND json_extract(owner.value, '$.environmentId') = ?
+      AND json_extract(owner.value, '$.projectId') = ?
+      AND json_extract(owner.value, '$.route') = 'child'
+      AND json_extract(owner.value, '$.dispatch') GLOB 'project-bot-delegate:*'
+    ORDER BY s.rowid, owner.key
+  `).all(environmentId, projectId).map(row => JSON.parse(String(row.value)) as ActingFor);
+  // The inverse index is bounded per request. Keep the original receipts as well.
+  const unique = new Map<string, ActingFor>();
+  for (const owner of [...history, ...projectWorkerBindings(store, environmentId, projectId)])
+    unique.set(JSON.stringify([owner.originId, owner.threadId, owner.runId, owner.taskId]), owner);
+  return [...unique.values()].sort((a, b) => String(a.boundAt).localeCompare(String(b.boundAt)));
+}
+
 /**
  * The exact owners that accepted work for a request, newest last. Each entry names its route,
  * environment, thread, run or message and project, so a follow-up continues that owner instead of

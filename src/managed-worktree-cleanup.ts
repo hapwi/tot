@@ -4,21 +4,14 @@ import { T3ChatClient } from "./chat/t3-client.ts";
 import type { ManagedWorktreeCleanup } from "./shared/managed-worktree-cleanup.ts";
 import { taskReview, taskCleanups } from "./task-lifecycle.ts";
 import { continuationGate } from "./autonomous-coordination.ts";
-import { cleanupRemoteBranch } from "./remote-branch-cleanup.ts";
-import type { ActingFor } from "./acting-for.ts";
+import { cleanupRemoteBranch, verifiedGitHubOrigin } from "./remote-branch-cleanup.ts";
+import { projectWorkerBindings, type ActingFor } from "./acting-for.ts";
 
 /** Project-bot children use native delegation receipts, not the top-level worker list. */
 export function projectBotCleanupOwners(store: Store, environmentId: string | undefined) {
   const owners = new Map<string, ActingFor[]>();
   if (!environmentId) return owners;
-  const rows = store.db
-    .prepare(
-      "SELECT value FROM settings WHERE key GLOB 'acting-for:*' AND json_extract(value, '$.environmentId') = ? AND json_extract(value, '$.route') = 'child' AND json_extract(value, '$.dispatch') GLOB 'project-bot-delegate:*'",
-    )
-    .all(environmentId);
-  for (const row of rows) {
-    const owner = JSON.parse(String(row.value)) as ActingFor;
-    if (!owner.projectId || !owner.originId || !owner.threadId) continue;
+  for (const owner of projectWorkerBindings(store, environmentId)) {
     const group = owners.get(owner.originId);
     if (group) group.push(owner);
     else owners.set(owner.originId, [owner]);
@@ -75,22 +68,27 @@ export async function cleanupManagedRemoteBranch(
       )
     )
       throw new Error("The project root changed; remote branch retained.");
-    if (
-      [...current.threads, ...current.archivedThreads].some(
-        (thread) =>
-          thread.branch === target.branch ||
-          thread.worktreePath === target.path ||
-          (target.threadIds.includes(thread.id) &&
-            (thread.pinnedAt ||
-              thread.activeRunId ||
-              thread.pendingRuntimeRequest ||
-              thread.pendingBackgroundTasks?.length ||
-              thread.settledOverride === "active")),
-      )
-    )
-      throw new Error(
-        "A native thread still uses this branch or checkout; remote branch retained.",
-      );
+    const conflict = "A native thread still uses this branch or checkout; remote branch retained.";
+    const checked = new Set<string>();
+    for (const thread of [...current.threads, ...current.archivedThreads]) {
+      const owner = target.threadIds.includes(thread.id);
+      if (thread.worktreePath === target.path ||
+          (owner && (thread.pinnedAt || thread.activeRunId || thread.pendingRuntimeRequest ||
+            thread.pendingBackgroundTasks?.length || thread.settledOverride === "active")))
+        throw new Error(conflict);
+      if (thread.branch !== target.branch) continue;
+      if (!ownedRemoteRepository || owner || thread.projectId === target.projectId) throw new Error(conflict);
+      const other = current.projects.find(entry => entry.id === thread.projectId);
+      if (!other?.workspaceRoot) throw new Error(conflict);
+      // Branch names only collide on the same remote. Unknown destinations remain protected.
+      for (const root of [other.workspaceRoot, thread.worktreePath]) {
+        if (!root || checked.has(root)) continue;
+        const repo = await verifiedGitHubOrigin(root).catch(() => null);
+        if (!repo || repo.toLowerCase() === ownedRemoteRepository.toLowerCase()) throw new Error(conflict);
+        checked.add(root);
+      }
+    }
+    assertOwners();
   };
   await verifyBindings();
   return remove(
@@ -247,11 +245,32 @@ export async function cleanupManagedWorktree(store: Store, target: ManagedWorktr
         ...pending.filter((item) => !sameCheckout(item)),
         { environmentId, target },
       ]);
-    return await client.request(
+    const report = await client.request(
       "server.runStorageCleanup",
       { worktree: target },
       { mutation: true, timeoutMs: 300000 },
     );
+    const entry = report.entries.find(item => item.path === target.path);
+    if (entry && (entry.outcome === "removed" || /^worktree removed;/i.test(entry.reason))) {
+      // Main, project bots and the background sweep all retire the worker as soon as
+      // native removal is confirmed. Never reuse its checkout while remote cleanup waits.
+      const localRemoved = entry.outcome === "removed";
+      const pendingRemote = localRemoved && Boolean(entry.ownedRemoteRepository);
+      const checkedAt = Date.now();
+      store.transaction(() => {
+        for (const id of target.threadIds) {
+          store.set(`merged-worker-closeout:${environmentId}:${id}`, { target, checkedAt });
+          store.set(`managed-closeout-worker-status:${environmentId}:${id}`, {
+            target, checkedAt, localRemoved,
+            outcome: pendingRemote ? "kept" : entry.outcome,
+            reason: pendingRemote ? "Remote branch cleanup pending." : entry.reason,
+            localReason: entry.reason, ownedRemoteRepository: entry.ownedRemoteRepository,
+            ...(localRemoved && entry.bytes != null ? { bytesFreed: entry.bytes } : {}),
+          });
+        }
+      });
+    }
+    return report;
   } finally {
     client.close();
   }

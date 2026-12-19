@@ -149,7 +149,7 @@ const DELEGATED_HANDOFF =
 const worktreeCleanupTool = {
   name: "tot_worktree_cleanup",
   description:
-    "After verifying a finished worker's integration, offer an inline Yes/No card. Use auto for integrated worktrees covered by an approved cleanup plan or a quick one-off with one worker. If a separate project thread hosts the integration checkout, pass its exact thread ID.",
+    "Retire a completed worker's verified checkout. A merged PR or settled worker defaults to automatic cleanup. Use auto true for other approved integrated work and false for a decision card. A deferred result keeps the checkout and explains why. Pass integrationThreadId for a separate integration checkout.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1369,14 +1369,19 @@ export class NativeMcp {
       )
         throw new Error("Worktree cleanup needs the active project request.");
       const family = new Set(projectBotRuns(projection, origin.id).map((item) => item.id));
-      const workers = projection.subagents.filter(
-        (item) => item.origin === "app_owned" && item.runId && family.has(item.runId),
-      );
-      if (
-        typeof args.threadId !== "string" ||
-        !workers.some((item) => item.childThreadId === args.threadId && item.status === "completed")
-      )
-        throw new Error("Choose a completed worker from this project request.");
+      const worker = projection.subagents.find(item => item.origin === "app_owned" &&
+        item.childThreadId === args.threadId && item.status === "completed");
+      if (!worker || typeof args.threadId !== "string")
+        throw new Error("Choose a completed worker owned by this project bot.");
+      // A later request can retry the same routine closeout as the automatic sweep.
+      // It cannot borrow a different request's local integration or discard authority.
+      const previousRequest = !worker.runId || !family.has(worker.runId);
+      if (previousRequest) {
+        const receipt = actingFor(this.chat.store, { environmentId, threadId: args.threadId });
+        if (!receipt || receipt.stopped || receipt.route !== "child" || receipt.taskId !== worker.id ||
+            receipt.projectId !== projection.thread.projectId || args.integrationThreadId || args.auto === false)
+          throw new Error("Choose this request's worker or a settled assignment from this project bot.");
+      }
       const result = await this.worktreeCleanup.offer(
         {
           sessionId,
@@ -1388,7 +1393,8 @@ export class NativeMcp {
           threadId: args.threadId,
           integrationThreadId:
             typeof args.integrationThreadId === "string" ? args.integrationThreadId : undefined,
-          auto: args.auto === true,
+          auto: typeof args.auto === "boolean" ? args.auto : undefined,
+          previousRequest,
         },
         assertCurrent,
       );
