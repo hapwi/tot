@@ -59,7 +59,13 @@ export function readExactPullRequest(
 export async function readTotPullRequest(
   chat: Pick<T3ChatCoordinator, "store" | "rpc">,
   input: Record<string, unknown>,
-  scope: { environmentId: string; projectId?: string; linkedUrl?: string },
+  scope: {
+    environmentId: string;
+    projectId?: string;
+    workspaceRoot?: string;
+    linkedUrl?: string;
+    bindRepository?: (canonicalKey: string) => void;
+  },
   guard: () => void,
 ) {
   const url = input.url ?? (input.number === undefined ? scope.linkedUrl : undefined);
@@ -91,12 +97,14 @@ export async function readTotPullRequest(
   verify();
   const candidates = (await chat.rpc.projectSnapshot()).filter((project) =>
     !project.deletedAt && projectAuthorized(chat.store, project.id, environmentId) &&
+    (scope.workspaceRoot === undefined || scope.workspaceRoot === project.workspaceRoot) &&
     (requested !== undefined ? project.id === requested : locator && repoOf(project) === locator));
   verify();
   const project = candidates.length === 1 ? candidates[0] : null;
   const repo = project && repoOf(project);
   if (!project || !repo || (locator && repo !== locator))
     throw new Error("Choose the exact registered project that owns this pull request.");
+  scope.bindRepository?.(repo);
   const [host, ...path] = repo.split("/");
   const ref = { projectId: project.id, host: host!, repository: path.join("/"), number };
   const current = () => {

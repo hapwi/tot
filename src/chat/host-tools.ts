@@ -1,4 +1,7 @@
 import { readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
+import { projectAuthorized } from "../connections.ts";
+import { projectRoutineScope } from "./project-routines.ts";
+import { readRoutinePrSnapshots, routinePrSnapshotsTool } from "./routine-pr-snapshots.ts";
 import { projectBoard, projectBoardTool } from "./project-board.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -23,6 +26,7 @@ export const hostTools: McpTool[] = [
   projectPullRequestsTool,
   projectBoardTool,
   readPullRequestTool,
+  routinePrSnapshotsTool,
   {
     name: "tot_hosts",
     description:
@@ -162,6 +166,37 @@ export async function callHostTool(
     return readTotPullRequest(chat, input, {
       environmentId: session.environmentId, projectId: receipt.routineScope?.projectId,
     }, assertCurrent);
+  if (name === routinePrSnapshotsTool.name) {
+    const projectId = receipt.routineScope?.projectId;
+    const scope = projectRoutineScope(chat.store, work.id);
+    const runId = work.run_id;
+    const activeInput = session.activeInputId;
+    if (!projectId || !activeInput || !scope || scope.occurrenceId !== work.id ||
+        scope.target.projectId !== projectId || scope.target.environmentId !== session.environmentId)
+      throw new Error("Only a saved project routine can batch PR snapshots. Use tot_pr_read for other reads.");
+    const { routineId } = scope;
+    const { workspaceRoot } = scope.target;
+    const assertBatchCurrent = () => {
+      assertCurrent();
+      const active = chat.session();
+      const liveReceipt = chat.store.get(`provider-input:${activeInput}`);
+      const liveScope = projectRoutineScope(chat.store, work.id);
+      if (active?.activeInputId !== activeInput || active.environmentId !== session.environmentId ||
+          liveReceipt?.phase !== "accepted" || liveReceipt.kind !== "tool-result" ||
+          liveReceipt.sessionId !== session.id || liveReceipt.runId !== runId ||
+          liveReceipt.workId !== work.id || liveReceipt.routineScope?.projectId !== projectId ||
+          chat.store.get(`work-kind:${work.id}`) !== "routine-control" ||
+          liveScope?.occurrenceId !== work.id || liveScope.routineId !== routineId ||
+          liveScope.target.projectId !== projectId || liveScope.target.environmentId !== session.environmentId ||
+          liveScope.target.workspaceRoot !== workspaceRoot ||
+          !projectAuthorized(chat.store, projectId, session.environmentId)) {
+        throw new Error("The exact project routine is no longer current.");
+      }
+    };
+    return readRoutinePrSnapshots(chat, input, {
+      environmentId: session.environmentId, projectId, workspaceRoot,
+    }, assertBatchCurrent);
+  }
   if (name === projectBoardTool.name) {
     if (receipt.routineScope?.projectId && input.projectId !== receipt.routineScope.projectId)
       throw new Error("This routine is scoped to its saved project.");

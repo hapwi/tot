@@ -132,7 +132,7 @@ fn page_description(tab: SettingsTab) -> &'static str {
         SettingsTab::Appearance => "Make threads, themes and motion feel right for you.",
         SettingsTab::Projects => "Manage the folders and repositories Tot works in.",
         SettingsTab::Personas => "Set up specialist agents you can call into a conversation.",
-        SettingsTab::Routines => "Schedule work you want Tot to run later or on a regular basis.",
+        SettingsTab::Routines => "Automate work on a schedule or when an event happens.",
         SettingsTab::Hapstack => "Configure the reusable tools and workflows available to Tot.",
         SettingsTab::Providers => "Connect providers and choose models for Tot, workers and live voice.",
         SettingsTab::Apps => "Manage provider plugins and connect MCP servers.",

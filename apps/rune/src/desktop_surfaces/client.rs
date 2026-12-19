@@ -591,9 +591,9 @@ impl DesktopClient {
             return Err("Read access is required.".into());
         }
         let path = if force {
-            "/api/routines?includeHistory=1&refresh=1"
+            "/api/routines?view=summary&refresh=1"
         } else {
-            "/api/routines?includeHistory=1"
+            "/api/routines?view=summary"
         };
         self.get_json(path)
     }

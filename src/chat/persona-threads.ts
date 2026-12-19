@@ -19,6 +19,7 @@ import type { ChatCommand, ChatMessage, ChatProjection } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
+import { routineProviderInput } from "./routine-trigger-facts.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { ProjectWorkFeed } from "./project-work-feed.ts";
@@ -675,7 +676,7 @@ export class PersonaThreads {
         try {
           sent = await this.send(
             run.actAs!,
-            `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). Post the result in this conversation. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
+            `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). Post the result in this conversation. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${routineProviderInput(run).prompt}`,
             source,
             run.sourceWorkId,
             [],

@@ -1,7 +1,7 @@
 //! Workspace settings pages: Projects, Personas, Routines, and Hapstack.
 
 use super::DesktopSurfacesState;
-use super::models::HapstackKind;
+use super::models::{HapstackKind, RoutineEntry};
 use super::ui::{
     BODY, LABEL, META, SETTINGS_HEADING, badge_pill, banner, settings_group, confirm_bar, danger_button,
     external_url_button, icon_button, input_field, primary_button, secondary_button, segment,
@@ -855,12 +855,12 @@ fn schedule_summary(schedule: Option<&serde_json::Value>) -> Option<String> {
     let schedule = schedule?;
     let kind = schedule.get("type")?.as_str()?;
     Some(match kind {
-        "once" => "Once".into(),
+        "once" => "One-time schedule".into(),
         "interval" => {
             let ms = schedule.get("everyMs")?.as_u64()?;
             let mins = ms / 60_000;
             match mins {
-                0 => "Every minute".into(),
+                0 => format!("Every {} sec", ms.div_ceil(1_000)),
                 m if m % 1_440 == 0 => if m == 1_440 { "Every day".into() } else { format!("Every {} days", m / 1_440) },
                 m if m % 60 == 0 => if m == 60 { "Every hour".into() } else { format!("Every {} hours", m / 60) },
                 m => format!("Every {m} min"),
@@ -882,12 +882,73 @@ fn schedule_summary(schedule: Option<&serde_json::Value>) -> Option<String> {
             };
             format!("{when} at {at}")
         }
-        "event" => {
-            let event = schedule.get("event").and_then(|v| v.as_str()).unwrap_or("event");
-            format!("On {}", event.replace(['-', '_'], " "))
-        }
-        "provider_reset" => "After a usage reset".into(),
+        "event" => match schedule.get("event").and_then(|v| v.as_str()) {
+            Some("github-push") => "GitHub push",
+            Some("github-issues") => "GitHub issue",
+            Some("ci-failed") => "CI failure",
+            Some("review-changed") => "PR review change",
+            Some("conflict") => "PR merge conflict",
+            Some("pr-state") => "PR state change",
+            Some("webhook") => "Webhook",
+            _ => "Event trigger",
+        }.into(),
+        "provider_reset" => "Provider usage reset".into(),
         _ => return None,
+    })
+}
+
+fn routine_eligibility(routine: &RoutineEntry, now: i64) -> Option<(String, Option<String>, bool)> {
+    let kind = routine.schedule.as_ref()?.get("type")?.as_str()?;
+    if kind == "event" {
+        if let Some(next) = routine.next_event_at.as_deref()
+            && utc_seconds(next).is_some_and(|at| at > now)
+            && let Some(when) = relative(next, now)
+        {
+            return Some((format!("Daily limit · New events eligible {when}"), Some(next.to_owned()), false));
+        }
+        return Some(("On the next matching event".into(), None, false));
+    }
+
+    let (next_label, due, unknown) = match kind {
+        "file_watch" => ("Next file check", "File check due", "Next file check not reported"),
+        "provider_reset" => ("Estimated run after reset", "Reset check due", "Waiting for a reset estimate"),
+        "once" | "fixed_time" | "interval" => ("Next scheduled run", "Scheduled run due", "No upcoming run reported"),
+        _ => return None,
+    };
+    if let Some(next) = routine.next_run_at.as_deref()
+        && let Some(at) = utc_seconds(next)
+    {
+        let label = if at <= now {
+            due.to_owned()
+        } else {
+            format!("{next_label}: {}", relative(next, now)?)
+        };
+        return Some((label, Some(next.to_owned()), false));
+    }
+    let label = if kind == "once" && matches!(
+        routine.last_run_status.as_deref(),
+        Some("succeeded" | "failed" | "cancelled" | "skipped"),
+    ) {
+        "No further runs scheduled"
+    } else {
+        unknown
+    };
+    Some((label.into(), None, false))
+}
+
+fn routine_issue(routine: &RoutineEntry) -> Option<(&'static str, bool)> {
+    let code = routine.watch_error_code.as_deref().or(routine.last_run_error_code.as_deref());
+    Some(match code {
+        Some("missed_schedule") => ("The host missed the scheduled window.", true),
+        Some("daily_limit") => ("The daily trigger limit was reached.", false),
+        Some("active_run") => ("Another run was already active.", false),
+        Some("grouped_event") => ("This event was grouped with a pending run.", false),
+        Some("watch_unavailable") => ("Check that the watched project is available.", true),
+        Some("watch_read") => ("The host could not read a watched file.", true),
+        Some("unconfirmed") => ("The host could not verify this run.", true),
+        Some(_) => ("The host reported an error.", true),
+        None if routine.legacy_has_error => ("The host reported an error.", true),
+        None => return None,
     })
 }
 
@@ -900,6 +961,7 @@ fn run_outcome(status: &str) -> Option<(&'static str, bool)> {
         "running" => ("Running now", false),
         "pending" => ("Run pending", false),
         "unconfirmed" => ("Last run unconfirmed", true),
+        "never" => ("Hasn’t run yet", false),
         _ => return None,
     })
 }
@@ -919,7 +981,7 @@ pub fn settings_routines_body<S: 'static>(
         .map_or(0, |d| d.as_secs() as i64);
 
     body = body.child(row().w_full().flex_wrap().gap(12.).items_center()
-        .child(collection_heading("Scheduled routines", "Manage prompts Tot runs for you. To set up a new routine, ask Tot in chat.",
+        .child(collection_heading("Run status", "To set up a routine, ask Tot in chat.",
             s.routines_data.as_ref().map(|data| data.routines.len()), c).min_w(172.))
         .child(super::ui::refresh_button(
             "routines-refresh", "Refresh routines", busy, c,
@@ -931,7 +993,7 @@ pub fn settings_routines_body<S: 'static>(
             body = body.child(txt("Loading routines…", BODY, c.secondary).role("status"));
         } else {
             body = body.child(empty_collection(&crate::hugeicons::CALENDAR_CLOCK, "Routines aren’t available",
-                "Refresh to try loading scheduled prompts from this host again.", c));
+                "Refresh to try loading routines from this host again.", c));
         }
         return body;
     };
@@ -979,38 +1041,52 @@ pub fn settings_routines_body<S: 'static>(
             .child(txt(&routine.title, LABEL, c.text).max_lines(1).shrink().min_w(0.))
             .child(row().child(status));
 
-        let mut facts = row().w_full().flex_wrap().gap(8.).items_center();
-        let mut parts: Vec<(String, Option<String>, bool)> = Vec::new();
-        if let Some(when) = schedule_summary(routine.schedule.as_ref()) {
-            parts.push((when, routine.time_zone.clone(), false));
+        let mut triggers: Vec<(String, Option<String>, bool)> = Vec::new();
+        if let Some(trigger) = schedule_summary(routine.schedule.as_ref()) {
+            triggers.push((format!("Automatic · {trigger}"), None, false));
             if routine.schedule.as_ref().and_then(|s| s.get("type")?.as_str()) == Some("fixed_time")
                 && let Some(zone) = &routine.time_zone
             {
-                parts.push((zone.clone(), None, false));
+                triggers.push((zone.clone(), None, false));
             }
+        } else {
+            triggers.push(("Trigger not reported".into(), None, false));
         }
-        parts.push((format!("Runs as {owner}"), None, false));
-        if !is_paused && let Some(next) = routine.next_run_at.as_deref() {
-            if let Some(when) = relative(next, now) {
-                parts.push((format!("Next: {when}"), Some(next.to_owned()), false));
-            }
-        } else if !is_paused && routine.schedule.as_ref().and_then(|s| s.get("type")?.as_str()) != Some("event") {
-            parts.push(("Next run pending".into(), None, false));
+        triggers.push((format!("Runs as {owner}"), None, false));
+        let mut parts = Vec::new();
+        if !is_paused && let Some(eligibility) = routine_eligibility(routine, now) {
+            parts.push(eligibility);
         }
         if let Some((outcome, warn)) = routine.last_run_status.as_deref().and_then(run_outcome) {
-            let ago = routine.last_run_at.as_deref().and_then(|at| relative(at, now));
-            let text = ago.map_or_else(|| outcome.to_owned(), |ago| format!("{outcome} {ago}"));
-            parts.push((text, routine.last_run_at.clone(), warn));
+            let at = routine.last_run_at.as_deref().filter(|at| utc_seconds(at).is_some_and(|sec| sec <= now));
+            let ago = at.and_then(|at| relative(at, now));
+            let timed = !matches!(routine.last_run_status.as_deref(), Some("pending" | "running" | "never"));
+            let label = match (timed, ago) {
+                (true, Some(ago)) => format!("{outcome} {ago}"),
+                _ => outcome.to_owned(),
+            };
+            parts.push((label, at.map(str::to_owned), warn));
         }
-        for (part, help, warn) in parts {
-            let mut node = txt(&part, META, if warn { c.waiting } else { c.secondary }).max_lines(1).min_w(0.);
-            if let Some(help) = help {
-                node = node.help(help);
+        if let Some(prior) = routine.continued_from.as_ref()
+            && utc_seconds(&prior.finished_at).is_some_and(|at| at <= now)
+        {
+            parts.push(("Continued from previous run".into(), Some(prior.finished_at.clone()), false));
+        }
+        let mut details = col().grow(1.).shrink().min_w(0.).gap(5.).child(title);
+        for line in [triggers, parts].into_iter().filter(|line| !line.is_empty()) {
+            let mut facts = row().w_full().flex_wrap().gap(10.).items_center();
+            for (part, help, warn) in line {
+                let mut node = txt(&part, META, if warn { c.waiting } else { c.secondary }).wrap().min_w(0.);
+                if let Some(help) = help {
+                    node = node.help(help);
+                }
+                facts = facts.child(node);
             }
-            facts = facts.child(node);
+            details = details.child(facts);
         }
-
-        let mut details = col().grow(1.).shrink().min_w(0.).gap(6.).child(title).child(facts);
+        if let Some((issue, warn)) = routine_issue(routine) {
+            details = details.child(txt(issue, META, if warn { c.waiting } else { c.secondary }).w_full().wrap());
+        }
         if !is_editing && !routine.prompt.trim().is_empty() {
             details = details.child(
                 txt(&routine.prompt, META, c.secondary).w_full().wrap().max_lines(2).mt(2.).help(routine.prompt.clone()),

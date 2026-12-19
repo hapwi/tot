@@ -209,7 +209,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
             ),
             (
                 "GET",
-                "/api/routines?includeHistory=1",
+                "/api/routines?view=summary",
                 None,
                 r#"{"owner":"tot","routines":[{"id":"r1","title":"Morning check","prompt":"Summarize","status":"active"}]}"#,
             ),
@@ -3734,4 +3734,82 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
     }
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn routine_settings_explain_triggers_eligibility_and_safe_outcomes() {
+    use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+    let now = OffsetDateTime::now_utc();
+    let past = (now - Duration::minutes(4)).format(&Rfc3339).unwrap();
+    let next = (now + Duration::minutes(19)).format(&Rfc3339).unwrap();
+    let shortly = (now + Duration::minutes(1)).format(&Rfc3339).unwrap();
+    let previous = (now - Duration::minutes(9)).format(&Rfc3339).unwrap();
+    let output = std::env::var_os("TOT_ROUTINE_CAPTURES").map(std::path::PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+
+    for (width, height, dark) in [(1320, 940, true), (760, 900, true), (420, 860, false)] {
+        let mut surfaces = populated_settings();
+        surfaces.settings_tab = SettingsTab::Routines;
+        surfaces.routines_data = Some(serde_json::from_value(serde_json::json!({
+            "owner": "tot",
+            "routines": [
+                { "id": "fixed", "title": "Morning project brief", "enabled": true,
+                  "schedule": { "type": "fixed_time", "timeOfDay": "09:00" }, "timeZone": "America/Phoenix",
+                  "nextRunAt": next, "lastRunAt": past, "lastRunStatus": "succeeded" },
+                { "id": "interval", "title": "Check preview build", "enabled": true,
+                  "schedule": { "type": "interval", "everyMs": 300_000 },
+                  "nextRunAt": shortly, "lastRunAt": past, "lastRunStatus": "succeeded",
+                  "continuedFrom": { "id": "private-run-id-fixture", "finishedAt": previous } },
+                { "id": "push", "title": "Summarize pushes", "enabled": true,
+                  "schedule": { "type": "event", "event": "github-push" },
+                  "nextEventAt": next, "lastRunAt": past, "lastRunStatus": "succeeded" },
+                { "id": "file", "title": "Watch project files", "enabled": true,
+                  "schedule": { "type": "file_watch", "paths": ["private-path-fixture"] },
+                  "nextRunAt": next, "lastRunStatus": "never", "watchErrorCode": "watch_unavailable" },
+                { "id": "issue", "title": "Triage GitHub issues", "enabled": true,
+                  "schedule": { "type": "event", "event": "github-issues" },
+                  "lastRunAt": past, "lastRunStatus": "failed",
+                  "lastError": "private-provider-error-fixture" },
+                { "id": "reset", "title": "Check provider usage", "enabled": true,
+                  "schedule": { "type": "provider_reset" }, "lastRunStatus": "never" },
+                { "id": "webhook", "title": "Report incoming events", "enabled": false,
+                  "schedule": { "type": "event", "event": "webhook" }, "lastRunStatus": "cancelled" },
+            ],
+        })).unwrap());
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                rune::col().w_full().h_full().fill(c.panel)
+                    .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 680., &Default::default(), 0.))
+            },
+            (width as f32, height as f32),
+            Env::new(dark, 1.),
+        );
+        for _ in 0..20 { rt.frame(1. / 60.); }
+        let elements = rt.elements();
+        for prefix in [
+            "Automatic · Daily at 9:00 AM", "Next scheduled run: in ",
+            "Automatic · Every 5 min", "Continued from previous run",
+            "Automatic · GitHub push", "Daily limit · New events eligible in ",
+            "Next file check: in ", "Hasn’t run yet", "Check that the watched project is available.",
+            "Automatic · GitHub issue", "On the next matching event", "Last run failed",
+            "The host reported an error.", "Waiting for a reset estimate",
+            "Automatic · Webhook", "Last run cancelled",
+        ] {
+            assert!(elements.iter().any(|el| el.text.as_deref().is_some_and(|s| s.starts_with(prefix))),
+                "{width}px missing {prefix}");
+        }
+        assert!(elements.iter().all(|el| !el.text.as_deref().unwrap_or("").contains("private-")));
+        assert!(elements.iter().all(|el| el.text.as_deref() != Some("Next run pending")));
+        if let (Some(output), Some(gpu)) = (&output, &gpu) {
+            std::fs::create_dir_all(output).unwrap();
+            let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, width, height);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            rune::render::write_png(
+                &output.join(format!("{width}-routines-trigger-summary.png")), width, height, &target.read(&gpu.device),
+            ).unwrap();
+        }
+    }
 }

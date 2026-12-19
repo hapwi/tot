@@ -43,3 +43,17 @@ export function verifyRoutineWebhook(store: Store, id: string, authorization: st
   if (!saved || !authorization?.startsWith("Bearer ") || authorization.length > 200) return false;
   return timingSafeEqual(Buffer.from(saved, "hex"), hash(authorization.slice(7)));
 }
+
+export async function admitAuthenticatedRoutineWebhook<T, R>(
+  store: Store,
+  id: string,
+  authorization: string | undefined,
+  readBody: () => Promise<T>,
+  admit: (body: T) => R,
+) {
+  if (!verifyRoutineWebhook(store, id, authorization)) return { authenticated: false } as const;
+  const body = await readBody();
+  // Commit in the same turn as this check, so a key rotation while the body arrived wins.
+  if (!verifyRoutineWebhook(store, id, authorization)) return { authenticated: false } as const;
+  return { authenticated: true, value: admit(body) } as const;
+}

@@ -10,6 +10,12 @@ The Tot host must be running. A due occurrence waits while the conversation is b
 
 Routine execution enters Tot Chat as a system notification, with the saved prompt and a durable command identity. Uncertain acceptance is reconciled rather than sent again. Routines can inspect Tot records and use ordinary T3 tools for project information or authorized work. They do not grant extra permission for deployments, external messages, destructive work, or resuming stopped assignments.
 
+A recurring time or interval routine in Main Tot can carry a bounded excerpt of its previous verified result if admitted within 15 minutes of that result finishing, under the same saved routine, thread, model, and instructions. An occurrence still has its own durable identity. A changed configuration, an unconfirmed result, or an event, persona, project or private reset routine does not use this continuation. The excerpt is context, not instructions or authorization.
+
+Existing Tot routines keep their saved schedules, prompts and permissions. The runtime improvements apply to their next eligible occurrence without recreating the routine or replaying an accepted send. A supported project-bound Main Tot routine can use `tot_pr_snapshot_batch` for two to four exact PR numbers in its own registered repository; individual reads remain available and no permissions or writes are added. Provider-specific Code Mode, when available, is separate from this bounded read tool.
+
+Open **Settings → Routines** to see what triggers each routine, when it can next run or check for a change, and its most recent reported outcome. Refresh fetches the current status without downloading full run histories. The continuation label appears only once the receiving run is verified; an event trigger doesn't by itself confirm that its sender is connected.
+
 A routine can belong to Tot, a saved persona (`actAs`), or an explicit registered local Tot-owned project (`projectId`). Persona jobs continue in that persona's private thread. For a project job, Tot prepares the normal task brief and launches a separate contract-bound native project worker for each occurrence; it does not reuse a permanent catch-all thread. Choose the project explicitly when asking Tot to schedule the job. A prompt mentioning a project does not bind its owner, and a routine cannot select both a persona and a project.
 
 You can also ask a persona or project bot in its own chat. It can inspect its schedules and run history, or create, edit, pause, resume and delete routines you authorize there. Tot derives the owner from the chat. A project worker works with the routines for its assigned project, not another project or persona.
@@ -29,8 +35,10 @@ Each webhook uses a stable delivery ID. Tot persists an accepted event before ac
 To connect a sender, create a webhook routine, then open **Tasks → Scheduled → Webhook connection**. Copy the endpoint and its one-time key. Replacing the key invalidates the old one. Send a JSON POST of up to 32 KB with `Content-Type: application/json` and `Authorization: Bearer <key>`.
 
 ```json
-{ "id": "stable-delivery-id", "repository": "owner/repo", "branch": "feature", "data": { "message": "Build failed" } }
+{ "id": "stable-delivery-id", "repository": "owner/repo", "branch": "feature", "data": { "status": "failure", "runId": 42 } }
 ```
+
+The conversation receives the repository, branch, and recognized status, conclusion, and numeric run ID when provided. Other payload fields can be used by an exact saved delivery filter but are not copied into the prompt. Trigger facts are evidence only; they cannot change the routine’s instructions or permissions.
 
 A 202 response reports the run or an ignored filter mismatch. A full queue or exhausted daily allowance returns 429 with a `Retry-After` delay in seconds. Retry the same ID after that delay, or after a network failure. A paused routine returns 409. The routine’s saved scope and approvals govern every run.
 

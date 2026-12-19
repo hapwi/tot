@@ -4,6 +4,7 @@ import type { InputReceipt } from "../shared/settings.ts";
 import type { RoutineRun, RoutineRunner, RoutineProjectTarget } from "../routines.ts";
 import { automationPaused } from "./automation-pause.ts";
 import { projectRoutineInspection } from "./project-routines.ts";
+import { routineConfiguredPrompt } from "./routine-trigger-facts.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 
 const eventFor = (run: RoutineRun) => ({
@@ -145,15 +146,19 @@ export class RoutineChatRunner implements RoutineRunner {
     }
     const session = this.chat.requireSession();
     const existing = this.chat.work(run.id);
+    const request = routineConfiguredPrompt(run);
+    const queued = existing?.status === "queued" && existing.request === run.prompt
+      ? { ...existing, request }
+      : existing;
     const now = new Date().toISOString();
     this.chat.store.transaction(() => {
       this.chat.store.put(
         "work",
-        existing ?? {
+        queued ?? {
           id: run.id,
           project_id: "__workspace__",
           coordinator_id: `tot-t3:${session.id}`,
-          request: run.prompt,
+          request,
           prompt: "",
           status: "queued",
           thread_id: session.threadId,

@@ -3125,6 +3125,142 @@ test("Tot's signed project catalog reads exact PRs without exposing another proj
   assert.deepEqual(reads, ["pullRequests.detail"]);
 });
 
+test("the signed Main Tot gateway batches exact routine PR snapshots without adding reads or authority", async (t) => {
+  const f = fixture(t);
+  const project = {
+    id: "routine-project", title: "Routine project", workspaceRoot: f.directory,
+    repositoryIdentity: { canonicalKey: "github.com/example/routine-repo" },
+  };
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("discovery", { projects: [project] });
+  f.store.set("work-kind:input", "routine-control");
+  f.store.set("project-routine:input", {
+    occurrenceId: "input", routineId: "saved-routine", target: {
+      projectId: project.id, title: project.title, environmentId: "native",
+      workspaceRoot: f.directory, runtimeMode: "approval-required", interactionMode: "default",
+    },
+  });
+  const receipt = f.store.get("provider-input:input")!;
+  f.store.set("provider-input:input", {
+    ...receipt, kind: "tool-result", routineScope: {
+      projectId: project.id, timeZone: "America/Phoenix", scheduledFor: "2026-12-18T18:00:00Z",
+    },
+  });
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  let rebindAfter: number | null = null;
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () =>
+    [rebindAfter !== null && rebindAfter-- <= 0
+      ? { ...project, repositoryIdentity: { canonicalKey: "github.com/example/rebound" } }
+      : project],
+  );
+  const reads: number[] = [];
+  let active = 0, maxParallel = 0, missing: number | null = null, wrongRepo: number | null = null;
+  let hold: PromiseWithResolvers<void> | null = null;
+  let both: PromiseWithResolvers<void> | null = null;
+  t.mock.method(f.chat.rpc, "request", async (
+    method: string, input: { projectId: string; host: string; repository: string; number: number },
+  ) => {
+    if (method !== "pullRequests.detail") return request(method as never, input as never);
+    assert.deepEqual(input, { projectId: project.id, host: "github.com", repository: "example/routine-repo",
+      number: input.number });
+    reads.push(input.number);
+    active++;
+    maxParallel = Math.max(maxParallel, active);
+    if (active === 2) both?.resolve();
+    try {
+      await hold?.promise;
+      if (input.number === missing) throw new Error("Fixture PR unavailable");
+      return {
+        ...input, repository: input.number === wrongRepo ? "example/another-repo" : input.repository,
+        url: `https://github.com/example/routine-repo/pull/${input.number}`, title: `PR ${input.number}`,
+        state: "open", headSha: "a".repeat(40), body: "This body is not part of a snapshot.",
+        checks: [{ name: "verify", status: "success", required: true }],
+      };
+    } finally {
+      active--;
+    }
+  });
+  const gatewayCalls: string[] = [];
+  const call = async (name: string, args: Record<string, unknown>) => {
+    gatewayCalls.push(name);
+    return (await f.invoke(name, args)).result;
+  };
+  const batchTool = "tot_pr_snapshot_batch";
+  const payload = (result: { content: { text: string }[] }) => JSON.parse(result.content[0]!.text);
+  const catalog = (await f.invoke()).result.tools as { name: string; annotations?: { readOnlyHint: boolean } }[];
+  assert.equal(catalog.find((tool) => tool.name === batchTool)?.annotations?.readOnlyHint, true);
+  const numbers = [24, 19];
+  const direct = [];
+  for (const number of numbers) {
+    const result = await call("tot_pr_read", { number });
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    direct.push({ number, snapshot: payload(result) });
+  }
+  assert.deepEqual(gatewayCalls, ["tot_pr_read", "tot_pr_read"]);
+  assert.deepEqual(reads, numbers);
+  assert.equal(maxParallel, 1);
+
+  gatewayCalls.length = 0;
+  reads.length = 0;
+  hold = Promise.withResolvers<void>();
+  both = Promise.withResolvers<void>();
+  const pending = call(batchTool, { numbers });
+  await Promise.race([both.promise, pending.then((value) => assert.fail(JSON.stringify(value)))]);
+  assert.deepEqual(reads, numbers, "the two independent reads overlap on their ordinary path");
+  assert.equal((await f.invoke(batchTool, { numbers })).result.isError, true, "one batch per coordinator");
+  hold.resolve();
+  const bundled = await pending;
+  assert.equal(bundled.isError, undefined, JSON.stringify(bundled));
+  assert.deepEqual(payload(bundled), { projectId: project.id, results: direct });
+  assert.deepEqual(gatewayCalls, [batchTool], "one provider-visible tool call for the same two reads");
+  assert.deepEqual(reads, numbers, "the fixture contact count did not fall");
+  assert.equal(maxParallel, 2);
+  t.diagnostic("Separate reads: 2 gateway calls, 2 forge reads. Bounded batch: 1 gateway call, same 2 forge reads.");
+  assert.doesNotMatch(JSON.stringify(payload(bundled)), /not part of a snapshot/);
+  hold = null;
+  both = null;
+
+  for (const args of [
+    { numbers: [24] }, { numbers: [24, 24] }, { numbers: [24, 19, 15, 14, 13] },
+    { numbers: [24, 19], projectId: "another-project" }, { numbers: [24, 19], action: "set" },
+  ]) {
+    assert.equal((await f.invoke(batchTool, args)).result.isError, true, JSON.stringify(args));
+  }
+  assert.deepEqual(reads, numbers, "invalid calls do not reach the forge");
+  missing = 19;
+  assert.deepEqual(payload((await f.invoke(batchTool, { numbers })).result).results,
+    [direct[0], { number: 19, unavailable: true }]);
+  missing = null;
+  wrongRepo = 19;
+  assert.deepEqual(payload((await f.invoke(batchTool, { numbers })).result).results,
+    [direct[0], { number: 19, unavailable: true }]);
+  wrongRepo = null;
+
+  reads.length = 0;
+  rebindAfter = 1;
+  const rebound = (await f.invoke(batchTool, { numbers })).result;
+  assert.equal(rebound.isError, true);
+  assert.match(rebound.content[0].text, /repository changed/);
+  assert.deepEqual(reads, [24], "a rebind cannot reach a different forge repository");
+  rebindAfter = null;
+
+  reads.length = 0;
+  hold = Promise.withResolvers<void>();
+  both = Promise.withResolvers<void>();
+  const stopped = f.invoke(batchTool, { numbers: [24, 19, 15, 14] });
+  await Promise.race([both.promise, stopped.then((value) => assert.fail(JSON.stringify(value)))]);
+  f.store.set("stop:input", true);
+  hold.resolve();
+  assert.equal((await stopped).result.isError, true, "no partial facts when the exact run stops");
+  assert.deepEqual(reads, numbers, "the next two reads never started");
+  f.store.delete("stop:input");
+  hold = null;
+  both = null;
+  f.store.set("provider-input:input", receipt);
+  assert.equal((await f.invoke(batchTool, { numbers })).result.isError, true, "no batch for ordinary turns");
+  assert.equal((await f.invoke("tot_pr_read", { projectId: project.id, number: 24 })).result.isError, undefined);
+});
+
 test("project implementation and multi-result integration preserve native isolation defaults", async (t) => {
   const f = signedWorkerFixture(t);
   t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
