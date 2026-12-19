@@ -8,8 +8,10 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section: TotSection?
     @State private var showPairing = false
+    @State private var showingFind = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
+    @State private var drawerDrag: CGFloat = 0
     @State private var channelsOpen = false
     @State private var channelsDismissal: UUID?
     @State private var channelsOpeningFolders: [ProjectFolder] = []
@@ -51,12 +53,13 @@ struct RootView: View {
         ZStack(alignment: .leading) {
             content
                 .environment(\.chatCovered, channelsPresented || callExpanded || showBrowser ||
-                    section != nil || showPhonePersonas || activityDrawer != nil ||
+                    section != nil || showingFind || showPhonePersonas || activityDrawer != nil ||
                     notificationRoutine != nil || notificationWorker != nil)
                 .accessibilityHidden(channelsPresented || callExpanded)
                 .allowsHitTesting(!channelsPresented && !callExpanded)
             if channelsPresented {
-                Color.black.opacity(channelsOpen ? 0.22 : 0).ignoresSafeArea()
+                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: min(380, surfaceWidth - 44))
+                    .ignoresSafeArea()
                     .onTapGesture { closeChannels() }
                     .accessibilityHidden(true)
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
@@ -65,8 +68,13 @@ struct RootView: View {
                     let width = min(380, proxy.size.width - 44)
                     ChannelsDrawer(
                         close: { closeChannels() },
-                        main: { navigateFromChannels { phoneChannel = nil } },
-                        openMessage: { id in navigateFromChannels {
+                        drag: { distance in
+                            guard channelsOpen, !reduceMotion else { return }
+                            drawerDrag = min(width, max(0, distance))
+                        },
+                        cancelDrag: { withAnimation(channelsAnimation) { drawerDrag = 0 } },
+                        main: { switchChatFromChannels { phoneChannel = nil } },
+                        openMessage: { id in switchChatFromChannels {
                             phoneChannel = nil
                             store.jumpTarget = id
                         } },
@@ -82,7 +90,7 @@ struct RootView: View {
                         settings: { navigateFromChannels { section = .settings } },
                         openChannel: { channel in
                             warmPhoneChannel(channel)
-                            navigateFromChannels {
+                            switchChatFromChannels {
                                 if phoneChannel?.id != channel.id { phoneChannel = channel }
                             }
                         },
@@ -94,7 +102,7 @@ struct RootView: View {
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .leading)
-                    .offset(x: channelsOpen ? 0 : (direction == .rightToLeft ? 1 : -1) * (width + 24))
+                    .modifier(DrawerOffset(distance: $drawerDrag, open: channelsOpen, width: width))
                 }
                 .accessibilityHidden(!channelsOpen)
                 .allowsHitTesting(channelsOpen)
@@ -123,6 +131,16 @@ struct RootView: View {
         reduceMotion ? nil : .smooth(duration: 0.20, extraBounce: 0)
     }
 
+    // Switch the underlying conversation in place. Only modal destinations
+    // need to wait for the drawer to finish dismissing.
+    private func switchChatFromChannels(_ action: () -> Void) {
+        guard channelsOpen else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { action() }
+        closeChannels()
+    }
+
     private func navigateFromChannels(_ action: @escaping () -> Void) {
         closeChannels(then: action)
     }
@@ -130,11 +148,11 @@ struct RootView: View {
     private func closeChannels(then action: (() -> Void)? = nil) {
         guard channelsOpen else { return }
         let dismissal = UUID()
-        // Finish sliding the drawer away before presenting a sheet or changing chats.
+        // Finish sliding the drawer away before presenting a sheet.
         // A host change invalidates both the dismissal and its pending destination.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         channelsDismissal = dismissal
-        withAnimation(channelsAnimation, completionCriteria: .removed) {
+        withAnimation(channelsAnimation, completionCriteria: .logicallyComplete) {
             channelsOpen = false
         } completion: {
             guard channelsDismissal == dismissal else { return }
@@ -238,6 +256,12 @@ struct RootView: View {
                             .id(channel.id)
                             .navigationBarBackButtonHidden()
                     }
+            }
+        }
+        .sheet(isPresented: $showingFind) {
+            ThreadMessageSearch(source: .main(store.conversationRows)) { id in
+                store.jumpTarget = id
+                showingFind = false
             }
         }
         .sheet(isPresented: $showPhonePersonas) {
@@ -432,6 +456,7 @@ struct RootView: View {
         // Seed the list before insertion so its header and count travel with the panel,
         // even if the host is busy and the catalog refresh takes another frame.
         channelsOpeningFolders = store.api?.projectFolders.rows ?? []
+        drawerDrag = 0
         withAnimation(channelsAnimation) { channelsOpen = true }
     }
 
@@ -469,6 +494,10 @@ struct RootView: View {
                         .onTapGesture { }
                         .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
                 }.sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Find in conversation", systemImage: "magnifyingglass") { showingFind = true }
+                        .keyboardShortcut("f", modifiers: .command)
+                }
                 // Hide the bar's automatic capsule so the button's own circle is the only glass.
                 if let api = store.api, api.record.canChat, !voice.active {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -488,6 +517,7 @@ struct RootView: View {
         channelsOpeningFolders = []
         phoneChannel = nil
         showPhonePersonas = false
+        showingFind = false
         showPairing = false
         section = nil
         questionTarget = nil
@@ -578,5 +608,28 @@ struct RootView: View {
         case .terminals: AgentTerminalsView()
         case .limits: UsageLimitsView()
         }
+    }
+}
+
+// Read the gesture binding only at the moving layers. Rebuilding the chat
+// and project list on each pan event competes with the interactive transition.
+private struct DrawerBackdrop: View {
+    @Binding var distance: CGFloat
+    let open: Bool
+    let width: CGFloat
+
+    var body: some View {
+        Color.black.opacity(open ? 0.22 * max(0, 1 - distance / max(1, width)) : 0)
+    }
+}
+
+private struct DrawerOffset: ViewModifier {
+    @Environment(\.layoutDirection) private var direction
+    @Binding var distance: CGFloat
+    let open: Bool
+    let width: CGFloat
+
+    func body(content: Content) -> some View {
+        content.offset(x: (direction == .rightToLeft ? 1 : -1) * (open ? distance : width + 24))
     }
 }

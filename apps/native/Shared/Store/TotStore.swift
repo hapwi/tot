@@ -770,6 +770,7 @@ final class TotStore {
         let channel: PhoneChannel?
         let pinned: Bool
         let working: Bool
+        let unread: Bool
         let lastActivityAtMs: UInt64
     }
 
@@ -777,13 +778,15 @@ final class TotStore {
         var titles = Dictionary(folders.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
         for (id, bot) in projectBotActivities { titles[id] = bot.name }
         return titles.map { id, title in
+            let main = projectBotActivities[id]?.mainProjectThread
             let thread = personaEnvironment.flatMap { environment in
-                projectBotActivities[id]?.mainProjectThread?.reference(title: title, environment: environment)
+                main?.reference(title: title, environment: environment)
             }
             let activity = projectBotActivities[id]
             let channel = activity.map { PhoneChannel(id: $0.id, title: title, projectId: id, thread: thread) }
             return DrawerProjectChannel(id: id, title: title, channel: channel,
                 pinned: activity?.pinned ?? false, working: activity?.isWorking ?? false,
+                unread: phase == "Connected" && thread != nil && main?.unread == true && main?.latestReplyId != nil,
                 lastActivityAtMs: activity?.lastActivityAtMs ?? 0)
         }.sorted {
             if $0.pinned != $1.pinned { return $0.pinned }

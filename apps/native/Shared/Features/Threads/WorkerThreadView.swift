@@ -17,6 +17,10 @@ struct WorkerThreadView: View {
     var requestKey: String? = nil
     var decisionRequestID: String? = nil
     var channel: TotStore.PhoneChannel? = nil
+    var findRequest = 0
+    @State private var showingFind = false
+    @State private var findTarget: String?
+    @State private var completedReplies: [String] = []
     var composerActive = false
     var sentMessageRevision = 0
     var outgoing: [WorkerTranscript.Echo] = []
@@ -218,11 +222,15 @@ struct WorkerThreadView: View {
         .background { theme.background.ignoresSafeArea() }
         .onChange(of: scenePhase == .active && (channel == nil ? following && !userScrolling : composerActive),
                   initial: true) { _, reading in newReplies.setActive(reading) }
-        .onChange(of: !fresh ? nil : rows.compactMap { row -> String? in
-            if case .message(let item) = row, item.isAssistant, !item.running { return row.id }
-            return nil
-        }, initial: true) { _, ids in
+        .onChange(of: fresh ? completedReplies : nil, initial: true) { _, ids in
             if let ids { newReplies.observe(ids) }
+        }
+        .onChange(of: findRequest) { showingFind = true }
+        .sheet(isPresented: $showingFind) {
+            ThreadMessageSearch(source: .thread(rows)) { id in
+                findTarget = id
+                showingFind = false
+            }
         }
         .task(id: visibleUnreadReply) {
             guard let messageId = visibleUnreadReply, let api = store.api,
@@ -259,9 +267,18 @@ struct WorkerThreadView: View {
                 working: { activelyUpdating }
             )
             defer { feed.stop() }
-            await readQueue(from: api)
+            // Slow control reads must never hold up streamed messages. Coalesce
+            // refresh signals while the previous queue request is in flight.
+            let signals = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let controls = Task {
+                for await _ in signals.stream {
+                    await readQueue(from: api)
+                }
+            }
+            defer { signals.continuation.finish(); controls.cancel() }
+            signals.continuation.yield()
             for await update in feed.updates {
-                await readQueue(from: api)
+                if channel == nil { signals.continuation.yield() }
                 let wasUpdating = activelyUpdating || activityItems.contains(where: \.running)
                 if case .history(let page, let reset) = update, store.api === api {
                     if reading {
@@ -351,6 +368,20 @@ struct WorkerThreadView: View {
                 .frame(minHeight: minimumHeight, alignment: .bottomLeading)
             }
             .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
+            .onChange(of: findTarget) { _, target in
+                guard let target else { return }
+                findTarget = nil
+                guard let index = rows.firstIndex(where: { $0.id == target }) else { return }
+                following = false
+                positioned = true
+                if index < start {
+                    historyAnchor = target
+                    firstDisplayedID = target
+                } else {
+                    firstDisplayedID = rows[start].id
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
             .onChange(of: firstDisplayedID) { _, _ in
                 guard let anchor = historyAnchor else { return }
                 historyAnchor = nil
@@ -438,6 +469,10 @@ struct WorkerThreadView: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityValue(workerIsWorking ? "Working" : "")
             .accessibilityIdentifier("tot.worker-thread.header")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Find in conversation", systemImage: "magnifyingglass") { showingFind = true }
+                .keyboardShortcut("f", modifiers: .command)
         }
         ToolbarItem(placement: .topBarTrailing) { ContextButton(worker: worker) }
         if let lifecycle, lifecycle.supportsExactControl == true,
@@ -1035,6 +1070,7 @@ struct WorkerThreadView: View {
             default: false
             }
             if accessLost || (openedFromProjectCache && !cacheAllowed) {
+                showingFind = false
                 historyAccessLost = accessLost
                 activityItems = []
                 activityDetails = [:]
@@ -1116,6 +1152,10 @@ struct WorkerThreadView: View {
             : items
         rows = WorkerTranscript.rows(merged, runs: page?.recentRuns ?? [], activeRunId: activeRunId,
             artifacts: page?.artifacts ?? [], projectBot: worker.threadId.hasPrefix("tot-project-bot:"))
+        completedReplies = rows.compactMap { row in
+            guard case .message(let item) = row, item.isAssistant, !item.running else { return nil }
+            return item.id
+        }
     }
 
     private func merge(_ incoming: [WorkerTranscript.Item]) -> Bool {
@@ -1171,6 +1211,7 @@ struct PhoneChannelView: View {
     @AppStorage private var text: String
     @State private var showKnowledge = false
     @State private var showContext = false
+    @State private var findRequest = 0
     @State private var sentThreadId: String?
     @State private var sentMessageRevision = 0
     @State private var pendingFiles: [Photo] = []
@@ -1273,6 +1314,7 @@ struct PhoneChannelView: View {
                 if reference != nil || canManageKnowledge {
                     Menu {
                         if reference != nil {
+                            Button("Find in conversation", systemImage: "magnifyingglass") { findRequest += 1 }
                             Button("Context", systemImage: "chart.pie") { showContext = true }
                         }
                         if canManageKnowledge {
@@ -1309,7 +1351,7 @@ struct PhoneChannelView: View {
     var body: some View {
         Group {
             if let reference {
-                WorkerThreadView(worker: reference, channel: channel, composerActive: composerFocused,
+                WorkerThreadView(worker: reference, channel: channel, findRequest: findRequest, composerActive: composerFocused,
                                  sentMessageRevision: sentMessageRevision, outgoing: outgoing,
                                  sendMotion: sendMotion,
                                  onObservedMessages: observeMessages,
