@@ -326,12 +326,8 @@ fn history_sections(
                 .collect::<Vec<_>>()
                 .join("\n");
             result.sections.push(NoteSection {
-                title: latest_display_label(
-                    (entry.sequence == snapshot.sequence).then_some(snapshot.version.as_str()),
-                    Some(entry.sequence),
-                    &entry.source_commit,
-                    Some(entry.issued_at),
-                ),
+                title: if entry.sequence == snapshot.sequence { snapshot.display_version(entry.issued_at) }
+                    else { latest_display_label(None, Some(entry.sequence), &entry.source_commit, Some(entry.issued_at)) },
                 date_label: build_date_label(entry.issued_at),
                 notes: sanitize_release_notes(Some(&raw), None),
                 shortened: entry.shortened,

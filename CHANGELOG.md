@@ -28,6 +28,7 @@ Candidate: 2.30.2
 - Latest checks for new builds twice an hour, so a missed check can recover sooner without publishing on every merge.
 
 - Latest desktop versions show the build date and time in UTC when available. New Latest releases include verified changelog notes when available.
+- New Latest desktop builds show the intended next Stable version alongside their exact UTC build time, without changing the Stable channel.
 - Update all can include linked desktop hosts on Stable or Latest without changing their selected channels.
 
 - Desktop Settings groups related controls with clearer summaries and responsive layouts. Search can take you straight to common controls. Apps & connections is now Extensions under Tools; connected accounts and MCP tools are unchanged.

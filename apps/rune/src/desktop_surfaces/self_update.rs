@@ -431,10 +431,15 @@ impl ClientUpdateEnvironment {
         }
         match build.channel.as_str() {
             "release" => format!("{label} · Stable"),
-            "snapshot" if !build.source_dirty => format!("v{}", super::update_notes::latest_display_label(
-                Some(&self.app_version), build.sequence, &build.source_commit,
-                snapshot_updates::load_issued_at(&self.channel_state_dir(), &build.source_commit),
-            )),
+            "snapshot" if !build.source_dirty => {
+                let preview = build.latest_preview.as_ref().and_then(|preview| preview.label_parts(&self.app_version));
+                let (version, stamp) = preview.map_or_else(|| {
+                    (self.app_version.as_str(), snapshot_updates::load_issued_at(&self.channel_state_dir(), &build.source_commit))
+                }, |(version, built_at)| (version, Some(built_at)));
+                format!("v{}", super::update_notes::latest_display_label(
+                    Some(version), build.sequence, &build.source_commit, stamp,
+                ))
+            }
             _ if build.source_dirty => format!("{label} · Local changes"),
             _ => format!("{label} · Build"),
         }
@@ -999,9 +1004,7 @@ pub struct ClientUpdateOffer {
 impl ClientUpdateOffer {
     pub fn display_version(&self) -> String {
         match &self.snapshot {
-            Some(snapshot) => super::update_notes::latest_display_label(
-                Some(&snapshot.version), Some(snapshot.sequence), &snapshot.source_commit, Some(snapshot.issued_at),
-            ),
+            Some(snapshot) => snapshot.display_version(snapshot.issued_at),
             None if self.returning_to_stable => format!("{} · Stable", self.version),
             None => self.version.clone(),
         }

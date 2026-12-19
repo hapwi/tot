@@ -5,6 +5,16 @@ verified snapshot available for your desktop platform. A snapshot retains the
 package version from main and adds an exact source commit. A new Git commit, a
 draft release, and an Actions artifact on their own do not offer an update.
 
+Set `totRelease.nextStable` in the root `package.json` to explicitly name the
+next Stable target (for example, `2.30.3`). Eligible new Latest snapshots
+then show `2.30.3-latest.YYYYMMDD.HHMMSS` in local Updates, using the package's
+UTC build time. This is a preview label, not a release or installer version.
+The snapshot carries the label with its exact build; changing the target later
+does not rename older snapshots, and renewing a pointer does not change the
+build time. Older apps, feeds and artifacts continue to use the original
+package version. When Stable ships or plans change, update the target
+explicitly; there is no automatic version bump.
+
 In Rune desktop, open **Settings → Updates** and select **Stable** or **Latest**.
 The choice is local to that computer. It changes what Tot checks for, not what
 is installed. The desktop shows its build label instead of a commit hash. When a

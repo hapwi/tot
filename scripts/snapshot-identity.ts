@@ -7,6 +7,37 @@ export function isSnapshotEvent(event: string | undefined) {
   return event === "schedule" || event === "workflow_dispatch";
 }
 
+const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+
+export type SnapshotPreview = { nextStable: string; builtAt: number };
+
+/** Optional presentation metadata for one package; never its version or update order. */
+export function snapshotPreview(
+  packageVersion: string, nextStable: unknown, builtAt = Math.floor(Date.now() / 1000),
+): SnapshotPreview | undefined {
+  if (nextStable === undefined) return;
+  if (typeof nextStable !== "string" || !stableVersion.test(nextStable) ||
+      !stableVersion.test(packageVersion) || nextStable.length > 62 || packageVersion.length > 62)
+    throw new Error("Set totRelease.nextStable to an explicit stable version.");
+  const target = nextStable.split(".").map(BigInt);
+  const base = packageVersion.split(".").map(BigInt);
+  const firstChange = target.findIndex((value, index) => value !== base[index]);
+  // A target which has already become the package version no longer adds a separate label.
+  if (firstChange < 0 || target[firstChange]! < base[firstChange]!) return;
+  if ([...target, ...base].some((component) => component > 18_446_744_073_709_551_615n) ||
+      !Number.isSafeInteger(builtAt) || builtAt <= 0 || builtAt > 253_402_300_799)
+    throw new Error("Latest preview metadata exceeds the app's bounds.");
+  return { nextStable, builtAt };
+}
+
+export function sameSnapshotPreview(actual: unknown, expected: SnapshotPreview | undefined) {
+  if (!expected) return actual === undefined;
+  if (!actual || typeof actual !== "object" || Array.isArray(actual)) return false;
+  const record = actual as Record<string, unknown>;
+  return Object.keys(record).length === 2 &&
+    record.nextStable === expected.nextStable && record.builtAt === expected.builtAt;
+}
+
 export function assertSnapshotConfig(environment: NodeJS.ProcessEnv) {
   const feed = URL.parse(environment.TOT_SNAPSHOT_BASE_URL ?? "");
   if (!feed || feed.protocol !== "https:" || feed.username || feed.password || feed.search ||

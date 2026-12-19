@@ -3,7 +3,7 @@ import { updateBlocks } from "./update-blocks.ts";
 import { joinBuilds, withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
-import { assertSnapshotConfig, mainSequence, snapshotIdentity } from "./snapshot-identity.ts";
+import { assertSnapshotConfig, mainSequence, snapshotIdentity, snapshotPreview } from "./snapshot-identity.ts";
 import { stageHostBundle } from "./host-bundle.ts";
 import { signMacHostBinaries } from "./mac-runtime-signing.ts";
 import {
@@ -268,7 +268,7 @@ export async function packageDesktop({
       `Build the ${target} native Tot package on a ${platform} ${arch} computer. Intel Mac and universal builds are unsupported.`,
     );
 
-  const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  const { version, totRelease } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   const development = environment.TOT_BUILD_CHANNEL === "development";
   const release = environment.TOT_BUILD_CHANNEL === "release";
   const snapshot = environment.TOT_BUILD_CHANNEL === "snapshot";
@@ -368,6 +368,8 @@ export async function packageDesktop({
 
     const sequence = buildIdentity?.sequence;
     if (snapshot) assertSnapshotConfig(environment);
+    const latestPreview = snapshot ? snapshotPreview(version, totRelease?.nextStable) : undefined;
+    const previewMetadata = latestPreview ? { latestPreview } : {};
     const compile = async (scratch: string) => {
       if (buildRuneBinary) return buildRuneBinary({ root, target, rustTarget: rust });
       const temporary = release && platform === "darwin" && environment.TOT_RELEASE_SCRATCH_CARGO === "1";
@@ -399,6 +401,7 @@ export async function packageDesktop({
                 sourceCommit,
                 sourceDirty,
                 sequence,
+                ...previewMetadata,
               }),
             },
           },
@@ -453,7 +456,7 @@ export async function packageDesktop({
       await writeFile(
         join(resources, "tot-development.json"),
         JSON.stringify(
-          { shell: SHELL, product: "Tot", version, platform, arch, ...buildIdentity },
+          { shell: SHELL, product: "Tot", version, platform, arch, ...buildIdentity, ...previewMetadata },
           null,
           2,
         ) + "\n",
@@ -462,7 +465,7 @@ export async function packageDesktop({
       await writeFile(
         join(resources, "tot-release.json"),
         JSON.stringify(
-          { shell: SHELL, product: "Tot", version, platform, arch, ...buildIdentity },
+          { shell: SHELL, product: "Tot", version, platform, arch, ...buildIdentity, ...previewMetadata },
           null,
           2,
         ) + "\n",
@@ -535,6 +538,7 @@ export async function packageDesktop({
       platform,
       arch,
       ...buildIdentity,
+      ...previewMetadata,
       bundleId: bundleId ?? null,
       executable: "tot",
       executableSha256,
