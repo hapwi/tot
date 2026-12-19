@@ -28,6 +28,7 @@ import type { Store } from "../store.ts";
 import { BROWSER_ACT } from "./browser-actions.ts";
 import { browserOperation, projectBrowserTools } from "./tot-browser.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
+import { discoverSkills } from "./skill-discovery.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { isRecord } from "../shared/json.ts";
@@ -442,11 +443,12 @@ export async function appConnectionGateway(
         const owner = await chat.nativeMcp.projectRequestOrigin(projection, identity.environmentId, run.id);
         if (!owner || !thread.projectId || owner.projectId !== thread.projectId)
           throw new Error("Shared skills need the worker's exact accepted request in this project.");
+        const skills = await discoverSkills(chat.rpc, identity.providerInstanceId, thread, args);
         if (chat.rpc.runtime().environmentId !== identity.environmentId || owner.stopped ||
             chat.store.get(`stopped-run:${run.id}`) || chat.store.get(`stop:${owner.originId}`) ||
             continuationGate(chat.store, owner.originId) || (owner.taskId && continuationGate(chat.store, owner.taskId)))
           throw new Error("The worker's accepted request changed, stopped or was held.");
-        result = callSharedSkill(chat.store, owner.originId, args);
+        result = callSharedSkill(chat.store, owner.originId, args, skills);
         if ((args.action === "read" || args.action === "invoke") &&
             result.structuredContent && "id" in result.structuredContent &&
             typeof result.structuredContent.id === "string" && result.structuredContent.id.startsWith("hapstack:") &&

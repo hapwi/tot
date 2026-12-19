@@ -8308,6 +8308,14 @@ test("a signed project worker reads the same shared skills as its accepted reque
   assert.match((await f.invoke("tot_skills", args, claims)).result.content[0].text, /accepted request/);
   bindActingFor(f.store, { environmentId: "native", threadId, runId, projectId, route: "worker", originId: "input", dispatch: "fixture-accepted" });
   assert.deepEqual((await f.invoke("tot_skills", args, claims)).result, expected);
+  const skillRoot = join(f.directory, ".agents", "skills", "worker-only");
+  mkdirSync(skillRoot, { recursive: true });
+  writeFileSync(join(skillRoot, "SKILL.md"), "---\nname: worker-only\n---\nFor this project.");
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => [{ id: projectId, workspaceRoot: f.directory }]);
+  t.mock.method(f.chat.rpc, "config", async () => ({ providers: [] }));
+  const scoped = { action: "invoke", id: "project:worker-only" };
+  assert.equal((await f.invoke("tot_skills", scoped, claims)).result.structuredContent?.id, scoped.id);
+  assert.equal((await f.invoke("tot_skills", scoped)).result.isError, true);
   const catchUpArgs = { action: "invoke", id: "catchup" };
   const workerCatchUp = (await f.invoke("tot_skills", catchUpArgs, claims)).result;
   assert.equal(workerCatchUp.structuredContent?.id, "hapstack:catch-up");

@@ -20,7 +20,7 @@ import type { McpTool } from "./shared/worker-mcp.ts";
 
 type FileEntry = { path: string; digest: string };
 type Manifest = { name: string; description: string; files: FileEntry[] };
-type Skill = { id: string; description: string; revision: string; root: string; source: string };
+export type Skill = { userInvocationOnly?: boolean; id: string; description: string; revision: string; root: string; source: string };
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const shadcnRoot = fileURLToPath(new URL("../vendor/shadcn/", import.meta.url));
@@ -220,7 +220,7 @@ function skillSummary({ root: _root, ...skill }: Skill) {
 export const sharedSkillTool: McpTool = {
   name: "tot_skills",
   description:
-    "Search Tot's local skill catalogue by task or name, invoke a skill (read its SKILL.md from the accepted pin), read supporting files, or check shared skill integrity. Invoke by qualified id or an unambiguous name; use search with offset to see every result. Verify availability with the command documented by the skill, which may differ from its name. For an applicable skill, load its pinned SKILL.md before starting and read only the linked files you need. Reload on each recurring job. An installed skill cannot grant additional tool, shell, or shipping permissions.",
+    "Search Tot's bundled, shared, project, .agents and active provider skills by task or name, invoke a skill (read its SKILL.md), read supporting files, or check shared skill integrity. Invoke by qualified id or an unambiguous name; use search with offset to see every result. Verify availability with the command documented by the skill, which may differ from its name. Use userInvocationOnly skills only on explicit request. Load SKILL.md before starting and read only the linked files you need. Reload on each recurring job. An installed skill cannot grant additional tool, shell, or shipping permissions.",
   inputSchema: {
     type: "object",
     properties: {
@@ -235,12 +235,13 @@ export const sharedSkillTool: McpTool = {
   },
 };
 
-export function callSharedSkill(store: Store, requestId: string, args: Record<string, unknown>) {
-  if (args.action === "read" && typeof args.id === "string" && Object.hasOwn(harnessGuides, args.id)) {
+export function callSharedSkill(store: Store, requestId: string, args: Record<string, unknown>, local: Skill[] = []) {
+  if ((args.action === "read" || args.action === "invoke") && typeof args.id === "string" && Object.hasOwn(harnessGuides, args.id)) {
     if (args.file !== undefined && args.file !== "SKILL.md") throw new Error("Unknown Tot guide file.");
     return { content: [{ type: "text", text: harnessGuides[args.id as keyof typeof harnessGuides] }] };
   }
-  const skills = skillCatalog(store, requestId);
+  const pinned = skillCatalog(store, requestId);
+  const skills = [...pinned, ...local];
   if (args.action === "check") {
     const findings = skills
       .filter((skill) => skill.id.startsWith("shared:"))
@@ -280,21 +281,32 @@ export function callSharedSkill(store: Store, requestId: string, args: Record<st
   const invoking = args.action === "invoke";
   if (!invoking && args.action !== "read") throw new Error("Choose search, invoke, read, or check.");
   if (invoking && args.file !== undefined) throw new Error("Invoke loads SKILL.md; use read for supporting files.");
-  const selector = invoking ? totSkillSelector(args.id) : args.id;
-  const candidates = skills.filter((item) => item.id === selector ||
-    (invoking && typeof selector === "string" && !selector.includes(":") && item.id.split(":")[1] === selector));
+  const selector = totSkillSelector(args.id);
+  // A local installation must never shadow a managed Tot skill or its pin.
+  const matches = (item: Skill) => item.id === selector ||
+    (typeof selector === "string" && (item.id.slice(item.id.indexOf(":") + 1) === selector ||
+      (!selector.includes(":") && item.id.endsWith(":" + selector))));
+  const managed = pinned.filter(matches);
+  const candidates = managed.length ? managed : local.filter(matches);
   if (candidates.length > 1) throw new Error(`Choose a qualified skill id: ${candidates.map(({ id }) => id).join(", ")}.`);
   const [skill] = candidates;
-  if (!skill) throw new Error("That skill is not available on this request's local pin. Check the catalogue or whether Hapstack is off.");
+  if (!skill) throw new Error("That skill is not available in this workspace or active provider. Search by name and check the provider’s native skills. Hapstack uses its own request pin.");
   const file = args.file ?? "SKILL.md";
   if (typeof file !== "string") throw new Error("Choose a relative skill file.");
   const hapstack = skill.id.startsWith("hapstack:");
   const base = hapstack ? dirname(skill.root) : skill.root;
   const resolved =
     hapstack && !file.startsWith("/") ? relative(base, resolve(skill.root, file)) : file;
-  const path = plainFile(base, resolved);
+  const path = plainFile(base, resolved.replace(/^\.\//, ""));
   if (lstatSync(path).size > 256 * 1024) throw new Error("This file is too large to load as text.");
   const bytes = readFileSync(path);
+  if (local.includes(skill)) {
+    const key = `request-local-skill:${hash(JSON.stringify([requestId, skill.id, skill.root]))}`;
+    const revision = store.get<string>(key);
+    if ((revision && revision !== skill.revision) || (path === join(skill.root, "SKILL.md") && hash(bytes) !== skill.revision))
+      throw new Error("This skill changed during the request. Start a new request to load the updated instructions.");
+    if (!revision) store.set(key, skill.revision);
+  }
   if (skill.id.startsWith("shared:")) {
     const { manifest } = sharedManifest(store.directory, skill.revision);
     if (hash(bytes) !== manifest.files.find((item) => item.path === file)?.digest)

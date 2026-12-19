@@ -1,3 +1,4 @@
+import { localSkills } from "./local-skills.ts";
 import {
   marketplacePresentation,
   packagePresentation,
@@ -373,7 +374,7 @@ export class ProviderPlugins {
         support: "read-only",
         actions: [],
         detail:
-          "Skills reported by Tot's native provider catalog. Skills are instructions and resources, not service connections. Install standalone skills with the provider's own documented workflow.",
+          "Personal skills and skills from this provider. Skills are instructions and resources, not service connections. Install standalone skills with the provider's own documented workflow.",
         docs: DOCS[driver] ?? DOCS.acpRegistry!,
       },
     ];
@@ -683,11 +684,19 @@ export class ProviderPlugins {
         entries.push({
           id: id.slice(0, 200),
           kind: "skill",
-          scope: "unknown",
-          state: "installed",
+          scope: scope(row.scope),
+          state: row.enabled === false ? "disabled" : "installed",
           version: null,
           actions: [],
         });
+    }
+    const shown = new Set(entries.filter(e => e.kind === "skill").map(e => e.id.toLowerCase()));
+    for (const skill of await localSkills({ provider: p.provider, profile: p.home, home: this.host.home })) {
+      const id = skill.id.slice(skill.id.indexOf(":") + 1);
+      if (shown.has(id)) continue;
+      shown.add(id);
+      entries.push({ id, kind: "skill", scope: "user", state: "installed",
+        description: skill.description, version: null, actions: [] });
     }
     return {
       instanceId: p.provider.instanceId,

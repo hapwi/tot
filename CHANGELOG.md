@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Tot, project bots and workers can use personal and project skills alongside built-in skills and the active provider’s installed skills, including Codex app skills.
+
 - In split view, Agent terminals and Project changes sit above the conversation beside the Work area.
 - Tot can start development servers directly in each project’s Agent terminals, where you can read output and stop them. Live pages also finds reachable Next.js servers started outside Tot’s terminal in registered projects.
 
