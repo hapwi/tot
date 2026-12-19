@@ -141,6 +141,14 @@ const missedReason =
 function routineErrorCode(error: string | null) {
   switch (error) {
     case null: return null;
+    case "Claude account not authenticated.":
+    case "Could not verify the same Claude account after the check.": return "reset_account";
+    case "Claude provider unavailable.":
+    case "Claude host unavailable.":
+    case "The private Claude reset runner is unavailable.": return "reset_provider";
+    case "Claude did not complete the check within two minutes.": return "reset_timeout";
+    case "Could not verify the Claude window.":
+    case "Haiku replied OK, but Claude has not confirmed a fresh five-hour window.": return "reset_usage";
     case missedReason: return "missed_schedule";
     case "Daily event run limit reached.": return "daily_limit";
     case "An earlier run is active; this event is retained in history.": return "active_run";
@@ -154,7 +162,10 @@ function routineErrorCode(error: string | null) {
     case "Watch paths must be ordinary project files, without symlinks or hard links.":
     case "Earlier file checks are still waiting on the filesystem.":
     case "The project file check timed out.": return "watch_read";
-    default: return error.startsWith("Could not read a watched project file (") ? "watch_read" : "other";
+    default:
+      if (/^Claude model claude-haiku-[\d-]+ unavailable\. No other model was used\.$/.test(error)) return "reset_model";
+      if (/^Claude account or claude-haiku-[\d-]+ unavailable\. No other model was used\.$/.test(error)) return "reset_provider";
+      return error.startsWith("Could not read a watched project file (") ? "watch_read" : "other";
   }
 }
 function routineScheduleSummary(schedule: RoutineSchedule) {

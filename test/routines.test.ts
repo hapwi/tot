@@ -1502,6 +1502,30 @@ test("Claude reset privately verifies the exact Haiku run and fresh account wind
   assert.deepEqual(routineTimeline(f.store), []);
 });
 
+test("reset failures expose safe recovery codes and clear them on success", t => {
+  const f = fixture(t);
+  const routine = f.scheduler.command({ ...f.input,
+    schedule: { type: "provider_reset", instanceId: "claudeAgent", windowId: "five_hour", delayMinutes: 0 },
+  }, "source") as Routine;
+  for (const [error, code] of [
+    ["Claude account not authenticated.", "reset_account"],
+    ["Claude model claude-haiku-5-5 unavailable. No other model was used.", "reset_model"],
+    ["Claude account or claude-haiku-5-5 unavailable. No other model was used.", "reset_provider"],
+    ["Claude did not complete the check within two minutes.", "reset_timeout"],
+    ["Haiku replied OK, but Claude has not confirmed a fresh five-hour window.", "reset_usage"],
+    ["private provider detail", "other"],
+    [null, null],
+  ]) {
+    const run = { status: error ? "failed" : "succeeded", error };
+    f.store.statement("INSERT OR REPLACE INTO tot_routine_runs VALUES ('check', ?, '2026-10-21', ?)")
+      .run(routine.id, JSON.stringify({ ...run, id: "check", routineId: routine.id }));
+    const [card] = f.scheduler.summary().routines;
+    assert.equal(card.lastRunErrorCode, code);
+    assert.equal(card.lastRunStatus, run.status);
+    assert.doesNotMatch(JSON.stringify(card), /private provider detail/);
+  }
+});
+
 test("private reset never substitutes a different available Claude model", async t => {
   const { claudeResetRunner } = await import("../src/chat/claude-reset.ts");
   const f = fixture(t);

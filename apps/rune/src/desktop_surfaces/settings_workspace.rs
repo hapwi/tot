@@ -939,6 +939,11 @@ fn routine_eligibility(routine: &RoutineEntry, now: i64) -> Option<(String, Opti
 fn routine_issue(routine: &RoutineEntry) -> Option<(&'static str, bool)> {
     let code = routine.watch_error_code.as_deref().or(routine.last_run_error_code.as_deref());
     Some(match code {
+        Some("reset_account") => ("Couldn’t verify the Claude account. Check the signed-in account in Providers.", true),
+        Some("reset_provider") => ("Claude was unavailable. Check the account and model in Providers.", true),
+        Some("reset_model") => ("The requested Claude model was unavailable. Check available models in Providers.", true),
+        Some("reset_timeout") => ("The Claude check timed out after two minutes. Check provider status.", true),
+        Some("reset_usage") => ("Couldn’t verify a new Claude window. Refresh Usage to check the reset time.", true),
         Some("missed_schedule") => ("The host missed the scheduled window.", true),
         Some("daily_limit") => ("The daily trigger limit was reached.", false),
         Some("active_run") => ("Another run was already active.", false),
@@ -946,9 +951,15 @@ fn routine_issue(routine: &RoutineEntry) -> Option<(&'static str, bool)> {
         Some("watch_unavailable") => ("Check that the watched project is available.", true),
         Some("watch_read") => ("The host could not read a watched file.", true),
         Some("unconfirmed") => ("The host could not verify this run.", true),
-        Some(_) => ("The host reported an error.", true),
-        None if routine.legacy_has_error => ("The host reported an error.", true),
-        None => return None,
+        _ if code.is_some() || routine.legacy_has_error => {
+            let reset = routine.schedule.as_ref().and_then(|s| s["type"].as_str()) == Some("provider_reset");
+            if reset {
+                ("The host reported an error. Check Providers and refresh Usage for a reset estimate.", true)
+            } else {
+                ("The host reported an error.", true)
+            }
+        }
+        _ => return None,
     })
 }
 

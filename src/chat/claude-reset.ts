@@ -41,9 +41,12 @@ export function claudeResetRunner(chat: T3ChatCoordinator): RoutineRunner {
         const config = await chat.rpc.request("server.getConfig", {});
         const account = config.providers.find(p => p?.instanceId === instanceId && p.driver === instanceId);
         if (!mayDispatch() || !ready() || chat.session()?.id !== session.id) return;
-        if (!account?.enabled || account.auth.status !== "authenticated" || account.status === "error" ||
-            account.availability === "unavailable" || !account.models.some(m => m.slug === modelSelection.model))
-          throw new Error(`Claude account or ${modelSelection.model} unavailable. No other model was used.`);
+        if (!account?.enabled) throw new Error("Claude provider unavailable.");
+        if (account.auth.status !== "authenticated") throw new Error("Claude account not authenticated.");
+        if (account.status === "error" || account.availability === "unavailable")
+          throw new Error("Claude provider unavailable.");
+        if (!account.models.some(m => m.slug === modelSelection.model))
+          throw new Error(`Claude model ${modelSelection.model} unavailable. No other model was used.`);
         probe.fingerprint = account.usageLimits?.credentialFingerprint ?? undefined;
         await chat.command({
           type: "thread.create", commandId: `create:${threadId}`, threadId, projectId: session.projectId,

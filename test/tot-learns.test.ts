@@ -177,6 +177,40 @@ test("finished worker results become project history and fill the brief", (t) =>
   assert.ok(!projectBrief(store, "p").suggestions.includes("Cache invalidation on price edits"));
 });
 
+test("memory pages count visible matches before pagination across tabs, scopes and search", t => {
+  const store = fixture(t);
+  const page = (params: Record<string, string> = {}) =>
+    memoryPage(store, new URLSearchParams({ view: "current", ...params }));
+  const insert = store.statement(`INSERT INTO memory_facts
+    (scope,key,category,value,status,source,created_at,updated_at) VALUES ('p',?,'project',?,?,'{}','2020','2020')`);
+  insert.run("hidden", "password=fixture", "current");
+  assert.equal(page().total, 0);
+  for (let n = 1; n <= 49; n++) {
+    insert.run(String(n), `Visible note ${n}`, "current");
+    if (![1, 23, 24, 25, 49].includes(n)) continue;
+    const first = page();
+    assert.equal(first.total, n);
+    assert.equal(first.pageSize, 24);
+    assert.equal(first.more, n > 24);
+    assert.equal(first.entries.length, Math.min(n, 24));
+  }
+  const pages = ["0", "1", "2"].map(index => page({ page: index }));
+  assert.deepEqual(pages.map(p => [p.entries.length, p.more]), [[24, true], [24, true], [1, false]]);
+  assert.equal(new Set(pages.flatMap(p => p.entries.map(e => e.key))).size, 49);
+  assert.equal(page({ scope: "__workspace__" }).total, 0);
+  assert.equal(page({ scope: "p", q: "NOTE 49" }).total, 1);
+  assert.equal(page({ q: "missing" }).total, 0);
+  assert.equal(page({ view: "review" }).total, 49);
+  assert.equal(page({ view: "history" }).total, 0);
+  store.db.exec("UPDATE memory_facts SET status='archived' WHERE key='49'");
+  assert.equal(page({ view: "history" }).total, 1);
+  assert.equal(page({ page: "2" }).page, 1);
+  assert.equal(page().total, 48);
+  const reader = new Store(store.directory, { readOnly: true });
+  t.after(() => reader.close());
+  assert.equal(memoryPage(reader, new URLSearchParams({ view: "current" })).total, 48);
+});
+
 test("corrections retain their source and history, while current recall and worker briefs use only the replacement", t => {
   const store = fixture(t);
   const save = (text: string, key: string, extra = {}) => projectMemory(store, said(text), {

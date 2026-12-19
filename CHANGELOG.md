@@ -5,6 +5,10 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Chats show the conversation name in the header. The goal and linked project remain in Details.
+- Persona conversations label scheduled routines with their title and time. Expand a run to read its task.
+- Reset timers in Settings offer recovery guidance when a provider, account, model or usage check fails.
+
 - Context reopens from memory for recent conversations, shows the token meter while details load, and keeps the previous report visible during refresh. The new layout puts token categories first and highlights the latest turn.
 
 - Tot, project bots and workers can use personal and project skills alongside built-in skills and the active provider’s installed skills, including Codex app skills.
@@ -54,6 +58,9 @@ Candidate: 2.30.2
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
 
 ### Fixed
+
+- Closing Project knowledge keeps your place in the conversation, including when a new reply arrives while you’re reading.
+- Memory counts and page controls follow the selected view, topic and search. Older hosts show how many entries are on the current page.
 
 - Project workers get the host-recorded Hapstack pin even when a copied handoff names an older version. Desktop Settings distinguishes the host pin from the last recorded worker pin.
 

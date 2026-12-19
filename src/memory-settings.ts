@@ -62,27 +62,33 @@ export function memoryPage(store: Store, params: URLSearchParams) {
   const allowed = memoryScopes(store, project || undefined);
   const scopes = project ? [project] : allowed;
   const query = (params.get("q") ?? "").trim().toLowerCase().slice(0, 200);
-  const page = Math.max(0, Math.min(1000000, Math.floor(Number(params.get("page")) || 0)));
-  const rows = store
-    .statement(`SELECT * FROM (${views[view]}) WHERE scope IN (${scopes.map(() => "?").join(",")})
+  const pageSize = 24;
+  const requested = Math.max(0, Math.floor(Number(params.get("page")) || 0));
+  // Apply visibility before counting and paging so redacted rows never leave holes or inflate totals.
+  const filtered = `FROM (${views[view]}) WHERE scope IN (${scopes.map(() => "?").join(",")})
     ${query ? "AND (instr(lower(value),?) OR instr(lower(key),?) OR instr(lower(currentValue),?))" : ""}
-    ORDER BY date DESC, scope, status, id LIMIT 25 OFFSET ?`)
-    .all(...scopes, ...(query ? [query, query, query] : []), page * 24) as unknown as Entry[];
+    AND safe_memory_text(value) AND safe_memory_text(coalesce(currentValue,''))`;
+  const bindings = [...scopes, ...(query ? [query, query, query] : [])];
+  const total = Number(store.statement(`SELECT count(*) AS n ${filtered}`).get(...bindings)!.n);
+  const page = Math.min(requested, Math.max(0, Math.ceil(total / pageSize) - 1));
+  const rows = store
+    .statement(`SELECT * ${filtered} ORDER BY date DESC, scope, status, id LIMIT ? OFFSET ?`)
+    .all(...bindings, pageSize, page * pageSize) as unknown as Entry[];
   const projects = store.get("discovery")?.projects ?? [];
   return {
     scopes: [
       { id: "__workspace__", title: "You" },
       ...projects.map(({ id, title }) => ({ id, title: title || id })),
     ],
-    more: rows.length > 24,
-    entries: rows
-      .slice(0, 24)
-      .filter((row) => safeMemoryText(row.value) && safeMemoryText(row.currentValue ?? ""))
-      .map((row) => ({
-        ...row,
-        source: evidence(row.source),
-        currentSource: evidence(row.currentSource),
-      })),
+    page,
+    pageSize,
+    total,
+    more: (page + 1) * pageSize < total,
+    entries: rows.map((row) => ({
+      ...row,
+      source: evidence(row.source),
+      currentSource: evidence(row.currentSource),
+    })),
   };
 }
 
