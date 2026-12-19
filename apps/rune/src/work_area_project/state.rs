@@ -104,6 +104,8 @@ pub struct PullRequestState {
     pub tab: PullRequestTab,
     /// The changed file open full height, or the file list.
     pub file: Option<String>,
+    pub(super) viewed: std::collections::HashSet<String>,
+    pub(super) hide_viewed: bool,
     /// Per-file patches for `head_sha`, split from GitHub's unified diff.
     patches: Option<(String, PatchSet)>,
     pub patch_loading: bool,
@@ -142,6 +144,8 @@ impl PullRequestState {
             next_refresh: None,
             tab: PullRequestTab::Conversation,
             file: None,
+            viewed: Default::default(),
+            hide_viewed: false,
             patches: None,
             patch_loading: false,
             patch_error: None,
@@ -399,6 +403,25 @@ impl WorkAreaState {
 
     pub fn pull_file(&mut self, tab_id: u64) -> Option<String> {
         self.extra_mut(tab_id)?.pull.as_ref()?.file.clone()
+    }
+
+    pub(super) fn toggle_viewed_filter(&mut self, tab_id: u64) {
+        if let Some(pull) = self.extra_mut(tab_id).and_then(|extra| extra.pull.as_mut()) {
+            pull.hide_viewed = !pull.hide_viewed;
+        }
+    }
+
+    pub(super) fn toggle_file_viewed(&mut self, tab_id: u64) {
+        let Some(pull) = self.extra_mut(tab_id).and_then(|extra| extra.pull.as_mut()) else { return };
+        let Some(path) = &pull.file else { return };
+        if pull.viewed.remove(path) { return; }
+        let Some(detail) = &pull.detail else { return };
+        let Some(index) = detail.files.iter().position(|file| &file.path == path) else { return };
+        pull.viewed.insert(path.clone());
+        let next = detail.files[index + 1..].iter().chain(&detail.files[..index])
+            .find(|file| !pull.viewed.contains(&file.path))
+            .map(|file| file.path.clone());
+        self.open_pull_request_file(tab_id, next);
     }
 
     pub fn toggle_pull_diff_wrap(&mut self, tab_id: u64) {
@@ -921,7 +944,14 @@ impl WorkAreaState {
 /// Shows a refreshed pull request and keeps choices that still apply to it.
 fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool {
     let head_changed = pull.detail.as_ref().is_none_or(|old| old.head_sha != detail.head_sha);
-    if head_changed {
+    let diff_changed = head_changed || pull.detail.as_ref().is_some_and(|old|
+        old.summary.base_branch != detail.summary.base_branch || old.files != detail.files);
+    if diff_changed || detail.head_sha.is_empty() {
+        pull.viewed.clear();
+        pull.hide_viewed = false;
+    }
+    if diff_changed {
+        pull.patches = None;
         pull.confirming_merge = false;
         pull.patch_error = None;
         pull.diff_view = DiffView::Review;
@@ -933,16 +963,9 @@ fn accept_detail(pull: &mut PullRequestState, detail: PullRequestDetail) -> bool
     if !detail.merge_methods.contains(&pull.merge_method) {
         pull.merge_method = detail.merge_methods.first().cloned().unwrap_or_default();
     }
-    if pull
-        .patches
-        .as_ref()
-        .is_some_and(|(head, _)| *head != detail.head_sha)
-    {
-        pull.patches = None;
-    }
     pull.error = None;
     pull.detail = Some(detail);
-    head_changed
+    diff_changed
 }
 
 /// What an accepted action did, read from the pull request the host returned.
