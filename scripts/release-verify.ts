@@ -1,5 +1,5 @@
 import { verifyMacDiskImage } from "./mac-disk-image.ts";
-import { snapshotIdentity } from "./snapshot-identity.ts";
+import { sameSnapshotPreview, snapshotIdentity, snapshotPreview } from "./snapshot-identity.ts";
 import { assertDistributionEntries, assertDistributionTree } from "./packaged-source-maps.ts";
 import { releaseFeedName } from "../src/desktop-support/release-version.ts";
 import { MAC_BUNDLE_ID, MAC_MINIMUM, SHELL } from "./desktop-build.ts";
@@ -57,7 +57,7 @@ export async function verifyReleaseAssets({
   );
   const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
   const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-  const version = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
+  const { version, totRelease } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   const tagged =
     environment.GITHUB_REF === `refs/tags/v${version}` ||
     Boolean(environment.TOT_RELEASE_TAG) ||
@@ -65,6 +65,9 @@ export async function verifyReleaseAssets({
   const snapshot = environment.TOT_BUILD_CHANNEL === "snapshot";
   const expectedSnapshot = snapshot ? snapshotIdentity(root, manifest.sourceCommit, environment) : null;
   if (tagged && snapshot) throw new Error("Latest snapshots do not have release tags.");
+  const preview = snapshot ? snapshotPreview(version, totRelease?.nextStable, manifest.latestPreview?.builtAt ?? Number.NaN) : undefined;
+  if (!sameSnapshotPreview(manifest.latestPreview, preview))
+    throw new Error("Latest preview metadata does not match the configured target.");
   if (tagged) assertReleaseSource(`v${version}`, manifest.sourceCommit, environment);
   if (
     manifest.shell !== SHELL ||
@@ -124,6 +127,7 @@ export async function verifyReleaseAssets({
     identity.platform !== platform ||
     identity.arch !== arch ||
     identity.sourceCommit !== manifest.sourceCommit ||
+    !sameSnapshotPreview(identity.latestPreview, preview) ||
     (snapshot && (identity.channel !== "snapshot" || identity.sequence !== manifest.sequence))
   )
     throw new Error("The installed app identity disagrees with its release manifest.");

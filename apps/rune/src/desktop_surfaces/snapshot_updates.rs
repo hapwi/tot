@@ -1,6 +1,6 @@
 use super::self_update::{
     AssetNames, MAX_ARCHIVE_BYTES, MAX_METADATA_BYTES, TargetPlatform, appimage_asset_name,
-    asset_names, direct_cdn_client, is_sha256_hex, parse_stable_version, validate_release_download_url,
+    asset_names, direct_cdn_client, hex_lower, is_sha256_hex, parse_stable_version, validate_release_download_url,
 };
 use base64::{
     Engine,
@@ -9,6 +9,7 @@ use base64::{
 use ed25519_dalek::{Signature, VerifyingKey};
 use reqwest::{StatusCode, Url, blocking::Client, header::LOCATION};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -77,12 +78,47 @@ pub struct InstalledBuild {
     pub source_commit: String,
     pub sequence: Option<u64>,
     pub source_dirty: bool,
+    pub(super) latest_preview: Option<LatestPreview>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LatestPreview {
+    next_stable: String,
+    built_at: u64,
+}
+
+impl LatestPreview {
+    pub(super) fn label_parts(&self, package_version: &str) -> Option<(&str, u64)> {
+        let next = parse_stable_version(&self.next_stable)?;
+        let package = parse_stable_version(package_version)?;
+        (next > package && (1..=253_402_300_799).contains(&self.built_at))
+            .then_some((&self.next_stable, self.built_at))
+    }
 }
 
 pub fn installed_build() -> InstalledBuild {
-    option_env!("TOT_DESKTOP_BUILD_IDENTITY")
-        .and_then(|value| serde_json::from_str(value).ok())
-        .unwrap_or_default()
+    let identity = option_env!("TOT_DESKTOP_BUILD_IDENTITY");
+    #[cfg(test)]
+    let identity = TEST_INSTALLED_BUILD.get().or(identity);
+    identity.and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_INSTALLED_BUILD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_installed_build_for_test<R>(identity: &'static str, action: impl FnOnce() -> R) -> R {
+    struct Reset(Option<&'static str>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_INSTALLED_BUILD.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_INSTALLED_BUILD.replace(Some(identity)));
+    action()
 }
 
 pub(super) fn running_snapshot() -> bool {
@@ -125,6 +161,9 @@ pub(super) struct Snapshot {
     pub(super) issued_at: u64,
     pub expires_at: u64,
     pub assets: SnapshotAssets,
+    // This hint is read from the authenticated manifest, never the v1 signed pointer.
+    #[serde(skip)]
+    latest_preview: Option<LatestPreview>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -224,6 +263,55 @@ fn github_asset_redirect(base: &Url, from: &Url, location: &str) -> Result<Url, 
 }
 
 impl Snapshot {
+    pub(super) fn display_version(&self, original_stamp: u64) -> String {
+        let (version, stamp) = self.latest_preview.as_ref().and_then(|preview| preview.label_parts(&self.version))
+            .unwrap_or((&self.version, original_stamp));
+        super::update_notes::latest_display_label(Some(version), Some(self.sequence), &self.source_commit, Some(stamp))
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_preview_manifest_for_test(mut self, bytes: &[u8]) -> Self {
+        self.latest_preview = self.preview_from_manifest(bytes);
+        self
+    }
+
+    fn preview_from_manifest(&self, bytes: &[u8]) -> Option<LatestPreview> {
+        let asset = &self.assets.manifest;
+        if bytes.len() as u64 != asset.size || asset.size > MAX_METADATA_BYTES
+            || hex_lower(&Sha256::digest(bytes)) != asset.sha256
+        {
+            return None;
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PreviewManifest<'a> {
+            schema_version: u64,
+            shell: &'a str,
+            channel: &'a str,
+            version: &'a str,
+            source_repository: &'a str,
+            source_branch: &'a str,
+            source_commit: &'a str,
+            sequence: u64,
+            platform: &'a str,
+            arch: &'a str,
+            latest_preview: Option<LatestPreview>,
+        }
+        let manifest: PreviewManifest<'_> = serde_json::from_slice(bytes).ok()?;
+        let (platform, arch) = self.target.split_once('-')?;
+        if manifest.schema_version != 1 || manifest.shell != "rune-native"
+            || manifest.channel != self.channel || manifest.version != self.version
+            || manifest.source_repository != self.source_repository || manifest.source_branch != self.source_branch
+            || manifest.source_commit != self.source_commit || manifest.sequence != self.sequence
+            || manifest.platform != platform || manifest.arch != arch
+        {
+            return None;
+        }
+        manifest.latest_preview.filter(|preview| {
+            preview.label_parts(&self.version).is_some() && preview.built_at <= self.issued_at
+        })
+    }
+
     fn asset_url(&self, base: &Url, name: &str) -> Result<Url, String> {
         if !safe_asset_name(name) {
             return Err("Invalid Latest snapshot asset name.".into());
@@ -448,7 +536,7 @@ fn check_feed(
     if bytes.len() as u64 > MAX_METADATA_BYTES {
         return Err("The Latest feed exceeds Tot’s size limit.".into());
     }
-    let snapshot = verify(&bytes, key, platform, now_seconds())?;
+    let mut snapshot = verify(&bytes, key, platform, now_seconds())?;
     if !snapshot.newer_than(installed, version) {
         return Ok(None);
     }
@@ -461,9 +549,11 @@ fn check_feed(
     } else {
         &snapshot.assets.archive
     };
+    let mut manifest_url = None;
     for asset in [&snapshot.assets.manifest, payload] {
+        let url = snapshot.resolve_asset_url(base, &http, &asset.name, Duration::from_secs(12))?;
         let response = http
-            .head(snapshot.resolve_asset_url(base, &http, &asset.name, Duration::from_secs(12))?)
+            .head(url.clone())
             .timeout(Duration::from_secs(12))
             .header("cache-control", "no-store")
             .header("Accept-Encoding", "identity")
@@ -479,7 +569,20 @@ fn check_feed(
         {
             return Err("The verified Latest package is not available to download.".into());
         }
+        if asset.name == snapshot.assets.manifest.name {
+            manifest_url = Some(url);
+        }
     }
+    // Checking this optional label does not change the old offer/staging boundary. A legacy,
+    // unavailable, or unrecognized manifest leaves the exact signed package label in place.
+    snapshot.latest_preview = manifest_url.and_then(|url| {
+        let response = http.get(url).timeout(Duration::from_secs(3))
+            .header("cache-control", "no-store").header("Accept-Encoding", "identity")
+            .send().ok()?.error_for_status().ok()?;
+        let mut manifest = Vec::new();
+        response.take(snapshot.assets.manifest.size + 1).read_to_end(&mut manifest).ok()?;
+        snapshot.preview_from_manifest(&manifest)
+    });
     record_snapshot(dir, &snapshot)?;
     Ok(Some(snapshot))
 }
@@ -607,6 +710,50 @@ mod tests {
         let mut invalid = payload(1000);
         invalid["assets"]["appImage"]["name"] = json!("../unrelated.AppImage");
         assert!(verify(&signed(&invalid, &key), &verifier, platform, 1020).is_err());
+    }
+
+    #[test]
+    fn latest_preview_is_only_a_verified_manifest_hint_with_a_fixed_build_time() {
+        const BUILD: u64 = 1796409000;
+        let key = SigningKey::from_bytes(&[23; 32]);
+        let mut manifest = json!({
+            "schemaVersion": 1, "shell": "rune-native", "channel": "snapshot",
+            "version": "1.11.4", "sourceRepository": "hapwi/tot", "sourceBranch": "main",
+            "sourceCommit": "a".repeat(40), "sequence": 50, "platform": "linux", "arch": "x64",
+            "latestPreview": { "nextStable": "1.11.5", "builtAt": BUILD },
+        });
+        let mut pointer = payload(BUILD + 15);
+        let bind_manifest = |pointer: &mut Value, bytes: &[u8]| {
+            pointer["assets"]["manifest"]["size"] = json!(bytes.len());
+            pointer["assets"]["manifest"]["sha256"] = json!(hex_lower(&Sha256::digest(bytes)));
+        };
+        let original = serde_json::to_vec(&manifest).unwrap();
+        bind_manifest(&mut pointer, &original);
+        let get = |p: &Value| verify(&signed(p, &key), &key.verifying_key(), TargetPlatform::LinuxX64, BUILD + 30).unwrap();
+        let mut snapshot = get(&pointer);
+        assert_eq!(snapshot.version, "1.11.4");
+        assert_eq!(snapshot.display_version(snapshot.issued_at), "1.11.4-latest.20261204.183015");
+        assert!(snapshot.preview_from_manifest(b"{}").is_none());
+        snapshot.latest_preview = snapshot.preview_from_manifest(&original);
+        assert_eq!(snapshot.display_version(BUILD + 40), "1.11.5-latest.20261204.183000");
+        assert!(!snapshot.newer_than(&InstalledBuild::default(), "1.11.5"));
+
+        for changed in [
+            ("sourceCommit", json!("b".repeat(40))),
+            ("sequence", json!(51)),
+            ("arch", json!("arm64")),
+            ("latestPreview", json!({"nextStable": "1.11.4", "builtAt": BUILD})),
+            ("latestPreview", json!({"nextStable": "1.11.5", "builtAt": BUILD + 16})),
+        ] {
+            let previous = std::mem::replace(&mut manifest[changed.0], changed.1);
+            let bytes = serde_json::to_vec(&manifest).unwrap();
+            bind_manifest(&mut pointer, &bytes);
+            assert!(get(&pointer).preview_from_manifest(&bytes).is_none(), "{}", changed.0);
+            manifest[changed.0] = previous;
+        }
+        // The new client still rejects a v1 pointer with incompatible added fields.
+        pointer["latestPreview"] = manifest["latestPreview"].clone();
+        assert!(verify(&signed(&pointer, &key), &key.verifying_key(), TargetPlatform::LinuxX64, BUILD + 30).is_err());
     }
 
     #[test]

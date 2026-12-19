@@ -3369,6 +3369,20 @@ fn installed_update_labels_use_embedded_build_identity_with_optional_date() {
 }
 
 #[test]
+fn installed_latest_preview_names_its_intended_release_without_relabeling_stable() {
+    let scratch = ScratchDir::new("latest-preview-label");
+    let env = fleet_test_env(scratch.path().into(), "2.30.2");
+    let mut build: snapshot_updates::InstalledBuild = serde_json::from_value(json!({
+        "channel": "snapshot", "sourceCommit": "a".repeat(40), "sequence": 2123, "sourceDirty": false,
+        "latestPreview": {"nextStable":"2.30.3", "builtAt":1796409000}
+    })).unwrap();
+    assert_eq!(env.installed_build_label_for(&build), "v2.30.3-latest.20261204.183000");
+    assert_eq!(env.app_version, "2.30.2");
+    build.channel = "release".into();
+    assert_eq!(env.installed_build_label_for(&build), "v2.30.2 · Stable");
+}
+
+#[test]
 fn stable_return_offers_current_published_release_even_if_older_but_not_an_alpha() {
     let from_feed = |version: &str| serde_json::from_value(json!({
         "available": false,
@@ -3599,5 +3613,86 @@ fn native_settings_and_update_popover_capture_fixture() {
         assert!(!rt.state.surfaces.sidebar_update_open());
         assert_eq!(&*install_calls.lock().unwrap(), &["1.14.1"]);
         assert!(rt.state.surfaces.take_pending_quit());
+    }
+}
+
+#[test]
+fn native_updates_show_latest_preview_without_renaming_stable() {
+    use sha2::{Digest, Sha256};
+    use snapshot_updates::{Snapshot, UpdateChannel, with_installed_build_for_test};
+    use update_notes::{NoteSection, UpdateHistory};
+
+    let source = "b".repeat(40);
+    let built_at = 1796409915_u64;
+    let manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 1, "shell": "rune-native", "channel": "snapshot", "version": "2.30.2",
+        "sourceRepository": "hapwi/tot", "sourceBranch": "main", "sourceCommit": source,
+        "platform": "linux", "arch": "x64", "sequence": 2124,
+        "latestPreview": {"nextStable": "2.30.3", "builtAt": built_at},
+    })).unwrap();
+    let snapshot: Snapshot = serde_json::from_value(json!({
+        "schemaVersion": 1, "channel": "snapshot", "sourceRepository": "hapwi/tot", "sourceBranch": "main",
+        "sourceCommit": source, "version": "2.30.2", "sequence": 2124, "target": "linux-x64",
+        "issuedAt": built_at + 60, "expiresAt": built_at + 180,
+        "assets": {
+            "manifest": {"name": "Tot-2.30.2-linux-x64.manifest.json", "size": manifest.len(),
+                "sha256": hex_lower(&Sha256::digest(&manifest))},
+            "archive": {"name": "Tot-2.30.2-linux-x64.zip", "size": 1, "sha256": "c".repeat(64)},
+        },
+    })).unwrap();
+    let snapshot = snapshot.with_preview_manifest_for_test(&manifest);
+    for (identity, channel, installed, target, filename) in [
+        (r#"{"channel":"snapshot","sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sourceDirty":false,"sequence":2123,"latestPreview":{"nextStable":"2.30.3","builtAt":1796409000}}"#,
+            UpdateChannel::Latest, "v2.30.3-latest.20261204.183000", Some("v2.30.3-latest.20261204.184515"), "Tot Updates - Latest preview"),
+        (r#"{"channel":"release","sourceCommit":"cccccccccccccccccccccccccccccccccccccccc","sourceDirty":false}"#,
+            UpdateChannel::Stable, "v2.30.2 · Stable", None, "Tot Updates - Stable"),
+    ] {
+        with_installed_build_for_test(identity, || {
+            let (width, height) = (1220, 780);
+            let scratch = ScratchDir::new("latest-preview-surface");
+            let mut state = crate::tests::state("http://127.0.0.1:1", false);
+            let mut surfaces = DesktopSurfacesState::with_stores(
+                DesktopClient::new("http://127.0.0.1:1", "fixture", "", None, None).unwrap(),
+                AppearanceStore::new(None), fleet_test_env(scratch.path().join("work"), "2.30.2"),
+            );
+            surfaces.fleet.coordinates_local_host_override = Some(false);
+            surfaces.desktop_update_channel = channel;
+            surfaces.settings_tab = SettingsTab::Updates;
+            surfaces.active = Some(DesktopSurface::Settings);
+            if let Some(label) = target {
+                let history = UpdateHistory {
+                    sections: vec![NoteSection {
+                        title: label.trim_start_matches('v').into(), date_label: None,
+                        notes: Some(SanitizedNotes {
+                            items: vec!["Latest shows the next Stable version and the UTC build time.".into()],
+                            more: 0, shortened: false,
+                        }),
+                        shortened: false, full_notes_url: None,
+                    }],
+                    ..Default::default()
+                };
+                surfaces.latest_notes = Some((snapshot.clone(), history));
+                surfaces.client_update_phase = ClientUpdatePhase::Available {
+                    offer: ClientUpdateOffer {
+                        version: snapshot.version.clone(), release_url: String::new(), snapshot: Some(snapshot.clone()),
+                        history: UpdateHistory::default(), returning_to_stable: false,
+                    },
+                    checked_at_ms: u64::MAX,
+                };
+            }
+            state.surfaces = surfaces;
+            let mut rt = Runtime::new(state, crate::workspace_view::view, (width as f32, height as f32), Env::new(true, 1.));
+            rt.on_key = Some(crate::on_key);
+            rt.set_titlebar_inset(76.);
+            for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
+            rt.set_font_families("Inter", "OpenMono");
+            crate::tests::settle(&mut rt);
+            let elements = rt.elements();
+            let rendered = |key| elements.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .and_then(|el| el.text.as_deref());
+            assert_eq!(rendered("client-updates-installed-version"), Some(installed));
+            assert_eq!(rendered("client-updates-target-version"), target);
+            crate::tests::capture_surface(&mut rt, filename, width, height);
+        });
     }
 }
