@@ -316,6 +316,7 @@ pub struct WorkAreaState {
     host: Host,
     wake: Option<rune::Waker>,
     pub tabs: Vec<WorkTab>,
+    pub(crate) recent_context: std::collections::VecDeque<Box<crate::work_area_context::ContextTab>>,
     pub(crate) inset_pulls: Option<WorkTab>,
     pub(crate) inset_pulls_open: bool,
     /// `None` shows the Launcher.
@@ -674,6 +675,7 @@ impl WorkAreaState {
             host,
             wake: None,
             tabs: vec![],
+            recent_context: Default::default(),
             inset_pulls: None,
             inset_pulls_open: false,
             active: None,
@@ -887,7 +889,9 @@ impl WorkAreaState {
         if let WorkTabKind::Simulator(sim) = &mut self.tabs[index].kind {
             sim.remote.close_background(self.client.clone());
         }
-        self.tabs.remove(index);
+        if let WorkTabKind::Context(tab) = self.tabs.remove(index).kind {
+            self.remember_context(tab);
+        }
         self.active = match self.active {
             None => None,
             Some(_) if self.tabs.is_empty() => None,
