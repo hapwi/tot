@@ -2830,8 +2830,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             &c,
         );
         let tools = row().gap(8.).items_center()
-            .children(if compact_actions { None } else { worker_actions.take() })
-            .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c, wide_project)));
+            .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c, wide_project)))
+            .children(if compact_actions { None } else { worker_actions.take() });
         header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
             .items_center().child(back).child(el().grow(1.)).child(tools));
     }
