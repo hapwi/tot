@@ -241,7 +241,7 @@ fn project_parity_pull_comment_shortcut_and_protected_brief_open() {
             .wrap_diff
     );
     click(&mut rt, "pull-file-back");
-    click(&mut rt, "pull-tab-conversation");
+    click(&mut rt, "pull-tab-summary");
     wait_for(&mut rt, "pull-comment-input");
     click(&mut rt, "pull-comment-input");
     key(&mut rt, Key::Text("Verified".into()));
@@ -353,6 +353,35 @@ fn project_parity_markdown_media_line_anchor_and_active_file_refresh() {
             .line,
         Some((70, 1))
     );
+}
+
+#[test]
+fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
+    let fixture = Fixture::start();
+    let (mut rt, files) = runtime(&fixture);
+    let wa = &mut rt.state.wa;
+    wa.show_pulls("demo", "Demo", Some(("example/demo", 17)));
+    let id = wa.active_tab().unwrap().id;
+    assert_ne!(id, files);
+    wait_for(&mut rt, "pull-tab-summary");
+    let wa = &mut rt.state.wa;
+    wa.pull_comment_edit(id).insert("Draft comment");
+    fixture.set_pull_revision(1);
+    let due = Instant::now() + PULL_REFRESH;
+    wa.refresh_visible_pulls(false, false, due);
+    assert!(!wa.extra_mut(id).unwrap().pull.as_ref().unwrap().loading);
+    wa.refresh_visible_pulls(false, true, due);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while wa.extra_mut(id).unwrap().pull.as_ref().unwrap().loading {
+        wa.poll_project_views(true);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let pull = wa.extra_mut(id).unwrap().pull.as_ref().unwrap();
+    assert_eq!(pull.detail.as_ref().unwrap().summary.status, "merged");
+    assert_eq!(pull.comment.text, "Draft comment");
+    wa.open_project("demo", "Demo");
+    assert_eq!(wa.active_tab().unwrap().id, files);
 }
 
 #[test]

@@ -104,6 +104,7 @@ pub struct ProjectTab {
     pub project_id: String,
     pub project_title: String,
     pub extra: ProjectExtra,
+    pub pulls_only: bool,
     local: ProjectLocalJobs,
     scope_chosen: std::collections::HashSet<String>,
     pub view: ProjectSubView,
@@ -153,6 +154,7 @@ impl ProjectTab {
             project_id,
             project_title,
             extra: ProjectExtra::default(),
+            pulls_only: false,
             local: ProjectLocalJobs::default(),
             scope_chosen: std::collections::HashSet::new(),
             view: ProjectSubView::Files,
@@ -300,6 +302,10 @@ impl WorkTab {
             WorkTabKind::Browser => "Browser".into(),
             WorkTabKind::Context(_) => "Context".into(),
             WorkTabKind::Record(record) => record.data.title.clone(),
+            WorkTabKind::Project(p) if p.pulls_only => match &p.extra.pull {
+                Some(pull) => format!("#{} · {}", pull.number, p.project_title),
+                None => format!("Pull requests · {}", p.project_title),
+            },
             WorkTabKind::Project(p) => p.project_title.clone(),
             WorkTabKind::File(p) => p.selected_file.as_deref()
                 .and_then(|path| path.rsplit('/').next())
@@ -940,7 +946,7 @@ impl WorkAreaState {
     pub fn open_project(&mut self, project_id: &str, project_title: &str) {
         self.picker = None;
         if let Some(i) = self.tabs.iter().position(|t| match &t.kind {
-            WorkTabKind::Project(p) => p.project_id == project_id,
+            WorkTabKind::Project(p) => !p.pulls_only && p.project_id == project_id,
             _ => false,
         }) {
             self.active = Some(i);

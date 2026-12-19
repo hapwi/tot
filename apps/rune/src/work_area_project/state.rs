@@ -44,7 +44,7 @@ impl PullRequestTab {
         [Self::Conversation, Self::Files, Self::Checks, Self::Commits];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Conversation => "Conversation",
+            Self::Conversation => "Summary",
             Self::Files => "Files",
             Self::Checks => "Checks",
             Self::Commits => "Commits",
@@ -96,6 +96,7 @@ impl PullRequestListState {
 /// One opened pull request.
 pub struct PullRequestState {
     pub number: u64,
+    pub(super) repository: Option<String>,
     pub detail: Option<PullRequestDetail>,
     pub loading: bool,
     pub error: Option<String>,
@@ -134,6 +135,7 @@ impl PullRequestState {
     fn new(number: u64) -> Self {
         Self {
             number,
+            repository: None,
             detail: None,
             loading: false,
             error: None,
@@ -277,6 +279,45 @@ impl WorkAreaState {
             });
         }
         self.inset_pulls_open = true;
+    }
+
+    /// Keep PRs separate from the project's files and from drafts on other PRs.
+    pub(crate) fn show_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, u64)>) {
+        let existing = self.tabs.iter().position(|tab| {
+            let WorkTabKind::Project(p) = &tab.kind else { return false };
+            p.pulls_only && p.project_id == project_id && match (&p.extra.pull, link) {
+                (None, None) => true,
+                (Some(pull), Some((repo, number))) => pull.number == number
+                    && pull.repository.as_ref().is_some_and(|r| r.eq_ignore_ascii_case(repo)),
+                _ => false,
+            }
+        });
+        let index = existing.unwrap_or_else(|| {
+            let mut project = ProjectTab::new(project_id.to_owned(), title.to_owned());
+            project.view = ProjectSubView::PullRequests;
+            project.pulls_only = true;
+            if let Some((repo, number)) = link {
+                let mut pull = PullRequestState::new(number);
+                pull.repository = Some(repo.to_owned());
+                project.extra.pull = Some(pull);
+            }
+            if let Some(wake) = self.waker() {
+                project.extra.set_waker(wake);
+            }
+            self.tabs.push(WorkTab {
+                id: crate::browser_engine::next_tab_id(),
+                kind: WorkTabKind::Project(Box::new(project)),
+            });
+            self.tabs.len() - 1
+        });
+        self.select_tab(index);
+        if self.capabilities.as_ref().is_some_and(|caps| !caps.pull_requests) { return; }
+        let id = self.tabs[index].id;
+        if link.is_some() {
+            self.load_pull_request(id);
+        } else {
+            self.load_pull_requests(id, false);
+        }
     }
 
     pub(crate) fn refresh_visible_pulls(
@@ -507,7 +548,9 @@ impl WorkAreaState {
         };
         extra.jobs.pull.cancel();
         extra.jobs.patch.cancel();
-        extra.pull = Some(PullRequestState::new(number));
+        let mut pull = PullRequestState::new(number);
+        pull.repository = extra.pulls.shown().map(|list| list.repository.clone()).filter(|r| !r.is_empty());
+        extra.pull = Some(pull);
         self.load_pull_request(tab_id);
     }
 
@@ -517,6 +560,7 @@ impl WorkAreaState {
                 return;
             }
             extra.pull = None;
+            extra.pulls.next_refresh = None;
             extra.jobs.pull.cancel();
             extra.jobs.patch.cancel();
         }
@@ -538,14 +582,27 @@ impl WorkAreaState {
         }
         pull.loading = true;
         let number = pull.number;
+        let repository = pull.repository.clone();
         extra
             .jobs
             .pull
             .request((number, project_id), move |(n, pid)| {
-                let result = client.read_pull_requests(
+                let result = client.read_pull_requests::<PullRequestDetail>(
                     "/api/workbench/github/pull-request",
                     &[("projectId", &pid), ("number", &pr_number(n))],
                 );
+                // The host resolves a project checkout, not the repository in the link.
+                let result = result.and_then(|detail| {
+                    if detail.summary.number != n || repository.as_ref().is_some_and(|repo|
+                        !repo.eq_ignore_ascii_case(&detail.repository))
+                    {
+                        return Err(WorkAreaReadError {
+                            message: "This pull request doesn’t match the project repository. Check the project or open the original link on GitHub.".into(),
+                            transient: false,
+                        });
+                    }
+                    Ok(detail)
+                });
                 (n, result)
             });
     }

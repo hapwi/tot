@@ -1,3 +1,4 @@
+use crate::work_area_project::view::status_color;
 use super::{Colors, META, Page, State, glyph, icons, label};
 use crate::transcript::{MergedPullRequest, Message};
 use pulldown_cmark::{Event, LinkType, Parser, Tag};
@@ -42,6 +43,30 @@ fn exact_github_pull(url: &str) -> Option<PullRequest<'_>> {
     Some(PullRequest { repository, number: number.parse().ok()? })
 }
 
+/// Only an explicit click can trigger a read. Resolve through a registered project,
+/// never a host or checkout supplied by the message.
+pub(crate) fn open(s: &mut State, url: &str) -> bool {
+    let Some(pr) = exact_github_pull(url) else { return false };
+    let current = match &s.page {
+        Page::Project(id) | Page::Worker { project: id, .. } => s.catalog.project_bots.iter()
+            .find(|bot| &bot.id == id).and_then(|bot| bot.project_id.as_deref()),
+        _ => None,
+    };
+    let mut matching = s.review.chat_pr_snapshot().into_iter().flat_map(|(_, rows)| rows)
+        .filter(|row| row.host.eq_ignore_ascii_case("github.com")
+            && row.repository.eq_ignore_ascii_case(pr.repository) && row.observed_at > 0)
+        .map(|row| row.project_id.as_str());
+    let project = match matching.next() {
+        Some(id) if matching.all(|other| other == id) => id,
+        _ => match current { Some(id) => id, None => return false },
+    };
+    let Some(bot) = s.catalog.project_bots.iter().find(|bot| bot.project_id.as_deref() == Some(project))
+        else { return false };
+    let (id, name) = (project.to_owned(), bot.name.clone());
+    s.show_project_pulls(&id, &name, Some((pr.repository, pr.number)));
+    true
+}
+
 pub(super) fn verified_urls(message: &Message) -> impl Iterator<Item = &str> {
     message.merged_pull_requests.iter().filter_map(|pr| {
         (message.role == "notification" && exact_github_pull(&pr.url)?.matches(pr))
@@ -55,7 +80,7 @@ pub(super) fn contains_github(body: &str) -> bool {
 }
 
 pub(super) fn merged_tone(c: &Colors) -> Color {
-    rune::color::hex(if c.dark { "#b58cff" } else { "#6e3aaf" }).unwrap_or(c.prose)
+    status_color("merged", c)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -208,8 +233,9 @@ pub(super) fn decorate(markdown: Markdown, c: &Colors, verified: &[&str], live: 
     let proof_for_help = verified.clone();
     let live_for_help = live.clone();
     let merged = merged_tone(c);
-    let open = rune::color::hex(if c.dark { "#68cba5" } else { "#17684d" }).unwrap_or(c.working);
-    let neutral = if c.dark { rune::color::hex("#a6a6b0").unwrap_or(c.secondary) } else { c.secondary };
+    let open = status_color("open", c);
+    let neutral = status_color("draft", c);
+    let closed = status_color("closed", c);
     let wash = if c.dark { Color::WHITE } else { Color::BLACK };
     let lifecycle = |url: &str, proof: &[String], statuses: &[LiveStatus]| {
         if has_proof(url, proof) { return Some(Lifecycle::Merged); }
@@ -221,6 +247,7 @@ pub(super) fn decorate(markdown: Markdown, c: &Colors, verified: &[&str], live: 
             let (ink, fill, bg, hover) = match lifecycle(url, &verified, &live) {
                 Some(Lifecycle::Merged) => (merged, merged, 0.11, 0.19),
                 Some(Lifecycle::Open) => (open, open, 0.11, 0.19),
+                Some(Lifecycle::Closed) => (closed, closed, 0.09, 0.15),
                 Some(Lifecycle::Draft) => (neutral, wash, 0.09, 0.15),
                 _ => (neutral, wash, 0.05, 0.10),
             };

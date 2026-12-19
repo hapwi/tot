@@ -474,6 +474,10 @@ pub fn checks_status(checks: &ChecksSummary) -> Option<&'static str> {
 pub fn checks_text(checks: &ChecksSummary) -> String {
     if checks.total == 0 {
         "No checks".into()
+    } else if checks.total == 1 {
+        if checks.failed > 0 { "1 check failed".into() }
+        else if checks.pending > 0 { "1 check running".into() }
+        else { "1 check passed".into() }
     } else if checks.failed > 0 {
         format!("{} of {} checks failed", checks.failed, checks.total)
     } else if checks.pending > 0 {
@@ -502,6 +506,7 @@ pub fn list_when(pr: &PullRequestSummary, now: i64) -> String {
     match (pr.status.as_str(), &pr.merged_at, &pr.closed_at) {
         ("merged", Some(at), _) => format!("merged {}", relative_time(at, now)),
         ("closed", _, Some(at)) => format!("closed {}", relative_time(at, now)),
+        _ if pr.updated_at.is_empty() => String::new(),
         _ => format!("updated {}", relative_time(&pr.updated_at, now)),
     }
 }

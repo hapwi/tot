@@ -238,12 +238,24 @@ fn avatar(login: Option<&str>, image: Option<&Image>, size: f32, c: &ThemeColors
     }
 }
 
-fn status_color(status: &str, c: &ThemeColors) -> Color {
+pub(crate) fn status_color(status: &str, c: &ThemeColors) -> Color {
+    let tone = |dark, light| rune::color::hex(if c.dark { dark } else { light }).unwrap_or(c.text);
     match status {
-        "open" => success(c),
-        "merged" => c.accent,
+        "open" => tone("#68cba5", "#17684d"),
+        "merged" => tone("#b58cff", "#6e3aaf"),
+        "draft" => tone("#a6a6b0", "#656570"),
         "closed" => c.error,
         _ => c.muted,
+    }
+}
+
+#[test]
+fn pull_request_colors_do_not_follow_the_accent() {
+    for dark in [true, false] {
+        let c = ThemeColors::new(dark);
+        assert_eq!(status_color("merged", &c), rune::color::hex(if dark { "#b58cff" } else { "#6e3aaf" }).unwrap());
+        assert_ne!(status_color("open", &c), status_color("draft", &c));
+        assert_eq!(status_color("closed", &c), c.error);
     }
 }
 
@@ -739,12 +751,11 @@ fn pull_request_list<S: 'static>(
         .child(filters)
         .child(el().grow(1.));
     if let Some(list) = shown
-        && !narrow
         && !list.repository.is_empty()
     {
         top = top.child(
             txt(&list.repository, META, c.muted)
-                .single_line()
+                .truncate_middle().help(list.repository.clone())
                 .shrink()
                 .min_w(0.),
         );
@@ -869,51 +880,41 @@ fn pull_request_row<S: 'static>(
 ) -> El {
     let number = pr.number;
     let author = pr.author.as_ref().map(|a| a.login.as_str());
-    let mut title_line = row().w_full().gap(6.).items_center().child(
+    let title_line = row().w_full().gap(6.).items_start().child(
         txt(&pr.title, LABEL, c.text)
-            .truncate()
+            .wrap().max_lines(2)
             .help(pr.title.clone())
-            .min_w(0.),
+            .min_w(0.).shrink(),
     );
-    if !narrow {
-        for label in pr.labels.iter().take(2) {
-            title_line = title_line.child(pill(&label.name, c.muted, c.pill));
-        }
-    }
-    let meta = row()
+    let mut meta = row()
         .w_full()
         .gap(6.)
         .items_center()
+        .child(txt(format!("#{number}"), META, c.secondary))
+        .child(txt(status_label(&pr.status), BADGE, status_color(&pr.status, c)))
         .child(avatar(author, avatars.get(person_source(pr.author.as_ref(), false)), 16., c))
-        .child(
-            txt(
-                format!(
-                    "#{} · {} · {}",
-                    pr.number,
-                    author.unwrap_or("unknown"),
-                    models::list_when(pr, now)
-                ),
-                META,
-                c.muted,
-            )
-            .truncate()
-            .min_w(0.),
-        );
-    let mut side = row().gap(6.).items_center();
-    if let Some(badge) = review_badge(pr.review.as_deref(), c) {
-        side = side.child(badge);
-    }
+        .child(txt(author.unwrap_or("unknown"), META, c.secondary).truncate().shrink().min_w(0.))
+        .child(txt(models::list_when(pr, now), META, c.muted).truncate().shrink().min_w(0.));
+    let mut side = row().gap(6.).items_center().flex_wrap();
     if let Some(status) = checks_status(&pr.checks) {
         side = side.child(check_icon(status, 14., c).help(checks_text(&pr.checks)));
+        if status == "failure" {
+            side = side.child(txt(format!("{} failed", pr.checks.failed), META, c.error));
+        }
     }
     side = side.child(diff_stat(pr.additions, pr.deletions, c));
-    let mut info = col()
-        .grow(1.)
-        .min_w(0.)
-        .gap(4.)
-        .child(title_line)
-        .child(meta);
-    let mut item = row()
+    meta = meta.child(el().grow(1.)).child(side);
+    let mut info = col().grow(1.).shrink().min_w(0.).gap(4.).child(title_line).child(meta);
+    if pr.review.is_some() || (!narrow && !pr.labels.is_empty()) {
+        let mut badges = row().w_full().flex_wrap().gap(6.).children(review_badge(pr.review.as_deref(), c));
+        if !narrow {
+            for label in pr.labels.iter().take(2) {
+                badges = badges.child(pill(&label.name, c.muted, c.pill));
+            }
+        }
+        info = info.child(badges);
+    }
+    row()
         .key(format!("pull-{}", pr.number))
         .w_full()
         .px(10.)
@@ -922,24 +923,14 @@ fn pull_request_row<S: 'static>(
         .items_start()
         .radius(8.)
         .role("button")
-        .label(format!(
-            "#{} {}, {}",
-            pr.number,
-            pr.title,
-            status_label(&pr.status)
-        ))
+        .press_on_return()
+        .label(format!("#{} {}, {}, {}", pr.number, pr.title, status_label(&pr.status), checks_text(&pr.checks)))
         .cursor(Cursor::Pointer)
         .focusable(true)
         .hover_fill(c.hover)
         .on_press(move |s: &mut S| get_mut(s).open_pull_request(tab_id, number))
-        .child(status_icon(&pr.status, 16., c).mt(1.));
-    if narrow {
-        info = info.child(side);
-        item = item.child(info);
-    } else {
-        item = item.child(info).child(side);
-    }
-    item
+        .child(status_icon(&pr.status, 16., c).mt(1.))
+        .child(info)
 }
 
 fn pull_request_detail<S: 'static>(
@@ -965,6 +956,8 @@ fn pull_request_detail<S: 'static>(
             c,
             move |s: &mut S| get_mut(s).close_pull_request(tab_id),
         ))
+        .children(pull.repository.as_ref().map(|repo|
+            txt(repo, META, c.muted).truncate_middle().shrink().min_w(0.).help(repo.clone())))
         .child(el().grow(1.))
         .child(refresh(
             "pull-refresh",
@@ -978,6 +971,7 @@ fn pull_request_detail<S: 'static>(
         .as_ref()
         .map(|d| d.summary.url.clone())
         .filter(|u| u.starts_with("https://"))
+        .or_else(|| pull.repository.as_ref().map(|repo| format!("https://github.com/{repo}/pull/{}", pull.number)))
     {
         bar = bar.child(chip(
             "pull-github",
@@ -1033,103 +1027,43 @@ fn pull_request_overview<S: 'static>(
     let status_fg = status_color(&summary.status, c);
     let author = summary.author.as_ref().map(|a| a.login.as_str());
     let commits = pr.commits.len();
-    let mut facts = row()
-        .w_full()
-        .flex_wrap()
-        .gap(6.)
-        .items_center()
-        .child(
-            row()
-                .h(22.)
-                .px(8.)
-                .gap(5.)
-                .items_center()
-                .radius(11.)
-                .fill(status_fg.alpha(0.12))
-                .child(status_icon(&summary.status, 13., c))
-                .child(txt(status_label(&summary.status), BADGE, status_fg)),
-        )
+    let title = row().w_full().gap(8.).items_start()
+        .child(txt(format!("#{}", summary.number), TITLE, c.secondary))
+        .child(txt(&summary.title, TITLE, c.text).grow(1.).min_w(0.).shrink()
+            .wrap().max_lines(2).help(summary.title.clone()))
+        .child(row().h(22.).px(8.).gap(5.).items_center().radius(11.)
+            .fill(status_fg.alpha(0.12))
+            .child(status_icon(&summary.status, 13., c))
+            .child(txt(status_label(&summary.status), BADGE, status_fg)));
+    let facts = row().w_full().gap(6.).items_center()
         .child(avatar(author, avatars.get(person_source(summary.author.as_ref(), true)), 18., c))
-        .child(txt(author.unwrap_or("Someone"), LABEL, c.text))
-        .child(txt(
-            format!(
-                "{} {commits} {} into",
-                if summary.status == "merged" {
-                    "merged"
-                } else {
-                    "wants to merge"
-                },
-                if commits == 1 { "commit" } else { "commits" }
-            ),
-            META,
-            c.muted,
-        ))
-        .child(branch_chip(&summary.base_branch, c))
-        .child(txt("from", META, c.muted))
-        .child(branch_chip(&summary.head_branch, c));
-    let mut stats = row()
-        .w_full()
-        .flex_wrap()
-        .gap(10.)
-        .items_center()
-        .child(diff_stat(summary.additions, summary.deletions, c))
-        .child(txt(
-            format!(
-                "{} {}",
-                pr.changed_files,
-                if pr.changed_files == 1 {
-                    "file"
-                } else {
-                    "files"
-                }
-            ),
-            META,
-            c.muted,
-        ));
+        .child(txt(author.unwrap_or("Unknown"), LABEL, c.text).truncate().min_w(0.).shrink())
+        .child(txt(models::list_when(summary, models::now_secs()), META, c.muted))
+        .child(el().grow(1.))
+        .child(diff_stat(summary.additions, summary.deletions, c));
+    let mut stats = row().w_full().gap(6.).items_center();
+    if !summary.head_branch.is_empty() && !summary.base_branch.is_empty() {
+        stats = stats.child(branch_chip(&summary.base_branch, c))
+            .child(txt("←", LABEL, c.muted))
+            .child(branch_chip(&summary.head_branch, c));
+    }
+    stats = stats.child(el().grow(1.));
     if let Some(status) = checks_status(&summary.checks) {
-        stats = stats.child(
-            row()
-                .gap(4.)
-                .items_center()
-                .child(check_icon(status, 13., c))
-                .child(txt(checks_text(&summary.checks), META, c.muted)),
-        );
+        stats = stats.child(row().gap(4.).items_center()
+            .child(check_icon(status, 13., c))
+            .child(txt(checks_text(&summary.checks), META, if status == "failure" { c.error } else { c.secondary })));
+    } else {
+        stats = stats.child(txt("No checks reported", META, c.muted));
     }
-    if let Some(badge) = review_badge(summary.review.as_deref(), c) {
-        stats = stats.child(badge);
-    }
-    for label in &summary.labels {
-        stats = stats.child(pill(&label.name, c.secondary, c.pill));
-    }
-    facts = facts.min_w(0.);
-    let header = col()
-        .key("pull-header")
-        .w_full()
-        .gap(10.)
-        .child(
-            row()
-                .w_full()
-                .gap(6.)
-                .items_start()
-                .child(para(&summary.title, TITLE, c.text).shrink())
-                .child(txt(format!("#{}", summary.number), TITLE, c.muted).single_line()),
-        )
-        .child(facts)
-        .child(stats);
+    let header = col().key("pull-header").w_full().gap(7.)
+        .child(title).child(facts).child(stats);
 
-    let counts = [
-        pr.timeline
-            .iter()
-            .filter(|e| !matches!(e, TimelineEntry::Commit { .. }))
-            .count() as u64,
-        pr.changed_files,
-        summary.checks.total as u64,
-        commits as u64,
-    ];
+    let counts = [0, pr.changed_files, summary.checks.total as u64, commits as u64];
     let tabs = crate::work_area_view::project_tabs("pull-tabs", "Pull request details",
         std::array::from_fn::<_, 4, _>(|i| {
             let tab = PullRequestTab::ALL[i];
-            (tab, format!("pull-tab-{}", tab.label().to_lowercase()), format!("{} {}", tab.label(), counts[i]))
+            let label = if counts[i] == 0 { tab.label().to_owned() } else { format!("{} {}", tab.label(), counts[i]) };
+            (tab, format!("pull-tab-{}", tab.label().to_lowercase()), label)
         }), pull.tab, c, move |s: &mut S, tab| get_mut(s).set_pull_request_tab(tab_id, tab));
     let content = match pull.tab {
         PullRequestTab::Conversation => conversation(tab_id, pull, pr, avatars, c, narrow, get_mut),
@@ -1137,13 +1071,11 @@ fn pull_request_overview<S: 'static>(
         PullRequestTab::Checks => checks(pr, c, get_mut),
         PullRequestTab::Commits => commit_list(pr, avatars, c),
     };
-    scroll(
-        scroll_body("pull-body", 820., narrow)
-            .gap(12.)
-            .child(header)
-            .child(tabs)
-            .child(content),
-    )
+    col().w_full().grow(1.).min_h(0.).items_center()
+        .child(scroll_body("pull-heading", 820., narrow).py(10.).gap(10.)
+            .child(header).child(tabs))
+        .child(scroll(scroll_body("pull-body", 820., narrow).py(6.).child(content))
+            .key(format!("pull-scroll-{}", pull.tab.label())))
 }
 
 struct CommentContent<'a> {
@@ -1218,19 +1150,23 @@ fn conversation<S: 'static>(
 ) -> El {
     let now = models::now_secs();
     let summary = &pr.summary;
-    let mut list = col()
-        .key("pull-conversation")
-        .w_full()
-        .gap(14.)
-        .child(comment_card(
-            "pull-opened".into(),
-            summary.author.as_ref(),
-            avatars,
-            CommentContent { verb: "opened this", at: &summary.created_at, body: &pr.body, tone: None },
-            c,
-            narrow,
-            get_mut,
-        ));
+    let mut badges = row().w_full().flex_wrap().gap(6.).children(review_badge(summary.review.as_deref(), c));
+    for label in &summary.labels {
+        badges = badges.child(pill(&label.name, c.secondary, c.pill));
+    }
+    let description = if pr.body.trim().is_empty() {
+        txt("No description provided.", BODY, c.muted)
+    } else {
+        markdown(&pr.body, c, get_mut)
+    };
+    let mut list = col().key("pull-conversation").w_full().gap(14.)
+        .children((summary.review.is_some() || !summary.labels.is_empty()).then_some(badges))
+        .child(col().key("pull-opened").w_full().gap(8.)
+            .child(txt("Description", LABEL, c.secondary))
+            .child(description));
+    if !pr.timeline.is_empty() {
+        list = list.child(txt("Activity", LABEL, c.secondary));
+    }
     for entry in &pr.timeline {
         list = list.child(match entry {
             TimelineEntry::Commit {
@@ -1326,36 +1262,6 @@ fn conversation<S: 'static>(
     let live = models::is_live(pr);
     if live && writable {
         list = list.child(merge_box(tab_id, pull, pr, c, get_mut));
-    }
-    if summary.status == "merged" {
-        let mut merged = card(c)
-            .key("pull-merged")
-            .px(14.)
-            .py(10.)
-            .gap(2.)
-            .border(1., c.accent.alpha(0.4))
-            .child(
-                row()
-                    .gap(8.)
-                    .items_center()
-                    .child(icon(&ICON_MERGE, 16.).color(c.accent))
-                    .child(txt("Merged", LABEL, c.text)),
-            );
-        if let Some(at) = &summary.merged_at {
-            merged = merged.child(
-                row()
-                    .flex_wrap()
-                    .gap(5.)
-                    .items_center()
-                    .child(txt(
-                        format!("{} into", relative_time(at, now)),
-                        META,
-                        c.muted,
-                    ))
-                    .child(branch_chip(&summary.base_branch, c)),
-            );
-        }
-        list = list.child(merged);
     }
     if summary.status == "closed" && writable {
         list = list.child(

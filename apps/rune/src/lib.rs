@@ -2038,6 +2038,12 @@ impl State {
         self.work_area_state.on_open(current_project_id, &self.catalog);
         self.work_area = true;
     }
+    fn show_project_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, u64)>) {
+        if !self.work_area { self.open_work_area(); }
+        self.work_area_state.bench.expanded = false;
+        self.work_area_state.show_pulls(project_id, title, link);
+    }
+
     /// Routes an ordinary web link from chat. Desktop opens it as a new Work area browser page
     /// beside the current conversation; the phone host keeps its own app-link handoff.
     fn route_chat_link(&mut self, url: &str) -> ChatLink {
@@ -2046,6 +2052,7 @@ impl State {
             return ChatLink::Blocked;
         }
         if self.embedded { return ChatLink::System(url.to_owned()); }
+        if workspace_view::pull_request_links::open(self, url) { return ChatLink::InApp; }
         if !self.work_area { self.open_work_area(); }
         self.work_area_state.request_open_url_in_browser(url.to_owned());
         ChatLink::InApp
