@@ -162,7 +162,7 @@ final class DeviceReviewTests: XCTestCase {
         capture("phone-tot-chat")
         openChannels(in: app)
         capture("phone-channels")
-        let search = app.searchFields["Find a project"]
+        let search = app.searchFields["Find projects, workers or messages"]
         XCTAssertTrue(search.isHittable)
         search.tap(); search.typeText("zzzzreviewnomatchingproject")
         XCTAssertTrue(app.descendants(matching: .any)["tot.channels.no-results"].firstMatch.waitForExistence(timeout: 8))

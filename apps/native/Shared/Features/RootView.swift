@@ -66,13 +66,26 @@ struct RootView: View {
                     ChannelsDrawer(
                         close: { closeChannels() },
                         main: { navigateFromChannels { phoneChannel = nil } },
+                        openMessage: { id in navigateFromChannels {
+                            phoneChannel = nil
+                            store.jumpTarget = id
+                        } },
+                        openWorker: { worker in navigateFromChannels {
+                            workerQuestion = nil
+                            notificationWorker = worker
+                        } },
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
                         chats: { navigateFromChannels { section = .chats } },
                         review: { navigateFromChannels { section = .review } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
                         settings: { navigateFromChannels { section = .settings } },
-                        openChannel: { channel in navigateFromChannels { selectPhoneChannel(channel) } },
+                        openChannel: { channel in
+                            warmPhoneChannel(channel)
+                            navigateFromChannels {
+                                if phoneChannel?.id != channel.id { phoneChannel = channel }
+                            }
+                        },
                         activeChannel: phoneChannel?.id,
                         openingFolders: channelsOpeningFolders
                     )
@@ -107,26 +120,26 @@ struct RootView: View {
     }
 
     private var channelsAnimation: Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.26, extraBounce: 0)
+        reduceMotion ? nil : .smooth(duration: 0.20, extraBounce: 0)
     }
 
-    private func navigateFromChannels(_ action: () -> Void) {
-        guard channelsOpen else { return }
-        closeChannels()
-        action()
+    private func navigateFromChannels(_ action: @escaping () -> Void) {
+        closeChannels(then: action)
     }
 
-    private func closeChannels() {
+    private func closeChannels(then action: (() -> Void)? = nil) {
         guard channelsOpen else { return }
         let dismissal = UUID()
-        // Keep the drawer above the conversation while the offset and scrim animate out.
-        // The destination can already open. Completion only removes the offscreen drawer.
+        // Finish sliding the drawer away before presenting a sheet or changing chats.
+        // A host change invalidates both the dismissal and its pending destination.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         channelsDismissal = dismissal
         withAnimation(channelsAnimation, completionCriteria: .removed) {
             channelsOpen = false
         } completion: {
             guard channelsDismissal == dismissal else { return }
             channelsDismissal = nil
+            action?()
         }
     }
 
@@ -420,9 +433,6 @@ struct RootView: View {
         // even if the host is busy and the catalog refresh takes another frame.
         channelsOpeningFolders = store.api?.projectFolders.rows ?? []
         withAnimation(channelsAnimation) { channelsOpen = true }
-        for entry in store.drawerProjectChannels(folders: channelsOpeningFolders).prefix(2) {
-            if let channel = entry.channel { warmPhoneChannel(channel) }
-        }
     }
 
     private var conversation: some View {

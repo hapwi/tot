@@ -85,6 +85,7 @@ final class TotStore {
     var error: String?
     private(set) var messages: [ChatMessage] = []
     private(set) var precedingSpeakers: [String: Speaker] = [:]
+    private(set) var confirmedReplyIDs: [String] = []
     private(set) var conversationRows: [ConversationRow] = []
     private var activityByWork: [String: [LiveThread.Activity]] = [:]
     private(set) var activityStarts: [String: Date] = [:]
@@ -423,6 +424,7 @@ final class TotStore {
         knownOrder = next.order
         if next.messages != messages { messages = next.messages }
         if next.speakers != precedingSpeakers { precedingSpeakers = next.speakers }
+        if next.confirmed != confirmedReplyIDs { confirmedReplyIDs = next.confirmed }
         if next.rows != conversationRows { conversationRows = next.rows }
     }
 
@@ -607,6 +609,31 @@ final class TotStore {
         guard phoneDrawerAPI === client, streamID == stream, phase == "Connected", !Task.isCancelled,
               catalog?.environmentId == key.environment else { return nil }
         return catalog?.projectBots?.first { $0.id == key.botId }?.settledWorkers
+    }
+
+    // Search only workers already available on this host. Opening search must never
+    // fan out into a history request for every project.
+    var searchableWorkers: [WorkerReference] {
+        guard let environment = personaEnvironment else { return [] }
+        var seen = Set<String>()
+        var results: [WorkerReference] = []
+        for agent in localWorkers.reversed() {
+            var worker = agent.reference
+            worker.expectsQuestion = agent.attention == "question"
+            if seen.insert(worker.id).inserted { results.append(worker) }
+        }
+        for project in projectBotActivities.values.sorted(by: { $0.name < $1.name }) {
+            for item in project.workers {
+                let worker = item.reference(environment: environment, project: project.name)
+                if seen.insert(worker.id).inserted { results.append(worker) }
+            }
+            let key = PhoneTeamKey(botId: project.id, environment: environment)
+            for item in phoneTeamHistory[key]?.workers ?? [] {
+                let worker = item.reference(environment: environment, project: project.name)
+                if seen.insert(worker.id).inserted { results.append(worker) }
+            }
+        }
+        return results
     }
 
     var phoneFlightWorkers: [Agent] {

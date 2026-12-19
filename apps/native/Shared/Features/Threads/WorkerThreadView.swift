@@ -351,10 +351,6 @@ struct WorkerThreadView: View {
                 .frame(minHeight: minimumHeight, alignment: .bottomLeading)
             }
             .accessibilityIdentifier(channel == nil ? "tot.worker.transcript" : "tot.channel.transcript")
-            .task(id: rows.isEmpty) {
-                guard !rows.isEmpty else { return }
-                if firstDisplayedID == nil { firstDisplayedID = rows[start...].first?.id }
-            }
             .onChange(of: firstDisplayedID) { _, _ in
                 guard let anchor = historyAnchor else { return }
                 historyAnchor = nil
@@ -364,11 +360,16 @@ struct WorkerThreadView: View {
                 TranscriptEnd(geometry).changes(dragStart: dragStart)
             } action: { previous, next in
                 if atEnd != next.atEnd { atEnd = next.atEnd }
+                // Only pin the history window while reading. Keeping the initial ID forever
+                // makes every live update lay out the entire session.
+                if firstDisplayedID != nil, following, !userScrolling, next.settledAtEnd {
+                    firstDisplayedID = nil
+                }
                 if !next.atEnd, userScrolling, next.draggedIntoHistory, following {
                     following = false
                 } else if !positioned, following, !userScrolling, !rows.isEmpty, next.viewportHeight > 0 {
-                    if next.settledAtEnd { positioned = true }
-                    else { scroller.moveToBottom(animated: false) }
+                    if !next.settledAtEnd { scroller.moveToBottom(animated: false) }
+                    if next.settledAtEnd || scroller.settledAtEnd { positioned = true }
                 } else if positioned, following, !userScrolling, abs(next.viewportHeight - previous.viewportHeight) > 0.5 {
                     scroller.moveToBottom(animated: false)
                 }
@@ -376,13 +377,20 @@ struct WorkerThreadView: View {
             .onScrollPhaseChange { _, phase, context in
                 let wasScrolling = userScrolling
                 let end = TranscriptEnd(context.geometry)
-                if phase == .tracking || (phase == .interacting && dragStart == nil) { dragStart = end.offset }
+                if phase == .tracking || (phase == .interacting && dragStart == nil) {
+                    dragStart = end.offset
+                    if firstDisplayedID == nil { firstDisplayedID = rows[start...].first?.id }
+                }
                 userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
                 if phase == .idle {
                     dragStart = nil
                     if wasScrolling && (end.atEnd || latestReadable) {
                         newReplies.markRead()
                         following = true
+                        if end.bottom - end.offset <= 1 || scroller.settledAtEnd {
+                            if position.edge != .bottom { position.scrollTo(edge: .bottom) }
+                            firstDisplayedID = nil
+                        }
                     }
                 }
             }

@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- On iPhone, search Channels for projects, personas, workers and loaded Tot messages. Type `@` to narrow results to workers or `>` for tools. Select a message to jump to its place in chat.
+
 - Find loaded messages, source lines and diff lines with Ctrl+F or ⌘F. Use Ctrl+G or ⌘G to jump to a source line. Click a line number to reference that line and checkout in a draft.
 - Filter large folders and changed file lists. Step through matching diffs, see before and after line numbers and return to your place when switching tabs.
 - Search open work area tabs from Ctrl+K or ⌘K. The same menu opens agent terminals and project changes.
@@ -15,6 +17,8 @@ Candidate: 2.30.2
 - The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
 
 ### Changed
+
+- On iPhone, the drawer finishes closing before opening the next screen. Live worker chats keep a smaller set of messages on screen and preserve your place while you read earlier replies.
 
 - Large files, diffs, project lists and search results now render rows near the viewport. Refreshing the same file or diff keeps its contents on screen while the host responds.
 - Project workers get shorter assignments and follow-ups. Tot resolves Hapstack in the background and lets the project lead pass selected attachments and reference documents separately.
