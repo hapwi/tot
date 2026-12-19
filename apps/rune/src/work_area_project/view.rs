@@ -37,6 +37,11 @@ const ICON_CROSS: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.9 5.9L10.1 10.1M10.1 5.9L5.9 10.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
+const ICON_COMMIT: Icon = Icon {
+    name: "wap-commit",
+    view: 16.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="3.5"/><path d="M0 8h4.5M11.5 8H16"/></g>"#,
+};
 const ICON_PENDING: Icon = Icon {
     name: "wap-pending",
     view: 16.0,
@@ -1028,7 +1033,6 @@ fn pull_request_overview<S: 'static>(
     let author = summary.author.as_ref().map(|a| a.login.as_str());
     let commits = pr.commits.len();
     let title = row().w_full().gap(8.).items_start()
-        .child(txt(format!("#{}", summary.number), TITLE, c.secondary))
         .child(txt(&summary.title, TITLE, c.text).grow(1.).min_w(0.).shrink()
             .wrap().max_lines(2).help(summary.title.clone()))
         .child(row().h(22.).px(8.).gap(5.).items_center().radius(11.)
@@ -1036,6 +1040,7 @@ fn pull_request_overview<S: 'static>(
             .child(status_icon(&summary.status, 13., c))
             .child(txt(status_label(&summary.status), BADGE, status_fg)));
     let facts = row().w_full().gap(6.).items_center()
+        .child(txt(format!("#{}", summary.number), LABEL, c.secondary))
         .child(avatar(author, avatars.get(person_source(summary.author.as_ref(), true)), 18., c))
         .child(txt(author.unwrap_or("Unknown"), LABEL, c.text).truncate().min_w(0.).shrink())
         .child(txt(models::list_when(summary, models::now_secs()), META, c.muted))
@@ -1059,14 +1064,39 @@ fn pull_request_overview<S: 'static>(
         .child(title).child(facts).child(stats);
 
     let counts = [0, pr.changed_files, summary.checks.total as u64, commits as u64];
-    let tabs = crate::work_area_view::project_tabs("pull-tabs", "Pull request details",
-        std::array::from_fn::<_, 4, _>(|i| {
-            let tab = PullRequestTab::ALL[i];
-            let label = if counts[i] == 0 { tab.label().to_owned() } else { format!("{} {}", tab.label(), counts[i]) };
-            (tab, format!("pull-tab-{}", tab.label().to_lowercase()), label)
-        }), pull.tab, c, move |s: &mut S, tab| get_mut(s).set_pull_request_tab(tab_id, tab));
+    use rune_kit::headless::{TabItem, Tabs};
+    let mut tabs = Tabs::new("pull-tabs").label("Pull request details")
+        .selected(PullRequestTab::ALL.iter().position(|tab| *tab == pull.tab).unwrap_or(0))
+        .tablist(row().w_full().flex_wrap().gap(2.).border_sides([0., 0., 1., 0.], c.edge));
+    for (tab, count) in PullRequestTab::ALL.into_iter().zip(counts) {
+        let glyph = match tab {
+            PullRequestTab::Conversation => &crate::hugeicons::MESSAGE_SQUARE_TEXT,
+            PullRequestTab::Files => &crate::hugeicons::FILE,
+            PullRequestTab::Checks => &ICON_CHECK,
+            PullRequestTab::Commits => &ICON_COMMIT,
+        };
+        let selected = tab == pull.tab;
+        let fg = if selected { c.text } else { c.secondary };
+        let id = format!("pull-tab-{}", tab.label().to_lowercase());
+        let mut face = row().h(34.).px(if narrow { 5. } else { 9. }).gap(5.).center()
+            .cursor(Cursor::Pointer).hover_fill(c.hover)
+            .children((!narrow).then(|| icon(glyph, 14.).color(fg)))
+            .child(txt(tab.label(), TAB, fg).key(id.clone()));
+        if selected {
+            face = face.border_sides([0., 0., 2., 0.], c.accent);
+        }
+        let mut label = tab.label().to_owned();
+        if count > 0 {
+            face = face.child(pill(&count.to_string(), fg, c.pill));
+            label.push_str(&format!(" {count}"));
+        }
+        tabs = tabs.tab(TabItem::new(id, label).trigger(face));
+    }
+    let tabs = tabs.on_select(move |s: &mut S, index, _| {
+        get_mut(s).set_pull_request_tab(tab_id, PullRequestTab::ALL[index])
+    }).build_parts().0;
     let content = match pull.tab {
-        PullRequestTab::Conversation => conversation(tab_id, pull, pr, avatars, c, narrow, get_mut),
+        PullRequestTab::Conversation => conversation(tab_id, pull, pr, avatars, c, get_mut),
         PullRequestTab::Files => files(tab_id, pull, pr, c, narrow, get_mut),
         PullRequestTab::Checks => checks(pr, c, get_mut),
         PullRequestTab::Commits => commit_list(pr, avatars, c),
@@ -1091,7 +1121,6 @@ fn comment_card<S: 'static>(
     avatars: &PullAvatars,
     CommentContent { verb, at, body, tone }: CommentContent<'_>,
     c: &ThemeColors,
-    narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let login = person.map(|person| person.login.as_str());
@@ -1101,8 +1130,8 @@ fn comment_card<S: 'static>(
     } else {
         markdown(body, c, get_mut)
     };
-    let inner = card(c)
-        .grow(1.)
+    card(c)
+        .key(key)
         .min_w(0.)
         .clip_rounded(10.)
         .border(1., tone.unwrap_or(c.edge))
@@ -1116,16 +1145,12 @@ fn comment_card<S: 'static>(
                 .items_center()
                 .fill(c.pill.alpha(0.5))
                 .border_sides([0., 0., 1., 0.], c.edge_soft)
+                .child(avatar(login, avatars.get(person_source(person, true)), 22., c))
                 .child(txt(login.unwrap_or("Someone"), LABEL, c.text))
                 .child(txt(verb, META, c.muted))
                 .child(txt(relative_time(at, now), META, c.muted)),
         )
-        .child(el().w_full().px(12.).py(9.).child(text_body));
-    let mut line = row().key(key).w_full().gap(10.).items_start();
-    if !narrow {
-        line = line.child(avatar(login, avatars.get(person_source(person, true)), 28., c));
-    }
-    line.child(inner)
+        .child(el().w_full().px(12.).py(9.).child(text_body))
 }
 
 fn event(key: String, glyph: El, words: El) -> El {
@@ -1145,7 +1170,6 @@ fn conversation<S: 'static>(
     pr: &PullRequestDetail,
     avatars: &PullAvatars,
     c: &ThemeColors,
-    narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let now = models::now_secs();
@@ -1154,43 +1178,28 @@ fn conversation<S: 'static>(
     for label in &summary.labels {
         badges = badges.child(pill(&label.name, c.secondary, c.pill));
     }
-    let description = if pr.body.trim().is_empty() {
-        txt("No description provided.", BODY, c.muted)
-    } else {
-        markdown(&pr.body, c, get_mut)
-    };
-    let mut list = col().key("pull-conversation").w_full().gap(14.)
+    let mut list = col().key("pull-conversation").w_full().gap(12.)
         .children((summary.review.is_some() || !summary.labels.is_empty()).then_some(badges))
-        .child(col().key("pull-opened").w_full().gap(8.)
-            .child(txt("Description", LABEL, c.secondary))
-            .child(description));
-    if !pr.timeline.is_empty() {
-        list = list.child(txt("Activity", LABEL, c.secondary));
-    }
-    for entry in &pr.timeline {
+        .child(comment_card(
+            "pull-opened".into(), summary.author.as_ref(), avatars,
+            CommentContent { verb: "opened this pull request", at: &summary.created_at, body: &pr.body, tone: None },
+            c, get_mut,
+        ));
+    let mut timeline = pr.timeline.iter().peekable();
+    while let Some(entry) = timeline.next() {
         list = list.child(match entry {
-            TimelineEntry::Commit {
-                id,
-                author,
-                headline,
-                ..
-            } => event(
-                format!("timeline-commit-{id}"),
-                icon(&ICON_PENDING, 12.).color(c.muted),
-                txt(
-                    format!(
-                        "{headline} {}{}",
-                        id.chars().take(7).collect::<String>(),
-                        author
-                            .as_deref()
-                            .map(|a| format!(" · {a}"))
-                            .unwrap_or_default()
-                    ),
-                    META,
-                    c.muted,
-                )
-                .single_line(),
-            ),
+            TimelineEntry::Commit { id, author, headline, at } => {
+                let mut group = card(c).clip_rounded(10.)
+                    .child(commit_row(id, author.as_deref(), headline, at, now, avatars, c)
+                        .key(format!("timeline-commit-{id}")));
+                while let Some(TimelineEntry::Commit { id, author, headline, at }) = timeline.peek().copied() {
+                    group = group.child(commit_row(id, author.as_deref(), headline, at, now, avatars, c)
+                        .key(format!("timeline-commit-{id}"))
+                        .border_sides([1., 0., 0., 0.], c.edge_soft));
+                    timeline.next();
+                }
+                group
+            }
             TimelineEntry::Comment {
                 id,
                 author,
@@ -1202,7 +1211,6 @@ fn conversation<S: 'static>(
                 avatars,
                 CommentContent { verb: "commented", at, body, tone: None },
                 c,
-                narrow,
                 get_mut,
             ),
             TimelineEntry::Review {
@@ -1251,7 +1259,6 @@ fn conversation<S: 'static>(
                         avatars,
                         CommentContent { verb, at, body, tone },
                         c,
-                        narrow,
                         get_mut,
                     )
                 }
@@ -1814,6 +1821,23 @@ fn checks<S: 'static>(
     list
 }
 
+fn commit_row(
+    sha: &str, author: Option<&str>, headline: &str, at: &str,
+    now: i64, avatars: &PullAvatars, c: &ThemeColors,
+) -> El {
+    let mut byline = author.unwrap_or("Unknown").to_owned();
+    if !at.is_empty() {
+        byline.push_str(&format!(" · {}", relative_time(at, now)));
+    }
+    row().w_full().px(12.).py(8.).gap(10.).items_center()
+        .child(avatar(author, avatars.get(author.and_then(login_source)), 20., c))
+        .child(col().grow(1.).min_w(0.)
+            .child(txt(headline, BODY, c.text).single_line().help(headline.to_owned()))
+            .child(txt(byline, META, c.muted).single_line()))
+        .child(el().px(6.).py(1.).radius(5.).fill(c.pill)
+            .child(txt(sha.chars().take(7).collect::<String>(), MONO, c.secondary)))
+}
+
 fn commit_list(pr: &PullRequestDetail, avatars: &PullAvatars, c: &ThemeColors) -> El {
     if pr.commits.is_empty() {
         return state_message("pull-commits-empty", "No commits", c.muted);
@@ -1821,38 +1845,10 @@ fn commit_list(pr: &PullRequestDetail, avatars: &PullAvatars, c: &ThemeColors) -
     let now = models::now_secs();
     let mut list = card(c).key("pull-commits").clip_rounded(10.);
     for (index, commit) in pr.commits.iter().rev().enumerate() {
-        let when = commit
-            .at
-            .as_deref()
-            .map(|at| relative_time(at, now))
-            .unwrap_or_default();
-        let mut line = row()
-            .key(format!("pull-commit-{index}"))
-            .w_full()
-            .px(12.)
-            .py(8.)
-            .gap(10.)
-            .items_center()
-            .child(avatar(commit.author.as_deref(), avatars.get(commit.author.as_deref().and_then(login_source)), 20., c))
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .child(txt(&commit.headline, BODY, c.text).single_line())
-                    .child(
-                        txt(
-                            format!("{} · {when}", commit.author.as_deref().unwrap_or("Unknown")),
-                            META,
-                            c.muted,
-                        )
-                        .single_line(),
-                    ),
-            )
-            .child(el().px(6.).py(1.).radius(5.).fill(c.pill).child(txt(
-                commit.sha.chars().take(7).collect::<String>(),
-                MONO,
-                c.muted,
-            )));
+        let mut line = commit_row(
+            &commit.sha, commit.author.as_deref(), &commit.headline,
+            commit.at.as_deref().unwrap_or_default(), now, avatars, c,
+        ).key(format!("pull-commit-{index}"));
         if index > 0 {
             line = line.border_sides([1., 0., 0., 0.], c.edge_soft);
         }
