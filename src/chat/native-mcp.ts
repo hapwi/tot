@@ -54,6 +54,7 @@ import {
   privateWorkflowGuidance,
   requestWorkflow,
 } from "../hapstack-context.ts";
+import { deliveredAssignmentSource, isProjectQuestion } from "./project-bot-assignments.ts";
 import { projectWorkerHapMode } from "./project-worker-hapmode.ts";
 import { defaultWorkerSelection } from "./requested-provider.ts";
 import {
@@ -87,7 +88,7 @@ function withOutcome(tool: McpTool): McpTool {
   if (!launch && tool.name !== projectWorkerFollowupTool.name) return tool;
   const schema = tool.inputSchema ?? {};
   const properties = isRecord(schema.properties) ? schema.properties : {};
-  const { workerReference: _internal, workerInputId: _input, workerDocumentUnavailable: _missing, ...visible } = properties;
+  const { workerReference: _internal, workerInputId: _input, workerAssignmentSender: _sender, workerDocumentUnavailable: _missing, ...visible } = properties;
   const required = Array.isArray(schema.required) ? schema.required : [];
   return {
     ...tool,
@@ -1701,7 +1702,7 @@ export class NativeMcp {
         ? projectWorkerHapMode(pin, this.chat.work(bot.sourceWorkId)?.request ?? "", assignment, role)
         : "";
       const { timeoutMs: _wait, afterCurrent: _afterCurrent, outcome, projectDocuments,
-        workerReference: _internal, workerInputId: _input, workerDocumentUnavailable: _missing, ...asyncArgs } = args;
+        workerReference: _internal, workerInputId: _input, workerAssignmentSender: _sender, workerDocumentUnavailable: _missing, ...asyncArgs } = args;
       const plan = (delegate || followup) && outcome !== undefined && outcome !== "quick"
         ? checkedOutcome(outcome) : null;
       // Keep the task and outcome record independent of project reference material.
@@ -1726,7 +1727,13 @@ export class NativeMcp {
       ].filter(Boolean).join("\n\n") : "";
       const workerInputId = bot && (args.attachmentNames || args.userEvidence)
         ? projectBotBinding(this.chat.store, environmentId, projection, bot.run.id)?.messageId : undefined;
+      const recipient = workerInputId && this.chat.actAs?.threadOwner(projection.thread.id);
+      const source = workerInputId && recipient && projectId && !isProjectQuestion(this.chat.store, workerInputId)
+        ? deliveredAssignmentSource(this.chat.store, {
+            environmentId, projectId, botId: recipient.id, threadId: projection.thread.id, messageId: workerInputId,
+          }) : undefined;
       const references = {
+        ...(source ? { workerAssignmentSender: source.threadId } : {}),
         ...(unavailable ? { workerDocumentUnavailable: true } : {}),
         ...(workerInputId ? { workerInputId } : {}),
         ...(workerReference ? { workerReference } : {}),

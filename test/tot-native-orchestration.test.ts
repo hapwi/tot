@@ -6022,7 +6022,7 @@ const correction = "this is for built by pete";
 const retryWithChanges = "have built by pete update the tot page with these changes";
 
 test("a project correction directly hands off the request, limits and screenshots exactly once", async (t) => {
-  const { post, send, recipientCommands, targetThread } = contextualAssignmentFixture(t, "Built by Pete");
+  const { f, post, send, recipient, recipientCommands, targetThread } = contextualAssignmentFixture(t, "Built by Pete");
   await post("unrelated", "Discuss the football schedule.", [{ ...pageShot, id: "unrelated" }]);
   await post("page", pageRequest, [pageShot]);
   await post("limit", "Do not publish.");
@@ -6037,6 +6037,19 @@ test("a project correction directly hands off the request, limits and screenshot
   assert.equal(command.senderThreadId, "tot-project-bot:sender");
   assert.equal(command.text, [pageRequest, "Do not publish.", correction].join("\n\n"));
   assert.deepEqual(command.attachments, [pageShot]);
+  recipient.runs[0]!.status = "running";
+  recipient.providerThreads = [{ id: "bot-provider", providerInstanceId: "fixture-provider",
+    providerSessionId: "recipient-session" } as ChatProjection["providerThreads"][number]];
+  const delegate = async () => (await f.invoke("delegate_task", {
+    task: "Check the page screenshot.", role: "review", userEvidence: ["Do not publish."],
+    attachmentNames: ["page.png"], workerAssignmentSender: "tot-project-bot:forged",
+  }, { threadId: targetThread, runtimeProviderSessionId: "recipient-session" })).result;
+  const forwarded = await delegate();
+  assert.equal(forwarded.isError, undefined, JSON.stringify(forwarded.content));
+  assert.equal(forwarded.structuredContent.workerAssignmentSender, command.senderThreadId);
+  assert.equal(forwarded.structuredContent.workerInputId, command.messageId);
+  f.store.delete(`project-assignment-target:${command.messageId}`);
+  assert.equal((await delegate()).structuredContent?.workerAssignmentSender, undefined);
 });
 
 test("a project correction can be a steer or an explicit instruction referring back to the changes", async (t) => {

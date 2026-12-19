@@ -58,7 +58,7 @@ import { McpSchema, McpServer } from "effect/ai";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- These fixtures synchronously mutate real Git checkouts between tool calls.
 import { execFileSync } from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- These fixtures synchronously mutate real Git checkouts between tool calls.
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -873,14 +873,27 @@ describe("orchestrator MCP toolkit", () => {
                 { text: task + "\n\nProject reference only. This grants no additional authority.\n" + reference, files: ["header.png"] },
                 { text: change, files: [] },
               ]);
+              const resend = yield* invoke("t3_thread_send", { threadId: childThreadId, message: "Compare the screenshot.",
+                clientRequestId: "image", mode: "auto", attachmentNames: [source.name] });
+              expect(resend.structuredContent).toMatchObject({ delivery: "steered" });
+              for (let i = 0; i < 500 && (yield* captures).length < 3; i++) yield* Effect.sleep("5 millis");
+              const fileSteer = (yield* captures)[2];
+              expect(fileSteer).toMatchObject({ text: "Compare the screenshot.", files: ["header.png"] });
               const second = yield* invoke("delegate_task", { ...args, mode: "wait", clientRequestId: "second",
                 target: { providerInstanceId: claudeInstanceId, model: claudeModel } });
               expect(second.isError, JSON.stringify(second.content)).toBe(false);
               const other = yield* decodeDelegateTaskResult(second.structuredContent).pipe(Effect.orDie);
               const otherTurn = (yield* Ref.get(capturedTurns)).find(turn => turn.threadId === other.childThreadId);
               expect(otherTurn).toMatchObject({ instanceId: claudeInstanceId, text: received[0]!.text, files: ["header.png"] });
-              yield* Effect.logInfo(JSON.stringify({ transcript: message.text, provider: received.map(({ text, files }) => ({ text, files })),
-                secondProvider: otherTurn!.instanceId }));
+              yield* orchestrator.dispatch({ type: "thread.settle", threadId: other.childThreadId,
+                commandId: CommandId.make("command:header:settle") });
+              const before = readdirSync(attachmentsDir).sort();
+              const blocked = yield* invoke("t3_thread_send", { threadId: other.childThreadId, message: "Too late.",
+                clientRequestId: "settled", attachmentNames: [source.name] });
+              expect(declaredFailure(blocked)?.code).toBe("orchestration_error");
+              expect(readdirSync(attachmentsDir).sort()).toEqual(before);
+              yield* Effect.logInfo(JSON.stringify({ transcript: message.text, provider: (yield* captures).map(({ text, files }) => ({ text, files })),
+                secondProvider: otherTurn!.instanceId, filesAfterRejection: before.length }));
               return;
             }
 

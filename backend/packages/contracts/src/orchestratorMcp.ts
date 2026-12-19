@@ -161,6 +161,7 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 const workerInputs = {
   workerDocumentUnavailable: Schema.optional(Schema.Literal(true)),
   workerInputId: Schema.optional(MessageId),
+  workerAssignmentSender: Schema.optional(ThreadId),
   attachmentNames: Schema.optional(Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(255)))
     .check(Schema.isMinLength(1), Schema.isMaxLength(100))),
   workerReference: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64_000))),

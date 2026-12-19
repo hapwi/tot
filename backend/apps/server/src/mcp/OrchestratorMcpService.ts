@@ -1128,7 +1128,7 @@ const make = Effect.gen(function* () {
   const projectWorkerInputs = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runId: RunId,
-    input: { readonly workerInputId?: MessageId | undefined; readonly userEvidence?: readonly string[] | undefined; readonly attachmentNames?: readonly string[] | undefined },
+    input: Pick<OrchestratorMcpDelegateTaskInput, "workerInputId" | "workerAssignmentSender" | "userEvidence" | "attachmentNames">,
     continuation?: { inputMessageId: MessageId | null; worker: OrchestrationV2ThreadShell },
   ) {
     const readInputs = (id: RunId) => threadManagement.getThreadRecords(threadId, ["messages", "turnItems"], {
@@ -1137,8 +1137,10 @@ const make = Effect.gen(function* () {
     // A live steer shares the original run. Match the accepted input order used
     // by projectBotBinding, never a union of permissions across that run.
     const latestUser = ({ messages, turnItems }: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">) => {
-      const users = messages.filter(message => message.createdBy === "user" && !message.notification &&
-        !message.delegatedCompletion && !message.scheduledTaskId);
+      const users = messages.filter(message => !message.notification && !message.delegatedCompletion &&
+        !message.scheduledTaskId && (message.createdBy === "user" ||
+          (message.createdBy === "agent" && message.creationSource === "server" &&
+            message.context?.totProjectHandoff && message.senderThreadId?.startsWith("tot-project-bot:"))));
       const ids = new Set(users.map(m => m.id));
       const latest = (turnItems ?? []).filter(item => item.type === "user_message" && ids.has(item.messageId))
         .sort((a, b) => b.ordinal - a.ordinal)[0];
@@ -1184,18 +1186,25 @@ const make = Effect.gen(function* () {
     }
     if (input.workerInputId && input.workerInputId !== selected?.id)
       return yield* failure("invalid_request", "The active user request changed. Check its latest instructions.");
+    // Only the host can supply the sender from a delivered assignment receipt.
+    const relayed = selected?.createdBy === "agent";
+    if (relayed && (selected?.context?.totProjectQuestion || !input.workerInputId ||
+        !input.workerAssignmentSender || input.workerAssignmentSender !== selected?.senderThreadId ||
+        input.workerAssignmentSender === threadId))
+      return yield* failure("invalid_request", "This project assignment has no matching delivery receipt.");
     if (!input.userEvidence) return { evidence: "", attachments };
     const verified = selected ? [selected] : [];
     const excerpts = input.userEvidence;
     const evidence = yield* Effect.try({
       try: () => {
         const requests = verified.flatMap((message) => {
+          if (relayed) return [message.text];
           if (!message.context?.totProjectHandoff) return [legacyProjectBotMessageText(message.text)];
           const lines = message.context.totProjectHandoff.userEvidence;
           return typeof lines === "string" ? [lines] : lines ?? [];
         });
         const caption = "Review these attachments.";
-        const generated = verified.some(m => m.attachments?.length && m.text.trim() === caption);
+        const generated = verified.some(m => m.attachments?.length && (relayed || m.text.trim() === caption));
         return workerUserEvidence(generated ? excerpts.filter(line => line !== caption) : excerpts, requests);
       },
       catch: (error) => failure("invalid_request", errorMessage(error)),

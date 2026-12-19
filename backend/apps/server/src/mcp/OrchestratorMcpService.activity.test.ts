@@ -315,6 +315,22 @@ it("forwards only the latest user files to an owned worker and protects accepted
     expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(2);
     yield* fs.remove(copy);
     expect(yield* fs.readFileString(source)).toBe("abc");
+    const sender = ThreadId.make("tot-project-bot:sender");
+    Object.assign(records.messages[0]!, {
+      createdBy: "agent", creationSource: "server", senderThreadId: sender,
+      context: { totProjectHandoff: {} }, text: "Check this page.\nDo not publish.",
+    });
+    const redirect = { workerAssignmentSender: sender, userEvidence: ["Do not publish."] };
+    expect((yield* Effect.flip(send())).code).toBe("invalid_request");
+    expect((yield* Effect.flip(send({ ...redirect, workerAssignmentSender: "tot-project-bot:other" }))).code).toBe("invalid_request");
+    expect((yield* Effect.flip(send({ ...redirect, userEvidence: ["Ship it."] }))).code).toBe("invalid_request");
+    accepted = undefined;
+    yield* send({ ...redirect, clientRequestId: "redirect" });
+    const delivered = accepted! as ThreadManagementService.ThreadManagementSendInput;
+    expect(delivered.text).toBe(input.message + '\n\nUser instructions (verbatim)\n"Do not publish."');
+    const redirected = resolveAttachmentPath({ attachmentsDir, attachment: delivered.attachments[0]! })!;
+    expect(yield* fs.readFileString(redirected)).toBe("abc");
+    yield* fs.remove(redirected);
     yield* fs.remove(source);
     replay = true;
     expect((yield* send({ workerDocumentUnavailable: true })).delivery).toBe("steered");
