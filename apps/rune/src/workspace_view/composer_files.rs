@@ -31,7 +31,8 @@ pub(crate) fn send_ready(s: &State) -> bool {
     if files && !s.attachments.all_ready(&s.page) {
         return false;
     }
-    (!text.is_empty() || files) && text.encode_utf16().count() <= crate::MAX_INLINE_MESSAGE_UNITS
+    (!text.is_empty() || files) && (text.len() <= crate::MAX_INLINE_MESSAGE_UNITS
+        || text.encode_utf16().count() <= crate::MAX_INLINE_MESSAGE_UNITS)
 }
 
 fn paste_exceeds_inline_limit(s: &State, text: &str) -> bool {

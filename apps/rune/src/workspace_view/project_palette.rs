@@ -14,6 +14,7 @@ pub(crate) struct Palette {
     query: TextEdit,
     selection: Option<String>,
     return_focus: Option<String>,
+    scrolled: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 fn project_key(project: &Channel) -> String {
@@ -26,6 +27,9 @@ enum Destination {
     Tool(String, String, ProjectSubView),
     Settings,
     Review,
+    Tab(u64),
+    AgentTerminals,
+    ProjectChanges,
 }
 
 struct ResultRow {
@@ -42,6 +46,7 @@ fn results(s: &State) -> Vec<ResultRow> {
     let tools = input.starts_with('>');
     let query = input.trim_start_matches(['@', '>']).split_whitespace()
         .collect::<Vec<_>>().join(" ").to_lowercase();
+    let terms = query.split_whitespace().collect::<Vec<_>>();
     let mut rows = Vec::new();
     let mut push = |row: ResultRow| {
         let title = row.title.to_lowercase();
@@ -50,7 +55,7 @@ fn results(s: &State) -> Vec<ResultRow> {
         } else {
             format!("{title} {}", row.detail.to_lowercase())
         };
-        if query.split_whitespace().all(|term| search.contains(term)) {
+        if terms.iter().all(|term| search.contains(*term)) {
             let rank = if title == query { 0 } else if title.starts_with(&query) { 1 } else { 2 };
             rows.push((rank, row));
         }
@@ -72,6 +77,33 @@ fn results(s: &State) -> Vec<ResultRow> {
                 detail: "Workspace".into(), project: None, destination });
         }
         if !s.embedded {
+            for (key, title, destination) in [
+                ("terminals", "Agent terminals", Destination::AgentTerminals),
+                ("changes", "Project changes", Destination::ProjectChanges),
+            ] {
+                push(ResultRow { key: format!("palette-{key}"), title: title.into(),
+                    detail: "Workspace".into(), project: None, destination });
+            }
+            for stop in crate::work_area::stops(&s.work_area_state, &s.browser) {
+                use crate::work_area::{Stop, WorkTabKind};
+                let (id, title, detail) = match stop {
+                    Stop::Tab(i) => {
+                        let tab = &s.work_area_state.tabs[i];
+                        let detail = match &tab.kind {
+                            WorkTabKind::File(p) => format!("{} · {}", p.project_title, p.selected_file.as_deref().unwrap_or_default()),
+                            WorkTabKind::Project(p) => p.view.label().into(),
+                            _ => "Work area".into(),
+                        };
+                        (tab.id, tab.title(), detail)
+                    }
+                    Stop::Page(_, i) => {
+                        let page = &s.browser.pages().0[i];
+                        (page.id, page.label(), "Browser".into())
+                    }
+                };
+                push(ResultRow { key: format!("palette-tab/{id}"), title, detail: format!("Tab · {detail}"),
+                    project: None, destination: Destination::Tab(id) });
+            }
             for (i, p) in projects.iter().enumerate() {
                 let Some(id) = &p.project_id else { continue };
                 for view in [ProjectSubView::Files, ProjectSubView::Changes, ProjectSubView::PullRequests,
@@ -99,7 +131,7 @@ fn results(s: &State) -> Vec<ResultRow> {
                     }
                 } else {
                     for w in &p.workers {
-                        worker(&w.thread_id, w.task_title(), w.run.status_label());
+                        worker(&w.thread_id, w.task_title(), s.decisions.reconcile_run_activity(&w.thread_id, &w.run).unwrap_or_else(|| w.run.status_label()));
                     }
                 }
             }
@@ -165,9 +197,23 @@ fn activate(s: &mut State, tx: &mut Tx, destination: Destination) {
     match destination {
         Destination::Chat(page) => {
             s.open(page);
-            if s.can_chat { tx.focus_when_shown("message", false); }
+            if s.can_chat && !s.page.is_worker() { tx.focus_when_shown("message", false); }
         }
         Destination::Review => s.open_review(),
+        Destination::AgentTerminals => s.toggle_agent_terminals(),
+        Destination::ProjectChanges => s.open_project_changes(),
+        Destination::Tab(id) => {
+            s.open_work_area();
+            if let Some(index) = s.browser.pages().0.iter().position(|page| page.id == id) {
+                s.browser.select(index);
+                s.work_area_state.show_browser();
+            } else if let Some(index) = s.work_area_state.tabs.iter().position(|tab| tab.id == id) {
+                s.work_area_state.select_tab(index);
+            }
+            if let Some(key) = crate::work_area::active_strip_key(&s.work_area_state, &s.browser) {
+                tx.scroll_into_view_in("work-area-strip", key);
+            }
+        }
         Destination::Settings => {
             if let Some(phone) = &s.phone_host {
                 (phone.open)(crate::PhoneDestination::Settings);
@@ -223,12 +269,13 @@ fn filter(prefix: &'static str, title: &'static str, query: &str, c: &Colors) ->
             let mode = if query.starts_with(prefix) { "" } else { prefix };
             s.palette.query = TextEdit::new(format!("{mode}{}", query.trim_start_matches(['@', '>'])));
             s.palette.selection = None;
+            if s.palette.scrolled.get() { tx.scroll_to_instant(SCROLL, 0., 0.); }
             tx.focus_when_shown(SEARCH, false);
         })
 }
 
 fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
-    let rows = results(s);
+    let rows = std::rc::Rc::new(results(s));
     let current = selected(&s.palette, &rows);
     let query = text_input(&s.palette.query, TextStyle::new(16., 400.).lh(22.))
         .key(SEARCH).role("combobox").label("Search workspace").color(c.text)
@@ -236,45 +283,47 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
         .autofocus().grow(1.).min_w(0.).h(40.).py(9.)
         .placeholder("Search projects, threads and tools…", c.muted)
         .on_edit(|s: &mut State| &mut s.palette.query)
-        .on_input_change(|s: &mut State, _| s.palette.selection = None)
-        .on_input_key(|s: &mut State, ev, tx| {
+        .on_input_change(|s: &mut State, tx| {
+            s.palette.selection = None;
+            if s.palette.scrolled.get() { tx.scroll_to_instant(SCROLL, 0., 0.); }
+        })
+        .on_input_key({
+            let rows = rows.clone();
+            move |s: &mut State, ev, tx| {
             if ev.mods.alt || ev.mods.shift || ev.mods.ctrl || ev.mods.cmd {
                 return false;
             }
             if !matches!(ev.key, Key::Down | Key::Up | Key::Enter) { return false; }
-            let rows = results(s);
             let current = selected(&s.palette, &rows);
             match ev.key {
                 Key::Down | Key::Up => {
-                    let keys = rows.iter().map(|row| row.key.clone())
-                        .chain(std::iter::once(ADD.to_owned())).collect::<Vec<_>>();
-                    let next = current.as_ref().and_then(|key| keys.iter().position(|k| k == key))
-                        .map_or(0, |at| if ev.key == Key::Up {
-                            (at + keys.len() - 1) % keys.len()
-                        } else {
-                            (at + 1) % keys.len()
-                        });
-                    if keys[next] != ADD {
-                        tx.scroll_into_view_in(SCROLL, keys[next].clone());
-                    }
-                    s.palette.selection = Some(keys[next].clone());
+                    let len = rows.len() + 1;
+                    let next = current.as_deref().map_or(0, |key| {
+                        let at = rows.iter().position(|r| r.key == key).unwrap_or(rows.len());
+                        if ev.key == Key::Up { (at + len - 1) % len } else { (at + 1) % len }
+                    });
+                    let key = rows.get(next).map_or(ADD, |r| &r.key);
+                    if key != ADD { tx.scroll_into_view_in(SCROLL, key.to_owned()); }
+                    s.palette.selection = Some(key.to_owned());
                     true
                 }
                 Key::Enter => {
                     if !tx.key_repeat() && let Some(key) = current {
                         if key == ADD {
                             add(s, tx);
-                        } else if let Some(row) = rows.into_iter().find(|row| row.key == key) {
-                            activate(s, tx, row.destination);
+                        } else if let Some(row) = rows.iter().find(|row| row.key == key) {
+                            activate(s, tx, row.destination.clone());
                         }
                     }
                     true
                 }
                 _ => false,
             }
-        });
+        }});
+    let scrolled = s.palette.scrolled.clone();
     let mut list = col().key(SCROLL).w_full().min_h(0.).shrink().max_h(296.)
-        .gap(1.).px(7.).scroll(ScrollSpec::default());
+        .gap(1.).px(7.).scroll(ScrollSpec::default())
+        .on_scroll_offset(move |pos| scrolled.set(pos.offset[1] > 0.));
     if rows.is_empty() {
         let text = if !s.palette.query.text.trim().is_empty() {
             "No matching results"
@@ -287,17 +336,30 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
         };
         list = list.child(label(text, NAV_ITEM, c.secondary).role("status").padding(13.));
     }
-    for result in rows {
-        let active = current.as_deref() == Some(&result.key);
-        let title = format!("{} · {}", result.title, result.detail);
-        let leading = result.project.map_or_else(
-            || el().size(22., 22.).center().child(glyph(&icons::CHEVRON_RIGHT, 14., c.secondary)),
-            |i| mark(s, Some(&s.catalog.project_bots[i]), 22., c));
-        list = list.child(option(result.key, &title, active, narrow, c)
-            .help(title).child(leading)
-            .child(label(&result.title, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
-            .child(label(&result.detail, META, c.secondary).max_w(if narrow { 116. } else { 185. }).max_lines(1))
-            .on_press_tx(move |s: &mut State, tx| activate(s, tx, result.destination.clone())));
+    if !rows.is_empty() {
+        let keys = rows.clone();
+        let selected = current.clone();
+        let colors = *c;
+        let items = col().key("workspace-results").w_full().gap(1.)
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(rows.len(), if narrow { 46. } else { 39. },
+                move |_: &State, i| keys[i].key.clone().into(),
+                move |s: &State, i| {
+                    let result = &rows[i];
+                    let c = &colors;
+                    let active = selected.as_deref() == Some(&result.key);
+                    let title = format!("{} · {}", result.title, result.detail);
+                    let leading = result.project.and_then(|i| s.catalog.project_bots.get(i)).map_or_else(
+                        || el().size(22., 22.).center().child(glyph(&icons::CHEVRON_RIGHT, 14., c.secondary)),
+                        |p| mark(s, Some(p), 22., c));
+                    let destination = result.destination.clone();
+                    option(result.key.clone(), &title, active, narrow, c)
+                        .help(title).child(leading)
+                        .child(label(&result.title, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
+                        .child(label(&result.detail, META, c.secondary).max_w(if narrow { 116. } else { 185. }).max_lines(1))
+                        .on_press_tx(move |s: &mut State, tx| activate(s, tx, destination.clone()))
+                });
+        list = list.child(items);
     }
     let add_row = option(ADD.into(), "Add project", current.as_deref() == Some(ADD), narrow, c)
         .child(el().size(22., 22.).center().child(icon(&work_area_view::ICON_PLUS, 14.).color(c.text)))

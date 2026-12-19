@@ -41,7 +41,7 @@ fn with_changes(mut wa: WorkAreaState) -> WorkAreaState {
         previous_path: None,
         additions: Some(1234),
         deletions: Some(567),
-    }];
+    }].into();
     p.selected_change = Some(LONG.into());
     p.diff_loading = false;
     p.change_diff = Some("@@ -1 +1 @@\n-old\n+new\n".into());

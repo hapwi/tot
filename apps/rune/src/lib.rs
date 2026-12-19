@@ -313,6 +313,7 @@ struct State {
     review: workspace_view::review::Panel,
     desktop_navigation: bool,
     palette: workspace_view::project_palette::Palette,
+    chat_find: workspace_view::chat_find::Find,
     visits: HashMap<String, u64>,
     visit_storage: Option<project_visits::ProjectVisits>,
     pins: project_pin::ProjectPinState,
@@ -1012,10 +1013,9 @@ impl State {
         // Pick the layout before the first transcript frame. Changing it later
         // would discard measured row heights and move the reader's scroll anchor.
         self.transcript_windowed.get_or_insert(
-            !self.embedded && matches!(self.page, Page::Main | Page::Project(_))
-                && self.history_loaded && self.history_error.is_none()
+            !self.embedded && self.history_loaded && self.history_error.is_none()
                 && opening.position.is_none() && self.unread_visit.is_none()
-                && self.messages.len() >= 32,
+                && self.older_messages.len() + self.messages.len() >= 32,
         );
         // An opened conversation lands at once, as switching threads in T3 Code does: no row
         // grows in and the view doesn't glide to its place.
@@ -1152,6 +1152,7 @@ impl State {
                     self.transcript_row = Default::default();
                     self.transcript_opening = Some(TranscriptOpening::new(None, true));
                     self.transcript_windowed = None;
+                    self.chat_find = Default::default();
                     self.history_loaded = false;
                     self.history_error = None;
                     self.history_retry = None;
@@ -1391,6 +1392,7 @@ impl State {
             return;
         }
         self.work_area_state.inset_pulls_open = false;
+        self.chat_find = Default::default();
         self.unread_visit = None;
         let position = self.saved_transcript_position();
         self.away_from_latest = false;
@@ -1509,10 +1511,13 @@ impl State {
         }
         if !awaiting_prefetch && !(used_prefetch && (fresh_prefetch || resumed_ok)) && !self.history_pending() { self.load(); }
     }
-    fn composed_text(&self) -> String {
-        std::iter::once(self.editor.text.trim())
-            .chain(self.references.get(&self.page).into_iter().flatten().map(String::as_str))
-            .filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+    fn composed_text(&self) -> std::borrow::Cow<'_, str> {
+        let text = self.editor.text.trim();
+        let Some(references) = self.references.get(&self.page).filter(|refs| !refs.is_empty()) else {
+            return std::borrow::Cow::Borrowed(text);
+        };
+        std::iter::once(text).chain(references.iter().map(String::as_str))
+            .filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n").into()
     }
     /// Sends the composer's text immediately: clears the draft, displays the bubble at once,
     /// and dispatches in FIFO order per thread. Returns whether a message was enqueued.
@@ -1527,7 +1532,7 @@ impl State {
             workspace_view::composer_commands::open_creator(self);
             return false;
         }
-        let text = self.composed_text();
+        let text = self.composed_text().into_owned();
         if !self.deliver(text) {
             return false;
         }
@@ -2187,6 +2192,17 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.changes_menu.open || s.terminals_menu.open {
         return false;
     }
+    if s.chat_find.open && ev.key == Key::Escape && tx.focused() == Some("chat-find-query") {
+        workspace_view::chat_find::close(s, tx);
+        return true;
+    }
+    if !s.embedded && ev.is_command('f') && !ev.mods.alt && !ev.mods.shift
+        && s.transcript_shown() && !s.show_team && !s.project_context.is_open()
+        && (!s.work_area || tx.focused() == Some("message") || tx.focused() == Some("chat-find-query"))
+    {
+        workspace_view::chat_find::open(s, tx);
+        return true;
+    }
     if s.work_area && !(ev.is_command('m') && s.narrow.get())
         && work_area::on_key(&mut s.work_area_state, &mut s.browser, ev)
     {
@@ -2530,6 +2546,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_work_area_reveal(now, tx);
     changed |= s.rail_reveal.poll(s.rail_hidden, now, tx);
     if let Some(reference) = s.work_area_state.take_reference() {
+        // Workers have no composer. Keep references editable in their owning conversation.
+        if let Page::Worker { project, .. } = &s.page {
+            s.open(Page::Project(project.clone()));
+        } else if matches!(s.page, Page::WorkerReference { .. }) {
+            s.open(Page::Main);
+        }
         let references = s.references.entry(s.page.clone()).or_default();
         if !references.contains(&reference) { references.push(reference); }
         if s.work_area_state.bench.overlay() && !s.narrow.get() {
@@ -3224,6 +3246,7 @@ impl State {
             transcript_row: Default::default(),
             transcript_opening: None,
             transcript_windowed: None,
+            chat_find: Default::default(),
             send_started: HashMap::new(),
             worker_title: String::new(),
             editor: TextEdit::new(""),

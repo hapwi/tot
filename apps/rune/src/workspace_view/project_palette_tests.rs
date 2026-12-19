@@ -217,3 +217,23 @@ fn tools_target_the_repository_without_switching_chat() {
     assert_eq!(project.project_id, "repository");
     assert_eq!(project.view, ProjectSubView::Changes);
 }
+
+#[test]
+fn searching_open_tabs_returns_to_the_same_project_file() {
+    let mut rt = runtime((1440., 820.));
+    rt.update(|s,_| {
+        let wa = &mut s.work_area_state;
+        wa.open_project("demo","Demo");
+        let id = wa.active_tab().unwrap().id;
+        wa.open_file_tab(id, "src/lib.rs");
+        wa.select_tab(0);
+    });
+    let file_id = rt.state.work_area_state.tabs.last().unwrap().id;
+    press(&mut rt, "project-search");
+    settle(&mut rt);
+    key(&mut rt, Key::Text(">tab demo lib.rs".into()));
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.work_area);
+    assert_eq!(rt.state.work_area_state.active_tab().unwrap().id, file_id);
+    assert_eq!(rt.state.page, Page::Main);
+}

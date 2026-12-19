@@ -113,12 +113,18 @@ pub struct ProjectTab {
     pub targets_loading: bool,
     pub targets_error: Option<String>,
     pub path: String,
-    pub entries: Vec<FileEntry>,
+    pub entries: std::rc::Rc<[FileEntry]>,
+    pub(crate) file_filter: TextEdit,
+    pub(crate) change_filter: TextEdit,
     pub entries_truncated: bool,
     pub files_loading: bool,
     pub files_error: Option<String>,
     pub selected_file: Option<String>,
     pub file_content: Option<FileResponse>,
+    pub(crate) file_find: crate::work_area_project::code::Find,
+    pub(crate) diff_find: crate::work_area_project::code::Find,
+    pub(crate) file_position: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
+    pub(crate) diff_position: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
     pub file_image: Option<rune::Image>,
     pub file_image_error: Option<String>,
     pub file_loading: bool,
@@ -128,7 +134,7 @@ pub struct ProjectTab {
     pub changes_scope: ChangesScope,
     pub changes_branch: String,
     pub changes_base_ref: Option<String>,
-    pub changes_files: Vec<ChangeFile>,
+    pub changes_files: std::rc::Rc<[ChangeFile]>,
     pub changes_truncated: bool,
     pub changes_loading: bool,
     pub changes_error: Option<String>,
@@ -163,12 +169,18 @@ impl ProjectTab {
             targets_loading: false,
             targets_error: None,
             path: String::new(),
-            entries: vec![],
+            entries: Default::default(),
+            file_filter: Default::default(),
+            change_filter: Default::default(),
             entries_truncated: false,
             files_loading: false,
             files_error: None,
             selected_file: None,
             file_content: None,
+            file_find: Default::default(),
+            diff_find: Default::default(),
+            file_position: Default::default(),
+            diff_position: Default::default(),
             file_image: None,
             file_image_error: None,
             file_loading: false,
@@ -178,7 +190,7 @@ impl ProjectTab {
             changes_scope: ChangesScope::WorkingTree,
             changes_branch: String::new(),
             changes_base_ref: None,
-            changes_files: vec![],
+            changes_files: Default::default(),
             changes_truncated: false,
             changes_loading: false,
             changes_error: None,
@@ -1025,6 +1037,8 @@ impl WorkAreaState {
             && let WorkTabKind::File(file) = &mut tab.kind
             && file.selected_file.as_deref() == Some(path)
         {
+            file.file_find.open = false;
+            file.file_position = Default::default();
             file.extra.document.line = line.map(|line| (line, file.extra.document.next_line_request()));
             if line.is_some() {
                 file.render_markdown = false;
@@ -1118,14 +1132,15 @@ impl WorkAreaState {
         let target = p.target.clone();
         let path = dir_path.to_owned();
         if p.path != path {
+            p.file_filter = Default::default();
+            p.files_error = None;
             p.path = path.clone();
-            p.entries.clear();
+            p.entries = Default::default();
             p.entries_truncated = false;
             self.clear_selected_file(tab_id);
         }
         let Some(p) = self.project_tab_mut(tab_id) else { return };
         p.files_loading = true;
-        p.files_error = None;
         p.local.last_files_read = Some(std::time::Instant::now());
         p.local.files_job.request(
             (tab_id, project_id, target, path),
@@ -1137,7 +1152,11 @@ impl WorkAreaState {
     }
 
     pub fn open_file(&mut self, tab_id: u64, file_path: &str) {
-        if !self.open_office(tab_id, file_path) { self.request_file(tab_id, file_path, true); }
+        if self.open_office(tab_id, file_path) { return; }
+        let replace = self.project_tab_mut(tab_id).is_none_or(|p| {
+            p.selected_file.as_deref() != Some(file_path) || p.file_content.as_ref().is_none_or(|f| f.kind != "text")
+        });
+        self.request_file(tab_id, file_path, replace);
     }
 
     fn request_file(&mut self, tab_id: u64, file_path: &str, replace: bool) {
@@ -1151,6 +1170,8 @@ impl WorkAreaState {
         p.view = ProjectSubView::Files;
         if p.selected_file.as_deref() != Some(path.as_str()) {
             p.extra.document.clear();
+            p.file_find = Default::default();
+            p.file_position = Default::default();
         }
         p.selected_file = Some(path.clone());
         if replace {
@@ -1186,6 +1207,8 @@ impl WorkAreaState {
             p.file_error = None;
             p.file_loading = false;
             p.extra.document.clear();
+            p.file_find = Default::default();
+            p.file_position = Default::default();
         }
     }
 
@@ -1211,6 +1234,7 @@ impl WorkAreaState {
 
     pub fn toggle_markdown(&mut self, tab_id: u64) {
         if let Some(p) = self.project_tab_mut(tab_id) {
+            p.file_find.open = false;
             p.render_markdown = !p.render_markdown;
         }
     }
@@ -1243,9 +1267,13 @@ impl WorkAreaState {
         let target = p.target.clone();
         let scope = p.changes_scope;
         let path = file_path.to_owned();
+        if p.selected_change.as_ref() != Some(&path) {
+            p.diff_find = Default::default();
+            p.diff_position = Default::default();
+            p.change_diff = None;
+            p.change_binary = false;
+        }
         p.selected_change = Some(path.clone());
-        p.change_diff = None;
-        p.change_binary = false;
         p.diff_loading = true;
         p.diff_error = None;
         p.local.diff_job.request(
@@ -1282,6 +1310,7 @@ impl WorkAreaState {
         if p.changes_scope == scope {
             return;
         }
+        p.change_filter = Default::default();
         p.changes_scope = scope;
         p.selected_change = None;
         p.change_diff = None;
@@ -1379,14 +1408,21 @@ impl WorkAreaState {
                 p.change_binary = false;
                 p.changelogs_error = None;
                 p.changelog_error = None;
+                p.extra.document.clear();
+                p.file_find = Default::default();
+                p.file_position = Default::default();
+                p.diff_find = Default::default();
+                p.diff_position = Default::default();
+                p.file_filter = Default::default();
+                p.change_filter = Default::default();
                 p.path.clear();
-                p.entries.clear();
+                p.entries = Default::default();
                 p.selected_file = None;
                 p.file_content = None;
                 p.file_image = None;
         p.file_image_error = None;
                 p.file_error = None;
-                p.changes_files.clear();
+                p.changes_files = Default::default();
                 p.selected_change = None;
                 p.change_diff = None;
                 p.diff_error = None;
@@ -1493,8 +1529,41 @@ impl WorkAreaState {
         );
     }
 
+    pub(crate) fn find_code(&mut self, go_to: bool, tx: &mut Tx) -> bool {
+        if self.picker.is_some() { return false; }
+        let Some(tab) = self.active_tab_mut() else { return false };
+        let (WorkTabKind::Project(p) | WorkTabKind::File(p)) = &mut tab.kind else { return false };
+        let find = match p.view {
+            ProjectSubView::Files if p.file_content.as_ref().is_some_and(|f| f.text.is_some()) => {
+                p.render_markdown = false;
+                &mut p.file_find
+            }
+            ProjectSubView::Changes if !go_to && p.change_diff.is_some() => &mut p.diff_find,
+            _ => return false,
+        };
+        if go_to {
+            find.index = 0;
+            find.matches.clear();
+            find.query = TextEdit::new(":");
+        }
+        find.open = true;
+        tx.focus_when_shown("code-find-input", true);
+        if !go_to { tx.select_all_text("code-find-input"); }
+        true
+    }
+
     /// Handles Escape inside Work area. Returns true if an overlay picker was closed.
     pub fn on_escape(&mut self) -> bool {
+        if self.picker.is_none() && let Some(tab) = self.active_tab_mut()
+            && let WorkTabKind::Project(p) | WorkTabKind::File(p) = &mut tab.kind
+        {
+            let find = match p.view {
+                ProjectSubView::Files if p.selected_file.is_some() => Some(&mut p.file_find),
+                ProjectSubView::Changes if p.selected_change.is_some() => Some(&mut p.diff_find),
+                _ => None,
+            };
+            if let Some(find) = find && find.open { find.open = false; return true; }
+        }
         if self.picker.is_some() {
             self.picker = None;
             return true;
@@ -1504,6 +1573,9 @@ impl WorkAreaState {
 
     /// Handles keyboard shortcuts when Work area is open and the embedded Browser is NOT visible.
     pub fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if (ev.is_command('f') || ev.is_command('g')) && !ev.mods.shift && !ev.mods.alt {
+            return self.find_code(ev.is_command('g'), tx);
+        }
         if ev.is_command('t') && !ev.mods.shift && !ev.mods.alt {
             self.open_browser();
             return true;
@@ -1574,14 +1646,18 @@ impl WorkAreaState {
                 p.files_loading = false;
                 match res {
                     Ok(resp) => {
-                        p.entries = resp.entries;
+                        changed |= p.entries.as_ref() != resp.entries || p.entries_truncated != resp.truncated
+                            || p.entries.is_empty() || p.files_error.is_some();
+                        p.entries = resp.entries.into();
                         p.entries_truncated = resp.truncated;
                         p.files_error = None;
                     }
-                    Err(err) => p.files_error = Some(err),
+                    Err(err) => {
+                        p.files_error = Some(err);
+                        changed = true;
+                    }
                 }
             }
-            changed = true;
         }
         if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.file_job.take()) {
             let mut fetch_image = None;
@@ -1593,7 +1669,9 @@ impl WorkAreaState {
                 p.file_loading = false;
                 match res {
                     Ok(file) => {
-                        if p.file_content.as_ref() != Some(&file) {
+                        if p.file_content.as_ref() != Some(&file) || p.file_error.is_some() {
+                            changed = true;
+                            p.file_find.update(file.text.as_deref().unwrap_or_default(), false);
                             if file.kind == "image" && let Some(mime) = file.mime_type.clone() {
                                 fetch_image = Some((p.project_id.clone(), target.clone(), path.clone(), mime));
                             }
@@ -1604,11 +1682,16 @@ impl WorkAreaState {
                             } else {
                                 p.extra.document.clear_images();
                             }
+                            p.file_content = Some(file);
+                            p.file_error = None;
                         }
-                        p.file_content = Some(file);
-                        p.file_error = None;
                     }
-                    Err(err) => p.file_error = Some(err),
+                    Err(err) => {
+                        p.file_content = None;
+                        p.file_find = Default::default();
+                        changed |= p.file_error.as_ref() != Some(&err);
+                        p.file_error = Some(err);
+                    }
                 }
             }
             if let Some((pid, tgt, pth, mime)) = fetch_image {
@@ -1625,7 +1708,6 @@ impl WorkAreaState {
                     });
                 }
             }
-            changed = true;
         }
         if let Some((tab_id, target, path, res)) = self.project_tab_mut(id).and_then(|p| p.local.image_job.take()) {
             if let Some(p) = self.project_tab_mut(tab_id)
@@ -1657,7 +1739,7 @@ impl WorkAreaState {
                                     && resp.files.is_empty()
                                     && !resp.truncated
                                     && p.scope_chosen.insert(target.clone());
-                                p.changes_files = resp.files;
+                                p.changes_files = resp.files.into();
                                 p.changes_truncated = resp.truncated;
                                 p.changes_error = None;
                             }
@@ -1668,11 +1750,16 @@ impl WorkAreaState {
                         p.diff_loading = false;
                         match res {
                             Ok(resp) => {
+                                p.diff_find.update(resp.diff.as_deref().unwrap_or_default(), true);
                                 p.change_diff = resp.diff;
                                 p.change_binary = resp.binary.unwrap_or(false);
                                 p.diff_error = None;
                             }
-                            Err(err) => p.diff_error = Some(err),
+                            Err(err) => {
+                                p.change_diff = None;
+                                p.diff_find = Default::default();
+                                p.diff_error = Some(err);
+                            }
                         }
                     }
                     Some(_) => {}

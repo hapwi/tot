@@ -1,0 +1,173 @@
+use super::*;
+use rune::{TextEdit, Tx};
+
+const FIELD: &str = "chat-find-query";
+
+#[derive(Default)]
+pub(crate) struct Find {
+    pub open: bool,
+    query: TextEdit,
+    pub(crate) current: Option<String>,
+    return_focus: Option<String>,
+}
+
+pub(crate) fn open(s: &mut State, tx: &mut Tx) {
+    if !s.chat_find.open {
+        s.chat_find.return_focus = tx.focused().map(str::to_owned);
+    }
+    s.chat_find.open = true;
+    tx.focus_when_shown(FIELD, true);
+    tx.select_all_text(FIELD);
+}
+
+pub(crate) fn close(s: &mut State, tx: &mut Tx) {
+    s.chat_find.open = false;
+    s.chat_find.current = None;
+    if let Some(key) = s.chat_find.return_focus.take() {
+        tx.focus_when_shown(key, false);
+    }
+}
+
+pub(super) fn trigger(c: &Colors) -> El {
+    el().key("chat-find")
+        .role("button")
+        .label("Find in conversation")
+        .help(if cfg!(target_os = "macos") {
+            "Find in conversation (⌘F)"
+        } else {
+            "Find in conversation (Ctrl+F)"
+        })
+        .size(30., 28.)
+        .center()
+        .radius(7.)
+        .hover_fill(c.hover)
+        .focus_fill(c.hover)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press_tx(open)
+        .child(glyph(&icons::SEARCH, 15., c.secondary))
+}
+
+/// Collect only text the transcript actually presents, never hidden instructions or tool inputs.
+pub(super) struct Matches {
+    query: String,
+    keys: Vec<String>,
+}
+
+impl Matches {
+    pub fn new(s: &State) -> Self {
+        Self {
+            query: if s.chat_find.open {
+                s.chat_find.query.text.trim().to_lowercase()
+            } else {
+                String::new()
+            },
+            keys: Vec::new(),
+        }
+    }
+
+    pub fn record(&mut self, key: &str, body: &str) {
+        if !self.query.is_empty() && body.to_lowercase().contains(&self.query) {
+            self.keys.push(key.to_owned());
+        }
+    }
+
+    pub fn bar(self, s: &State, c: &Colors) -> El {
+        let keys = std::rc::Rc::new(self.keys);
+        let at = s.chat_find.current.as_ref().and_then(|key| keys.iter().position(|k| k == key));
+        let count = match at {
+            Some(i) => format!("{} / {}", i + 1, keys.len()),
+            None if self.query.is_empty() => String::new(),
+            None if keys.is_empty() => "No matches".into(),
+            None => format!("{} matches", keys.len()),
+        };
+        let mut bar = row()
+            .w_full()
+            .items_center()
+            .px(12.)
+            .py(6.)
+            .gap(5.)
+            .key("chat-find-bar")
+            .border_sides([0., 0., 1., 0.], c.edge_soft);
+        if at.is_none()
+            && let Some(key) = keys.last().cloned()
+        {
+            bar = bar.child(el().size(0., 0.).key("chat-find-first").on_mount(move |s: &mut State, tx| {
+                if s.chat_find.open && s.chat_find.current.as_ref() != Some(&key) {
+                    select(s, tx, &key);
+                }
+            }));
+        }
+        let next = keys.clone();
+        let field = text_input(&s.chat_find.query, BODY)
+            .key(FIELD)
+            .label("Find in loaded messages")
+            .placeholder("Find in loaded messages", c.muted)
+            .grow(1.)
+            .min_w(0.)
+            .px(8.)
+            .py(5.)
+            .radius(7.)
+            .fill(c.search)
+            .color(c.text)
+            .on_edit(|s: &mut State| &mut s.chat_find.query)
+            .on_input_change(|s: &mut State, _| s.chat_find.current = None)
+            .on_input_key(move |s: &mut State, ev, tx| {
+                match ev.key {
+                    Key::Escape => close(s, tx),
+                    Key::Enter | Key::Down | Key::Up => {
+                        advance(s, tx, &next, ev.mods.shift || ev.key == Key::Up)
+                    }
+                    _ => return false,
+                }
+                true
+            });
+        bar = bar.child(field).child(label(&count, META, c.secondary).role("status"));
+        for (key, icon, title) in [
+            ("chat-find-prev", &icons::CHEVRON_UP, "Previous matching message"),
+            ("chat-find-next", &icons::CHEVRON_DOWN, "Next matching message"),
+            ("chat-find-close", &icons::CLEAR, "Close find"),
+        ] {
+            let keys = keys.clone();
+            bar = bar.child(
+                el().key(key)
+                    .size(26., 26.)
+                    .radius(6.)
+                    .center()
+                    .hover_fill(c.hover)
+                    .focusable(true)
+                    .focus_fill(c.hover)
+                    .role("button")
+                    .label(title)
+                    .help(title)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .disabled(keys.is_empty() && key != "chat-find-close")
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if key == "chat-find-close" {
+                            close(s, tx);
+                        } else {
+                            advance(s, tx, &keys, key == "chat-find-prev");
+                        }
+                    })
+                    .child(glyph(icon, 13., c.secondary)),
+            );
+        }
+        bar
+    }
+}
+
+fn select(s: &mut State, tx: &mut Tx, key: &str) {
+    s.chat_find.current = Some(key.to_owned());
+    tx.scroll_center_in_instant("transcript", key);
+}
+
+fn advance(s: &mut State, tx: &mut Tx, keys: &[String], reverse: bool) {
+    if keys.is_empty() {
+        return;
+    }
+    let i = keys.iter().position(|k| Some(k) == s.chat_find.current.as_ref()).unwrap_or(0);
+    let next = if reverse { i + keys.len() - 1 } else { i + 1 };
+    select(s, tx, &keys[next % keys.len()]);
+}

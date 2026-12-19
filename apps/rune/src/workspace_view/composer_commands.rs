@@ -168,6 +168,7 @@ pub(crate) fn on_input_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo || ev.mods.shift {
         return false;
     }
+    if !matches!(ev.key, Key::Escape | Key::Down | Key::Up | Key::Tab) { return false; }
     let Some(token) = active_token(s) else { return false; };
     match ev.key {
         Key::Escape => {
@@ -255,25 +256,34 @@ pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
         if choices.is_empty() {
             list = list.child(label("No matching recipients", META, c.muted).px(9.).py(7.));
         }
-        for (i, choice) in choices.into_iter().enumerate() {
-            let (name, glyph, shortcut) = match &choice {
-                Choice::Create => ("Create a persona", el().size(18., 18.).center().child(glyph(&icons::SPARK, 14., c.secondary)), "/actas".into()),
-                Choice::Address { to, command } => (to.name.as_str(), recipient_mark(s, to, 18., c), format!("/{command}")),
-            };
-            let key = choice.key();
-            let token = token.clone();
-            let mut item = row().key(key).w_full().h(row_height as f32).px(8.).gap(8.).items_center().radius(6.)
-                .role("button").label(name).focusable(true).cursor(Cursor::Pointer)
-                .hover_fill(c.hover).focus_fill(c.hover)
-                .child(glyph)
-                .child(label(name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
-                .child(label(&shortcut, META, c.muted).max_lines(1))
-                .on_press_tx(move |s: &mut State, tx| {
-                    let next = picker_options(s, &token.query).into_iter().find(|next| next.key() == choice.key());
-                    if let Some(next) = next { choose(s, &token, next, tx); }
-                });
-            if i == current { item = item.fill(c.active); }
-            list = list.child(item);
+        else {
+            let choices = std::rc::Rc::new(choices);
+            let keys = choices.clone();
+            let colors = *c;
+            list = list.growth(rune::GrowthSpec::default())
+                .virtual_rows(choices.len(), row_height as f32, move |_: &State, i| keys[i].key().into(),
+                    move |s: &State, i| {
+                        let c = &colors;
+                        let choice = &choices[i];
+                        let (name, glyph, shortcut) = match choice {
+                            Choice::Create => ("Create a persona", el().size(18., 18.).center().child(glyph(&icons::SPARK, 14., c.secondary)), "/actas".into()),
+                            Choice::Address { to, command } => (to.name.as_str(), recipient_mark(s, to, 18., c), format!("/{command}")),
+                        };
+                        let key = choice.key();
+                        let token = token.clone();
+                        let mut item = row().key(&key).w_full().h(row_height as f32).px(8.).gap(8.).items_center().radius(6.)
+                            .role("button").label(name).focusable(true).cursor(Cursor::Pointer)
+                            .hover_fill(c.hover).focus_fill(c.hover)
+                            .child(glyph)
+                            .child(label(name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
+                            .child(label(&shortcut, META, c.muted).max_lines(1))
+                            .on_press_tx(move |s: &mut State, tx| {
+                                let next = picker_options(s, &token.query).into_iter().find(|next| next.key() == key);
+                                if let Some(next) = next { choose(s, &token, next, tx); }
+                            });
+                        if i == current { item = item.fill(c.active); }
+                        item
+                    });
         }
         stack = stack.child(
             col().key("composer-commands").w(width).anchored("composer", rune::Side::Top, rune::Align::Start, 8.).padding(4.).radius(10.).continuous_corners()
