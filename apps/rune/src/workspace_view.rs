@@ -30,6 +30,7 @@ mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod merge_events;
+mod pull_request_links;
 mod worker_activity;
 #[cfg(test)]
 mod worker_activity_fixture;
@@ -3091,11 +3092,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let worker_view = in_worker && !opening;
     let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
         .chain(worker_rows).enumerate().peekable();
-    let revealing_runs = entries.clone().filter_map(|(_, message)| {
-        (message.role == "assistant" && !message.text.trim().is_empty()
-            && (message.streaming || message.id.as_deref().is_some_and(|id| s.stream_reveal.shown(id).is_some())))
-            .then(|| message.thread_run()).flatten()
-    }).collect::<std::collections::HashSet<_>>();
+    let mut revealing_runs = std::collections::HashSet::new();
+    let mut merged_pr_runs = std::collections::HashMap::<_, Vec<_>>::new();
+    for (_, message) in entries.clone() {
+        let Some(run) = message.thread_run() else { continue };
+        if message.role == "notification" {
+            for url in pull_request_links::verified_urls(message) {
+                merged_pr_runs.entry(run).or_default().push(url);
+            }
+        } else if message.role == "assistant" && !message.text.trim().is_empty()
+            && (message.streaming || message.id.as_deref().is_some_and(|id| s.stream_reveal.shown(id).is_some()))
+        {
+            revealing_runs.insert(run);
+        }
+    }
     let outgoing = s.outbox.entries(&s.page);
     let outgoing_slots = if outgoing.is_empty() { Vec::new() } else {
         let rows: std::collections::HashMap<_, _> = s.older_messages.iter().chain(&s.messages).enumerate()
@@ -3152,7 +3162,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             continue;
         }
         if !message.merged_pull_requests.is_empty() {
-            transcript = transcript.child(merge_events::row(message, &entry, column, &c));
+            transcript = transcript.child(merge_events::row(message, &entry, column, &c, s.embedded));
             merge_run = message.thread_run().filter(|_| message.merge_starts_run);
             previous_speaker = None;
             previous_project_reply = None;
@@ -3204,6 +3214,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let continues_project_reply = project_reply.is_some() && project_reply == previous_project_reply;
         let follows_merge = project_reply.is_some_and(|(run, sender)| merge_run == Some(run) && sender.is_none());
         if !follows_merge { merge_run = None; }
+        let verified_merges = if message.role == "assistant" {
+            message.thread_run().and_then(|run| merged_pr_runs.get(&run)).map(Vec::as_slice).unwrap_or_default()
+        } else { &[] };
         let delivery_unconfirmed = message.delivery.as_ref()
             .is_some_and(|receipt| receipt.phase == crate::host::SendPhase::Unconfirmed);
         let build_entry = || {
@@ -3259,7 +3272,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let inset = handoff && overview.is_none() && result.is_none();
                 let shown = overview.map_or(paced_body, |(_, _, body)| body);
                 let shown = result.as_ref().map_or(shown, |result| result.details.as_str());
-                let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys { entry: &entry, palette: &palette.id }, message, streaming);
+                let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys {
+                    entry: &entry, palette: &palette.id, verified_merges,
+                }, message, streaming);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
@@ -3365,7 +3380,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 (
                     (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded, thread_body.family),
-                    (expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply),
+                    (expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply, verified_merges),
                 ),
                 build_entry,
             )

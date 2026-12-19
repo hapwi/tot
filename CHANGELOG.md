@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- GitHub pull request links stand out in chat, with a distinct treatment when Tot has a verified merge receipt.
+
 - Wide project chats use the full conversation pane by default. Open Project work from the Work button to see active and past workers.
 
 - The desktop sidebar sits directly on the window background while the conversation stays inset.

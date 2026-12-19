@@ -1,19 +1,14 @@
-use super::{Colors, LABEL, META, State, glyph, icons, label};
+use super::{Colors, LABEL, META, State, glyph, icons, label, pull_request_links};
 use crate::transcript::Message;
-use rune::{Cursor, El, Icon, col};
+use rune::{Cursor, El, col};
 
-// T3 Code's GitHub source-control icon. See apps/rune/GitHub-icon.NOTICE.txt.
-const GITHUB: Icon = Icon {
-    name: "github",
-    view: 16.,
-    body: r#"<path fill="currentColor" fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8C0 11.54 2.29 14.53 5.47 15.59C5.87 15.66 6.02 15.42 6.02 15.21C6.02 15.02 6.01 14.39 6.01 13.72C4 14.09 3.48 13.23 3.32 12.78C3.23 12.55 2.84 11.84 2.5 11.65C2.22 11.5 1.82 11.13 2.49 11.12C3.12 11.11 3.57 11.7 3.72 11.94C4.44 13.15 5.59 12.81 6.05 12.6C6.12 12.08 6.33 11.73 6.56 11.53C4.78 11.33 2.92 10.64 2.92 7.58C2.92 6.71 3.23 5.99 3.74 5.43C3.66 5.23 3.38 4.41 3.82 3.31C3.82 3.31 4.49 3.1 6.02 4.13C6.66 3.95 7.34 3.86 8.02 3.86C8.7 3.86 9.38 3.95 10.02 4.13C11.55 3.09 12.22 3.31 12.22 3.31C12.66 4.41 12.38 5.23 12.3 5.43C12.81 5.99 13.12 6.7 13.12 7.58C13.12 10.65 11.25 11.33 9.47 11.53C9.76 11.78 10.01 12.26 10.01 13.01C10.01 14.08 10 14.94 10 15.21C10 15.42 10.15 15.67 10.55 15.59C13.71 14.53 16 11.53 16 8C16 3.58 12.42 0 8 0Z"/>"#,
-};
-
-pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors) -> El {
+pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors, embedded: bool) -> El {
+    let merged = pull_request_links::merged_tone(c);
     col()
         .key(entry.to_owned())
         .w(column)
-        .gap(3.)
+        .items_start()
+        .gap(4.)
         .children(message.merged_pull_requests.iter().map(|pr| {
             let url = pr.url.clone();
             let reference = format!("{} #{}", pr.repository, pr.number);
@@ -23,15 +18,16 @@ pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors) -> El
             );
             rune::row()
                 .key(format!("{entry}/{}", pr.url))
-                .w_full()
-                .min_h(36.)
-                .px(9.)
-                .gap(8.)
+                .max_w(column)
+                .min_w(0.)
+                .min_h(if embedded { 44. } else { 28. })
+                .px(7.)
+                .gap(7.)
                 .items_center()
-                .radius(7.)
-                .fill(c.card)
-                .hover_fill(c.hover)
-                .focus_ring(2., 1.5, c.secondary)
+                .radius(5.)
+                .fill(merged.alpha(0.08))
+                .hover_fill(merged.alpha(0.15))
+                .focus_ring(2., 1.5, merged)
                 .role("link")
                 .label(description)
                 .help(format!("{reference} · {}", pr.title))
@@ -43,8 +39,8 @@ pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors) -> El
                         let _ = tx.open_url(&url);
                     }
                 })
-                .child(glyph(&GITHUB, 15., c.text))
-                .child(label("Merged", META, c.secondary))
+                .child(glyph(&crate::hugeicons::GIT_MERGE, 14., merged).a11y_hidden())
+                .child(label("Merged", META, merged))
                 .child(
                     label(&reference, LABEL, c.text)
                         .max_lines(1)
@@ -55,10 +51,9 @@ pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors) -> El
                     label(&pr.title, META, c.secondary)
                         .max_lines(1)
                         .min_w(0.)
-                        .grow(1.)
                         .shrink(),
                 )
-                .child(glyph(&icons::CHEVRON_RIGHT, 13., c.secondary))
+                .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary).a11y_hidden())
         }))
 }
 
@@ -99,6 +94,79 @@ mod tests {
             })
             .collect();
         s
+    }
+
+    const MERGED: &str = "https://github.com/example/tot/pull/1535";
+    const OTHER_REPO: &str = "https://github.com/example/notes/pull/1535";
+    const GUIDE: &str = "https://example.com/guide";
+    const CODE_ONLY: &str = "https://github.com/example/tot/pull/1536";
+
+    fn linked_fixture() -> State {
+        let mut s = fixture();
+        s.messages[3].text = format!("All 15 checks passed before merging <{MERGED}>.");
+        s.messages[4].text = format!("Next up: [review the résumé export]({OTHER_REPO}). See [the test guide]({GUIDE}).");
+        s.messages[6].text = format!("The example URL stays as code: `{CODE_ONLY}`.");
+        s
+    }
+
+    #[test]
+    fn inline_pr_requires_same_run_proof_and_keeps_link_navigation() {
+        for (width, dark) in [(1040., true), (390., false)] {
+            let page = Page::Project("project".into());
+            let mut s = linked_fixture();
+            s.drafts.insert(page.clone(), "keep my draft".into());
+            let mut rt = Runtime::new(s, view, (width, 760.), Env::new(dark, 1.));
+            rt.on_key = Some(on_key);
+            let link = |rt: &Runtime<State>, url| rt.elements().into_iter()
+                .find(|e| e.role == "link" && e.key.as_deref() == Some(url));
+            let help = |rt: &Runtime<State>, url| link(rt, url).unwrap().help;
+            settle(&mut rt);
+            assert_eq!(help(&rt, MERGED).as_deref(), Some("Merged pull request · example/tot #1535"));
+            assert_eq!(help(&rt, OTHER_REPO).as_deref(), Some("Pull request · example/notes #1535"));
+            assert_eq!(help(&rt, GUIDE), None);
+            assert!(link(&rt, CODE_ONLY).is_none());
+            let visible = |rt: &Runtime<State>, needle: &str| rt.elements().iter().any(|e| {
+                e.text.as_deref().is_some_and(|text| {
+                    text.replace(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'], "").contains(needle)
+                })
+            });
+            assert!(visible(&rt, "All 15 checks passed before merging example/tot #1535."));
+            assert!(visible(&rt, "review the résumé export"));
+            assert!(rt.state.messages[3].text.contains(MERGED));
+
+            rt.update(|s, _| s.messages[3].streaming = true);
+            settle(&mut rt);
+            assert!(visible(&rt, MERGED), "streaming does not replace the address");
+            assert_eq!(help(&rt, MERGED), None, "streaming does not enrich an incomplete URL");
+            rt.update(|s, _| {
+                s.messages[3].streaming = false;
+                s.messages[3].run_id = Some("another".into());
+            });
+            settle(&mut rt);
+            assert_eq!(help(&rt, MERGED).as_deref(), Some("Pull request · example/tot #1535"));
+            rt.update(|s, _| s.messages[3].run_id = Some("merge-run".into()));
+            settle(&mut rt);
+            assert_eq!(help(&rt, MERGED).as_deref(), Some("Merged pull request · example/tot #1535"));
+
+            if width > 400. {
+                let [x, y, w, h] = link(&rt, MERGED).unwrap().rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.pointer_up(x + w / 2., y + h / 2.);
+            } else {
+                for _ in 0..30 {
+                    rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+                    rt.frame(0.);
+                    if link(&rt, MERGED).is_some_and(|e| e.focused) { break; }
+                }
+                assert!(link(&rt, MERGED).is_some_and(|e| e.focused && e.focus_visible));
+                rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            }
+            settle(&mut rt);
+            assert!(rt.state.work_area_state.is_browser_visible());
+            assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(MERGED));
+            assert_eq!(rt.state.page, page);
+            assert_eq!(rt.state.drafts.get(&page).map(String::as_str), Some("keep my draft"));
+        }
     }
 
     #[test]
@@ -207,7 +275,7 @@ mod tests {
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,
-                ..rune::AppSpec::new("Merged pull request fixture", dims, fixture, view)
+                ..rune::AppSpec::new("Pull request references fixture", dims, linked_fixture, view)
             };
             let out = format!("{dir}/{name}.png");
             rune::App::new(spec)
