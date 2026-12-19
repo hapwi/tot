@@ -97,6 +97,8 @@ const NARROW_CHAT_HEADER_TOP: f32 = 8.;
 const SIDEBAR_GLYPH: f32 = 17.;
 const SIDEBAR_HOME_H: f32 = 32.;
 const DESKTOP_RAIL_TOP: f32 = 8.;
+const DESKTOP_FOOTER_ROW: f32 = 32.;
+const DESKTOP_FOOTER_INSET: f32 = 4.;
 /// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
 /// rail's trailing edge and the content's leading edge travel as one seam and a reversal
 /// mid-flight retargets from where both are.
@@ -1034,7 +1036,7 @@ fn phone_sidebar_footer(c: &Colors) -> El {
 fn sidebar_footer(s: &State, c: &Colors) -> El {
     use crate::desktop_surfaces::fleet::SidebarUpdateVisual;
 
-    let hit = if s.embedded { 44. } else { 32. };
+    let hit = if s.embedded { 44. } else { DESKTOP_FOOTER_ROW };
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
     let settings = active == Some(DesktopSurface::Settings);
@@ -1139,7 +1141,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .w_full()
         .gap(6.)
         .mt(8.)
-        .mb(4.)
+        .mb(DESKTOP_FOOTER_INSET)
         .children(ready)
         .child(footer_bar)
 }
@@ -3742,12 +3744,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .px(margin)
                     .pt(if compact { 0. } else { 6. })
-                    .pb(if mini || narrow { 10. } else { 16. })
+                    .pb(if mini || narrow { 10. } else { DESKTOP_FOOTER_INSET })
                     .items_center()
                     .child(composer_model::with_model_strip(
                         s,
                         &c,
                         column,
+                        !mini && !narrow,
                         composer_commands::toolbar(s, &c, column, composer_files::with_draft_files(s, &c, column, composer)),
                     )),
             );

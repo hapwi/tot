@@ -117,7 +117,7 @@ fn turn_lock(s: &State) -> Option<&'static str> {
 
 /// The composer with its model row under it. The model list and saved prompts float above
 /// the composer as anchored popovers (see [`overlays`]), so opening one never moves the chat.
-pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) -> El {
+pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, desktop_footer: bool, composer: El) -> El {
     if !s.can_chat {
         return if let Some(preview) = super::message_actions::preview(s, c) {
             col().w(width).child(preview).child(composer)
@@ -145,6 +145,9 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) 
     }
     if let Some(message) = super::turn_control::error(s) {
         stack = stack.child(text(message.to_owned()).font(META).color(c.waiting).wrap());
+    }
+    if desktop_footer {
+        tools = tools.min_h(super::DESKTOP_FOOTER_ROW).items_center();
     }
     stack.child(composer).child(tools)
 }
