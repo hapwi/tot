@@ -1,19 +1,8 @@
-diff --git a/package.json b/package.json
---- a/package.json
-+++ b/package.json
-@@ -11,7 +11,7 @@
-     ".": {
-       "types": "./dist/index.d.ts",
-       "import": "./dist/index.js",
--      "require": "./dist/index.cjs",
-+      "require": "./dist/index.js",
-       "default": "./dist/index.js"
-     },
-     "./package.json": "./package.json"
 diff --git a/dist/fff-api.d.ts b/dist/fff-api.d.ts
+index 8177807..3692c70 100644
 --- a/dist/fff-api.d.ts
 +++ b/dist/fff-api.d.ts
-@@ -199,7 +199,7 @@ export type Location = {
+@@ -207,7 +207,7 @@ export type Location = {
  export interface SearchResult {
      /** Matched file items */
      items: FileItem[];
@@ -22,7 +11,7 @@ diff --git a/dist/fff-api.d.ts b/dist/fff-api.d.ts
      scores: Score[];
      /** Total number of files that matched */
      totalMatched: number;
-@@ -238,7 +238,7 @@ export interface DirSearchOptions {
+@@ -246,7 +246,7 @@ export interface DirSearchOptions {
  export interface DirSearchResult {
      /** Matched directory items */
      items: DirItem[];
@@ -31,7 +20,7 @@ diff --git a/dist/fff-api.d.ts b/dist/fff-api.d.ts
      scores: Score[];
      /** Total number of directories that matched */
      totalMatched: number;
-@@ -262,7 +262,7 @@ export type MixedItem = {
+@@ -270,7 +270,7 @@ export type MixedItem = {
  export interface MixedSearchResult {
      /** Matched items (files and directories interleaved by score) */
      items: MixedItem[];
@@ -41,6 +30,7 @@ diff --git a/dist/fff-api.d.ts b/dist/fff-api.d.ts
      /** Total number of items (files + dirs) that matched */
      totalMatched: number;
 diff --git a/dist/index.js b/dist/index.js
+index 10d0460..5232a30 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,7 +1,7 @@
@@ -52,7 +42,7 @@ diff --git a/dist/index.js b/dist/index.js
  import { fileURLToPath } from "url";
  
  // src/platform.ts
-@@ -120,6 +120,16 @@ function getPackageDir() {
+@@ -122,6 +122,16 @@ function getPackageDir() {
  function binaryExists() {
    return findBinary() !== null;
  }
@@ -67,9 +57,9 @@ diff --git a/dist/index.js b/dist/index.js
 +  return existsSync(unpackedPath) ? unpackedPath : binaryPath;
 +}
  function resolveFromNpmPackage() {
-   const packageName = getNpmPackageName();
+   let packageName;
    try {
-@@ -128,7 +138,7 @@ function resolveFromNpmPackage() {
+@@ -135,7 +145,7 @@ function resolveFromNpmPackage() {
      const packageDir = dirname(packageJsonPath);
      const binaryPath = join(packageDir, getLibFilename());
      if (existsSync(binaryPath)) {
@@ -78,7 +68,7 @@ diff --git a/dist/index.js b/dist/index.js
      }
    } catch {
    }
-@@ -262,6 +272,7 @@ function snakeToCamel(obj) {
+@@ -303,6 +313,7 @@ function snakeToCamel(obj) {
    return result;
  }
  function readCString(ptr) {
@@ -86,7 +76,7 @@ diff --git a/dist/index.js b/dist/index.js
    if (isNullPointer(ptr)) return null;
    try {
      const [str] = restorePointer({
-@@ -426,9 +437,9 @@ function ffiDestroy(handle) {
+@@ -487,9 +498,9 @@ function ffiDestroy(handle) {
    });
  }
  var FFF_FILE_ITEM_STRUCT = {
@@ -99,18 +89,16 @@ diff --git a/dist/index.js b/dist/index.js
    size: DataType.U64,
    modified: DataType.U64,
    access_frecency_score: DataType.I64,
-@@ -445,8 +456,9 @@ var FFF_SCORE_STRUCT = {
-   distance_penalty: DataType.I32,
-   current_file_penalty: DataType.I32,
+@@ -508,7 +519,7 @@ var FFF_SCORE_STRUCT = {
    combo_match_boost: DataType.I32,
-+  path_alignment_bonus: DataType.I32,
+   path_alignment_bonus: DataType.I32,
    exact_match: DataType.U8,
 -  match_type: DataType.External
 +  match_type: DataType.String
  };
  var FFF_SEARCH_RESULT_STRUCT = {
    items: DataType.External,
-@@ -462,8 +474,8 @@ var FFF_SEARCH_RESULT_STRUCT = {
+@@ -524,8 +535,8 @@ var FFF_SEARCH_RESULT_STRUCT = {
    location_end_col: DataType.I32
  };
  var FFF_DIR_ITEM_STRUCT = {
@@ -121,7 +109,7 @@ diff --git a/dist/index.js b/dist/index.js
    max_access_frecency: DataType.I32
  };
  var FFF_DIR_SEARCH_RESULT_STRUCT = {
-@@ -475,9 +487,9 @@ var FFF_DIR_SEARCH_RESULT_STRUCT = {
+@@ -537,9 +548,9 @@ var FFF_DIR_SEARCH_RESULT_STRUCT = {
  };
  var FFF_MIXED_ITEM_STRUCT = {
    item_type: DataType.U8,
@@ -134,7 +122,7 @@ diff --git a/dist/index.js b/dist/index.js
    size: DataType.U64,
    modified: DataType.U64,
    access_frecency_score: DataType.I64,
-@@ -500,10 +512,10 @@ var FFF_MIXED_SEARCH_RESULT_STRUCT = {
+@@ -562,10 +573,10 @@ var FFF_MIXED_SEARCH_RESULT_STRUCT = {
    location_end_col: DataType.I32
  };
  var FFF_GREP_MATCH_STRUCT = {
@@ -149,7 +137,7 @@ diff --git a/dist/index.js b/dist/index.js
    match_ranges: DataType.External,
    context_before: DataType.External,
    context_after: DataType.External,
-@@ -598,18 +610,13 @@ function readMixedItemFromRaw(raw) {
+@@ -661,18 +672,13 @@ function readMixedItemFromRaw(raw) {
  }
  function callAccessor(funcName, resultPtr, index, structDef) {
    loadLibrary();
@@ -170,7 +158,7 @@ diff --git a/dist/index.js b/dist/index.js
  }
  function ptrOffset(base, bytes) {
    return load({
-@@ -766,6 +773,7 @@ function parseSearchResult(rawPtr) {
+@@ -829,6 +835,7 @@ function parseSearchResult(rawPtr) {
    }
    const items = [];
    const scores = [];
@@ -178,7 +166,7 @@ diff --git a/dist/index.js b/dist/index.js
    for (let i = 0; i < count; i++) {
      const rawItem = callAccessor(
        "fff_search_result_get_item",
-@@ -774,13 +782,15 @@ function parseSearchResult(rawPtr) {
+@@ -837,13 +844,15 @@ function parseSearchResult(rawPtr) {
        FFF_FILE_ITEM_STRUCT
      );
      items.push(readFileItemFromRaw(rawItem));
@@ -201,7 +189,7 @@ diff --git a/dist/index.js b/dist/index.js
    }
    load({
      library: LIBRARY_KEY,
-@@ -824,6 +834,7 @@ function parseDirSearchResult(rawPtr) {
+@@ -887,6 +896,7 @@ function parseDirSearchResult(rawPtr) {
    const count = sr.count;
    const items = [];
    const scores = [];
@@ -209,7 +197,7 @@ diff --git a/dist/index.js b/dist/index.js
    for (let i = 0; i < count; i++) {
      const rawItem = callAccessor(
        "fff_dir_search_result_get_item",
-@@ -832,13 +843,15 @@ function parseDirSearchResult(rawPtr) {
+@@ -895,13 +905,15 @@ function parseDirSearchResult(rawPtr) {
        FFF_DIR_ITEM_STRUCT
      );
      items.push(readDirItemFromRaw(rawItem));
@@ -232,7 +220,7 @@ diff --git a/dist/index.js b/dist/index.js
    }
    load({
      library: LIBRARY_KEY,
-@@ -897,6 +910,7 @@ function parseMixedSearchResult(rawPtr) {
+@@ -960,6 +972,7 @@ function parseMixedSearchResult(rawPtr) {
    }
    const items = [];
    const scores = [];
@@ -240,7 +228,7 @@ diff --git a/dist/index.js b/dist/index.js
    for (let i = 0; i < count; i++) {
      const rawItem = callAccessor(
        "fff_mixed_search_result_get_item",
-@@ -905,13 +919,15 @@ function parseMixedSearchResult(rawPtr) {
+@@ -968,13 +981,15 @@ function parseMixedSearchResult(rawPtr) {
        FFF_MIXED_ITEM_STRUCT
      );
      items.push(readMixedItemFromRaw(rawItem));
@@ -263,3 +251,16 @@ diff --git a/dist/index.js b/dist/index.js
    }
    load({
      library: LIBRARY_KEY,
+diff --git a/package.json b/package.json
+index 5b09ac6..0cee90c 100644
+--- a/package.json
++++ b/package.json
+@@ -11,7 +11,7 @@
+     ".": {
+       "types": "./dist/index.d.ts",
+       "import": "./dist/index.js",
+-      "require": "./dist/index.cjs",
++      "require": "./dist/index.js",
+       "default": "./dist/index.js"
+     },
+     "./package.json": "./package.json"

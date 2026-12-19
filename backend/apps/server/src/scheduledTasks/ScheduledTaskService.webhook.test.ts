@@ -1,7 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no createHmac.
 import * as NodeCrypto from "node:crypto";
 
-import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePlatformCrypto from "@t3tools/shared/crypto";
 import { assert, it } from "@effect/vitest";
 import { ScheduledTaskUpsertInput, SecretRequestError } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";

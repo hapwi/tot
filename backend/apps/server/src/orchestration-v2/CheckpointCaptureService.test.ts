@@ -1,4 +1,4 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeCrypto from "@t3tools/shared/crypto";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,

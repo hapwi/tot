@@ -180,7 +180,7 @@ function routineScheduleSummary(schedule: RoutineSchedule) {
 const isWebhook = (routine: Routine) =>
   routine.schedule.type === "event" &&
   (routine.schedule.event === "webhook" || isGitHubRoutineEvent(routine.schedule.event));
-export function routineWebhookKind(routine: Routine) {
+export function routineWebhookKind(routine: Pick<Routine, "schedule" | "projectTarget">) {
   const schedule = routine.schedule;
   if (schedule.type !== "event") return undefined;
   return schedule.event === "webhook" || (isGitHubRoutineEvent(schedule.event) && routine.projectTarget)
@@ -797,7 +797,7 @@ export class RoutineScheduler {
       status: terminal(run.status) ? run.status : this.runnerOf(run).inspect(run).status,
     };
   }
-  private eventBudget(routine: Routine, at: number) {
+  private eventBudget(routine: Pick<Routine, "timeZone" | "id">, at: number) {
     const day = localDay(routine.timeZone, at);
     const key = `routine-event-budget:${routine.id}`;
     const budget = this.store.get<{ day: string; count: number }>(key);

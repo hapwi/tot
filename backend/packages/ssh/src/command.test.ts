@@ -1,5 +1,6 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { assert, describe, it } from "@effect/vitest";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -24,7 +25,7 @@ const encoder = new TextEncoder();
 const makeFailedProcess = (input: { readonly stdout: string; readonly stderr?: string }) => {
   const stdoutStream = Stream.make(encoder.encode(input.stdout));
   const stderrStream = input.stderr ? Stream.make(encoder.encode(input.stderr)) : Stream.empty;
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(123),
     stdout: stdoutStream,
     stderr: stderrStream,
@@ -41,7 +42,7 @@ const makeFailedProcess = (input: { readonly stdout: string; readonly stderr?: s
 
 const makeNeverFinishingProcess = () => {
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(123),
     stdout: Stream.empty,
     stderr: Stream.empty,
@@ -102,7 +103,7 @@ describe("ssh command", () => {
   it.effect("passes an option-shaped alias to ssh as the destination", () => {
     const spawned: Array<ReadonlyArray<string>> = [];
     const spawner = ChildProcessSpawner.make((command) => {
-      if (ChildProcess.isStandardCommand(command)) spawned.push(command.args);
+      if (ChildProcess.isStandardCommand(command)) spawned.push(command.args.map(String));
       return Effect.succeed(makeFailedProcess({ stdout: "", stderr: "bad hostname\n" }));
     });
     return runSshCommand(

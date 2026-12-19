@@ -1,4 +1,5 @@
 import { isRecord } from "../src/shared/json.ts";
+import { assertNodeRuntime } from "./node-runtime.ts";
 import { execFile } from "node:child_process";
 import { promisify, parseEnv } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -149,17 +150,16 @@ export async function prepareDesktopService({
     );
   } catch {
     throw new Error(
-      "Keep the complete Tot checkout, its bundled Hapstack files, a built set of document viewers, and an executable Node 24+ runtime available. Run vp run build before desktop install. No dependencies were installed.",
+      "Keep the complete Tot checkout, its bundled Hapstack files, a built set of document viewers, and an executable Node 26.15.1+ runtime available. Run vp run build before desktop install. No dependencies were installed.",
     );
   }
   let version;
   try {
     version = (await run(node, ["--version"], options)).stdout.trim();
   } catch {
-    throw new Error("The selected Node runtime could not be executed. Node 24+ is required.");
+    throw new Error("The selected Node runtime could not be executed. Node 26.15.1+ is required.");
   }
-  if (!/^v(?:2[4-9]|[3-9]\d|\d{3,})\./.test(version))
-    throw new Error("Node 24+ is required by the Tot service.");
+  assertNodeRuntime(version);
   const envFile = join(root, ".env.local");
   const file = parseEnv((await optionalFile(envFile)) ?? "");
   const config = effective(environment, file, root, home);

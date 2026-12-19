@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeModule from "node:module";
-import ts from "typescript-legacy";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 
 /**
  * Inside a Node single-executable, `import` statements and `import()` can only
@@ -11,13 +12,8 @@ import ts from "typescript-legacy";
  */
 export function findEsmImportsOfExternalPackages(source: string): ReadonlyArray<string> {
   const specifiers = new Set<string>();
-  const module = ts.createSourceFile(
-    "bundle.mjs",
-    source,
-    ts.ScriptTarget.Latest,
-    false,
-    ts.ScriptKind.JS,
-  );
+  using api = new API();
+  using module = api.createSourceFile("bundle.mjs", source);
   const visit = (node: ts.Node): void => {
     const dynamic =
       ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
@@ -27,7 +23,7 @@ export function findEsmImportsOfExternalPackages(source: string): ReadonlyArray<
         : dynamic
           ? node.arguments[0]
           : undefined;
-    if (specifierNode && ts.isStringLiteralLike(specifierNode)) {
+    if (specifierNode && ts.isStringLiteralLikeNode(specifierNode)) {
       const specifier = specifierNode.text;
       // Multi-runtime SDKs can retain optional Bun imports. Those are runtime
       // built-ins, not packages to stage beside the executable. Static imports
@@ -38,8 +34,8 @@ export function findEsmImportsOfExternalPackages(source: string): ReadonlyArray<
         specifiers.add(specifier);
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
-  visit(module);
+  visit(module.sourceFile);
   return [...specifiers].sort();
 }

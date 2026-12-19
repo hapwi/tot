@@ -1,4 +1,4 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -60,6 +60,7 @@ const isAuthorizationError = Schema.is(CliTokenManager.CloudCliAuthorizationErro
 
 const makeTestTerminal = (queue: Queue.Queue<Terminal.UserInput>) =>
   Terminal.make({
+    size: Effect.never,
     columns: Effect.succeed(80),
     rows: Effect.succeed(24),
     readInput: Effect.succeed(Queue.asDequeue(queue)),

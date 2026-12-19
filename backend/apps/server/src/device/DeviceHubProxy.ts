@@ -12,6 +12,7 @@ import { repeatStillFrame } from "./mjpegStillFrame.ts";
 import {
   HttpClient,
   HttpClientRequest,
+  HttpMethod,
   HttpRouter,
   HttpServerRequest,
   HttpServerResponse,
@@ -130,6 +131,7 @@ const proxyHttp = Effect.fn("DeviceHubProxy.proxyHttp")(function* (
 ) {
   const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
   const method = request.method;
+  if (!HttpMethod.isHttpMethod(method)) return HttpServerResponse.text("Method Not Allowed", { status: 405 });
   const upstreamRequest = HttpClientRequest.make(method)(upstreamUrl).pipe(
     HttpClientRequest.setHeaders(requestHeaders),
     method === "GET" || method === "HEAD"

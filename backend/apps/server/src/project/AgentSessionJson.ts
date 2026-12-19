@@ -2,7 +2,7 @@ import * as SchemaAST from "effect/SchemaAST";
 import { none, type Many } from "stream-chain/defs.js";
 import { Assembler } from "stream-json/core/assembler.js";
 import * as StreamJson from "stream-json/core/parser.js";
-import type { ParserOptions, Token } from "stream-json/core/parser.js";
+import type { Token } from "stream-json/core/parser.js";
 
 type JsonPath = ReadonlyArray<string | number | null>;
 
@@ -47,15 +47,11 @@ export function createTranscriptJsonReader(
   selectPath: (path: JsonPath) => boolean,
   options?: { readonly maxDepth?: number },
 ) {
-  // The synchronous tokenizer is exported at runtime in 3.6.0, but omitted
-  // from its bundled types. Unlike parser(), it does not wrap tokens in an
-  // async generator; the file reader already supplies backpressure and UTF-8.
-  const { jsonParser } = StreamJson as typeof StreamJson & {
-    jsonParser: (
-      options: ParserOptions,
-    ) => (input: string | typeof none) => Many<Token> | typeof none;
-  };
-  const tokenize = jsonParser({ packValues: false });
+  // stream-chain sends its end sentinel to flushable parsers, while the
+  // published input signature only includes ordinary data chunks.
+  const tokenize = StreamJson.jsonParser({ packValues: false }) as (
+    input: string | typeof none,
+  ) => Many<Token> | typeof none;
   const assembler = new Assembler();
   let key: string | null = null;
   let value = "";

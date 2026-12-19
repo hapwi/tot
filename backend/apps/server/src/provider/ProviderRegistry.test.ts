@@ -1,7 +1,8 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { describe, it, assert, expect } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -184,7 +185,7 @@ const noClaudeCapabilities = () =>
   Effect.sync(() => undefined as TestClaudeCapabilities | undefined);
 
 function mockHandle(result: { stdout: string; stderr: string; code: number }) {
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.code)),
     isRunning: Effect.succeed(false),
@@ -281,7 +282,7 @@ function layerHangingScopedSpawner(killCalls: Ref.Ref<number>) {
     ChildProcessSpawner.ChildProcessSpawner,
     ChildProcessSpawner.make(() =>
       Effect.gen(function* () {
-        const handle = ChildProcessSpawner.makeHandle({
+        const handle = testProcessHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.never,
           isRunning: Effect.succeed(true),

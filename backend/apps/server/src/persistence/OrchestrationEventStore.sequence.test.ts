@@ -1,3 +1,4 @@
+import { isReadonlyArrayNonEmpty } from "effect/Array";
 import { CommandId, EventId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -59,6 +60,7 @@ const seedEvents = Effect.fn("test.seedSequenceEvents")(function* (
   rows: ReadonlyArray<ReturnType<typeof eventRow>>,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  if (!isReadonlyArrayNonEmpty(rows)) return yield* Effect.die("Expected rows");
   return yield* sql<{
     readonly sequence: number;
     readonly aggregate_kind: string;

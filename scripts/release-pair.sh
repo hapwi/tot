@@ -16,7 +16,7 @@ esac
 [[ $(uname -sm) == "Linux x86_64" && -d "$linux/.git" && -z ${GITHUB_ACTIONS:-} ]] || die "Use the Linux release builder."
 for tool in vp cargo gh ssh rsync flock; do command -v "$tool" >/dev/null; done
 go version | grep -q 'go1\.27\.3 '
-node -e 'if (+process.versions.node.split(".")[0] < 24) process.exit(1)'
+vp env exec --node 26.15.1 -- node --version
 for repo in tot tot-releases; do
   [[ $(gh api "repos/hapwi/$repo" --jq '.permissions.push') == true ]] || die "Missing push access to $repo."
 done
@@ -38,7 +38,7 @@ $builder_check
 test "\$(uname -sm)" = "Darwin arm64"
 for tool in vp cargo cmake rsync codesign xcrun; do command -v "\$tool" >/dev/null; done
 go version | grep -q 'go1\.27\.3 '
-node -e 'if (+process.versions.node.split(".")[0] < 24) process.exit(1)'
+vp env exec --node 26.15.1 -- node --version
 test -r "\$TOT_NOTARY_KEY"
 security find-identity -v -p codesigning | grep -F "\$TOT_MAC_SIGN_IDENTITY" >/dev/null
 xcrun notarytool history --key "\$TOT_NOTARY_KEY" --key-id "\$TOT_NOTARY_KEY_ID" --issuer "\$TOT_NOTARY_ISSUER" --output-format json >/dev/null
@@ -55,7 +55,7 @@ git fetch --quiet origin main
    -z $(git status --porcelain) ]] || die "Use the clean merged main commit with the matching version."
 git -C "$linux" fetch --quiet origin main
 git -C "$linux" switch --detach "$sha"
-release() { (cd "$linux"; node scripts/release-local.ts "$1" "$version" "$sha" "${@:2}"); }
+release() { (cd "$linux"; vp env exec --node 26.15.1 -- node scripts/release-local.ts "$1" "$version" "$sha" "${@:2}"); }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 base=$(remote 'cd ~/tot-release-src && git rev-parse HEAD')
@@ -79,7 +79,7 @@ if ! test -f out/install/darwin-arm64/Tot-$version-darwin-arm64.local-build.json
   if [[ ! -d out/rune && \$(df -Pk . | awk 'END {print \$4}') -lt 5242880 ]]; then
     export TOT_RELEASE_SCRATCH_CARGO=1
   fi
-  node scripts/release-local.ts build "$version" "$sha"
+  vp env exec --node 26.15.1 -- node scripts/release-local.ts build "$version" "$sha"
 fi
 BUILD
 mac_pid=$!

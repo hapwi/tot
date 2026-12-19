@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercise the native process against a real HTTP socket and observe disconnects.
 import { createServer } from "node:http";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeCrypto from "@t3tools/shared/crypto";
 import { EnvironmentId, type OrchestratorMcpThreadReadInput, OrchestratorMcpThreadReadResult, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

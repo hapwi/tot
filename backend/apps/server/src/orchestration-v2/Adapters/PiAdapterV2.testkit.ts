@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ProviderReplayEntry,
@@ -346,7 +347,7 @@ function makePiReplaySpawner(
       const process = controller.spawn(command, yield* Queue.unbounded<Uint8Array, Cause.Done>());
       yield* Effect.addFinalizer(() => Effect.sync(() => controller.close(process)));
       const split = makeLineSplitter();
-      return ChildProcessSpawner.makeHandle({
+      return testProcessHandle({
         pid: ChildProcessSpawner.ProcessId(REPLAY_PID),
         exitCode: Effect.never,
         isRunning: Effect.succeed(true),
@@ -462,7 +463,7 @@ export function makePiRecordingSpawner(
       record("expect_outbound", processStartFrame(command));
       const splitIn = makeLineSplitter();
       const splitOut = makeLineSplitter();
-      return ChildProcessSpawner.makeHandle({
+      return testProcessHandle({
         ...handle,
         stdin: handle.stdin.pipe(
           Sink.mapInput((chunk: Uint8Array) => {

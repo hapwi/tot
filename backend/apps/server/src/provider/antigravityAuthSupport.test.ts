@@ -1,7 +1,8 @@
+import { commandEnvironment } from "@t3tools/shared/testProcessHandle";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeCrypto from "@t3tools/shared/crypto";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderInstanceId } from "@t3tools/contracts";
@@ -708,8 +709,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const command = helperCommand;
       const child = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          NodeChildProcess.spawn(command.command, command.args, {
-            env: { ...command.options.env },
+          NodeChildProcess.spawn(command.command, command.args.map(String), {
+            env: commandEnvironment(command.options.env) ?? {},
             stdio: ["ignore", "ignore", "pipe"],
           }),
         ),

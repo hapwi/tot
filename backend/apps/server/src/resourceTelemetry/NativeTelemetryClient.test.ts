@@ -1,4 +1,5 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
+import * as NodeCrypto from "@t3tools/shared/crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { HostPowerSnapshot } from "@t3tools/contracts";
 import {
@@ -99,7 +100,7 @@ describe("NativeTelemetryClient", () => {
       const commands = yield* Queue.unbounded<ResourceMonitorCommand>();
       const spawner = ChildProcessSpawner.make(() =>
         Effect.succeed(
-          ChildProcessSpawner.makeHandle({
+          testProcessHandle({
             pid: ChildProcessSpawner.ProcessId(hello.sidecarPid),
             exitCode: Effect.never,
             isRunning: Effect.succeed(true),

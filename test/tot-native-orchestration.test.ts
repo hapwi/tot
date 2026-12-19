@@ -3037,7 +3037,7 @@ test("project worker dispatch overrides stale handoff pins with the accepted Hap
     thread: nativeThread(threadId, {
       projectId: "project",
       activeProviderThreadId: "provider-thread",
-      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent" },
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
     }),
     runs: [nativeRun(workerRunId, threadId, "running", { providerThreadId: "provider-thread" })],
     providerThreads: f.parent.providerThreads,
@@ -6048,7 +6048,7 @@ test("a project correction rechecks the original attachments and limits at dispa
     return snapshot();
   });
   assert.equal((await send()).isError, true);
-  assert.deepEqual(recipientCommands, []);
+  assert.equal(recipientCommands.length, 0);
   original.attachments = [pageShot];
   changed = false;
   assert.equal((await send()).structuredContent?.status, "queued");

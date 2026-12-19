@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - builds real worktree layouts on disk.
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -37,7 +38,7 @@ const netServiceLayer = Layer.succeed(NetService.NetService, {
 });
 
 function mockProcess(exit: number | PlatformError.PlatformError) {
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode:
       typeof exit === "number"
@@ -1030,7 +1031,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
                 return Effect.succeed(mockProcess(0));
               }
               return Effect.succeed(
-                ChildProcessSpawner.makeHandle({
+                testProcessHandle({
                   pid: ChildProcessSpawner.ProcessId(2),
                   exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
                   isRunning: Effect.succeed(false),

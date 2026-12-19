@@ -1,5 +1,5 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@t3tools/shared/crypto";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { expect, it } from "@effect/vitest";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation";
@@ -321,7 +321,7 @@ it.effect("returns invalid parameter errors through the production registration"
         Effect.provideService(McpSchema.McpServerClient, client),
         Effect.flip,
       );
-    expect(error._tag).toBe("InvalidParams");
+    expect(error).toMatchObject({ _tag: "InvalidParams" });
   }).pipe(
     Effect.provide(
       layerThreadToolkit.pipe(
@@ -806,6 +806,7 @@ it.effect("discovers workflow stop targets and requires orchestration capability
             getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
             getProjectThreadRecords: () =>
               Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell)),
+            getRunCount: () => Effect.succeed(0),
             getTimelinePage: () => Effect.succeed({ items: [row], totalItems: 1, hasMore: false }),
             stopWorkflow: (input) =>
               Effect.sync(() => {

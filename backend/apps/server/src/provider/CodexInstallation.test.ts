@@ -1,9 +1,10 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import * as ModelManifest from "./ModelManifest.ts";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -431,7 +432,7 @@ it.live("startup removes only stale staging directories", () =>
 );
 
 const processHandle = (stdout: string) =>
-  ChildProcessSpawner.makeHandle({
+  testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
     isRunning: Effect.succeed(false),

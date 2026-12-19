@@ -1,3 +1,4 @@
+import { commandEnvironment, testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -243,11 +244,11 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
     Effect.sync(() => {
       if (ChildProcess.isStandardCommand(command)) {
         lastSpawn = {
-          args: command.args,
-          env: command.options.env ?? {},
+          args: command.args.map(String),
+          env: commandEnvironment(command.options.env) ?? {},
         };
       }
-      return ChildProcessSpawner.makeHandle({
+      return testProcessHandle({
         pid: ChildProcessSpawner.ProcessId(FAKE_PID),
         exitCode: Effect.never,
         isRunning: Effect.succeed(true),
@@ -4012,7 +4013,7 @@ describe("PiRpc framing", () => {
       const stdout = yield* Queue.unbounded<Uint8Array>();
       const spawner = ChildProcessSpawner.make(() =>
         Effect.succeed(
-          ChildProcessSpawner.makeHandle({
+          testProcessHandle({
             pid: ChildProcessSpawner.ProcessId(FAKE_PID),
             exitCode: Effect.never,
             isRunning: Effect.succeed(true),
@@ -4060,7 +4061,7 @@ describe("PiRpc early process exit", () => {
     readonly exitCode: Effect.Effect<ChildProcessSpawner.ExitCode>;
     readonly stderr: Stream.Stream<Uint8Array>;
   }) =>
-    ChildProcessSpawner.makeHandle({
+    testProcessHandle({
       pid: ChildProcessSpawner.ProcessId(FAKE_PID),
       exitCode: options.exitCode,
       isRunning: Effect.succeed(true),
@@ -4133,7 +4134,7 @@ describe("PiRpc early process exit", () => {
     Effect.gen(function* () {
       const spawner = ChildProcessSpawner.make(() =>
         Effect.succeed(
-          ChildProcessSpawner.makeHandle({
+          testProcessHandle({
             pid: ChildProcessSpawner.ProcessId(FAKE_PID),
             exitCode: Effect.sleep(Duration.millis(50)).pipe(
               Effect.andThen(Effect.succeed(ChildProcessSpawner.ExitCode(1))),

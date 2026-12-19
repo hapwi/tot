@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Sink from "effect/Sink";
@@ -17,7 +18,7 @@ const makeInspectSpawner = (
   ChildProcessSpawner.make((command) => {
     spawnOptions?.push(command._tag === "StandardCommand" ? command.options : undefined);
     return Effect.succeed(
-      ChildProcessSpawner.makeHandle({
+      testProcessHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
         isRunning: Effect.succeed(false),

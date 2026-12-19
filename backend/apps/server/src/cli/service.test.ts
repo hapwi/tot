@@ -234,6 +234,7 @@ it.effect("leaves a newer service unchanged during onboarding without prompting"
   Effect.gen(function* () {
     const { service, installOptions } = makeTestService(newerServiceStatus);
     const terminal = Terminal.make({
+      size: Effect.never,
       columns: Effect.succeed(80),
       rows: Effect.succeed(24),
       readInput: Effect.die("Onboarding must not prompt to replace a newer service."),

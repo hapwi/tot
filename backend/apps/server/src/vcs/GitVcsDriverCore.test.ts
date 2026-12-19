@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - realpathSync.native resolves Windows 8.3 short names, which the Effect realPath does not.
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import * as NodeFS from "node:fs";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it, describe } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -51,7 +52,7 @@ const layerTest = GitVcsDriver.layer.pipe(
 );
 
 const makeNonRepositoryHandle = () =>
-  ChildProcessSpawner.makeHandle({
+  testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
     isRunning: Effect.succeed(false),
@@ -66,7 +67,7 @@ const makeNonRepositoryHandle = () =>
   });
 
 const makeSuccessfulHandle = (stdout: string) =>
-  ChildProcessSpawner.makeHandle({
+  testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
     isRunning: Effect.succeed(false),
@@ -162,7 +163,7 @@ it.effect("bounds Git bursts across drivers without timing out queued commands",
         Effect.gen(function* () {
           peak = Math.max(peak, ++active);
           yield* Queue.offer(starts, active);
-          return ChildProcessSpawner.makeHandle({
+          return testProcessHandle({
             ...makeSuccessfulHandle("ok"),
             exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
           });
@@ -223,7 +224,7 @@ it.effect.each([{ timeoutMs: null }, { timeoutMs: 30_001 }])(
               ChildProcess.isStandardCommand(command) && command.args[0] === "push"
                 ? slowGate
                 : fastGate;
-            return ChildProcessSpawner.makeHandle({
+            return testProcessHandle({
               ...makeSuccessfulHandle("ok"),
               exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
             });
@@ -308,8 +309,8 @@ it.effect("uses stable diagnostics for every parsed non-repository command", () 
         return assert.fail("expected a standard Git command");
       }
       commands.push({
-        args: command.args,
-        ...(command.options.env?.LC_ALL ? { lcAll: command.options.env.LC_ALL } : {}),
+        args: command.args.map(String),
+        ...(command.options.env?.LC_ALL ? { lcAll: String(command.options.env.LC_ALL) } : {}),
       });
       return makeNonRepositoryHandle();
     }),
@@ -393,7 +394,7 @@ it.effect("coalesces concurrent ref pages into one repository snapshot", () =>
           if (!ChildProcess.isStandardCommand(command)) {
             return yield* Effect.die("expected a standard Git command");
           }
-          yield* Ref.update(spawnedArgs, (current) => [...current, command.args]);
+          yield* Ref.update(spawnedArgs, (current) => [...current, command.args.map(String)]);
           const isWorktreeScan =
             command.args.includes("worktree") && command.args.includes("--porcelain");
           const shouldDelay =
@@ -408,7 +409,7 @@ it.effect("coalesces concurrent ref pages into one repository snapshot", () =>
             command.args[0] === "--git-dir" &&
             command.args[2] === "remote";
           return isRemoteNamesScan
-            ? ChildProcessSpawner.makeHandle({
+            ? testProcessHandle({
                 ...handle,
                 exitCode: handle.exitCode.pipe(
                   Effect.tap(() => Deferred.succeed(remoteNamesScanCompleted, undefined)),
@@ -507,7 +508,7 @@ describe("pull output beyond the output cap", () => {
             command.args.includes("pull") &&
             command.args.includes("--ff-only");
           return isPull
-            ? ChildProcessSpawner.makeHandle({
+            ? testProcessHandle({
                 ...handle,
                 [stream]: Stream.concat(handle[stream], Stream.make(padding)),
               })
@@ -604,7 +605,7 @@ it.effect("retries an in-flight ref snapshot invalidated by a mutation", () =>
           if (!isRefScan) return handle;
           const scan = yield* Ref.updateAndGet(refScans, (count) => count + 1);
           return scan === 1
-            ? ChildProcessSpawner.makeHandle({
+            ? testProcessHandle({
                 ...handle,
                 exitCode: handle.exitCode.pipe(
                   Effect.tap(() => Deferred.succeed(firstRefScanCompleted, undefined)),
@@ -785,7 +786,7 @@ it.effect("reads worktrees from git that rejects worktree list -z", () =>
             return yield* Effect.die("expected a standard Git command");
           }
           if (command.args.includes("worktree") && command.args.includes("-z")) {
-            return ChildProcessSpawner.makeHandle({
+            return testProcessHandle({
               pid: ChildProcessSpawner.ProcessId(1),
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(129)),
               isRunning: Effect.succeed(false),
@@ -1042,7 +1043,7 @@ it.effect.each([
         assert.equal(command.options.env?.LC_ALL, "C");
         assert.equal(command.options.env?.GIT_TERMINAL_PROMPT, "0");
         yield* Ref.update(attempts, (count) => count + 1);
-        return ChildProcessSpawner.makeHandle({
+        return testProcessHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
           isRunning: Effect.succeed(false),
@@ -1084,7 +1085,7 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
         if (command.args[0] !== "fetch") return makeNonRepositoryHandle();
         const attempt = yield* Ref.updateAndGet(attempts, (count) => count + 1);
         if (attempt > 1) return makeSuccessfulHandle("");
-        return ChildProcessSpawner.makeHandle({
+        return testProcessHandle({
           ...makeNonRepositoryHandle(),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
           stderr: Stream.encodeText(
@@ -2535,7 +2536,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             if (!ChildProcess.isStandardCommand(command)) {
               return yield* Effect.die("expected a standard Git command");
             }
-            commands.push(command.args);
+            commands.push(command.args.map(String));
             return yield* delegate.spawn(command);
           }),
         );
@@ -3926,9 +3927,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               if (!ChildProcess.isStandardCommand(command))
                 return yield* Effect.die("unexpected command");
               if (command.args[0] !== "fetch") return yield* delegate.spawn(command);
-              attempts.push(command.args);
+              attempts.push(command.args.map(String));
               yield* Deferred.succeed(started, undefined);
-              return ChildProcessSpawner.makeHandle({
+              return testProcessHandle({
                 ...makeNonRepositoryHandle(),
                 exitCode:
                   failure === "timeout"

@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
@@ -29,7 +30,7 @@ const layerSpawner = (input: { readonly status: CommandResult; readonly prefs: C
       const args = ChildProcess.isStandardCommand(command) ? command.args : [];
       const result = args[0] === "debug" ? input.prefs : input.status;
       return Effect.succeed(
-        ChildProcessSpawner.makeHandle({
+        testProcessHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.exitCode)),
           isRunning: Effect.succeed(false),

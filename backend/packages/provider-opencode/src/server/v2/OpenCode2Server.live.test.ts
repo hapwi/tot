@@ -1,4 +1,4 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { AbsolutePath, Location } from "@opencode/client/effect";
 import { assert, it } from "@effect/vitest";
 import * as Context from "effect/Context";

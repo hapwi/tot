@@ -21,7 +21,7 @@ import type {
   TaskUpdateInput,
   TaskUpdateOutput,
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import {
   ChatAttachmentId,
   ChatFileAttachment,
@@ -50,7 +50,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -1178,7 +1178,7 @@ describe("ClaudeAdapterV2 approval cancellation", () => {
       const controller = new AbortController();
       let removes = 0;
       const removeEventListener = controller.signal.removeEventListener.bind(controller.signal);
-      controller.signal.removeEventListener = (...args) => {
+      controller.signal.removeEventListener = (...args: Parameters<typeof removeEventListener>) => {
         removes += 1;
         return removeEventListener(...args);
       };

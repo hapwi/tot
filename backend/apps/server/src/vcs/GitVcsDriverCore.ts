@@ -5,7 +5,7 @@ import {
 } from "../workspace/managedWorktreeOwner.ts";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

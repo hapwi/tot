@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Repository helpers also run directly in the Node host without an Effect runtime.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";

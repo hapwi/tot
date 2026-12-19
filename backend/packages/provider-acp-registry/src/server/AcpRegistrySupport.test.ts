@@ -1,4 +1,5 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -842,10 +843,10 @@ describe("AcpRegistrySupport", () => {
           const supportsZip = command.command === "C:\\Windows\\System32\\tar.exe";
           if (supportsZip && command.args[0] === "-xf") {
             const outputDirectory = command.args[3];
-            if (!outputDirectory) return yield* Effect.die("Missing extraction directory");
+            if (typeof outputDirectory !== "string" || !outputDirectory) return yield* Effect.die("Missing extraction directory");
             yield* fileSystem.writeFileString(path.join(outputDirectory, "agent.exe"), "fixture");
           }
-          return ChildProcessSpawner.makeHandle({
+          return testProcessHandle({
             pid: ChildProcessSpawner.ProcessId(1),
             exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(supportsZip ? 0 : 1)),
             isRunning: Effect.succeed(false),

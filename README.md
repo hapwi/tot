@@ -132,7 +132,7 @@ Read the [product brief](docs/product-brief.md), [project ownership](docs/owned-
 <details>
 <summary>Development commands and setup details</summary>
 
-Current source requires **Node.js 24+**, [Vite+](https://viteplus.dev) (`vp`) and Bun, the pinned `packageManager`. Run `vp install` to install the locked dependencies from `bun.lock`; use the existing pinned dependencies without upgrades.
+Current source requires **Node.js 26.15.1+ (26.x LTS)**, [Vite+](https://viteplus.dev) (`vp`) and Bun, the pinned `packageManager`. Run `vp install` to install the locked dependencies from `bun.lock`; use the existing pinned dependencies without upgrades.
 
 The current package scripts include:
 
@@ -154,7 +154,7 @@ These are source-development commands, not a complete installer. The backend bui
 ### Test a desktop PR before release
 
 In a clean checkout of the PR or `origin/main`, run `vp install` and `vp run desktop:dev`
-with Node.js 24+, Vite+, Bun, pnpm, Rust, and the platform's native Rune build prerequisites.
+with Node.js 26.15.1+ (26.x LTS), Vite+, Bun, pnpm, Rust, and the platform's native Rune build prerequisites.
 The command builds the native Rune app and the matching backend, then opens **Tot Development**
 with both services bound to private loopback ports. It uses fresh host, client, and browser
 state and does not install an app, register a background service, or attach to the installed

@@ -2,7 +2,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
@@ -931,7 +931,7 @@ it.effect("registers annotated tools and preserves authenticated request context
           Effect.provideService(McpSchema.McpServerClient, client),
           Effect.flip,
         );
-      expect(malformed._tag).toBe("InvalidParams");
+      expect(malformed).toMatchObject({ _tag: "InvalidParams" });
 
       const snapshot = yield* server
         .callTool({

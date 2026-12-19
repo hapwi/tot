@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -22,7 +23,7 @@ function mockHandle(options: {
   readonly stdoutError?: PlatformError.PlatformError;
   readonly stderrError?: PlatformError.PlatformError;
 }) {
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(options.exitCode)),
     isRunning: Effect.succeed(false),

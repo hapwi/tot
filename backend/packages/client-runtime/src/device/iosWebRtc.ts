@@ -1,3 +1,4 @@
+// @effect-diagnostics globalFetch:off globalTimers:off - The WebView owns the WebRTC transport without an Effect runtime.
 // Adapted from the MIT-licensed T3 Code device stream's iOS WebRTC path
 // (/packages/client-runtime/src/device/stream.ts, revision 6db795afd7).
 // The Tot viewer uses HTTP fallback when a local or SSH peer cannot connect.

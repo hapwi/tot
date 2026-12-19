@@ -1,3 +1,4 @@
+import { isArrayNonEmpty } from "effect/Array";
 import * as ServerSettings from "../serverSettings.ts";
 import { assert, it } from "@effect/vitest";
 import {
@@ -1486,8 +1487,9 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         Array.from({ length: Math.ceil(rows.length / 400) }, (_, chunk) =>
           rows.slice(chunk * 400, (chunk + 1) * 400),
         ),
-        (chunk) =>
-          sql<{
+        (chunk) => {
+          if (!isArrayNonEmpty(chunk)) return Effect.die("Expected event rows");
+          return sql<{
             readonly sequence: number;
             readonly command_id: string | null;
             readonly aggregate_kind: string;
@@ -1495,7 +1497,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           }>`
             INSERT INTO orchestration_events ${sql.insert(chunk)}
             RETURNING sequence, command_id, aggregate_kind, application_event_version
-          `,
+          `;
+        },
         { concurrency: 1 },
       ).pipe(Effect.map((chunks) => chunks.flat()));
       const expectedSequences = inserted

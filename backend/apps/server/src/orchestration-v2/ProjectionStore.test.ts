@@ -1,3 +1,4 @@
+import { isArrayNonEmpty } from "effect/Array";
 import * as TestClock from "effect/testing/TestClock";
 import { assert, it, vi } from "@effect/vitest";
 import {
@@ -2359,6 +2360,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             payload_json: payloadJson,
           };
         });
+        if (!isArrayNonEmpty(rows)) return yield* Effect.die("Expected rows");
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items ${sql.insert(rows)}`;
       }
       const { statements, tracer } = traceSqlStatements();
@@ -2569,6 +2571,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           itemRow(runId, notification(`Steer ${run}`)),
         ];
         startIds.push(rows[1]!.turn_item_id);
+        if (!isArrayNonEmpty(rows)) return yield* Effect.die("Expected rows");
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items ${sql.insert(rows)}`;
       }
 

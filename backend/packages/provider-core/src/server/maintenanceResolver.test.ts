@@ -1,13 +1,14 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { expect, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -105,7 +106,7 @@ function stdoutSpawner(onSpawn: (command: string, args: ReadonlyArray<string>) =
       readonly args: ReadonlyArray<string>;
     };
     return Effect.succeed(
-      ChildProcessSpawner.makeHandle({
+      testProcessHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
         isRunning: Effect.succeed(false),

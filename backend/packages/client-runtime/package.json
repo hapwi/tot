@@ -444,11 +444,11 @@
     "@t3tools/source-control-github": "workspace:*",
     "@t3tools/source-control-gitlab": "workspace:*",
     "effect": "catalog:",
-    "three": "0.180.0"
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
-    "@types/three": "0.180.0",
+    "@types/three": "0.187.0",
     "vite-plus": "catalog:"
   }
 }

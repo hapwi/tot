@@ -231,6 +231,7 @@ test("the composer can interrupt only its displayed turn and holds queued messag
   await chat.interruptTurn(target);
   const [a, b] = dispatch.mock.calls.map((call) => call.arguments[0]);
   assert.deepEqual(a, b);
+  assert.ok(a);
   assert.match(a.commandId, /^tot-chat-interrupt-v2:/);
   assert.deepEqual({ ...a, commandId: null }, {
     type: "run.interrupt", runId: "run", threadId: session.threadId, holdQueue: true, commandId: null,

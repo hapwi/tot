@@ -1,4 +1,5 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { commandEnvironment } from "@t3tools/shared/testProcessHandle";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
@@ -171,10 +172,10 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       if (command._tag !== "StandardCommand")
         return yield* Effect.die("Unexpected process pipeline.");
       const handle = yield* spawner.spawn(command);
-      const environment = command.options.env ?? {};
+      const environment = commandEnvironment(command.options.env) ?? {};
       launches.push({
         command: command.command,
-        args: command.args,
+        args: command.args.map(String),
         cwd: command.options.cwd,
         extendEnv: command.options.extendEnv,
         profileDirectory: environment.GEMINI_HOME,
@@ -668,7 +669,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               return yield* Effect.die("Unexpected process pipeline.");
             }
             const handle = yield* spawner.spawn(command);
-            launches.push({ args: command.args, env: command.options.env });
+            launches.push({ args: command.args.map(String), env: commandEnvironment(command.options.env) });
             return handle;
           }),
         );
@@ -807,7 +808,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               return yield* Effect.die("Unexpected process pipeline.");
             }
             const handle = yield* spawner.spawn(command);
-            launches.push({ args: command.args, env: command.options.env });
+            launches.push({ args: command.args.map(String), env: commandEnvironment(command.options.env) });
             return handle;
           }),
         );
