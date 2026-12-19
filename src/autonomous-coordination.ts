@@ -728,7 +728,9 @@ export function taskWakes(store: Pick<Store, "db">, workIds: string[]): DurableW
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 export class AutonomousCoordination {
-  onPullRequestEvent?: (event: RoutineEvent) => void;
+  // The routine's pending run and this observation commit together. Defer any wake until both
+  // are durable; an admission error must leave the same observation available to retry.
+  onPullRequestEvent?: (event: RoutineEvent, deferWake: (wake: () => void) => void) => void;
   readonly store: Store;
   readonly environment: () => string | undefined;
   readonly clock: () => number;
@@ -956,7 +958,9 @@ export class AutonomousCoordination {
             JSON.stringify(previous[kind]) !== JSON.stringify(current[kind]) ||
             (kind === "checks" && previous.headCommit !== current.headCommit),
         );
-        const { wake, reactKinds } = this.store.transaction(() => {
+        const afterCommit: Array<() => void> = [];
+        const deferWake = (wake: () => void) => { afterCommit.push(wake); };
+        this.store.transaction(() => {
           const { reactKinds } = observeTaskEvents(
             this.store,
             link.workId!,
@@ -971,31 +975,31 @@ export class AutonomousCoordination {
               )
             : null;
           this.store.set(key, { identity, revision, snapshot: current });
-          return { wake, reactKinds };
+          if (wake && wake.phase !== "held" && card.repository) {
+            const events = [
+              ...(reactKinds.includes("checks") && (card.checks?.failed ?? 0) > 0
+                ? ["ci-failed" as const]
+                : []),
+              ...(reactKinds.includes("review") && card.review ? ["review-changed" as const] : []),
+              ...(reactKinds.includes("conflict") && conflict ? ["conflict" as const] : []),
+              ...(reactKinds.includes("state") ? ["pr-state" as const] : []),
+            ];
+            for (const kind of events)
+              this.onPullRequestEvent?.({
+                id: digest([key, identity, revision, kind]),
+                kind,
+                repository: card.repository,
+                branch: card.headBranch ?? undefined,
+                taskId: canonicalTaskId(this.store, link.workId!),
+                ...(owner
+                  ? { project: { projectId: owner.projectId, environmentId: owner.environmentId } }
+                  : {}),
+                prUrl: card.url,
+                data: current,
+              }, deferWake);
+          }
         });
-        if (wake && wake.phase !== "held" && card.repository) {
-          const events = [
-            ...(reactKinds.includes("checks") && (card.checks?.failed ?? 0) > 0
-              ? ["ci-failed" as const]
-              : []),
-            ...(reactKinds.includes("review") && card.review ? ["review-changed" as const] : []),
-            ...(reactKinds.includes("conflict") && conflict ? ["conflict" as const] : []),
-            ...(reactKinds.includes("state") ? ["pr-state" as const] : []),
-          ];
-          for (const kind of events)
-            this.onPullRequestEvent?.({
-              id: digest([key, identity, revision, kind]),
-              kind,
-              repository: card.repository,
-              branch: card.headBranch ?? undefined,
-              taskId: canonicalTaskId(this.store, link.workId),
-              ...(owner
-                ? { project: { projectId: owner.projectId, environmentId: owner.environmentId } }
-                : {}),
-              prUrl: card.url,
-              data: current,
-            });
-        }
+        for (const wake of afterCommit) wake();
       }
     }
   }

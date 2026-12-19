@@ -1131,7 +1131,7 @@ export class RoutineScheduler {
     return `routine-event:${digest([routineId, eventId])}`;
   }
   /** Internal PR and CI events use the same saved run/dispatch journal as scheduled occurrences. */
-  observe(event: RoutineEvent, routineId?: string) {
+  observe(event: RoutineEvent, routineId?: string, deferWake?: (wake: () => void) => void) {
     if (!event.id || event.id.length > 200 || !ROUTINE_EVENTS.some((kind) => kind === event.kind))
       throw new Error("Provide a stable event id and supported event kind.");
     if (event.kind === "webhook" || isGitHubRoutineEvent(event.kind))
@@ -1198,8 +1198,11 @@ export class RoutineScheduler {
       if (run.status === "pending") addedPending = true;
       results.push({ id: run.id, status: run.status });
     }
-    // Wake once after the accepted runs are durable. Redeliveries and skipped events stay quiet.
-    if (addedPending) this.wake();
+    // With a caller-owned transaction, wake only after it has committed the observation too.
+    if (addedPending) {
+      if (deferWake) deferWake(() => this.wake());
+      else this.wake();
+    }
     return results;
   }
   private async checkFiles(routine: Routine): Promise<RoutineRun | undefined> {

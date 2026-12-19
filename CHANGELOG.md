@@ -7,7 +7,7 @@ Candidate: 2.30.2
 
 - Event-triggered routines pass compact trigger facts to Main Tot and personas instead of copying raw delivery payloads into the conversation.
 
-- Eligible project routines can read several exact pull request snapshots in one tool call. Retries for cancelled GitHub deliveries now report the cancelled run rather than a queued one.
+- Eligible project routines can read several exact pull request snapshots in one tool call. Retries for cancelled GitHub deliveries report the cancelled run, and a failed CI event can be retried if its routine was not saved.
 
 - Recurring time-based Main Tot routines can continue from a verified previous result finished within 15 minutes when their saved configuration and provider context haven’t changed.
 

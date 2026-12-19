@@ -771,8 +771,8 @@ provider.stream = workerStream;
 nativeProvider.autonomy = workerStream.autonomy;
 chatProvider.autonomy = workerStream.autonomy;
 taskLifecycle.autonomy = workerStream.autonomy;
-workerStream.autonomy.onPullRequestEvent = (event) => {
-  routines.observe(event);
+workerStream.autonomy.onPullRequestEvent = (event, deferWake) => {
+  routines.observe(event, undefined, deferWake);
 };
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const servicePackage = objectJson(
