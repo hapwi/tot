@@ -158,6 +158,14 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const workerInputs = {
+  workerDocumentUnavailable: Schema.optional(Schema.Literal(true)),
+  workerInputId: Schema.optional(MessageId),
+  attachmentNames: Schema.optional(Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(255)))
+    .check(Schema.isMinLength(1), Schema.isMaxLength(100))),
+  workerReference: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64_000))),
+};
+
 const ProjectWorkerUserEvidence = Schema.Array(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
 ).check(Schema.isMinLength(1), Schema.isMaxLength(4)).annotate({
@@ -183,6 +191,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   }).annotate({
     description: "Tot project bots only. Start a fresh worktree from this origin branch, local branch, or local commit. Incompatible with shared isolation, predecessorTaskId and integrationTaskIds.",
   })),
+  ...workerInputs,
   userEvidence: Schema.optional(ProjectWorkerUserEvidence),
   predecessorTaskId: Schema.optional(NodeId.annotate({
     description: "Project bots only. Start distinct dependent work, or an authorized replacement for an unavailable owner, at a completed child task's verified committed HEAD. For related work with an available owner, use t3_thread_send instead. Omit isolation or use worktree.",
@@ -518,6 +527,7 @@ export type ProjectWorkerDiagnostic = typeof ProjectWorkerDiagnostic.Type;
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
+  ...workerInputs,
   userEvidence: Schema.optional(ProjectWorkerUserEvidence),
   projectUpdate: Schema.optional(ProjectWorkerUpdate),
   projectDiagnostic: Schema.optional(ProjectWorkerDiagnostic),

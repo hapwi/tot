@@ -218,6 +218,7 @@ export type AttachmentClaimPlan =
   | { readonly ok: false; readonly reason: string };
 
 export function planAttachmentClaim(input: {
+  readonly copyStoredFile?: boolean;
   readonly attachmentsDir: string;
   readonly threadId: string;
   readonly attachmentId: string;
@@ -231,7 +232,7 @@ export function planAttachmentClaim(input: {
   if (!toSafeThreadAttachmentSegment(input.threadId)) {
     return { ok: false, reason: "invalid thread id" };
   }
-  if (requestedSegment !== PENDING_ATTACHMENT_THREAD_SEGMENT) {
+  if (!input.copyStoredFile && requestedSegment !== PENDING_ATTACHMENT_THREAD_SEGMENT) {
     return { ok: false, reason: "attachment must be a pending upload" };
   }
 

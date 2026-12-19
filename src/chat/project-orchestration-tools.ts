@@ -8,7 +8,7 @@ const object = (properties: Record<string, unknown>, required: string[] = []) =>
 });
 const userEvidence = {
   type: "array", items: { ...string, minLength: 1, maxLength: 1000 }, minItems: 1, maxItems: 4,
-  description: "Quote complete verified user lines for exact approvals, targets or limits. Do not quote worker messages or rewrite the user's words.",
+  description: "Quote complete verified user lines for exact approvals, targets or limits. Exclude generated attachment captions and worker messages. Preserve exact wording.",
 };
 const clientRequestId = {
   ...string, maxLength: 256,
@@ -18,10 +18,16 @@ const clientRequestId = {
 export const projectDelegateDescription =
   `Start a worker owned by this project. Omit target to use the saved worker model unless the user explicitly requested a different provider or model. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git writers default to separate worktrees from the refreshed origin default (cached when offline) or the assigned local commit. Use worktreeBase to fetch an exact remote branch or select a local branch or commit. Shared is for work that must use that checkout, including required uncommitted source. Keep unfinished work with its owner. Start fresh after merge. Before integration refresh the default branch, reconcile any drift in the worker checkout and recheck the result. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use a stable clientRequestId. Describe the outcome, relevant files and checks. Do not copy the parent conversation, routine workflow instructions or full tool output. Results return automatically.`;
 
-/** Native workers get standing rules through the runtime and their exact Hap Mode pin through tot_skills. */
-export function projectWorkerBrief(task: string, evidence = "") {
-  return [task.trim(), evidence].filter(Boolean).join("\n\n");
-}
+export const workerReferences = {
+  attachmentNames: {
+    type: "array", items: string, minItems: 1, maxItems: 100,
+    description: "Forward only needed user attachments from the latest user message by exact file name or attachment ID. Use this instead of copying local paths.",
+  },
+  projectDocuments: {
+    type: "array", items: string, minItems: 1, maxItems: 12,
+    description: "Exact names of relevant project reference documents to include. Omit unrelated documents.",
+  },
+};
 
 export const projectWorkerFollowupTool: McpTool = {
   name: "t3_thread_send",
@@ -31,6 +37,7 @@ export const projectWorkerFollowupTool: McpTool = {
     message: { ...string, minLength: 1, maxLength: 120_000, description: "Start with what to do now. Include only missing context, affected constraints and how to verify the change." },
     clientRequestId,
     userEvidence,
+    ...workerReferences,
     afterCurrent: { type: "boolean", description: "Queue an authorized next step on this owner's thread after its current turn." },
   }, ["threadId", "message"]),
 };
@@ -67,6 +74,7 @@ export const projectOrchestrationTools: readonly McpTool[] = [
       isolation: choices("shared", "worktree"),
       worktreeBase: object({ type: choices("origin", "local"), ref: string }, ["type", "ref"]),
       userEvidence,
+      ...workerReferences,
       predecessorTaskId: string,
       integrationTaskIds: { type: "array", items: string, minItems: 2, maxItems: 8 },
       mode: choices("async"),

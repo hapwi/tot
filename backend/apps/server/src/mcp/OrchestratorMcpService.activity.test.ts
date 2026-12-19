@@ -1,4 +1,10 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as ServerConfig from "../config.ts";
+import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
+import { OrchestratorCommandPreviouslyRejectedError } from "../orchestration-v2/Orchestrator.ts";
 import {
+  ChatAttachmentId,
   EnvironmentId,
   MessageId,
   NodeId,
@@ -233,6 +239,86 @@ it("reuses exact user evidence for the same worker after its completion wakes th
     currentInput = [wake, { ...user, runId: wakeRunId, text: "Hold the merge." }];
     expect((yield* invalid(input)).code).toBe("invalid_request");
     expect(sent).toHaveLength(1);
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("forwards only the latest user files to an owned worker and protects accepted copies on retries", async () => {
+  const botId = ThreadId.make("tot-project-bot:files");
+  const bot = baseThread({ threadId: botId, title: "Project bot", instanceId: parentInstanceId, model: "gpt-5.4" });
+  const worker = {
+    ...baseThread({ threadId: childThreadId, title: "Worker", instanceId: parentInstanceId, model: "gpt-5.4" }),
+    lineage: { parentThreadId: botId, relationshipToParent: "subagent", rootThreadId: botId },
+    latestRunId: childRunId,
+  };
+  const original = MessageId.make("message:original");
+  const steer = MessageId.make("message:steer");
+  const file = { id: ChatAttachmentId.make(createAttachmentId(botId)!), name: "header.png",
+    mimeType: "image/png", type: "image" as const, sizeBytes: 3 };
+  const caption = "Review these attachments.";
+  const user = { role: "user", createdBy: "user", runId: activeRunId };
+  const records = { thread: bot, runs: [{ ...makeRun({ id: activeRunId, ordinal: 1, status: "running" }), userMessageId: original }],
+    messages: [
+      { ...user, id: steer, text: caption, attachments: [file] },
+      { ...user, id: original, text: "Ship this.", attachments: [{ ...file, name: "old.png" }] },
+    ],
+    turnItems: [original, steer].map((messageId, ordinal) => ({ type: "user_message", messageId, ordinal })),
+  };
+  let accepted: ThreadManagementService.ThreadManagementSendInput | undefined;
+  let replay = false;
+  let reject = false;
+  const storage = ServerConfig.layerTest(process.cwd(), { prefix: "tot-worker-files-" }).pipe(
+    Layer.provideMerge(NodeServices.layer), Layer.provideMerge(ServerSettings.layerTest()));
+  const layer = layerOrchestratorService.pipe(Layer.provideMerge(Layer.mergeAll(
+    storage, NodeCrypto.layer,
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (id) => Effect.succeed((id === botId ? bot : worker) as unknown as OrchestrationV2ThreadShell),
+      getThreadRecords: () => Effect.succeed(records as unknown as OrchestrationV2ThreadProjection),
+      hasReceipt: () => Effect.succeed(replay),
+      sendToThread: (input) => {
+        if (reject) return Effect.fail(new OrchestratorCommandPreviouslyRejectedError({
+          commandId: input.commandId, commandType: "message.dispatch", detail: "fixture rejection",
+        }));
+        accepted ??= input;
+        return Effect.succeed({ message: accepted, run: { id: childRunId, status: "running" }, delivery: "steered" } as unknown as ThreadManagementService.ThreadManagementSendResult);
+      },
+    }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+    Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+    Layer.mock(ProjectService.ProjectService)({}),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+  )));
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const source = resolveAttachmentPath({ attachmentsDir, attachment: file })!;
+    yield* fs.writeFileString(source, "abc");
+    const scope = { ...makeScope(), thread: { ...makeScope().thread!, threadId: botId } };
+    const input = { threadId: childThreadId, message: "Check the narrow header.", workerInputId: steer,
+      userEvidence: [caption], attachmentNames: [file.name], clientRequestId: "files" };
+    const send = (overrides = {}) => service.sendToThread(scope, { ...input, ...overrides });
+    for (const invalid of [{ userEvidence: ["Ship this."] }, { workerInputId: original },
+      { attachmentNames: ["old.png"] }, { workerDocumentUnavailable: true }])
+      expect((yield* Effect.flip(send(invalid))).code).toBe("invalid_request");
+    expect(accepted).toBeUndefined();
+    reject = true;
+    yield* Effect.flip(send());
+    expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(1);
+    reject = false;
+    expect((yield* send()).delivery).toBe("steered");
+    expect(accepted!.text).toBe(input.message);
+    const copy = resolveAttachmentPath({ attachmentsDir, attachment: accepted!.attachments[0]! })!;
+    expect(copy).not.toBe(source);
+    expect(yield* fs.readFileString(copy)).toBe("abc");
+    yield* send(); // Competing retry lost the race. Only the accepted copy survives.
+    expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(2);
+    yield* fs.remove(copy);
+    expect(yield* fs.readFileString(source)).toBe("abc");
+    yield* fs.remove(source);
+    replay = true;
+    expect((yield* send({ workerDocumentUnavailable: true })).delivery).toBe("steered");
+    expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(0);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 

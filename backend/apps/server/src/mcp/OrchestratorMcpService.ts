@@ -1,7 +1,7 @@
 import type { OrchestrationV2ContextTransfer } from "@t3tools/contracts";
 import { isWorkerProgressItem, workerProgressDescription, workerProgressDetail } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
-import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
+import { getProviderAttachmentLimitError, type ChatAttachment, PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
 import { assignedOutcome } from "../../../../packages/shared/src/totOutcome.ts";
 import { workerUserEvidence } from "../../../../packages/shared/src/totProjectGuidance.ts";
@@ -9,6 +9,11 @@ import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
 import { CommandId, type RunId, isProviderAvailable, MessageId, type ModelSelection, NodeId, TurnItemId, type OrchestrationV2Run, type OrchestrationV2Subagent, type OrchestrationV2ThreadProjection, type OrchestrationV2ThreadShell, type OrchestrationV2ThreadLaunchWorkspaceStrategy, type OrchestrationV2TurnItem, OrchestratorMcpFailure, type OrchestratorMcpCapabilitiesResult, type OrchestratorMcpCreateThreadsInput, type OrchestratorMcpCreateThreadsResult, type OrchestratorMcpCreatedThread, type OrchestratorMcpDelegateTaskInput, type OrchestratorMcpDelegateTaskResult, type OrchestratorMcpInteractionMode, type OrchestratorMcpDeleteScheduledTaskInput, type OrchestratorMcpRequestSecretInput, type OrchestratorMcpRequestSecretResult, type OrchestratorMcpDeleteScheduledTaskResult, type OrchestratorMcpListScheduledTasksResult, type OrchestratorMcpRuntimeMode, type OrchestratorMcpScheduledTask, type OrchestratorMcpScheduleTaskInput, type OrchestratorMcpScheduleTaskResult, type OrchestratorMcpTarget, type OrchestratorMcpTaskCancelInput, type OrchestratorMcpTaskCancelResult, type OrchestratorMcpUpdateScheduledTaskInput, type OrchestratorMcpListScheduledTasksInput, type ProjectId, type OrchestratorMcpThreadDetail, type OrchestratorMcpThreadInterruptInput, type OrchestratorMcpThreadInterruptResult, type OrchestratorMcpThreadListInput, type OrchestratorMcpThreadListItem, type OrchestratorMcpThreadListResult, type OrchestratorMcpThreadReadInput, type OrchestratorMcpThreadReadResult, type OrchestratorMcpThreadRun, type OrchestratorMcpThreadSendInput, type OrchestratorMcpThreadSendResult, type OrchestratorMcpThreadTimelineItem, type OrchestratorMcpThreadWaitInput, type OrchestratorMcpThreadWaitResult, type ProviderInteractionMode, type ProviderInstanceId, type ProviderOptionDescriptor, type ProviderOptionSelection, type RuntimeMode, type ScheduledTask, type ScheduledTaskUpsertInput, type ServerProvider, ThreadId } from "@t3tools/contracts";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as FileSystem from "effect/FileSystem";
+import * as ServerConfig from "../config.ts";
+import type { AttachmentClaimError } from "../orchestration-v2/AttachmentClaims.ts";
+import { forwardWorkerFiles } from "../orchestration-v2/ThreadMessageIntake.ts";
+import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "@t3tools/shared/crypto";
@@ -1103,24 +1108,62 @@ const make = Effect.gen(function* () {
       return { scope: threadScope, parent } as const;
     });
 
-  const projectWorkerEvidence = Effect.fnUntraced(function* (
+  const storage = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  function withWorkerFiles<A, E extends Orchestrator.OrchestratorV2Error | ThreadManagementService.ThreadManagementError>(
+    threadId: string,
+    attachments: readonly ChatAttachment[],
+    dispatch: (copies: readonly ChatAttachment[]) => Effect.Effect<A, E>,
+    accepted: (result: A) => readonly ChatAttachment[],
+  ): Effect.Effect<A, E | OrchestratorMcpFailure | AttachmentClaimError> {
+    if (!attachments.length) return dispatch([]);
+    if (Option.isNone(storage) || Option.isNone(fs))
+      return Effect.fail(failure("orchestration_error", "Worker attachment storage is unavailable."));
+    return forwardWorkerFiles(threadId, attachments, dispatch, accepted).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, storage.value),
+      Effect.provideService(FileSystem.FileSystem, fs.value),
+    );
+  }
+
+  const projectWorkerInputs = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runId: RunId,
-    excerpts: readonly string[],
+    input: { readonly workerInputId?: MessageId | undefined; readonly userEvidence?: readonly string[] | undefined; readonly attachmentNames?: readonly string[] | undefined },
     continuation?: { inputMessageId: MessageId | null; worker: OrchestrationV2ThreadShell },
   ) {
-    const readInputs = (id: RunId) => threadManagement.getThreadRecords(threadId, ["messages"], {
-      messageRunIds: [id],
-      messageRoles: ["user"],
-    }).pipe(Effect.map((records) => records.messages), Effect.mapError(threadManagementFailure));
-    const messages = yield* readInputs(runId);
-    const userInputs = (inputs: OrchestrationV2ThreadProjection["messages"]) => inputs.filter(
-      (message) => message.createdBy === "user" && !message.notification &&
-        !message.delegatedCompletion && !message.scheduledTaskId,
-    );
-    let verified = userInputs(messages);
-    if (!verified.length && continuation) {
-      const wake = messages.find((message) => message.id === continuation.inputMessageId &&
+    const readInputs = (id: RunId) => threadManagement.getThreadRecords(threadId, ["messages", "turnItems"], {
+      messageRunIds: [id], messageRoles: ["user"], turnItemRunIds: [id], turnItemTypes: ["user_message"],
+    }).pipe(Effect.mapError(threadManagementFailure));
+    // A live steer shares the original run. Match the accepted input order used
+    // by projectBotBinding, never a union of permissions across that run.
+    const latestUser = ({ messages, turnItems }: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">) => {
+      const users = messages.filter(message => message.createdBy === "user" && !message.notification &&
+        !message.delegatedCompletion && !message.scheduledTaskId);
+      const ids = new Set(users.map(m => m.id));
+      const latest = (turnItems ?? []).filter(item => item.type === "user_message" && ids.has(item.messageId))
+        .sort((a, b) => b.ordinal - a.ordinal)[0];
+      return latest?.type === "user_message" ? users.find(m => m.id === latest.messageId) : users.at(-1);
+    };
+    const records = yield* readInputs(runId);
+    let selected = latestUser(records);
+    // Resolve only stored files from the active user input, never paths or
+    // attachment metadata supplied by the model or a previous completion.
+    const attachments: ChatAttachment[] = [];
+    if (input.attachmentNames) {
+      const files = selected?.attachments ?? [];
+      for (const name of new Set(input.attachmentNames)) {
+        const matches = files.filter(file => file.name === name || file.id === name);
+        if (matches.length !== 1) return yield* failure("invalid_request",
+          "Choose a unique attachment name or ID from this request.");
+        const { id, type, name: fileName, mimeType, sizeBytes } = matches[0]!;
+        if (!attachments.some(file => file.id === id))
+          attachments.push({ id, type, name: fileName, mimeType, sizeBytes });
+      }
+      const error = getProviderAttachmentLimitError(attachments);
+      if (error) return yield* failure("invalid_request", error);
+    }
+    if (!selected && continuation && input.userEvidence) {
+      const wake = records.messages.find((message) => message.id === continuation.inputMessageId &&
         message.createdBy === "agent" && message.creationSource === "server");
       const completion = wake?.delegatedCompletion;
       const { worker } = continuation;
@@ -1135,18 +1178,29 @@ const make = Effect.gen(function* () {
             runIds: [worker.latestRunId],
           }).pipe(Effect.mapError(threadManagementFailure));
           if (runs.some((run) => run.id === worker.latestRunId && run.delegatedTaskId === task.id))
-            verified = userInputs(yield* readInputs(completion.parentRunId));
+            selected = latestUser(yield* readInputs(completion.parentRunId));
         }
       }
     }
-    return yield* Effect.try({
-      try: () => workerUserEvidence(excerpts, verified.flatMap((message) => {
-        if (!message.context?.totProjectHandoff) return [legacyProjectBotMessageText(message.text)];
-        const evidence = message.context.totProjectHandoff.userEvidence;
-        return typeof evidence === "string" ? [evidence] : evidence ?? [];
-      })),
+    if (input.workerInputId && input.workerInputId !== selected?.id)
+      return yield* failure("invalid_request", "The active user request changed. Check its latest instructions.");
+    if (!input.userEvidence) return { evidence: "", attachments };
+    const verified = selected ? [selected] : [];
+    const excerpts = input.userEvidence;
+    const evidence = yield* Effect.try({
+      try: () => {
+        const requests = verified.flatMap((message) => {
+          if (!message.context?.totProjectHandoff) return [legacyProjectBotMessageText(message.text)];
+          const lines = message.context.totProjectHandoff.userEvidence;
+          return typeof lines === "string" ? [lines] : lines ?? [];
+        });
+        const caption = "Review these attachments.";
+        const generated = verified.some(m => m.attachments?.length && m.text.trim() === caption);
+        return workerUserEvidence(generated ? excerpts.filter(line => line !== caption) : excerpts, requests);
+      },
       catch: (error) => failure("invalid_request", errorMessage(error)),
     });
+    return { evidence, attachments };
   });
 
   const resolveProjectTarget = (
@@ -2125,7 +2179,7 @@ const make = Effect.gen(function* () {
         if (worktreeBase && (!projectBot || input.isolation === "shared" ||
             input.predecessorTaskId || input.integrationTaskIds))
           return yield* failure("invalid_request", "Only a project bot can select a worktree base, without shared isolation, a predecessor or integration inputs.");
-        if (input.userEvidence && !projectBot)
+        if ((input.userEvidence || input.attachmentNames || input.workerReference) && !projectBot)
           return yield* failure("invalid_request", "Only a project bot can attach user evidence to a worker brief.");
         if (input.predecessorTaskId !== undefined && (!projectBot || input.isolation === "shared"))
           return yield* failure("invalid_request", "Only a project bot can use a predecessor, in a fresh worktree.");
@@ -2134,6 +2188,8 @@ const make = Effect.gen(function* () {
             new Set(integration).size !== integration.length))
           return yield* failure("invalid_request", "Integration requires distinct completed tasks from this project bot and a fresh worktree, without a predecessor.");
         const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+        if (input.workerDocumentUnavailable && !isRetryOfAcceptedDelegation)
+          return yield* failure("invalid_request", "Choose an unambiguous document name from this project.");
         const selection = {
           parent,
           target: input.target,
@@ -2177,9 +2233,9 @@ const make = Effect.gen(function* () {
           parent.thread.interactionMode,
           input.interactionMode,
         );
-        const evidence = input.userEvidence && !isRetryOfAcceptedDelegation
-          ? yield* projectWorkerEvidence(parent.thread.id, parentRun.id, input.userEvidence)
-          : "";
+        const { evidence, attachments } = (input.userEvidence || input.attachmentNames) && !isRetryOfAcceptedDelegation
+          ? yield* projectWorkerInputs(parent.thread.id, parentRun.id, input)
+          : { evidence: "", attachments: [] };
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
         let checkoutBrief = "";
         const defaultSnapshot = projectBot && input.role !== "research" && input.role !== "review" &&
@@ -2241,21 +2297,24 @@ const make = Effect.gen(function* () {
         // ThreadManagementService.dispatch is the chokepoint for this command
         // type's own enablement check, using the same command id and its
         // receipt-replay exemption, so no separate assert runs here.
-        const result = yield* threadManagement
-          .dispatch({
+        const parentNodeId = parentRun.rootNodeId;
+        const result = yield* withWorkerFiles(deriveId.delegatedTaskThread({ commandId }), attachments,
+          copies => threadManagement.dispatch({
             type: "delegated_task.request",
             createdBy: "agent",
             creationSource: "mcp",
             commandId,
             parentThreadId: scope.thread.threadId,
             parentRunId: parentRun.id,
-            parentNodeId: parentRun.rootNodeId,
+            parentNodeId,
             ...(input.predecessorTaskId === undefined ? {} : { predecessorTaskId: input.predecessorTaskId }),
             task: [
               projectBot ? input.task : taskPrompt(input),
               evidence,
               checkoutBrief,
             ].filter(Boolean).join("\n\n"),
+            ...(copies.length ? { attachments: copies } : {}),
+            ...(input.workerReference ? { workerReference: input.workerReference } : {}),
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,
             runtimeMode,
@@ -2265,8 +2324,10 @@ const make = Effect.gen(function* () {
             // delegations deliver through the blocking tool call, so a wake is
             // only needed if the parent settled first (timeout, disconnect).
             completionWake: input.mode === "wait" ? "settled_only" : "always",
-          })
-          .pipe(
+          }),
+          receipt => receipt.storedEvents.flatMap(({ event }) =>
+            event.type === "message.updated" ? event.payload.attachments : []),
+        ).pipe(
             Effect.mapError((error) =>
               error._tag === "ThreadManagementProviderInstanceDisabledError"
                 ? threadManagementFailure(error)
@@ -3036,17 +3097,22 @@ const make = Effect.gen(function* () {
           target.thread.lineage.relationshipToParent === "subagent" &&
           target.thread.projectId === parent.thread.projectId;
         let evidence = "";
+        let attachments: ChatAttachment[] = [];
+        if ((input.workerReference || input.attachmentNames) && !projectFollowup)
+          return yield* failure("invalid_request", "Only a project bot may forward references to its own worker.");
         // An authenticated worker's report can quote an earlier instruction, but it
         // does not transfer user authority back to its project bot.
-        if (input.userEvidence && !workerReport) {
+        if (input.workerDocumentUnavailable && !(yield* threadManagement.hasReceipt(commandId)))
+          return yield* failure("invalid_request", "Choose an unambiguous document name from this project.");
+        if ((input.userEvidence || input.attachmentNames) && !workerReport) {
           const run = parent && ThreadManagementService.latestActiveRun(parent);
           if (!projectFollowup || !run)
             return yield* failure("invalid_request", "User evidence can accompany a project bot's follow-up to its own worker.");
           if (!(yield* threadManagement.hasReceipt(commandId)))
-            evidence = yield* projectWorkerEvidence(parent.thread.id, run.id, input.userEvidence, {
+            ({ evidence, attachments } = yield* projectWorkerInputs(parent.thread.id, run.id, input, {
               inputMessageId: run.userMessageId,
               worker: target.thread,
-            });
+            }));
         }
         const report = workerTaskId === undefined ? undefined : projectWorkerMessage(input);
         if ((report?.update === "note" || report?.update === "progress") && workerTaskId !== undefined && parent) {
@@ -3062,8 +3128,8 @@ const make = Effect.gen(function* () {
             status: "recorded", delivery: "recorded",
           } satisfies OrchestratorMcpThreadSendResult;
         }
-        const result = yield* threadManagement
-          .sendToThread({
+        const result = yield* withWorkerFiles(input.threadId, attachments,
+          copies => threadManagement.sendToThread({
             projectId: target.thread.projectId,
             commandId,
             threadId: input.threadId,
@@ -3077,17 +3143,15 @@ const make = Effect.gen(function* () {
               projectUpdate: report?.update ?? "report",
             } }),
             messageId,
-            text: report?.text ?? [
-              input.message,
-              evidence,
-              projectFollowup && "Keep existing scope, holds and approvals unless the user changed them.",
-            ].filter(Boolean).join("\n\n"),
-            attachments: [],
+            text: report?.text ?? [input.message, evidence].filter(Boolean).join("\n\n"),
+            attachments: copies,
+            workerReference: input.workerReference,
             mode,
             createdBy: "agent",
             creationSource: workerTaskId === undefined ? "mcp" : "server",
-          })
-          .pipe(
+          }),
+          receipt => receipt.message.attachments,
+        ).pipe(
             Effect.mapError((error) =>
               isThreadManagementError(error)
                 ? threadManagementFailure(error)

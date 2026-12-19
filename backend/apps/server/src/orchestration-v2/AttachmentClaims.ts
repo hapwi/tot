@@ -59,7 +59,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
   function* (input: {
     readonly threadId: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
-  }) {
+  }, copyStoredFiles = false) {
     yield* validateAttachmentLimits(input.attachments);
     if (
       new Set(input.attachments.map((attachment) => attachment.id)).size !==
@@ -69,7 +69,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
         message: "Duplicate attachment ids are not allowed.",
       });
     }
-    if (!input.attachments.some(attachmentIsPendingUpload)) {
+    if (!copyStoredFiles && !input.attachments.some(attachmentIsPendingUpload)) {
       return {
         attachments: input.attachments.map(withoutClaimedUpload),
         claimedPaths: [],
@@ -82,13 +82,14 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
       input.attachments,
       (attachment) =>
         Effect.gen(function* () {
-          if (!attachmentIsPendingUpload(attachment)) {
+          if (!copyStoredFiles && !attachmentIsPendingUpload(attachment)) {
             return withoutClaimedUpload(attachment);
           }
           const claim = planAttachmentClaim({
             attachmentsDir: serverConfig.attachmentsDir,
             threadId: input.threadId,
             attachmentId: attachment.id,
+            copyStoredFile: copyStoredFiles,
           });
           if (!claim.ok) {
             return yield* new AttachmentClaimError({
@@ -113,7 +114,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             ...attachment,
             id: ChatAttachmentId.make(claim.finalId),
             mimeType: attachment.mimeType.toLowerCase(),
-            ...(attachment.type === "image" ? { claimedUploadId: attachment.id } : {}),
+            ...(!copyStoredFiles && attachment.type === "image" ? { claimedUploadId: attachment.id } : {}),
           };
           const expectedPath = resolveAttachmentPath({
             attachmentsDir: serverConfig.attachmentsDir,

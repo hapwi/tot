@@ -3527,7 +3527,10 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
         text: command.task,
-        attachments: [],
+        attachments: command.attachments ?? [],
+        ...(command.workerReference ? {
+          context: { version: 1 as const, records: [], totWorkerReference: command.workerReference },
+        } : {}),
         modelSelection: command.modelSelection,
         dispatchMode:
           command.workspaceStrategy === undefined

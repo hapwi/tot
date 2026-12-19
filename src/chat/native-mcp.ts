@@ -12,7 +12,7 @@ import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
 import { resolveResetAuthority, hasPendingProjectDecision, projectDecisionRunId } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
-import { projectContextBrief } from "../project-context.ts";
+import { ProjectDocumentUnavailable, projectContextBrief } from "../project-context.ts";
 import { recoveryRunIds } from "./project-limit-recovery.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
@@ -54,13 +54,13 @@ import {
   privateWorkflowGuidance,
   requestWorkflow,
 } from "../hapstack-context.ts";
-import { projectWorkerHapMode, projectWorkerWorkflow } from "./project-worker-hapmode.ts";
+import { projectWorkerHapMode } from "./project-worker-hapmode.ts";
 import { defaultWorkerSelection } from "./requested-provider.ts";
 import {
   projectDelegateDescription,
   projectOrchestrationTool,
   projectOrchestrationTools,
-  projectWorkerBrief,
+  workerReferences,
   projectWorkerFollowupTool,
   projectWorkerQuestionTool,
 } from "./project-orchestration-tools.ts";
@@ -87,11 +87,12 @@ function withOutcome(tool: McpTool): McpTool {
   if (!launch && tool.name !== projectWorkerFollowupTool.name) return tool;
   const schema = tool.inputSchema ?? {};
   const properties = isRecord(schema.properties) ? schema.properties : {};
+  const { workerReference: _internal, workerInputId: _input, workerDocumentUnavailable: _missing, ...visible } = properties;
   const required = Array.isArray(schema.required) ? schema.required : [];
   return {
     ...tool,
     ...(launch ? { description: projectDelegateDescription } : {}),
-    inputSchema: { ...schema, properties: { ...properties, outcome: outcomeSchema },
+    inputSchema: { ...schema, properties: { ...visible, ...workerReferences, outcome: outcomeSchema },
       required: launch ? [...required, "outcome"] : required },
   };
 }
@@ -1636,9 +1637,12 @@ export class NativeMcp {
             task: args.message, outcome: args.outcome,
             role: "implementation",
             ...(args.userEvidence ? { userEvidence: args.userEvidence } : {}),
+            ...(args.attachmentNames ? { attachmentNames: args.attachmentNames } : {}),
+            ...(args.projectDocuments ? { projectDocuments: args.projectDocuments } : {}),
             clientRequestId: createHash("sha256")
               .update(JSON.stringify(["merged-followup", env, projection.thread.id, request,
-                thread.id, args.clientRequestId ?? args.message]))
+                thread.id, args.clientRequestId ?? (args.attachmentNames || args.projectDocuments || args.userEvidence
+                  ? [args.message, args.userEvidence, args.attachmentNames, args.projectDocuments] : args.message)]))
               .digest("hex").slice(0, 40),
           };
         } else if (afterCurrent) {
@@ -1688,16 +1692,45 @@ export class NativeMcp {
       const pin = (delegate || followup) && bot?.sourceWorkId
         ? requestWorkflow(this.chat.store, bot.sourceWorkId)
         : null;
-      const workflow = pin ? projectWorkerWorkflow(pin) : "";
-      const workflowRoute = delegate && pin && bot?.sourceWorkId && typeof args.task === "string"
-        ? projectWorkerHapMode(pin, this.chat.work(bot.sourceWorkId)?.request ?? "", args.task, args.role)
-        : "";
       const environmentId = bot ? this.chat.requireSession().environmentId : "";
-      const { timeoutMs: _wait, afterCurrent: _afterCurrent, outcome, ...asyncArgs } = args;
+      const roleKey = (id: string) => `project-worker-role:${environmentId}:${id}`;
+      const assignment = delegate ? args.task : args.message;
+      const role = delegate ? args.role : followup && typeof args.threadId === "string"
+        ? this.chat.store.get(roleKey(args.threadId)) : undefined;
+      const workflowRoute = pin && bot?.sourceWorkId && typeof assignment === "string"
+        ? projectWorkerHapMode(pin, this.chat.work(bot.sourceWorkId)?.request ?? "", assignment, role)
+        : "";
+      const { timeoutMs: _wait, afterCurrent: _afterCurrent, outcome, projectDocuments,
+        workerReference: _internal, workerInputId: _input, workerDocumentUnavailable: _missing, ...asyncArgs } = args;
       const plan = (delegate || followup) && outcome !== undefined && outcome !== "quick"
         ? checkedOutcome(outcome) : null;
-      const brief = (task: string) => plan ? projectWorkerBrief(outcomePrompt(plan, task),
-        delegate ? workerMemoryBrief(this.chat.store, projection.thread.projectId, task) : "") : task;
+      // Keep the task and outcome record independent of project reference material.
+      const brief = (task: string) => plan ? outcomePrompt(plan, task) : task;
+      const projectId = projection.thread.projectId;
+      // Receipt replay must still work after the user removes a document.
+      let documents = "";
+      let unavailable = false;
+      if (delegate || followup) {
+        try {
+          documents = projectContextBrief(this.chat.store, environmentId, projectId, { documents: projectDocuments, followup });
+        } catch (error) {
+          if (!(error instanceof ProjectDocumentUnavailable)) throw error;
+          unavailable = true;
+        }
+      }
+      const workerReference = (delegate || followup) ? [
+        workflowRoute,
+        delegate && plan && typeof args.task === "string" && workerMemoryBrief(this.chat.store, projectId, args.task),
+        delegate && typeof args.task === "string" && workerProjectEvidence(this.chat.store, projectId, args.task),
+        documents,
+      ].filter(Boolean).join("\n\n") : "";
+      const workerInputId = bot && (args.attachmentNames || args.userEvidence)
+        ? projectBotBinding(this.chat.store, environmentId, projection, bot.run.id)?.messageId : undefined;
+      const references = {
+        ...(unavailable ? { workerDocumentUnavailable: true } : {}),
+        ...(workerInputId ? { workerInputId } : {}),
+        ...(workerReference ? { workerReference } : {}),
+      };
       const workerTarget = delegate && args.target === undefined && args.predecessorTaskId === undefined
         ? this.workerTarget(
             (activeRun?.userMessageId && directProjectUserInput(projection, activeRun, activeRun.userMessageId)?.text)
@@ -1712,24 +1745,22 @@ export class NativeMcp {
               ...(workerTarget ? { target: workerTarget } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: projectWorkerBrief(brief(args.task), [
-                workflow,
-                workflowRoute,
-                workerProjectEvidence(this.chat.store, projection.thread.projectId, args.task),
-                projectContextBrief(this.chat.store, environmentId, projection.thread.projectId),
-              ].filter(Boolean).join("\n\n")),
+              task: brief(args.task),
+              ...references,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
             : name === "t3_thread_send"
               ? {
                   ...(followup ? asyncArgs : args),
-                  ...(followup && (plan || workflow) && typeof args.message === "string"
-                    ? { message: projectWorkerBrief(brief(args.message), workflow) } : {}),
+                  ...references,
+                  ...(followup && plan && typeof args.message === "string" ? { message: brief(args.message) } : {}),
                   mode: afterCurrent || args.mode === "queue" ? "queue" : "auto",
                   ...(followup && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
                     ? { clientRequestId: createHash("sha256")
-                        .update(JSON.stringify(afterCurrent ? [bot.sourceWorkId, args.threadId, args.message] :
+                        .update(JSON.stringify(args.attachmentNames || projectDocuments
+                          ? [afterCurrent, bot.sourceWorkId, args.threadId, args.message, args.userEvidence, args.attachmentNames, projectDocuments]
+                          : afterCurrent ? [bot.sourceWorkId, args.threadId, args.message] :
                           ["auto", bot.sourceWorkId, args.threadId, args.message, args.userEvidence ?? null]))
                         .digest("hex").slice(0, 40) }
                     : {}),
@@ -1770,6 +1801,8 @@ export class NativeMcp {
           typeof threadId === "string" &&
           (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
         ) {
+          if (delegate && typeof role === "string" && !this.chat.store.get(roleKey(threadId)))
+            this.chat.store.set(roleKey(threadId), role);
           const originRunId = projectBotBinding(this.chat.store, environmentId, projection, bot.run.id)?.originRunId;
           bindActingFor(this.chat.store, {
             originId: bot.sourceWorkId,
