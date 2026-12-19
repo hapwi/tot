@@ -257,7 +257,10 @@ impl Store {
         let mut next = self.index.clone();
         let id = &swap.record.id;
         if let Ok(pos) = next.position(id) {
-            next.installed[pos] = swap.record.clone();
+            next.installed[pos] = StoredExtension {
+                enabled: next.installed[pos].enabled,
+                ..swap.record.clone()
+            };
         } else {
             next.installed.push(swap.record.clone());
         }
@@ -322,17 +325,32 @@ mod tests {
         // Exercise the manager's real manifest review, digest and swap offline. Only the
         // test fixture substitutes a local package for the signed store download.
         fn stage(&self, store: &mut Store) -> InstallReview {
+            self.stage_version(store, "1.0", &[]).0
+        }
+
+        fn stage_version(
+            &self,
+            store: &mut Store,
+            version: &str,
+            previous: &[StoredExtension],
+        ) -> (InstallReview, StoredExtension) {
             let fixture = self.0.join("fixture");
             fs::create_dir_all(&fixture).unwrap();
-            fs::write(fixture.join("manifest.json"), r#"{"manifest_version":3,"version":"1.0","name":"Fixture","permissions":["storage"],"host_permissions":["https://example.org/*"]}"#).unwrap();
-            let mut stage = store.manager.stage_folder_install(&fixture, &[]).unwrap();
+            let manifest = serde_json::json!({
+                "manifest_version": 3, "version": version, "name": "Fixture",
+                "permissions": ["storage"], "host_permissions": ["https://example.org/*"]
+            });
+            fs::write(fixture.join("manifest.json"), manifest.to_string()).unwrap();
+            let mut stage = store.manager.stage_folder_install(&fixture, previous).unwrap();
+            // Reuse the fixture identity when staging a newer version.
+            let fixture_record = stage.record.clone();
             stage.record.source = ExtensionSource::Store;
             stage.record.origin = None;
             stage.record.local_key = None;
             stage.review.source = ExtensionSource::Store;
             stage.review.store = Some(StoreKind::Chrome);
             store.pending = Some((Instant::now(), stage));
-            store.snapshot().review.unwrap()
+            (store.snapshot().review.unwrap(), fixture_record)
         }
     }
 
@@ -394,17 +412,23 @@ mod tests {
     fn ext_persistent_lifecycle() {
         let profile = Profile::new();
         let mut store = profile.open();
-        let review = profile.stage(&mut store);
+        let (review, fixture) = profile.stage_version(&mut store, "1.0", &[]);
         let id = review.id;
         store.execute(Command::Approve(review.token.clone())).unwrap();
         assert!(store.execute(Command::Approve(review.token)).is_err());
         assert_eq!(store.snapshot().specs[0].id, id);
         store.execute(Command::Pin(id.clone(), true)).unwrap();
         store.execute(Command::Enable(id.clone(), false)).unwrap();
+        let (update, _) = profile.stage_version(&mut store, "2.0", &[fixture]);
+        assert_eq!(update.id, id);
+        assert!(update.replaces.is_some());
+        store.execute(Command::Approve(update.token)).unwrap();
+        assert!(store.snapshot().specs.is_empty());
         drop(store);
         let mut store = profile.open();
         let snapshot = store.snapshot();
         assert_eq!(snapshot.pinned, [id.clone()]);
+        assert_eq!(snapshot.installed[0].version.as_deref(), Some("2.0"));
         assert!(!snapshot.installed[0].enabled);
         assert!(snapshot.specs.is_empty());
         store.execute(Command::Enable(id.clone(), true)).unwrap();
