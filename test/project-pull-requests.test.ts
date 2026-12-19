@@ -57,6 +57,13 @@ test("Tot limits PR reads to current, user-added projects and never falls back t
   assert.deepEqual(calls, [["web"]]);
 });
 
+test("only the observation-aware projection returns the forge timestamp and head-check rollup", async () => {
+  const observed = { ...pr, observedAt: 1_797_600_000_000, checksState: "failing" as const };
+  const read = async () => ({ ...page, entries: [observed] });
+  assert.deepEqual((await readProjectPullRequests({ state: "all" }, read)).pullRequests, [pr]);
+  assert.deepEqual((await readProjectPullRequests({ state: "all" }, read, { includeObservation: true })).pullRequests, [observed]);
+});
+
 test("merge reports read all registered repositories and continue after an empty filtered page", async () => {
   let calls = 0;
   const result = await readProjectPullRequests({ mergedBetween: window }, async (input) => {

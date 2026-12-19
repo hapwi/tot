@@ -35,6 +35,7 @@ export type Detail = {
   baseBranch: string;
   createdAt: string;
   updatedAt: string;
+  observedAt?: number;
   mergedAt: string | null;
   closedAt: string | null;
   checks: Check[];
@@ -54,6 +55,8 @@ type ListEntry = {
   state: string;
   isDraft: boolean;
   updatedAt: string;
+  observedAt?: number;
+  checksState?: "passing" | "failing" | "pending";
 };
 export type Ref = { projectId: string; host?: string; repository: string; number: number };
 
@@ -89,11 +92,37 @@ const DETAIL_MS = 60_000;
 const MAX_ITEMS = 60;
 const DONE_DAYS = 7;
 const CONCURRENCY = 6;
+const MAX_CHAT_PULL_REQUESTS = 240;
+const CHAT_OBSERVATION_MS = 120_000;
 
 const failing = (check: Check) => ["failure", "cancelled", "action-required"].includes(check.status);
 const pending = (check: Check) => check.status === "pending";
 export const prKey = (ref: { host?: string; repository: string; number: number }) =>
   `${(ref.host ?? "github.com").toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
+
+function freshObservation(at: number | undefined, now: number): at is number {
+  return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= CHAT_OBSERVATION_MS;
+}
+
+function chatPullRequest(entry: ListEntry, detail: Detail | undefined, now: number) {
+  const { projectId, host, repository, number, url, state, isDraft, observedAt, checksState } = entry;
+  if (host.toLowerCase() !== "github.com" || !projectId.trim() || !Number.isSafeInteger(number) || number <= 0 ||
+    !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository) || repository.split("/").some(s => s === "." || s === "..") ||
+    url.toLowerCase() !== `https://github.com/${repository.toLowerCase()}/pull/${number}` ||
+    (state !== "open" && state !== "closed" && state !== "merged") || typeof isDraft !== "boolean" ||
+    !freshObservation(observedAt, now)) return [];
+
+  const failedChecks = detail && state === "open" && detail.state === state && detail.isDraft === isDraft &&
+    detail.projectId === projectId && detail.repository.toLowerCase() === repository.toLowerCase() &&
+    detail.number === number && detail.url.toLowerCase() === url.toLowerCase() && detail.updatedAt === entry.updatedAt &&
+    freshObservation(detail.observedAt, now) && detail.observedAt >= observedAt
+    ? detail.checks.filter(failing).length : undefined;
+  const checksFailing = checksState === "failing" || (failedChecks ?? 0) > 0;
+  return [{ projectId, host: "github.com", repository, number, url, state, isDraft, observedAt,
+    ...(state === "open" && checksFailing ? { checksFailing } : {}),
+    ...(failedChecks ? { failedChecks } : {}),
+  }];
+}
 
 function parseUrl(url: string) {
   try {
@@ -303,9 +332,15 @@ export class ReviewQueue {
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const waiting = items.filter((item) => item.status === "needs-review" || item.status === "updated").length;
+    const now = Date.now();
+    const chatPullRequests = entries
+      .toSorted((a, b) => Number(b.state === "open") - Number(a.state === "open") || b.updatedAt.localeCompare(a.updatedAt))
+      .flatMap(entry => chatPullRequest(entry, this.details.get(prKey(entry))?.detail, now))
+      .slice(0, MAX_CHAT_PULL_REQUESTS);
     return {
       items,
       waiting,
+      chatPullRequests,
       errors: [...errors.map((error) => ({ title: error.projectTitle, message: error.message })), ...failures],
     };
   }

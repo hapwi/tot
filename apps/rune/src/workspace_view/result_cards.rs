@@ -15,9 +15,11 @@ const TEMP: TextStyle = TextStyle::new(40., 600.).lh(47.);
 pub struct ReplyKeys<'a> {
     pub entry: &'a str,
     pub palette: &'a str,
+    pub verified_merges: &'a [&'a str],
+    pub live_prs: super::pull_request_links::LiveRefs<'a>,
 }
 
-pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, ReplyKeys { entry, palette }: ReplyKeys<'_>, message: &crate::transcript::Message, streaming: bool) -> El {
+pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, ReplyKeys { entry, palette, verified_merges, live_prs }: ReplyKeys<'_>, message: &crate::transcript::Message, streaming: bool) -> El {
     let scope = crate::reply_body_key(entry);
     let mut expanded: Vec<&str> = state.expanded_messages.iter()
         .filter(|key| key.starts_with(&scope)).map(String::as_str).collect();
@@ -33,9 +35,21 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
     let versions: Vec<_> = images.iter().map(|(src, image)| (src.as_str(), image.id())).collect();
     // A loaded or replaced image invalidates this reply, not every animation frame.
     let family = super::thread_font(state, super::BODY).family;
-    rune::memo::memo(&scope, (body, c.dark, palette, &expanded, &versions, streaming, family), || {
-        let mut markdown = decorated(body, *c, scope.clone(), expanded.iter()
+    rune::memo::memo(&scope, (body, c.dark, palette, &expanded, &versions, streaming, family, verified_merges, live_prs.version()), || {
+        let has_github = !streaming && super::pull_request_links::contains_github(body);
+        let labels = if has_github {
+            super::pull_request_links::compact_labels(body)
+        } else {
+            std::borrow::Cow::Borrowed(body)
+        };
+        let mut markdown = decorated(&labels, *c, scope.clone(), expanded.iter()
             .map(|id| (*id).to_owned()).collect());
+        let statuses = has_github.then(|| {
+            super::pull_request_links::statuses(&labels, live_prs, verified_merges)
+        });
+        if let Some(statuses) = &statuses {
+            markdown = super::pull_request_links::decorate(markdown, c, verified_merges, statuses.clone());
+        }
         // While text arrives, an open emphasis or code span draws styled without its markers,
         // a half-arrived table row waits, and each new word fades in.
         if streaming {
@@ -49,7 +63,11 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
                     .image_frame(|node, _| node.cursor(Cursor::Default));
             }
         }
-        markdown.render(style)
+        let rendered = markdown.render(style);
+        match statuses {
+            Some(statuses) => super::pull_request_links::badges(rendered, &statuses, c),
+            None => rendered,
+        }
     })
 }
 
