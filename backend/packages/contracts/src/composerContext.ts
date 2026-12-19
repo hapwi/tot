@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   ForwardCompatibleArray,
+  NodeId,
   NonNegativeInt,
   PositiveInt,
   ThreadId,
@@ -258,6 +259,19 @@ export type ComposerContextRecord = typeof ComposerContextRecord.Type;
 export const COMPOSER_CONTEXT_MAX_RECORDS = 200;
 const COMPOSER_CONTEXT_MAX_SERIALIZED_CHARS = 16_000_000;
 
+// Bound once by native delegation. A retry, continuation or provider change must
+// use the original inputs, even if the component branches have since advanced.
+const WorkerCommit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+export const TotWorkerDelivery = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("integration-input") }),
+  Schema.Struct({
+    kind: Schema.Literal("integration"),
+    base: WorkerCommit,
+    inputs: Schema.Array(Schema.Struct({ taskId: NodeId, sha: WorkerCommit }))
+      .check(Schema.isMinLength(2), Schema.isMaxLength(8)),
+  }),
+]);
+
 /** The wire fields before records are normalized or dropped. */
 export const OrchestrationMessageContextInput = Schema.Struct({
   // Tot host dispatch metadata. The transcript stores the original message text separately.
@@ -265,6 +279,7 @@ export const OrchestrationMessageContextInput = Schema.Struct({
   totSkill: Schema.optionalKey(BoundedString(160)),
   totProjectQuestion: Schema.optionalKey(Schema.Literal(true)),
   totWorkerReference: Schema.optionalKey(BoundedString(64_000)),
+  totWorkerDelivery: Schema.optionalKey(TotWorkerDelivery),
   totProjectContext: Schema.optionalKey(BoundedString(64_000)),
   totProjectHandoff: Schema.optionalKey(Schema.Struct({
     userEvidence: Schema.optionalKey(Schema.Union([

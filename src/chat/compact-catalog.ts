@@ -36,6 +36,12 @@ export function compactCatalog(result: McpResult, args: Record<string, unknown>)
           ),
         )
       : visible;
+    // A short ID can also be a prefix of dozens of variants. Keep the exact hit visible.
+    if (terms.length) {
+      const exact = (model: Record<string, unknown>) =>
+        Number(String(model.id).toLowerCase() === terms.join(" "));
+      matches.sort((a, b) => exact(b) - exact(a));
+    }
     const listed =
       terms.length || !fullCatalog.has(String(provider.driverKind))
         ? matches.filter(
@@ -84,7 +90,12 @@ export function compactCatalog(result: McpResult, args: Record<string, unknown>)
         : {}),
     };
   });
-  const compact = { ...value, providers };
+  const compact: Record<string, unknown> = { ...value, providers };
+  if (isRecord(value.features)) {
+    // These are server capabilities. Tot exposes its own assignment and routine routes.
+    const { batchThreadCreation: _batch, maxBatchThreads: _limit, scheduledTasks: _schedules, ...features } = value.features;
+    compact.features = features;
+  }
   return {
     ...result,
     structuredContent: compact,

@@ -1,4 +1,4 @@
-import { OrchestrationMessageContext, OrchestrationMessageContextInput } from "./composerContext.ts";
+import { OrchestrationMessageContext, OrchestrationMessageContextInput, TotWorkerDelivery } from "./composerContext.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
@@ -740,6 +740,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   providerThreadId: Schema.NullOr(ProviderThreadId),
   childThreadId: Schema.NullOr(ThreadId),
   predecessorTaskId: Schema.optionalKey(NodeId),
+  workerInputId: Schema.optional(MessageId),
+  workerDelivery: Schema.optionalKey(TotWorkerDelivery),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
@@ -2832,6 +2834,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    workerInputId: Schema.optional(MessageId),
     notification: Schema.optional(OrchestrationV2Notification),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -3030,6 +3033,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     workerReference: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64_000))),
+    workerDelivery: Schema.optionalKey(TotWorkerDelivery),
+    workerInputId: Schema.optional(MessageId),
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
     title: Schema.optional(TrimmedNonEmptyString),
     predecessorTaskId: Schema.optionalKey(NodeId),

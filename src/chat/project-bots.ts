@@ -48,7 +48,9 @@ export function activeProjectWork(
       ...(worker?.run.reasoningLabel ? { reasoning: worker.run.reasoningLabel } : {}),
       // A run blocked on a prompt is not making progress; say so instead of "still running".
       ...(thread.pendingRuntimeRequest
-        ? { blockedOn: `${thread.pendingRuntimeRequest.kind} approval in the project thread` }
+        ? { blockedOn: thread.pendingRuntimeRequest.kind === "user_input"
+            ? "A question in the project thread"
+            : `${thread.pendingRuntimeRequest.kind} approval in the project thread` }
         : {}),
     }];
   });
@@ -127,6 +129,12 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
       latestRunId: thread.latestRunId,
       branch: thread.branch,
       worktreePath: thread.worktreePath,
+      providerInstanceId: thread.displayedRunProviderInstanceId ?? thread.providerInstanceId,
+      model: thread.displayedRunModel ?? thread.modelSelection?.model,
+      ...(thread.pendingRuntimeRequest ? { pendingRequest: {
+        id: thread.pendingRuntimeRequest.id, kind: thread.pendingRuntimeRequest.kind,
+      } } : {}),
+      ...(thread.heldQueueCount ? { heldQueueCount: thread.heldQueueCount } : {}),
       ...(thread.lastErrorClass === "usage_limit" ? {
         usageLimit: {
           resetAt: thread.usageLimitResetAt ?? null,
@@ -137,6 +145,7 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
       assignments: (pending.length ? pending : assigned.slice(0, 1)).map((task) => ({
         taskId: task.id,
         status: task.status,
+        ...(task.workerDelivery ? { delivery: task.workerDelivery } : {}),
         title: task.title,
         request: assignedOutcome(task.prompt)?.plan.goal ?? task.prompt.slice(0, 400),
       })),
@@ -479,6 +488,10 @@ export function projectBotBinding(
 ): ReturnType<typeof actingFor> {
   const target = { environmentId, threadId: projection.thread.id };
   const messagesById = new Map(projection.messages.map((message) => [message.id, message]));
+  const sourceBinding = (messageId: string) => {
+    const binding = actingFor(store, { ...target, messageId });
+    return binding?.projectId === projection.thread.projectId ? binding : null;
+  };
   let run = projection.runs.find((candidate) => candidate.id === runId);
   while (run?.userMessageId && !store.get(`stopped-run:${run.id}`)) {
     const current = run;
@@ -497,6 +510,19 @@ export function projectBotBinding(
     if (binding) return binding.projectId === projection.thread.projectId ? binding : null;
 
     let parentId = input?.delegatedCompletion?.parentRunId ?? current.restartContinuationOfRunId;
+    // A later steer can share the same provider run. When V2 persisted the
+    // dispatch input, never borrow a newer input's authority for its results.
+    if (input?.delegatedCompletion && parentId) {
+      const tasks = input.delegatedCompletion.taskIds.map(id => projection.subagents.find(task =>
+        task.id === id && task.runId === parentId && task.threadId === target.threadId &&
+        task.origin === "app_owned" && task.childThreadId && task.completionDelivery?.state !== "disposed"));
+      const pinned = tasks.find(task => task?.workerInputId)?.workerInputId;
+      if (typeof pinned === "string") {
+        if (!projection.runs.some(parent => parent.id === parentId && parent.ordinal < current.ordinal) ||
+            store.get(`stopped-run:${parentId}`) || tasks.some(task => task?.workerInputId !== pinned)) return null;
+        return sourceBinding(pinned);
+      }
+    }
     const source = input?.notification?.source;
     if (
       !parentId &&
@@ -518,6 +544,7 @@ export function projectBotBinding(
       const parent = projection.runs.find((candidate) => candidate.id === task.runId &&
         candidate.ordinal < current.ordinal);
       if (!parent || store.get(`stopped-run:${parent.id}`)) return null;
+      if (typeof task.workerInputId === "string") return sourceBinding(task.workerInputId);
       const assignment = actingFor(store, { environmentId, threadId: childThreadId });
       if (assignment?.route === "child" && assignment.projectId === projection.thread.projectId &&
           assignment.dispatch === `project-bot-delegate:${task.id}`)

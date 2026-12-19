@@ -22,6 +22,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Project leads can split a change across parallel workers in separate worktrees, then give one worker the committed results to combine, resolve conflicts, check and submit in one pull request. Retries reconnect to the original task, and results return to the request that started the work.
+
 - Pending pull requests now appear in Tot chat and their project chats. Project badges replace the Review sidebar entry. Open a pull request beside the conversation on desktop, or find the full review queue in search.
 
 - Desktop pull requests now use underlined tabs, show avatars inside discussion cards, and group consecutive commits in Summary with the same details as the Commits tab.

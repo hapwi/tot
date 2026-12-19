@@ -253,6 +253,13 @@ export function legacyPullRequestLink(
   );
 }
 
+// Direct user steers can share a parent run. Keep parallel results together
+// only when they were dispatched for the same input. Older tasks lack this key.
+export function nextCompletionTaskIds(tasks: readonly OrchestrationV2Subagent[]) {
+  const input = tasks[0]?.workerInputId;
+  return tasks.filter(task => task.workerInputId === input).map(task => task.id);
+}
+
 export function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<NodeId>,
   parentRunId: RunId,
@@ -284,14 +291,15 @@ export function delegatedCompletionWakeDetail(
       const result = task.result?.trim() || "No written result.";
       const excerpt = result.length > 2_000 ? `${result.slice(0, 2_000)}…` : result;
       const review = task.status === "completed" ? outcomeWake(task.prompt, task.id) : "";
-      return `${review}${title} (${task.status})\n${excerpt
+      const handoff = task.workerDelivery?.kind === "integration-input" ? " Local input for a combined PR." : "";
+      return `${review}${title} (${task.status})${handoff}\ntaskId ${task.id}, threadId ${task.childThreadId}\n${excerpt
         .split("\n")
         .map((line) => `> ${line}`)
         .join("\n")}`;
     });
     const more =
       reports.length < taskIds.length
-        ? "\n\nUse task_status for additional results if needed."
+        ? `\n\nAdditional results for task_status: ${taskIds.slice(reports.length).join(", ")}`
         : "";
     return `Worker handoff\n\n${reports.join("\n\n")}${more}${attempts}`;
   }

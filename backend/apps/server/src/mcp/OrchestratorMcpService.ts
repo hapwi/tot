@@ -1,4 +1,4 @@
-import type { OrchestrationV2ContextTransfer } from "@t3tools/contracts";
+import { resolveProjectProviderInstanceEnabled, type OrchestrationV2ContextTransfer, type TotWorkerDelivery } from "@t3tools/contracts";
 import { isWorkerProgressItem, workerProgressDescription, workerProgressDetail } from "../orchestration-v2/workerProgress.ts";
 import { projectWorkerMessage } from "./projectWorkerMessage.ts";
 import { getProviderAttachmentLimitError, type ChatAttachment, PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
@@ -17,6 +17,7 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "@t3tools/shared/crypto";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -915,8 +916,9 @@ export const projectWorkerBase = Effect.fn("ProjectWorker.base")(function* (
   const git = yield* GitVcsDriver.GitVcsDriver;
   const resolve = (revision: string) =>
     git.resolveCommit({ cwd, revision }).pipe(Effect.orElseSucceed(() => null));
-  const missing = () => failure("invalid_request",
-    "No verifiable starting commit. Reconnect or explicitly select a committed local base.");
+  const missing = () => failure("invalid_request", independent
+    ? "No verifiable starting commit. Reconnect or explicitly select a committed local base."
+    : "Unable to resolve the parent checkout commit.");
   if (!independent?.hasOriginRemote) {
     if (independent && independent.branch !== "main") {
       const main = yield* resolve("refs/heads/main");
@@ -962,6 +964,12 @@ const make = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+
+  // Stable across credential refreshes, distinct across signed source inputs and
+  // reporting workers. Native callers without a Tot binding keep the session scope.
+  const projectScope = <S extends McpInvocationScope>(scope: S, threadId: string, inputId: string) =>
+    crypto.digest("SHA-256", new TextEncoder().encode(`${stablePart(threadId)}:${stablePart(inputId)}`))
+      .pipe(Effect.map(digest => ({ ...scope, requestNamespace: "tot-project:" + Buffer.from(digest).toString("hex") })));
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1056,9 +1064,10 @@ const make = Effect.gen(function* () {
       failure("invalid_request", "The worker's commit is unavailable in this project's repository."),
     ));
     const rechecked = yield* read();
-    if (!check(rechecked) || rechecked.thread.worktreePath !== current.thread.worktreePath)
+    if (!check(rechecked) || rechecked.thread.worktreePath !== current.thread.worktreePath ||
+        rechecked.thread.branch !== current.thread.branch)
       return yield* failure("invalid_request", "The worker changed while checking its checkout.");
-    return { cwd, sha: base.commitSha };
+    return { cwd, sha: base.commitSha, branch: current.thread.branch };
   });
 
   const loadProjectThread = (
@@ -1110,6 +1119,48 @@ const make = Effect.gen(function* () {
 
   const storage = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const sharedStarts = yield* KeyedLock.make<string>();
+  const checkoutPath = (path: string) => Option.isSome(fs)
+    ? fs.value.realPath(path).pipe(Effect.mapError(() =>
+        failure("invalid_request", "Unable to verify the shared checkout. No worker was started.")))
+    : Effect.succeed(path);
+
+  // Hold only through acceptance. The native shell owns liveness after that, including
+  // across restarts. Independent worktrees and parallel readers never take this lock.
+  function startSharedWriter<A, E>(
+    parent: OrchestrationV2ThreadProjection["thread"], commandId: CommandId, dispatch: Effect.Effect<A, E>,
+  ) {
+    return Effect.gen(function* () {
+      const root = (yield* requireProject(parent.projectId)).workspaceRoot;
+      const checkout = yield* checkoutPath(parent.worktreePath ?? root);
+      return yield* sharedStarts.withLock(checkout, Effect.gen(function* () {
+        // Another concurrent call may have committed the very same command.
+        if (yield* threadManagement.hasReceipt(commandId)) return yield* dispatch;
+        const threads = yield* threadManagement.listProjectThreads({
+          projectId: parent.projectId, includeSubagents: true, unsettledOnly: true,
+        }).pipe(Effect.mapError(threadManagementFailure));
+        for (const thread of threads) {
+          if (thread.id === parent.id || thread.id.startsWith("tot-project-bot:") ||
+              thread.deletedAt || thread.archivedAt) continue;
+          const status = thread.activityRunStatus ?? thread.status;
+          if (!thread.activeRunId && !thread.pendingRuntimeRequest && !thread.heldQueueCount &&
+              !thread.pendingBackgroundTasks?.length &&
+              !["preparing", "starting", "running", "waiting", "queued"].includes(status)) continue;
+          if (status === "preparing" && !thread.worktreePath && thread.activeRunId) {
+            const active = yield* threadManagement.getThreadRecords(thread.id, ["runs"], {
+              runIds: [thread.activeRunId],
+            }).pipe(Effect.mapError(threadManagementFailure));
+            if (active.runs.some((run) => run.id === thread.activeRunId &&
+                run.workspacePreparation?.type === "worktree")) continue;
+          }
+          if ((yield* checkoutPath(thread.worktreePath ?? root)) === checkout)
+            return yield* failure("invalid_request",
+              `Checkout busy with thread ${thread.id}. Continue its owner, wait for handback, or choose an isolated committed base. No worker was started.`);
+        }
+        return yield* dispatch;
+      }));
+    });
+  }
   function withWorkerFiles<A, E extends Orchestrator.OrchestratorV2Error | ThreadManagementService.ThreadManagementError>(
     threadId: string,
     attachments: readonly ChatAttachment[],
@@ -1405,14 +1456,6 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
-    /**
-     * Set only when the command that will dispatch this target already has a receipt: that
-     * dispatch can only replay the recorded result, never start anything new, so filtering
-     * candidates by the project's current settings would just refuse a retry that does no new
-     * work. Never set this for a resolution whose dispatch uses a different command id than the
-     * one checked for a receipt.
-     */
-    readonly skipProjectEnablementFilter?: boolean;
   }): Effect.Effect<ResolvedTarget, OrchestratorMcpFailure> =>
     Effect.gen(function* () {
       const requestedInstanceId = input.target?.providerInstanceId;
@@ -1442,13 +1485,23 @@ const make = Effect.gen(function* () {
           ...(inheritedCandidate === undefined ? [] : [inheritedCandidate]),
           ...healthyCandidates.filter((candidate) => candidate !== inheritedCandidate),
         ];
+        // Instances of the same driver may use different accounts and model catalogs.
+        // Prefer a known match over an unprobed catalog, including on the parent's driver.
+        const requested = input.target;
+        const matches = (candidate: ServerProvider) => {
+          const model = requested?.model ?? (candidate.instanceId === input.parent.thread.modelSelection.instanceId
+            ? input.parent.thread.modelSelection.model : candidate.models[0]?.slug);
+          const advertised = candidate.models.find((item) => item.slug === model);
+          return advertised !== undefined && (!requested?.options ||
+            !invalidOptionSelections(requested.options, advertised.capabilities?.optionDescriptors).length);
+        };
+        if (requested?.model || requested?.options?.length)
+          orderedCandidates.sort((a, b) => Number(matches(b)) - Number(matches(a)));
         for (const candidate of orderedCandidates) {
-          const enabledForProject =
-            input.skipProjectEnablementFilter === true ||
-            (yield* threadManagement.isProviderInstanceEnabledForProject({
-              projectId: input.parent.thread.projectId,
-              instanceId: candidate.instanceId,
-            }));
+          const enabledForProject = yield* threadManagement.isProviderInstanceEnabledForProject({
+            projectId: input.parent.thread.projectId,
+            instanceId: candidate.instanceId,
+          });
           if (enabledForProject) {
             instanceId = candidate.instanceId;
             break;
@@ -1622,6 +1675,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(threadManagementFailure)));
       const workState =
         task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+      const runStatus = taskStatusForRun(taskResultRun ?? childRun);
       const status =
         task.result !== null
           ? taskStatusForRun(
@@ -1632,11 +1686,9 @@ const make = Effect.gen(function* () {
                 ? { status: task.status }
                 : childRun,
             )
-          : workState === "result_available"
-            ? taskStatusForRun(taskResultRun ?? childRun)
-            : taskStatusForRun(taskResultRun ?? childRun) === "queued"
-              ? "queued"
-              : "running";
+          : workState === "result_available" || runStatus === "queued" || runStatus === "waiting"
+            ? runStatus
+            : "running";
       const providerFailure =
         status === "failed"
           ? latestRootProviderFailure(taskResultRun ?? childRun ?? null, childProjection.turnItems)
@@ -1768,6 +1820,56 @@ const make = Effect.gen(function* () {
         Stream.runHead,
       );
     }).pipe(Effect.timeoutOption(Duration.millis(timeoutMs)), Effect.map(Option.flatten));
+
+  const delegationResult = Effect.fnUntraced(function* (
+    scope: McpThreadInvocationScope, input: OrchestratorMcpDelegateTaskInput, taskId: NodeId, key: string,
+  ) {
+    if (input.mode !== "wait") {
+      return yield* readTask(scope, taskId, false, true);
+    }
+    const timeoutMs = Math.min(
+      MAX_WAIT_TIMEOUT_MS,
+      Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
+    );
+    const waited = yield* waitForTask(scope, taskId, timeoutMs);
+    if (Option.isSome(waited) && isTerminalTaskStatus(waited.value.status)) {
+      return waited.value;
+    }
+    // An incomplete wait gives up delivery: upgrade so a later terminal
+    // wakes the parent even mid-turn.
+    yield* threadManagement
+      .dispatch({
+        type: "delegated_task.wake-policy",
+        commandId: stableCommandId({
+          scope,
+          requestKey: key,
+          operation: "delegate-task-wake-policy",
+        }),
+        parentThreadId: scope.thread.threadId,
+        taskId,
+        completionWake: "always",
+      })
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+            taskId,
+            outcome:
+              error._tag === "OrchestratorCommandPreviouslyRejectedError"
+                ? "previously_rejected"
+                : "dispatch_failed",
+            error,
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+            taskId,
+            outcome: "defect",
+            cause,
+          }),
+        ),
+      );
+    return yield* readTask(scope, taskId, Option.isNone(waited), true);
+  });
 
   const scheduledTaskRunModes = (task: ScheduledTask) =>
     Effect.gen(function* () {
@@ -2125,10 +2227,10 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope);
         const providers = yield* loadProviders;
         const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-        const modelPreferences = yield* serverSettings.getSettings.pipe(
-          Effect.map((settings) => settings.providerModelPreferences ?? {}),
+        const settings = yield* serverSettings.getSettings.pipe(
           Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
         );
+        const modelPreferences = settings.providerModelPreferences ?? {};
         return {
           parentThreadId: parent?.thread.id ?? null,
           inheritedProviderInstanceId: parent?.thread.modelSelection.instanceId ?? null,
@@ -2136,10 +2238,13 @@ const make = Effect.gen(function* () {
           runtimeMode: limits.runtimeMode,
           interactionMode: limits.interactionMode,
           providers: providers.map((provider) => {
-            const constraints = providerConstraints(
+            const constraints = [...providerConstraints(
               provider,
               orchestrationCapableInstanceIds.has(provider.instanceId),
-            );
+            )];
+            if (parent && provider.enabled &&
+                !resolveProjectProviderInstanceEnabled(settings, parent.thread.projectId, provider.instanceId))
+              constraints.push("Provider instance is disabled for this project.");
             return {
               providerInstanceId: provider.instanceId,
               driverKind: provider.driver,
@@ -2195,14 +2300,16 @@ const make = Effect.gen(function* () {
             "Delegated tasks require an active run owned by this MCP provider session.",
           );
         }
-        const providers = yield* loadProviders;
         const key = yield* requestKey(input.clientRequestId);
+        const projectBot = scope.thread.threadId.startsWith("tot-project-bot:");
+        const dispatchScope = projectBot && input.workerInputId
+          ? yield* projectScope(scope, scope.thread.threadId, input.workerInputId)
+          : scope;
         const commandId = stableCommandId({
-          scope,
+          scope: dispatchScope,
           requestKey: key,
           operation: "delegate-task",
         });
-        const projectBot = scope.thread.threadId.startsWith("tot-project-bot:");
         const worktreeBase = input.worktreeBase;
         if (worktreeBase && (!projectBot || input.isolation === "shared" ||
             input.predecessorTaskId || input.integrationTaskIds))
@@ -2212,22 +2319,49 @@ const make = Effect.gen(function* () {
         if (input.predecessorTaskId !== undefined && (!projectBot || input.isolation === "shared"))
           return yield* failure("invalid_request", "Only a project bot can use a predecessor, in a fresh worktree.");
         const integration = input.integrationTaskIds;
+        if (input.forIntegration && (!projectBot || input.isolation === "shared" || integration ||
+            input.role === "research" || input.role === "review"))
+          return yield* failure("invalid_request", "A combined PR needs independent project writers in separate Git worktrees.");
         if (integration && (!projectBot || input.isolation === "shared" || input.predecessorTaskId ||
-            new Set(integration).size !== integration.length))
+            input.role === "research" || input.role === "review" || new Set(integration).size !== integration.length))
           return yield* failure("invalid_request", "Integration requires distinct completed tasks from this project bot and a fresh worktree, without a predecessor.");
-        const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-        if (input.workerDocumentUnavailable && !isRetryOfAcceptedDelegation)
+        if (yield* threadManagement.hasReceipt(commandId)) {
+          // A receipt can also be a durable rejection. Only the exact persisted parent/child
+          // pair proves acceptance. No provider probe, ref fetch or file copy is needed.
+          const taskId = deriveId.delegatedTaskNode({ commandId });
+          const childThreadId = deriveId.delegatedTaskThread({ commandId });
+          const { subagents } = yield* loadTasks(parent.thread.id, [taskId]);
+          const task = subagents.find((item) => item.id === taskId && item.origin === "app_owned" &&
+            item.threadId === parent.thread.id && item.childThreadId === childThreadId);
+          if (!task)
+            return yield* failure("orchestration_error",
+              "This request ID has a receipt but no matching accepted worker. Inspect the original refusal before starting new work.");
+          const delivery = task.workerDelivery;
+          if (projectBot && input.workerInputId && (
+              task.workerInputId !== input.workerInputId ||
+              (task.prompt !== input.task && !task.prompt.startsWith(input.task + "\n\n")) ||
+              task.predecessorTaskId !== input.predecessorTaskId ||
+              (delivery?.kind === "integration-input") !== !!input.forIntegration ||
+              (delivery?.kind === "integration") !== !!integration ||
+              (delivery?.kind === "integration" && (delivery.inputs.length !== integration?.length ||
+                delivery.inputs.some((part, index) => part.taskId !== integration?.[index])))))
+            return yield* failure("invalid_request",
+              "This request ID already belongs to another assignment. Check the original task or use a new clientRequestId.");
+          const { runs } = yield* threadManagement.getThreadRecords(childThreadId, ["runs"])
+            .pipe(Effect.mapError(threadManagementFailure));
+          const initial = runs.find((run) => run.ordinal === 1);
+          if (initial?.status === "preparing" && initial.workspacePreparation)
+            yield* threadLaunch.prepareRun({ commandId, threadId: childThreadId, runId: initial.id });
+          return yield* delegationResult(dispatchScope, input, taskId, key);
+        }
+        if (input.workerDocumentUnavailable)
           return yield* failure("invalid_request", "Choose an unambiguous document name from this project.");
-        const selection = {
-          parent,
-          target: input.target,
-          providers,
-          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        };
+        const providers = yield* loadProviders;
+        const selection = { parent, target: input.target, providers };
         // Tot supplies the worker preference as a target. Otherwise inherit
         // the parent selection through the normal project enablement checks.
         const resolved = yield* resolveTargetRechecking(selection);
-        const effort = scope.thread.threadId.startsWith("tot-project-bot:") && !isRetryOfAcceptedDelegation
+        const effort = projectBot
           ? providers.find((provider) => provider.instanceId === resolved.modelSelection.instanceId)
               ?.models.find((model) => model.slug === resolved.modelSelection.model)
               ?.capabilities?.optionDescriptors?.find(
@@ -2261,15 +2395,16 @@ const make = Effect.gen(function* () {
           parent.thread.interactionMode,
           input.interactionMode,
         );
-        const { evidence, attachments } = (input.userEvidence || input.attachmentNames) && !isRetryOfAcceptedDelegation
+        const { evidence, attachments } = input.userEvidence || input.attachmentNames
           ? yield* projectWorkerInputs(parent.thread.id, parentRun.id, input)
           : { evidence: "", attachments: [] };
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+        let workerDelivery: typeof TotWorkerDelivery.Type | undefined;
         let checkoutBrief = "";
-        const defaultSnapshot = projectBot && input.role !== "research" && input.role !== "review" &&
-          input.isolation === undefined;
-        if ((defaultSnapshot || worktreeBase || input.isolation === "worktree" || input.predecessorTaskId || integration) &&
-            !isRetryOfAcceptedDelegation) {
+        const projectWorker = parent.thread.lineage?.rootThreadId.startsWith("tot-project-bot:");
+        const writer = (projectBot || projectWorker) && input.role !== "research" && input.role !== "review";
+        const defaultSnapshot = writer && input.isolation === undefined;
+        if (defaultSnapshot || worktreeBase || input.isolation === "worktree" || input.predecessorTaskId || integration) {
           const project = yield* requireProject(parent.thread.projectId);
           const root = project.workspaceRoot;
           const cwd = integration ? root : parent.thread.worktreePath ?? root;
@@ -2294,7 +2429,7 @@ const make = Effect.gen(function* () {
             workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
             checkoutBrief = `Worktree base: ${fromOrigin ? `origin/${ref}` : ref} at ${base.commitSha}.`;
           } else if (cwd === root && isGroupProjectPath(root)) {
-            if (integration)
+            if (integration || input.forIntegration)
               return yield* failure("invalid_request", "Integrate repository group changes in each member repository separately.");
             const grouped = yield* prepareRepositoryGroup(root, commandId)
               .pipe(Effect.mapError(e => failure("invalid_request", errorMessage(e))));
@@ -2302,10 +2437,13 @@ const make = Effect.gen(function* () {
             checkoutBrief = "This workspace contains separate local checkouts of the registered repository group members.";
           }
           if (workspaceStrategy === undefined) {
-            const status = projectBot ? yield* gitDriver.statusDetailsLocal(cwd, {
+            const status = projectBot || projectWorker ? yield* gitDriver.statusDetailsLocal(cwd, {
               includeDivergence: false, includeBranchChanges: false,
             }).pipe(Effect.mapError(() => failure("invalid_request", "Unable to verify the project checkout."))) : null;
             if (status && !status.isRepo) {
+              if (input.isolation === "worktree" || integration || input.forIntegration)
+                return yield* failure("invalid_request",
+                  "This folder cannot provide an isolated Git worktree. No shared worker was started.");
               checkoutBrief = "This is not a Git checkout. Work in the assigned folder and do not run overlapping writers here.";
             } else {
               const independent = projectBot && (integration || parent.thread.worktreePath === null);
@@ -2315,18 +2453,37 @@ const make = Effect.gen(function* () {
               checkoutBrief = `Worktree base: ${label} at ${commitSha}. Uncommitted edits are not included. Refresh the default branch before integration and recheck combined changes.`;
             }
           }
+          if (input.forIntegration) {
+            workerDelivery = { kind: "integration-input" };
+            checkoutBrief += "\n\nYour part will ship in one combined PR. Work only in your assigned checkout. Check and commit your part locally. Do not push, open a separate PR or merge. Return the branch, exact commit, checks and any unresolved dependencies to the lead. Keep your checkout intact.";
+          }
           if (integration) {
+            if (workspaceStrategy?.type !== "worktree" || !workspaceStrategy.baseRef)
+              return yield* failure("invalid_request", "Integration needs a verified Git base.");
             const commits = yield* Effect.forEach(integration, (id) => completedWorkerHead(parent.thread, root, id));
-            if (commits.some(({ cwd }) => cwd === root) || new Set(commits.map(({ cwd }) => cwd)).size !== commits.length)
+            const paths = yield* Effect.forEach([root, ...commits.map(({ cwd }) => cwd)], checkoutPath);
+            const parentPath = parent.thread.worktreePath && (yield* checkoutPath(parent.thread.worktreePath));
+            if (new Set(paths).size !== paths.length || (parentPath && paths.slice(1).includes(parentPath)))
               return yield* failure("invalid_request", "Each integration input needs its own isolated worker checkout.");
-            checkoutBrief += `\n\nYou are the single integration worker. Merge these exact local commits into your own integration branch, retaining their ancestry: ${commits.map(({ sha }) => sha).join(", ")}. Resolve conflicts by preserving all intended changes. Run the affected checks and fix integration failures here. If you cannot safely resolve a conflict, report it without overwriting either worker. Hand back the integrated commit, its base, and check results. Do not modify the registered checkout, push, publish, or release.`;
+            const listed = yield* gitDriver.execute({
+              operation: "ProjectWorker.integrationWorktrees", cwd: root,
+              args: ["worktree", "list", "--porcelain", "-z"], timeoutMs: 4000,
+            }).pipe(Effect.mapError(() => failure("invalid_request", "Could not verify project worktrees.")));
+            const registered = listed.stdout.split("\0\0").map((line) => line.split("\0"));
+            if (commits.some(({ sha, branch }, i) => !registered.some((entry) =>
+              entry.includes(`worktree ${paths[i + 1]}`) && entry.includes(`HEAD ${sha}`) &&
+              (!branch || entry.includes(`branch refs/heads/${branch}`)))))
+              return yield* failure("invalid_request", "An input checkout moved or is outside this repository. Recheck its owner before integration.");
+            const inputs = commits.map(({ sha }, index) => ({ taskId: integration[index]!, sha }));
+            workerDelivery = { kind: "integration", base: workspaceStrategy.baseRef, inputs };
+            checkoutBrief += `\n\nYou own the combined PR. Merge these exact local commits into your integration branch, retaining ancestry.\n${inputs.map(({ taskId, sha }) => `${taskId}  ${sha}`).join("\n")}\nResolve conflicts here, preserving each intended change. Reconcile the current base, check the combined diff and run the affected checks. Fix failures and recheck on this branch. If intent is ambiguous, preserve both workers and report the conflicting paths and decision needed. Leave the registered checkout and source worktrees alone. Follow project delivery rules and all holds. When permitted, push only this branch and open or update one PR for the checked result. Return the input commits, final SHA, checks, PR link or blocker. Do not merge the PR or release without approval.`;
           }
         }
         // ThreadManagementService.dispatch is the chokepoint for this command
         // type's own enablement check, using the same command id and its
         // receipt-replay exemption, so no separate assert runs here.
         const parentNodeId = parentRun.rootNodeId;
-        const result = yield* withWorkerFiles(deriveId.delegatedTaskThread({ commandId }), attachments,
+        const dispatch = withWorkerFiles(deriveId.delegatedTaskThread({ commandId }), attachments,
           copies => threadManagement.dispatch({
             type: "delegated_task.request",
             createdBy: "agent",
@@ -2343,6 +2500,8 @@ const make = Effect.gen(function* () {
             ].filter(Boolean).join("\n\n"),
             ...(copies.length ? { attachments: copies } : {}),
             ...(input.workerReference ? { workerReference: input.workerReference } : {}),
+            ...(workerDelivery ? { workerDelivery } : {}),
+            ...(projectBot && input.workerInputId ? { workerInputId: input.workerInputId } : {}),
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,
             runtimeMode,
@@ -2355,16 +2514,16 @@ const make = Effect.gen(function* () {
           }),
           receipt => receipt.storedEvents.flatMap(({ event }) =>
             event.type === "message.updated" ? event.payload.attachments : []),
-        ).pipe(
-            Effect.mapError((error) =>
-              error._tag === "ThreadManagementProviderInstanceDisabledError"
-                ? threadManagementFailure(error)
-                : failure(
-                    "orchestration_error",
-                    `Unable to create delegated task: ${errorMessage(error)}`,
-                  ),
-            ),
-          );
+        ).pipe(Effect.mapError((error) => {
+          if (error._tag === "ThreadManagementProviderInstanceDisabledError")
+            return threadManagementFailure(error);
+          if (integration && error._tag === "OrchestratorCommandRejectedError" && typeof error.cause === "string")
+            return failure("invalid_request", error.cause);
+          return failure("orchestration_error", `Unable to create delegated task: ${errorMessage(error)}`);
+        }));
+        const result = yield* writer && workspaceStrategy === undefined
+          ? startSharedWriter(parent.thread, commandId, dispatch)
+          : dispatch;
         const taskEvent = result.storedEvents.find(
           (stored) =>
             stored.event.type === "subagent.updated" && stored.event.payload.origin === "app_owned",
@@ -2393,51 +2552,7 @@ const make = Effect.gen(function* () {
           });
         }
 
-        if (input.mode !== "wait") {
-          return yield* readTask(scope, taskId, false, true);
-        }
-        const timeoutMs = Math.min(
-          MAX_WAIT_TIMEOUT_MS,
-          Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-        );
-        const waited = yield* waitForTask(scope, taskId, timeoutMs);
-        if (Option.isSome(waited) && isTerminalTaskStatus(waited.value.status)) {
-          return waited.value;
-        }
-        // An incomplete wait gives up delivery: upgrade so a later terminal
-        // wakes the parent even mid-turn.
-        yield* threadManagement
-          .dispatch({
-            type: "delegated_task.wake-policy",
-            commandId: stableCommandId({
-              scope,
-              requestKey: key,
-              operation: "delegate-task-wake-policy",
-            }),
-            parentThreadId: scope.thread.threadId,
-            taskId,
-            completionWake: "always",
-          })
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
-                taskId,
-                outcome:
-                  error._tag === "OrchestratorCommandPreviouslyRejectedError"
-                    ? "previously_rejected"
-                    : "dispatch_failed",
-                error,
-              }),
-            ),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
-                taskId,
-                outcome: "defect",
-                cause,
-              }),
-            ),
-          );
-        return yield* readTask(scope, taskId, Option.isNone(waited), true);
+        return yield* delegationResult(dispatchScope, input, taskId, key);
       }),
     taskStatus: (callerScope, taskId) =>
       Effect.gen(function* () {
@@ -3114,16 +3229,15 @@ const make = Effect.gen(function* () {
         }
         const mode = workerReport ? "queue" : (input.mode ?? "auto");
         const key = yield* requestKey(input.clientRequestId);
-        const messageId = stableOperationMessageId({
-          scope,
-          requestKey: key,
-          operation: "thread-send",
-        });
-        const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
         const projectFollowup = parent?.thread.id.startsWith("tot-project-bot:") &&
           target.thread.lineage.parentThreadId === parent.thread.id &&
           target.thread.lineage.relationshipToParent === "subagent" &&
           target.thread.projectId === parent.thread.projectId;
+        const owner = workerTaskId ?? (projectFollowup ? input.workerInputId : undefined);
+        const dispatchScope = parent && owner ? yield* projectScope(scope, parent.thread.id, owner) : scope;
+        const send = { scope: dispatchScope, requestKey: key, operation: "thread-send" };
+        const messageId = stableOperationMessageId(send);
+        const commandId = stableCommandId(send);
         let evidence = "";
         let attachments: ChatAttachment[] = [];
         if ((input.workerReference || input.attachmentNames) && !projectFollowup)
@@ -3143,7 +3257,7 @@ const make = Effect.gen(function* () {
         if ((report?.update === "note" || report?.update === "progress") && workerTaskId !== undefined && parent) {
           yield* threadManagement.dispatch({
             type: "project.worker-note.record",
-            commandId: stableCommandId({ scope, requestKey: key, operation: "thread-send" }),
+            commandId,
             threadId: input.threadId, senderThreadId: parent.thread.id, taskId: workerTaskId,
             messageId, text: report.text,
             ...(report.update === "progress" ? { display: true as const } : {}),
@@ -3171,6 +3285,7 @@ const make = Effect.gen(function* () {
             text: report?.text ?? [input.message, evidence].filter(Boolean).join("\n\n"),
             attachments: copies,
             workerReference: input.workerReference,
+            ...(projectFollowup && input.workerInputId ? { workerInputId: input.workerInputId } : {}),
             mode,
             createdBy: "agent",
             creationSource: workerTaskId === undefined ? "mcp" : "server",

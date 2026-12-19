@@ -28,6 +28,7 @@ import {
   hasLiveRun,
   isBlockingRun,
   isTerminalDelegatedTaskStatus,
+  nextCompletionTaskIds,
 } from "./OrchestratorModel.ts";
 import { OrchestratorDispatchError, OrchestratorProjectionError } from "./OrchestratorErrors.ts";
 
@@ -210,8 +211,27 @@ export function createOrchestratorDelegatedCompletion(deps: OrchestratorQueue) {
         return;
       }
 
-      const remainingTaskIds = delivery.taskIds.filter((taskId) => taskId !== task.id);
+      let remainingTaskIds = delivery.taskIds.filter((taskId) => taskId !== task.id);
       const deliveryRun = completionDeliveryRun(projection, delivery);
+      // Reading the last result before its wake runs must not strand another
+      // input's pending results. Reuse the still-undelivered slot for that group.
+      if (!remainingTaskIds.length && (deliveryRun === undefined || deliveryRun.status === "queued") &&
+          cohort.disposition === "open" && !projection.thread.archivedAt && !projection.thread.deletedAt) {
+        const pending = projection.subagents.filter(sibling =>
+          sibling.origin === "app_owned" && sibling.runId === parentRun.id && sibling.id !== task.id &&
+          sibling.completionDelivery?.state === "pending" && isTerminalDelegatedTaskStatus(sibling.status) &&
+          (!hasLiveRun({ runs: [parentRun] }) || sibling.completionWake === "always"));
+        remainingTaskIds = nextCompletionTaskIds(pending);
+        for (const sibling of pending) {
+          if (!remainingTaskIds.includes(sibling.id)) continue;
+          yield* emitEvent({
+            type: "subagent.updated", threadId: command.parentThreadId, runId: parentRun.id,
+            nodeId: sibling.id, driver: sibling.driver, providerInstanceId: sibling.providerInstanceId,
+            occurredAt: now,
+            payload: { ...sibling, completionDelivery: { state: "claimed", observedByRunId: null } },
+          });
+        }
+      }
       const clearDelivery =
         remainingTaskIds.length === 0 &&
         (deliveryRun === undefined || deliveryRun.status === "queued");
@@ -483,6 +503,14 @@ export function createOrchestratorDelegatedCompletion(deps: OrchestratorQueue) {
     const delivery = cohort?.delivery ?? null;
     const deliveryRun = completionDeliveryRun(input.parentProjection, delivery);
     if (delivery !== null) {
+      if (delivery.taskIds.length && input.parentProjection.subagents.find(
+        sibling => sibling.id === delivery.taskIds[0],
+      )?.workerInputId !== input.task.workerInputId) {
+        return {
+          task: { ...input.updatedTask, completionDelivery: { state: "pending" as const, observedByRunId: null } },
+          parentRun: undefined, message: undefined, offer: false,
+        };
+      }
       if (deliveryRun?.status === "queued" && deliveryRun.userMessageId === delivery?.messageId) {
         const taskIds = Array.from(new Set([...delivery.taskIds, input.task.id]));
         const message = completionDeliveryMessage(input.parentProjection, delivery);
@@ -996,7 +1024,7 @@ export function createOrchestratorDelegatedCompletion(deps: OrchestratorQueue) {
           observedByRunId: null,
         });
       }
-      const pendingTaskIds = projection.subagents
+      const pendingTaskIds = nextCompletionTaskIds(projection.subagents
         .filter(
           (task) =>
             task.origin === "app_owned" &&
@@ -1004,8 +1032,7 @@ export function createOrchestratorDelegatedCompletion(deps: OrchestratorQueue) {
             isTerminalDelegatedTaskStatus(task.status) &&
             (task.completionDelivery?.state === "pending" ||
               nextTaskStates.get(task.id)?.state === "pending"),
-        )
-        .map((task) => task.id);
+        ));
       const canReserveFollowUp =
         cohort.disposition === "open" &&
         projection.thread.archivedAt === null &&

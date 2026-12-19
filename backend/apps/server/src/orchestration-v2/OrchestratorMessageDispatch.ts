@@ -3348,6 +3348,29 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
           cause: "The predecessor must be a completed delegated task in this thread.",
         });
       }
+      if (command.workerDelivery?.kind === "integration") {
+        // Claim the inputs inside the existing serialized parent dispatch. Two agents
+        // can finish the Git checks concurrently, even with distinct request IDs.
+        const inputs = new Set(command.workerDelivery.inputs.map(part => part.taskId));
+        const owner = parentProjection.subagents.find(task =>
+          task.origin === "app_owned" && task.workerDelivery?.kind === "integration" &&
+          !["cancelled", "interrupted", "failed"].includes(task.status) &&
+          task.workerDelivery.inputs.some(part => inputs.has(part.taskId)));
+        if (owner) return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Already assigned to integration worker ${owner.childThreadId} (task ${owner.id}). Continue that owner for the combined PR.`,
+        });
+        const parts = parentProjection.subagents.filter(task => inputs.has(task.id) &&
+          task.origin === "app_owned" && task.childThreadId && task.status === "completed");
+        if (parts.length !== command.workerDelivery.inputs.length ||
+            new Set(parts.map(task => task.childThreadId)).size !== parts.length)
+          return yield* new OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Integration needs distinct completed workers owned by this thread.",
+          });
+      }
       const parentNode = parentProjection.nodes.find(
         (candidate) => candidate.id === command.parentNodeId,
       );
@@ -3421,6 +3444,8 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         providerInstanceId: command.modelSelection.instanceId,
         providerThreadId: null,
         childThreadId,
+        ...(command.workerInputId ? { workerInputId: command.workerInputId } : {}),
+        ...(command.workerDelivery ? { workerDelivery: command.workerDelivery } : {}),
         ...(command.predecessorTaskId === undefined
           ? {}
           : { predecessorTaskId: command.predecessorTaskId }),
@@ -3528,8 +3553,12 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         messageId: childMessageId,
         text: command.task,
         attachments: command.attachments ?? [],
-        ...(command.workerReference ? {
-          context: { version: 1 as const, records: [], totWorkerReference: command.workerReference },
+        ...(command.workerReference || command.workerDelivery ? {
+          context: {
+            version: 1 as const, records: [],
+            ...(command.workerReference ? { totWorkerReference: command.workerReference } : {}),
+            ...(command.workerDelivery ? { totWorkerDelivery: command.workerDelivery } : {}),
+          },
         } : {}),
         modelSelection: command.modelSelection,
         dispatchMode:
@@ -3682,6 +3711,9 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
     const task: OrchestrationV2Subagent = {
       ...original,
+      // A recovery continues the original assignment. A new follow-up can have a
+      // different owner even when both requests steered the same parent turn.
+      workerInputId: recoverySource ? original.workerInputId : command.workerInputId,
       createdBy: command.createdBy,
       driver: adapter.driver,
       id: taskId,
