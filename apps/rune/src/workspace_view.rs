@@ -903,19 +903,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
     }
     let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
-    let foreground = if s.show_review { c.text } else { c.secondary };
-    let waiting = s.review.waiting();
-    let mut reviews = utility("open-review", "Review", c)
-        .min_h(row_h)
-        .label(if waiting > 0 { format!("Review, {waiting} waiting") } else { "Review".to_owned() })
-        .on_press(State::open_review)
-        .child(rail_mark(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., foreground)))
-        .child(label("Review", if s.show_review { NAV } else { NAV_ITEM }, foreground).grow(1.));
-    if waiting > 0 {
-        reviews = reviews.child(row().key("sidebar-review-count").h(18.).min_w(18.).px(5.).center().radius(9.)
-            .fill(c.accent).a11y_hidden().child(label(&waiting.to_string(), BADGE, c.card)));
-    }
-    nav = nav.child(primary.child(if s.show_review { rail_selected(reviews, c) } else { reviews }));
+    nav = nav.child(primary);
 
     let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
         .gap(3.).items_center()
@@ -970,6 +958,16 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             );
         if selected && !matches!(s.page, Page::Project(_)) {
             item = rail_selected(item, c);
+        }
+        if let Some(id) = p.project_id.as_deref() {
+            let count = s.review.pending(Some(id)).count();
+            if count > 0 {
+                let hint = format!("{count} awaiting review");
+                item = item.child(row().key(format!("sidebar-review/{}", p.id))
+                    .h(18.).min_w(18.).px(5.).center().radius(9.).fill(c.waiting_bg)
+                    .role("image").label(&hint).help(&hint)
+                    .child(label(&count.to_string(), BADGE, c.waiting)));
+            }
         }
         let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
         let slot_key = format!("sidebar-status/{}", p.id);
@@ -3612,6 +3610,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).items_center().child(col().w(column).child(status)));
     }
 
+    if !compact && let Some(reviews) = review::chat_requests(s, project, &c) {
+        body = body.child(col().w_full().px(margin).pt(6.).items_center().child(reviews.max_w(column)));
+    }
     // Open questions and approvals for this conversation, pinned above the composer.
     let environment_id = &s.catalog.environment_id;
     let thread_scope = |thread_id: String| DrawerScope::Thread {
