@@ -5887,6 +5887,7 @@ dependencies = [
  "browse-cdp",
  "browse-core",
  "browse-page",
+ "browser-extensions",
  "browser-pane",
  "cc",
  "cpal",

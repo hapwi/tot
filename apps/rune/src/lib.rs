@@ -4,6 +4,8 @@ mod appearance;
 pub mod performance;
 mod browser;
 mod browser_engine;
+#[cfg(feature = "chromium")]
+pub(crate) mod browser_extensions;
 #[cfg(target_os = "linux")]
 mod gtk_host;
 mod decisions;

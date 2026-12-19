@@ -7,7 +7,7 @@ publish = false
 [features]
 default = ["chromium"]
 bundled-desktop = []
-chromium = ["dep:browser-pane", "dep:rustls", "dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]
+chromium = ["dep:browser-pane", "dep:browser-extensions", "dep:rustls", "dep:anyhow", "dep:async-trait", "dep:browse-cdp", "dep:browse-core", "dep:browse-page", "dep:png"]
 
 # Xcode requests a static library explicitly. Desktop binaries only need the rlib.
 [profile.dev]
@@ -38,6 +38,7 @@ aec3 = { version = "0.5", default-features = false }
 wry = { version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
 raw-window-handle = "0.6"
 browser-pane = { path = "../../vendor/browser-pane", optional = true, features = ["engine"] }
+browser-extensions = { git = "https://github.com/anomalyco/opencode-rune", rev = "9f6f5a5cfb01d7f0dcb0d0c52968957459e84457", optional = true }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
 
 
