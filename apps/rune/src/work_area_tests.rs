@@ -339,6 +339,7 @@ fn fixture_pr(status: &str) -> serde_json::Value {
     json!({
         "number":17,"title":"Improve the header","url":"https://github.com/tot-fixture/demo/pull/17",
         "repository":"tot-fixture/demo","status":status,"body":"Keep the header compact.",
+        "updatedAt":"2026-12-17T08:00:00Z",
         "author":{"login":"developer","name":"Developer","bot":false},"headBranch":"fix/header","baseBranch":"main",
         "headSha":FIXTURE_HEAD,"changedFiles":1,"additions":1,"deletions":1,
         "files":[{"path":"src/lib.rs","additions":1,"deletions":1}],
@@ -1900,7 +1901,7 @@ fn a_new_tab_keeps_discovering_live_pages_without_redrawing_unchanged_lists() {
 }
 
 #[test]
-fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
+fn project_chat_pull_requests_keep_the_conversation_and_draft() {
     let server = MockWorkbenchServer::start(false);
     for (width, rail_hidden, embedded) in [
         (1240., false, false), (1240., true, false), (900., true, false),
@@ -1933,6 +1934,24 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
         assert!(x > left + header_width / 2.);
         assert!(on(&rt, "transcript"));
         click_app(&mut rt, "project-pulls-open");
+        if !embedded {
+            wait_until(&mut rt.state.work_area_state, &rt.state.catalog, |wa| {
+                matches!(wa.active_tab().map(|tab| &tab.kind), Some(WorkTabKind::Project(p))
+                    if p.pulls_only && p.extra.pulls.shown().is_some())
+            });
+            rt.invalidate();
+            settle_app(&mut rt);
+            assert!(on(&rt, "pull-17") && rt.state.work_area);
+            assert!(!on(&rt, "project-pulls-pane"));
+            if width >= crate::work_area::Bench::SPLIT_MIN_WINDOW {
+                assert!(rt.state.work_area_state.bench.split() && on(&rt, "transcript"), "{width}");
+                if !rail_hidden { crate::tests::capture_surface(&mut rt, "project-prs", width as u32, 820); }
+            }
+            assert_eq!(rt.state.page, channel);
+            rt.state.close_work_area();
+            assert_eq!(rt.state.editor.text, "Unsent project message");
+            continue;
+        }
         rt.state.work_area_state.refresh_visible_pulls(true, false, Instant::now());
         wait_until(&mut rt.state.work_area_state, &rt.state.catalog, |wa| {
             wa.inset_pull_project().is_some_and(|(_, p)| p.extra.pulls.shown().is_some())
@@ -1964,14 +1983,43 @@ fn project_chat_pull_requests_open_inset_and_return_to_the_same_draft() {
         assert_eq!(back.label.as_deref(), Some("Back to messages"));
         assert!(back.focusable && back.focused);
         assert_eq!(back_h, if width < 720. { 44. } else { 28. });
-        if embedded {
-            click_app(&mut rt, "project-pulls-back");
-        } else {
-            rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
-            settle_app(&mut rt);
-        }
+        click_app(&mut rt, "project-pulls-back");
         assert!(on(&rt, "transcript") && !on(&rt, "project-pulls-pane"));
         assert_eq!(rt.presented_focus_key(), Some("project-pulls-open"));
         assert_eq!(rt.state.editor.text, "Unsent project message");
     }
+}
+
+#[test]
+fn linked_pr_opens_only_the_matching_repository_in_the_work_area() {
+    let server = MockWorkbenchServer::start(false);
+    let mut rt = app(1360.);
+    rt.state.catalog = sample_catalog();
+    rt.state.work_area_state = make_state(&server.endpoint);
+    rt.state.open(crate::Page::Project("bot-demo".into()));
+    let link = "https://github.com/tot-fixture/demo/pull/17";
+    assert_eq!(rt.state.route_chat_link(link), crate::ChatLink::InApp);
+    let wa = &mut rt.state.work_area_state;
+    let id = wa.active_tab().unwrap().id;
+    wait_until(wa, &rt.state.catalog, |wa| {
+        matches!(wa.active_tab().map(|tab| &tab.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pull.as_ref().is_some_and(|pull| pull.detail.is_some()))
+    });
+    assert_eq!(wa.take_open_url(), None);
+    rt.invalidate();
+    settle_app(&mut rt);
+    assert!(on(&rt, "transcript") && on(&rt, "pull-detail-17") && on(&rt, "pull-tab-summary"));
+    crate::tests::capture_surface(&mut rt, "linked-pr", 1360, 820);
+    rt.state.work_area_state.pull_comment_edit(id).insert("Unsent");
+    rt.state.route_chat_link("https://github.com/another/project/pull/17");
+    let wa = &mut rt.state.work_area_state;
+    assert_ne!(wa.active_tab().unwrap().id, id);
+    wait_until(wa, &rt.state.catalog, |wa| {
+        matches!(wa.active_tab().map(|tab| &tab.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pull.as_ref().is_some_and(|pull| pull.error.is_some() && pull.detail.is_none()))
+    });
+    rt.state.route_chat_link(link);
+    let wa = &mut rt.state.work_area_state;
+    assert_eq!(wa.active_tab().unwrap().id, id);
+    assert_eq!(wa.pull_comment_edit(id).text, "Unsent");
 }

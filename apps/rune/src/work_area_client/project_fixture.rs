@@ -130,7 +130,7 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
     .iter()
     .all(|header| headers.contains(header));
     let detail = json!({
-        "number":17, "title": if pull_revision == 0 { "Local fixture PR" } else { "Updated fixture PR" },
+        "number":17, "repository":"example/demo", "title": if pull_revision == 0 { "Local fixture PR" } else { "Updated fixture PR" },
         "status": if pull_revision == 0 { "open" } else { "merged" }, "canWrite":true,
         "headSha": if pull_revision == 0 { "fixture-head" } else { "new-head" }, "changedFiles":3,
         "files":[{"path":"src/first.rs","additions":2,"deletions":1},

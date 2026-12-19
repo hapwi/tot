@@ -31,7 +31,7 @@ mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod merge_events;
-mod pull_request_links;
+pub(crate) mod pull_request_links;
 mod worker_activity;
 #[cfg(test)]
 mod worker_activity_fixture;
@@ -2803,7 +2803,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             row().w_full().gap(8.).items_center().child(channels).child(persona_back_button(id, true, &c))
         } else { channels });
     }
-    let compact_actions = header_width < 425.;
+    // Split panes can be only 360 pt wide. Let the project name yield space first.
+    let actions_min_width = if s.embedded || s.confirm_delete_worker.is_some() { 425. } else { 296. };
+    let compact_actions = header_width < actions_min_width;
     let mut worker_actions = in_worker
         .then(|| worker_header::actions(s, project, worker, &c))
         .flatten();
@@ -2830,8 +2832,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             &c,
         );
         let tools = row().gap(8.).items_center()
-            .children(if compact_actions { None } else { worker_actions.take() })
-            .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c, wide_project)));
+            .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c, wide_project)))
+            .children(if compact_actions { None } else { worker_actions.take() });
         header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
             .items_center().child(back).child(el().grow(1.)).child(tools));
     }
@@ -2945,9 +2947,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         heading = heading.child(el().grow(1.));
     }
-    if !compact_actions {
-        heading = heading.children(worker_actions.take().map(El::self_center));
-    }
     let mut tools = row().items_center().gap(1.);
     let mut has_tools = false;
     if !in_worker && let Some(roster) = roster.as_ref() {
@@ -2971,8 +2970,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .no_window_drag().role("button").label("Pull requests").help("Pull requests")
             .focusable(true).press_on_return()
             .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
-                s.work_area_state.open_inset_pulls(&project_id, &title);
-                tx.focus_when_shown("project-pulls-back", false);
+                if s.embedded {
+                    s.work_area_state.open_inset_pulls(&project_id, &title);
+                    tx.focus_when_shown("project-pulls-back", false);
+                } else {
+                    s.show_project_pulls(&project_id, &title, None);
+                    tx.focus_when_shown("pulls-search-input", tx.by_keys());
+                }
             })
             .child(face));
     }

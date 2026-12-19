@@ -460,6 +460,7 @@ fn top_tab_bar<S: 'static>(
             super::work_area::Stop::Tab(i) => {
                 let tab = &wa.tabs[i];
                 let glyph = match &tab.kind {
+                    WorkTabKind::Project(p) if p.pulls_only => &crate::hugeicons::GIT_PULL_REQUEST,
                     WorkTabKind::Project(_) => &ICON_FOLDER,
                     WorkTabKind::File(_) | WorkTabKind::Record(_) => &ICON_FILE,
                     WorkTabKind::Context(_) => &icons::USAGE,
@@ -829,6 +830,11 @@ fn project_view<S: 'static>(
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
+    if p.pulls_only {
+        return project_tools::pull_requests_view(
+            tab_id, p, wa.capabilities.as_ref().is_none_or(|caps| caps.pull_requests), c, narrow, get_mut,
+        );
+    }
     let mut project_info = row().w_full().flex_wrap().gap(6.).items_center()
         .child(chip_button("work-area-project-picker-btn", &p.project_title, false, c,
             move |s: &mut S| get_mut(s).open_picker(PickerKind::Project))

@@ -495,7 +495,8 @@ fn status_tone(status: &str, c: &Colors) -> Color {
     match status {
         "needs-review" | "updated" => c.accent,
         "changes-requested" => c.paused,
-        "merging" | "merged" => c.working,
+        "merging" => c.working,
+        "merged" | "closed" | "draft" => crate::work_area_project::view::status_color(status, c),
         _ => c.muted,
     }
 }

@@ -473,8 +473,35 @@ mod tests {
     }
 
     #[test]
+    fn worker_actions_share_the_navigation_row_beside_a_work_area() {
+        for width in [1140., 1230.] {
+            let mut s = fixture(false);
+            s.work_area = true;
+            s.catalog.project_bots[0].name = "Project with a particularly long name".into();
+            let worker = &mut s.catalog.project_bots[0].workers[0];
+            worker.title = "Fix overlapping booking rows".into();
+            worker.run.model = Some("6.3 Astra".into());
+            worker.run.reasoning_label = Some("Medium".into());
+            worker.run.timing = serde_json::from_value(json!({"startMs":0, "endMs":55000})).unwrap();
+            let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+            settle(&mut rt);
+            let [px, _, pw, _] = find(&rt, "conversation-pane").unwrap();
+            assert!(rt.state.work_area_state.bench.split() && (360.0..=440.).contains(&pw), "{pw}");
+            let [_, title_y, _, _] = find(&rt, "conversation-title").unwrap();
+            let mut right = px;
+            for key in ["open-project", "open-team", "stop-turn", "worker-header-delete"] {
+                let [x, y, w, h] = find(&rt, key).unwrap();
+                assert!(x >= right && w > 0. && x + w < px + pw && y + h <= title_y,
+                    "{key} at {x} × {y}, {w} × {h}, in pane {px} + {pw}");
+                right = x + w;
+            }
+            crate::tests::capture_surface(&mut rt, &format!("worker-split-{width}"), width as u32, 760);
+        }
+    }
+
+    #[test]
     fn worker_progress_and_header_actions_share_a_readable_keyboard_path() {
-        for (width, embedded) in [(320., true), (360., true), (390., false), (1270., false), (1420., false)] {
+        for (width, embedded) in [(320., true), (360., true), (390., false), (850., false), (1270., false), (1420., false)] {
             let mut s = fixture(embedded);
             s.sidebar = width == 1270.;
             let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
@@ -483,7 +510,7 @@ mod tests {
             let [dx, dy, dw, dh] = find(&rt, "worker-header-delete").unwrap();
             assert!((sy - dy).abs() < 1. && (sh - dh).abs() < 1.);
             assert!(sx + sw <= dx && dx + dw < width);
-            let [tx, ty, tw, _] = find(&rt, "conversation-title").unwrap();
+            let [tx, _, tw, _] = find(&rt, "conversation-title").unwrap();
             let [_, my, _, mh] = find(&rt, "conversation-meta").unwrap();
             let [ax, _, aw, _] = find(&rt, "worker-header-actions").unwrap();
             let [px, _, pw, _] = find(&rt, "conversation-pane").unwrap();
@@ -499,18 +526,15 @@ mod tests {
                     assert!(element.rect[2] >= 44. && element.rect[3] >= 44.);
                 }
             }
-            if width < 425. {
+            if embedded {
                 assert!(
                     tw >= 110. && sy >= my + mh && (ax - tx).abs() <= 1.,
                     "{width}: compact actions should align under the title, title x {tx}, actions x {ax}"
                 );
             } else {
-                let center = (ty + my + mh) / 2.;
-                assert!(
-                    (sy + sh / 2. - center).abs() <= 2.,
-                    "{width}: action center {} differs from title and metadata center {center}",
-                    sy + sh / 2.
-                );
+                let [wx, wy, ww, wh] = find(&rt, "open-team").unwrap();
+                assert!(wx + ww <= ax, "{width}: Workers should precede Stop and Delete");
+                assert!((sy + sh / 2. - (wy + wh / 2.)).abs() <= 1., "{width}: header controls should align");
             }
             let [x, y, w, _] = find(&rt, GROUP).unwrap();
             assert!(x >= 0. && x + w <= width);
@@ -565,6 +589,11 @@ mod tests {
                 1
             );
             assert!(find(&rt, "stop-turn").is_none());
+            if !embedded {
+                let [wx, _, ww, _] = find(&rt, "open-team").unwrap();
+                let [dx, _, _, _] = find(&rt, "worker-header-delete").unwrap();
+                assert!(wx + ww <= dx, "{width}: Workers should stay left of Delete after completion");
+            }
 
             let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
             { let l = group.label.unwrap(); assert!(l.ends_with("Ran 16 commands · 1 search · 1 failed"), "{l}"); }
