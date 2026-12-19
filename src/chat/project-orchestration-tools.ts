@@ -16,7 +16,7 @@ const clientRequestId = {
 };
 
 export const projectDelegateDescription =
-  `Start a worker owned by this project. Omit target to use the saved worker model unless the user explicitly requested a different provider or model. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git writers default to separate worktrees from the refreshed origin default (cached when offline) or the assigned local commit. Use worktreeBase to fetch an exact remote branch or select a local branch or commit. Shared is for work that must use that checkout, including required uncommitted source. Keep unfinished work with its owner. Start fresh after merge. Before integration refresh the default branch, reconcile any drift in the worker checkout and recheck the result. Use predecessorTaskId for distinct dependent work or an authorized replacement and integrationTaskIds only to combine independent committed results. Use a stable clientRequestId. Describe the outcome, relevant files and checks. Do not copy the parent conversation, routine workflow instructions or full tool output. Results return automatically.`;
+  `Start one worker in this project. Launch independent tasks in parallel with distinct clientRequestIds. Retry an uncertain send with the same ID and arguments. Omit target for the saved worker model. For a requested change, choose a runnable providerInstanceId, model and options from orchestrator_capabilities. ${briefingGuidance} Use research or review for read-only work and implementation for authorized edits. Git writers default to separate worktrees from the refreshed origin default (cached when offline) or the assigned local commit. Use worktreeBase for an exact origin branch, local branch or commit. Shared is for work that needs that checkout or uncommitted source. Keep unfinished work with its owner. Start fresh after merge. Before integration refresh the default branch, reconcile drift in the worker checkout and recheck the result. Use predecessorTaskId for distinct dependent work or an authorized replacement. For independent parts of one PR launch writers with forIntegration:true, then pass their reviewed task IDs together in integrationTaskIds to one owner for conflict resolution, checks and PR delivery. Describe the outcome, relevant files and checks. Omit the parent conversation and full tool output. Results return automatically.`;
 
 export const workerReferences = {
   attachmentNames: {
@@ -76,9 +76,12 @@ export const projectOrchestrationTools: readonly McpTool[] = [
       userEvidence,
       ...workerReferences,
       predecessorTaskId: string,
+      forIntegration: { type: "boolean", description: "Check and commit this part locally in an isolated worktree. One integration worker will own the combined PR." },
       integrationTaskIds: { type: "array", items: string, minItems: 2, maxItems: 8 },
       mode: choices("async"),
-      clientRequestId: string,
+      clientRequestId,
+      runtimeMode: choices("inherit", "approval-required", "auto-accept-edits", "auto", "full-access"),
+      interactionMode: choices("inherit", "default", "plan"),
       target: object({
         driverKind: string,
         providerInstanceId: string,

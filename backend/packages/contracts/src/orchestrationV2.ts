@@ -353,7 +353,21 @@ export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
 );
 export type OrchestrationV2LimitRecoveryUpdate = typeof OrchestrationV2LimitRecoveryUpdate.Type;
 
+// Bound once by native delegation. A retry, continuation or provider change must
+// use the original inputs, even if the component branches have since advanced.
+const WorkerCommit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+export const TotWorkerDelivery = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("integration-input") }),
+  Schema.Struct({
+    kind: Schema.Literal("integration"),
+    base: WorkerCommit,
+    inputs: Schema.Array(Schema.Struct({ taskId: NodeId, sha: WorkerCommit }))
+      .check(Schema.isMinLength(2), Schema.isMaxLength(8)),
+  }),
+]);
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  workerDelivery: Schema.optionalKey(TotWorkerDelivery),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -740,6 +754,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   providerThreadId: Schema.NullOr(ProviderThreadId),
   childThreadId: Schema.NullOr(ThreadId),
   predecessorTaskId: Schema.optionalKey(NodeId),
+  workerInputId: Schema.optional(MessageId),
+  workerDelivery: Schema.optionalKey(TotWorkerDelivery),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
@@ -2832,6 +2848,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    workerInputId: Schema.optional(MessageId),
     notification: Schema.optional(OrchestrationV2Notification),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -3030,6 +3047,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     workerReference: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64_000))),
+    workerDelivery: Schema.optionalKey(TotWorkerDelivery),
+    workerInputId: Schema.optional(MessageId),
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
     title: Schema.optional(TrimmedNonEmptyString),
     predecessorTaskId: Schema.optionalKey(NodeId),

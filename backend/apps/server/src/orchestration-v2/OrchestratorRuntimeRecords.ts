@@ -27,6 +27,7 @@ import type { OrchestratorMessageDispatch } from "./OrchestratorMessageDispatch.
 import {
   hasLiveRun,
   isTerminalDelegatedTaskStatus,
+  nextCompletionTaskIds,
   providerTurnForRun,
 } from "./OrchestratorModel.ts";
 import { OrchestratorDispatchError, OrchestratorProjectionError } from "./OrchestratorErrors.ts";
@@ -910,7 +911,7 @@ export function createOrchestratorRuntimeRecords(deps: OrchestratorMessageDispat
     const parentIsLive = hasLiveRun({ runs: [parentRun] });
     const pendingTaskIds =
       projection.thread.archivedAt === null && projection.thread.deletedAt === null
-        ? projection.subagents
+        ? nextCompletionTaskIds(projection.subagents
             .filter(
               (task) =>
                 task.origin === "app_owned" &&
@@ -918,8 +919,7 @@ export function createOrchestratorRuntimeRecords(deps: OrchestratorMessageDispat
                 task.completionDelivery?.state === "pending" &&
                 isTerminalDelegatedTaskStatus(task.status) &&
                 (!parentIsLive || task.completionWake === "always"),
-            )
-            .map((task) => task.id)
+            ))
         : [];
     const nextDelivery =
       pendingTaskIds.length === 0

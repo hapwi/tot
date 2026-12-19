@@ -218,3 +218,80 @@ test("a worker PR uses its exact published commit and reconciles an uncertain cr
   assert.equal(retry.created, false);
   assert.equal(creates, 1, "both attempts reconcile to one PR");
 });
+
+test("one combined PR requires the checked base and both worker commits after conflict resolution", async (t) => {
+  const [{ execFileSync }, { mkdtempSync, rmSync, writeFileSync, readFileSync }, { tmpdir }, { join }] = await Promise.all([
+    import("node:child_process"), import("node:fs"), import("node:os"), import("node:path"),
+  ]);
+  const directory = mkdtempSync(join(tmpdir(), "tot-pr-integration-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const root = join(directory, "project");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  git(directory, "init", "-q", "-b", "main", root);
+  git(root, "config", "user.name", "Fixture");
+  git(root, "config", "user.email", "test@example.invalid");
+  const edit = (cwd: string, value: string) => {
+    writeFileSync(join(cwd, "shared"), value);
+    git(cwd, "add", "shared");
+    git(cwd, "commit", "-qm", "Checked " + value);
+    return git(cwd, "rev-parse", "HEAD");
+  };
+  const base = edit(root, "base");
+  const branch = (name: string) => {
+    const cwd = join(directory, name);
+    git(root, "worktree", "add", "-b", name, cwd, base);
+    return cwd;
+  };
+  const left = edit(branch("left"), "first");
+  const right = edit(branch("right"), "second");
+  const checkout = branch("combined");
+  writeFileSync(join(root, "shared"), "unrelated draft");
+  const localStore = {
+    get: (key: string) => key === "discovery"
+      ? { environmentId: "local", projects: [{ id: "test", workspaceRoot: root }] }
+      : store.get(key),
+  } as ReaderStore;
+  let published = left;
+  let creates = 0;
+  const client = new GitHubPullRequests(localStore, async args => {
+    if (args[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r", viewerPermission: "WRITE" });
+    if (args[0] === "api") return JSON.stringify({ object: { sha: published } });
+    if (args[1] === "list") return JSON.stringify(creates ? [{
+      number: 8, url: "https://github.com/o/r/pull/8", headRefOid: published,
+      headRefName: "combined", baseRefName: "main", isCrossRepository: false,
+    }] : []);
+    assert.equal(args[1], "create");
+    assert.equal(args[args.indexOf("--head") + 1], "combined");
+    creates++;
+    return "https://github.com/o/r/pull/8";
+  });
+  const open = () => client.openWorkerPullRequest({
+    projectId: "test", repository: "o/r", worktreePath: checkout, title: "Combined update",
+    base: "main", body: "Checked both changes", headSha: published,
+    integrationCommits: [base, left, right], assignedBranch: "combined",
+  }, async () => {});
+  git(checkout, "merge", "--ff-only", left);
+  await assert.rejects(open(), /Merge the exact inputs/);
+  assert.throws(() => git(checkout, "merge", "--no-edit", right));
+  assert.match(git(checkout, "status", "--porcelain"), /UU shared/);
+  await assert.rejects(open(), /Resolve remaining conflicts/);
+  assert.equal(creates, 0);
+  published = edit(checkout, "first and second");
+  const refresh = branch("refresh");
+  const updatedBase = edit(refresh, "late base change");
+  assert.throws(() => git(checkout, "merge", "--no-edit", updatedBase));
+  git(checkout, "restore", "--source=HEAD", "--staged", "--worktree", "shared");
+  assert.equal(git(checkout, "status", "--porcelain"), "");
+  await assert.rejects(open(), /Resolve remaining conflicts/);
+  assert.equal(creates, 0);
+  published = edit(checkout, "first and second with late base change");
+  const result = await open();
+  assert.equal(result.url, "https://github.com/o/r/pull/8");
+  assert.equal((await open()).created, false);
+  assert.equal(creates, 1);
+  assert.equal(git(root, "rev-parse", "HEAD"), base);
+  assert.equal(readFileSync(join(root, "shared"), "utf8"), "unrelated draft");
+  assert.equal(git(root, "rev-parse", "left"), left);
+  assert.equal(git(root, "rev-parse", "right"), right);
+});

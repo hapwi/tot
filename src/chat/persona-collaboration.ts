@@ -207,8 +207,10 @@ export class PersonaCollaboration {
     const exact = { environmentId, threadId: thread.id };
     const runBinding = actingFor(this.chat.store, { ...exact, runId: run.id });
     // A project bot's launch receipt binds the child thread before its first run is projected.
-    const initial = run.delegatedTaskId ? actingFor(this.chat.store, exact) : null;
-    const binding = runBinding ?? (initial?.route === "child" && initial.taskId === run.delegatedTaskId ? initial : null);
+    const taskId = run.delegatedTaskId ??
+      (run.ordinal === 1 && thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : undefined);
+    const initial = taskId ? actingFor(this.chat.store, exact) : null;
+    const binding = runBinding ?? (initial?.route === "child" && initial.taskId === taskId ? initial : null);
     if (!binding || binding.stopped || !["worker", "child"].includes(binding.route) ||
         binding.projectId !== thread.projectId || continuationGate(this.chat.store, binding.originId))
       return null;

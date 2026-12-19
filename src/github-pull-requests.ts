@@ -540,6 +540,8 @@ export class GitHubPullRequests {
     headSha: string;
     base?: string;
     draft?: boolean;
+    integrationCommits?: readonly string[];
+    assignedBranch?: string | null;
   }, guard: () => Promise<void>) {
     const git = promisify(execFile);
     const checkBranch = (branch: string) => {
@@ -566,6 +568,24 @@ export class GitHubPullRequests {
       const checked = await git("git", ["branch", "--show-current"], { cwd: checkout, timeout: 4000 });
       if (current.stdout.trim() !== input.headSha || checked.stdout.trim() !== branch)
         throw new GitHubError("The worker branch moved. Check its new head before retrying.", 409);
+      if (input.integrationCommits) {
+        if (checkout === root || input.assignedBranch !== branch)
+          throw new GitHubError("Return to the assigned integration worktree and branch before opening the PR.", 409);
+        const options = { cwd: checkout, timeout: 4000 };
+        // A staged "keep ours" resolution can have a clean index while a merge
+        // is still in progress. The checked head must be the completed merge.
+        const merging = await git("git", ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], options)
+          .then(() => true, error => { if (error.code !== 1) throw error; return false; });
+        if (merging || (await git("git", ["status", "--porcelain"], options)).stdout.trim())
+          throw new GitHubError("Resolve remaining conflicts and commit the checked integration before opening the PR.", 409);
+        for (const commit of input.integrationCommits) {
+          try {
+            await git("git", ["--no-replace-objects", "merge-base", "--is-ancestor", commit, input.headSha], options);
+          } catch {
+            throw new GitHubError(`Cannot verify ${commit} in this integration. Merge the exact inputs, resolve conflicts, and recheck the combined branch.`, 409);
+          }
+        }
+      }
     };
     await verifyHead();
     const base = checkBranch(input.base ?? text(object(object(JSON.parse(await this.run(
@@ -593,6 +613,7 @@ export class GitHubPullRequests {
     if (existing) {
       if (existing.headSha !== input.headSha)
         throw new GitHubError("An existing PR points at a different commit. Read it before taking action.", 409);
+      await verifyHead();
       return { ...existing, created: false, branch, base };
     }
     const ref = branch.split("/").map(encodeURIComponent).join("/");

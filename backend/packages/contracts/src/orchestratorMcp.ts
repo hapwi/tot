@@ -197,6 +197,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   predecessorTaskId: Schema.optional(NodeId.annotate({
     description: "Project bots only. Start distinct dependent work, or an authorized replacement for an unavailable owner, at a completed child task's verified committed HEAD. For related work with an available owner, use t3_thread_send instead. Omit isolation or use worktree.",
   })),
+  forIntegration: Schema.optional(Schema.Boolean.annotate({
+    description: "Project bots only. Commit this part locally in its own worktree for a combined PR. Give the completed task IDs to one integration worker.",
+  })),
   integrationTaskIds: Schema.optional(Schema.Array(NodeId).check(
     Schema.isMinLength(2),
     Schema.isMaxLength(8),

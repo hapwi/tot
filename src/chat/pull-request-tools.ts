@@ -6,6 +6,8 @@ import { safeMemoryText } from "../personal-memory.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { projectIdentity } from "./specialist-routing.ts";
+import { isRecord } from "../shared/json.ts";
+import type { ChatProjection } from "./contracts.ts";
 
 export const readPullRequestTool: McpTool = {
   name: "tot_pr_read",
@@ -24,7 +26,7 @@ export const readPullRequestTool: McpTool = {
 
 export const createPullRequestTool: McpTool = {
   name: "tot_pr_create",
-  description: "Open or reuse a GitHub PR from your already-pushed, assigned branch and link it to this worker. Open one for checked, committed work unless the request says to keep it local. Never pushes, merges or changes an existing PR. Read the receipt before retrying.",
+  description: "Open or reuse a GitHub PR from your already-pushed, assigned branch and link it to this worker. For combined work only the integration owner opens the PR, after checking the merged result. Respect all delivery holds. Never pushes, merges or changes an existing PR. Read the receipt before retrying.",
   inputSchema: {
     type: "object", additionalProperties: false,
     properties: {
@@ -37,6 +39,24 @@ export const createPullRequestTool: McpTool = {
     required: ["title", "body", "headSha"],
   },
 };
+
+/** The native thread keeps its delivery even when the opening message is paged out.
+ * Later messages and agent-authored PR text cannot replace the required commits. */
+export function projectWorkerDelivery(projection: ChatProjection) {
+  const parent = projection.thread.lineage?.parentThreadId;
+  const delivery = projection.thread.workerDelivery;
+  if (delivery === undefined) return;
+  if (!parent?.startsWith("tot-project-bot:") || projection.thread.lineage.relationshipToParent !== "subagent" ||
+      !isRecord(delivery)) throw new Error("The original worker delivery could not be verified.");
+  if (delivery.kind === "integration-input") return { kind: "integration-input" } as const;
+  if (delivery.kind !== "integration" || !Array.isArray(delivery.inputs) ||
+      delivery.inputs.length < 2 || delivery.inputs.length > 8)
+    throw new Error("The original integration inputs could not be verified.");
+  const commits = [delivery.base, ...delivery.inputs.map(item => isRecord(item) && item.sha)];
+  if (!commits.every((sha): sha is string => typeof sha === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)))
+    throw new Error("The original integration commits could not be verified.");
+  return { kind: "integration", commits } as const;
+}
 
 export type TotPullRequestRef = { projectId: string; host: string; repository: string; number: number };
 

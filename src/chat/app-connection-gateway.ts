@@ -1,7 +1,7 @@
 import { officeTool, runOffice, officeWrite, allowOfficeEdit } from "../office-tool.ts";
 import { workspace as officeWorkspace } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
-import { allowsOpeningPullRequest, createPullRequestTool, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
+import { allowsOpeningPullRequest, createPullRequestTool, projectWorkerDelivery, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { GitHubPullRequests } from "../github-pull-requests.ts";
 import { rememberWorkerPullRequests } from "./result-cards.ts";
 import { projectIdentity } from "./specialist-routing.ts";
@@ -35,6 +35,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
 import { isRecord } from "../shared/json.ts";
 import { consultationToolAllowed, isPersonaConsultationThread, personaCollaborationTool } from "./persona-collaboration.ts";
 import { workerQaWaitTool } from "./project-worker-wait.ts";
+import { checkDelegateTarget, confirmedDelegate, confirmedThreadSend, delegateRequestId, nativeReceipt, nativeTimeout, replayInterrupted } from "./native-delegation.ts";
 
 export const supportsAppConnections = (driver: string) =>
   [
@@ -253,7 +254,8 @@ export async function appConnectionGateway(
           ...workerTools,
           ...(session.projection.thread.projectId ? [projectBoardTool, readPullRequestTool, officeTool] : []),
           ...(session.projection.thread.projectId && session.projection.thread.runtimeMode === "full-access" &&
-            session.projection.thread.interactionMode !== "plan" ? [createPullRequestTool] : []),
+            session.projection.thread.interactionMode !== "plan" &&
+            projectWorkerDelivery(session.projection)?.kind !== "integration-input" ? [createPullRequestTool] : []),
           ...(projectWorker ? [workerQaWaitTool] : []),
           terminalTool,
           sharedSkillTool,
@@ -367,13 +369,19 @@ export async function appConnectionGateway(
             ...scope, linkedUrl: thread.linkedPullRequest?.url ?? thread.branchPullRequest?.url,
           }, current);
         } else {
+          const delivery = projectWorkerDelivery(projection);
+          if (delivery?.kind === "integration-input")
+            throw new Error("This worker contributes a local commit. Return its SHA and checks to the lead for the combined PR.");
           const owner = await chat.nativeMcp.projectRequestOrigin(projection, identity.environmentId, run.id);
           const request = owner && (chat.work(owner.originId)?.request ?? projectBotRequest(chat.store, owner.originId));
           const verify = async () => {
             current();
             const [{ projection: latest, source: provider }] = await Promise.all([currentSession(), native.rpc("ping", {})]);
-            if (!owner || !request || !allowsOpeningPullRequest(request) || owner.projectId !== scope.projectId ||
-                owner.stopped || continuationGate(chat.store, owner.originId) ||
+            const live = await chat.nativeMcp.projectRequestOrigin(latest, identity.environmentId, run.id);
+            if (!owner || !live || !request || !allowsOpeningPullRequest(request) || owner.projectId !== scope.projectId ||
+                live.originId !== owner.originId || live.taskId !== owner.taskId || live.projectId !== scope.projectId ||
+                latest.thread.branch !== thread.branch || chat.store.get(`stopped-run:${run.id}`) ||
+                owner.stopped || live.stopped || continuationGate(chat.store, owner.originId) ||
                 (owner.taskId && continuationGate(chat.store, owner.taskId)) ||
                 latest.thread.projectId !== scope.projectId || latest.thread.runtimeMode !== "full-access" ||
                 latest.thread.interactionMode === "plan" || latest.thread.worktreePath !== thread.worktreePath ||
@@ -396,6 +404,7 @@ export async function appConnectionGateway(
           await verify();
           const receipt = await new GitHubPullRequests(chat.store).openWorkerPullRequest({
             projectId: scope.projectId, repository, worktreePath: thread.worktreePath,
+            ...(delivery ? { integrationCommits: delivery.commits, assignedBranch: thread.branch } : {}),
             title, body: description, headSha,
             ...(typeof base === "string" ? { base } : {}), ...(typeof draft === "boolean" ? { draft } : {}),
           }, verify);
@@ -403,8 +412,15 @@ export async function appConnectionGateway(
           if (!receipt.warning) {
             try {
               await verify();
-              const link = await native.rpc("tools/call", { name: "link_pull_request", arguments: { url: receipt.url } });
-              linked = !link.isError;
+              // Linking the same URL is idempotent. A lost response must never
+              // trigger another PR creation or attach a different request's card.
+              const link = await replayInterrupted(() => native.rpc("tools/call", {
+                name: "link_pull_request", arguments: { url: receipt.url },
+              }), verify);
+              const target = nativeReceipt(link);
+              linked = !link.isError && target?.host === "github.com" && target.number === receipt.number &&
+                typeof target.repository === "string" && target.repository.toLowerCase() === repository.toLowerCase() &&
+                target.url === receipt.url;
               if (linked && owner)
                 rememberWorkerPullRequests(chat.store, { ...scope, threadId: thread.id, workId: owner.originId }, [{
                   host: "github.com", repository, number: receipt.number, url: receipt.url,
@@ -413,7 +429,9 @@ export async function appConnectionGateway(
                 }]);
             } catch { /* Preserve the actual PR receipt if the thread can't be linked. */ }
           }
-          value = { ...receipt, linked, ...(!linked ? { next: "Use the existing PR URL. Do not recreate it." } : {}) };
+          value = { ...receipt, linked, ...(!linked ? {
+            next: "The PR link is unconfirmed. Check this thread and use link_pull_request with the existing URL if needed. Do not recreate it.",
+          } : {}) };
         }
         result = { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
       } else if (name === projectBoardTool.name) {
@@ -638,13 +656,44 @@ export async function appConnectionGateway(
         const session = ownLink ? await currentSession().catch(() => null) : null;
         const run = session?.projection.runs.findLast(row => row.providerThreadId === session.source.id &&
           ["preparing", "starting", "running", "waiting"].includes(row.status));
-        result = await native.rpc("tools/call", params);
+        if (params.name === "delegate_task" || params.name === "t3_thread_send") {
+          localRequest = true;
+          if (params.name === "delegate_task") checkDelegateTarget(params.arguments);
+          const verify = async (expectedRunId?: string) => {
+            const { projection, source } = await currentSession();
+            const run = projection.runs.findLast(item => item.providerThreadId === source.id &&
+              ["preparing", "starting", "running", "waiting"].includes(item.status));
+            if (!run || (expectedRunId && run.id !== expectedRunId) ||
+                projection.thread.deletedAt || projection.thread.archivedAt || projection.thread.settledAt)
+              throw new Error("This worker run ended or was replaced.");
+            const owner = await chat.nativeMcp.projectRequestOrigin(projection, identity.environmentId, run.id);
+            if (!chat.active() || chat.rpc.runtime().environmentId !== identity.environmentId ||
+                chat.store.get(`stopped-run:${run.id}`) ||
+                (!owner && projection.thread.lineage?.rootThreadId?.startsWith("tot-project-bot:")) ||
+                (owner && (owner.stopped || owner.projectId !== projection.thread.projectId ||
+                  chat.store.get(`stop:${owner.originId}`) || continuationGate(chat.store, owner.originId) ||
+                  (owner.taskId && continuationGate(chat.store, owner.taskId)))))
+              throw new Error("This worker's assignment ended, stopped or is held.");
+            return run.id;
+          };
+          const runId = await verify();
+          const forwarded = { ...params.arguments,
+            clientRequestId: params.arguments.clientRequestId ?? delegateRequestId(runId, params.arguments) };
+          const send = () => native.rpc("tools/call", { name: params.name, arguments: forwarded },
+            nativeTimeout(forwarded, params.name));
+          const recheck = async () => { await verify(runId); };
+          result = params.name === "delegate_task"
+            ? await confirmedDelegate(send, recheck)
+            : await confirmedThreadSend(send, recheck, params.arguments.threadId, true);
+        } else {
+          result = await native.rpc("tools/call", params);
+        }
         if (session && run && !result.isError) {
           try {
             const { thread } = session.projection;
             const owner = await chat.nativeMcp.projectRequestOrigin(session.projection, identity.environmentId, run.id);
             if (owner && !owner.stopped && thread.projectId && owner.projectId === thread.projectId) {
-              const receipt = result.structuredContent ?? JSON.parse(result.content?.[0]?.text ?? "null");
+              const receipt = nativeReceipt(result);
               const scope = { environmentId: identity.environmentId, threadId: thread.id,
                 workId: owner.originId, projectId: thread.projectId };
               if (name === "link_pull_request") rememberWorkerPullRequests(chat.store, scope, [receipt]);

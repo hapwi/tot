@@ -42,6 +42,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
@@ -967,7 +968,10 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadRecords: () => Effect.succeed(parentProjection([])),
           }),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({
+            providerInstances: Object.fromEntries(providers.map((provider) =>
+              [provider.instanceId, { driver: provider.driver, enabled: provider.enabled }])),
+          }),
           Layer.mock(ProviderRegistry.ProviderRegistry)({
             getProviders: Effect.sync(() => providers),
           }),
@@ -1055,7 +1059,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
-  it.effect("leaves models the user hid out of the capability catalog", () =>
+  it.effect("advertises the project's provider restrictions and leaves hidden models out", () =>
     Effect.gen(function* () {
       const codex = providerSnapshot({
         instanceId: codexInstanceId,
@@ -1072,6 +1076,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           },
         }),
         ServerSettings.layerTest({
+          projectSettingsOverrides: {
+            [projectId]: { providerInstances: { [codexInstanceId]: { enabled: false } } },
+          },
           providerModelPreferences: {
             [codexInstanceId]: { hiddenModels: ["gpt-5.4-mini", "my-model"], modelOrder: [] },
           },
@@ -1095,6 +1102,9 @@ describe("OrchestratorMcpService provider resolution", () => {
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const capabilities = yield* service.capabilities(scope);
+        assert.isFalse(capabilities.providers[0]?.canRunChildTask);
+        assert.isFalse(capabilities.providers[0]?.canRunCrossProviderChildTask);
+        assert.match(capabilities.providers[0]!.constraints.join(" "), /disabled for this project/);
         assert.deepEqual(
           capabilities.providers[0]?.models.map((model) => model.id),
           ["gpt-5.4", "my-model"],
@@ -1430,6 +1440,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         startedAt: null,
         completedAt: null,
       };
+      let allowDefault = false;
       let delegated = false;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
@@ -1444,7 +1455,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             return Effect.succeed({ ...base, thread: { ...base.thread, id: threadId } });
           },
           isProviderInstanceEnabledForProject: ({ instanceId }) =>
-            Effect.succeed(instanceId !== codexInstanceId),
+            Effect.succeed(allowDefault || instanceId !== codexInstanceId),
           assertProviderInstanceEnabled: ({ projectId, instanceId }) =>
             instanceId === codexInstanceId
               ? Effect.fail(
@@ -1517,19 +1528,32 @@ describe("OrchestratorMcpService provider resolution", () => {
           target: { providerInstanceId: altInstanceId, model: sol },
           clientRequestId: "delegate-project-bot-explicit",
         });
+        allowDefault = true;
+        yield* service.delegateTask(scope, {
+          ...task,
+          target: { driverKind: ProviderDriverKind.make("codex"), model: terra },
+          clientRequestId: "delegate-driver-match-model",
+        });
+        const unavailable = yield* service.delegateTask(scope, {
+          ...task,
+          target: { providerInstanceId: codexInstanceId, model: terra },
+          clientRequestId: "delegate-instance-no-substitution",
+        }).pipe(Effect.flip);
+        assert.equal(unavailable.code, "model_unavailable");
         assert.deepEqual([regular.status, botDefault.status, explicit.status], ["running", "running", "running"]);
         const commands = (yield* Ref.get(dispatched)) as { modelSelection: unknown }[];
         assert.deepEqual(commands.map((command) => command.modelSelection), [
           { instanceId: altInstanceId, model: terra },
           { instanceId: altInstanceId, model: terra },
           { instanceId: altInstanceId, model: sol },
+          { instanceId: altInstanceId, model: terra },
         ]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
 
   it.effect(
-    "retrying an accepted driver-only delegation replays even after the project disables every candidate",
+    "replays an accepted delegation after every candidate is disabled and the catalog goes offline",
     () =>
       Effect.gen(function* () {
         const altInstanceId = ProviderInstanceId.make("codex-alt");
@@ -1583,8 +1607,10 @@ describe("OrchestratorMcpService provider resolution", () => {
                       ),
                 ),
               ),
-            dispatch: (command) =>
-              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+            dispatch: (command) => {
+              task.id = deriveId.delegatedTaskNode(command);
+              task.childThreadId = deriveId.delegatedTaskThread(command);
+              return Ref.update(dispatched, (commands) => [...commands, command]).pipe(
                 Effect.andThen(Ref.set(accepted, true)),
                 Effect.as({
                   sequence: 1,
@@ -1596,9 +1622,11 @@ describe("OrchestratorMcpService provider resolution", () => {
                     },
                   ],
                 } as never),
-              ),
+              );
+            },
           }),
-          providerRegistryLayer([
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Ref.get(everyCandidateDisabled).pipe(Effect.map((offline) => offline ? [] : [
             providerSnapshot({
               instanceId: codexInstanceId,
               driver: ProviderDriverKind.make("codex"),
@@ -1609,7 +1637,8 @@ describe("OrchestratorMcpService provider resolution", () => {
               driver: ProviderDriverKind.make("codex"),
               model: "gpt-5.4",
             }),
-          ]),
+            ])),
+          }),
           adapterRegistryLayer([codexInstanceId, altInstanceId]),
           Layer.mock(ProjectService.ProjectService)({}),
           Layer.mock(SecretRequests.SecretRequests)({}),
@@ -1637,12 +1666,8 @@ describe("OrchestratorMcpService provider resolution", () => {
           });
           assert.equal(retry.status, "running");
 
-          const commands = yield* Ref.get(dispatched);
-          assert.equal(commands.length, 2);
-          const retryCommand = commands[1] as {
-            modelSelection: { instanceId: string; model: string };
-          };
-          assert.equal(retryCommand.modelSelection.instanceId, codexInstanceId);
+          assert.deepEqual(retry, first);
+          assert.equal((yield* Ref.get(dispatched)).length, 1);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );

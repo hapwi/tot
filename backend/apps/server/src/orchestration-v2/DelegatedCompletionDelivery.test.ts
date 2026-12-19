@@ -516,7 +516,8 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       });
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const message = projection.messages.find((item) => item.id === messageId);
-      assert.equal(message?.text, "Worker handoff\n\nProject worker (completed)\n> child finished");
+      assert.equal(message?.text,
+        `Worker handoff\n\nProject worker (completed)\ntaskId ${taskId}, threadId thread:report-worker\n> child finished`);
       assert.deepEqual(message?.delegatedCompletion, completion);
       assert.equal(projection.runs.find((run) => run.userMessageId === messageId)?.status, "queued");
     }),

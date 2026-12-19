@@ -2626,7 +2626,10 @@ it.effect("cancels tracked setup before provider work is released", () =>
       assert.equal((yield* tracker.get(launched.threadId))?.phase, "cancelled");
       const projection = yield* threads.getThreadProjection(launched.threadId);
       assert.equal(projection.runs[0]?.status, "failed");
-      assert.isNull(projection.thread.worktreePath);
+      // Setup already started in the recorded worktree. Keep it for recovery.
+      assert.equal(projection.thread.worktreePath, "/repo-worktrees/feature");
+      assert.equal(harness.removeWorktree.mock.calls.length, 0);
+      assert.isFalse(yield* tracker.cancel(launched.threadId));
       assert.isEmpty(yield* outbox.listByCommandId(CommandId.make(`${input.commandId}:release`)));
     }).pipe(Effect.provide(harness.layer));
   }),

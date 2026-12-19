@@ -25,6 +25,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import type * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -292,6 +293,7 @@ const make = Effect.gen(function* () {
     input: PreparationInput,
     threadId: ThreadId,
     runId: RunId | null,
+    preparationFiber: Fiber.Fiber<unknown, unknown>,
   ) {
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project", threadId)),
@@ -315,7 +317,7 @@ const make = Effect.gen(function* () {
         branch: input.workspaceStrategy.branch ?? null,
         baseRef: input.workspaceStrategy.baseRef,
         stages: ["fetch", "checkout", "setup-script", "agent"],
-        fiber: yield* Effect.fiber,
+        fiber: preparationFiber,
       });
     } else if (reused !== undefined) {
       yield* setupTracker.begin({
@@ -323,7 +325,7 @@ const make = Effect.gen(function* () {
         branch: input.workspaceStrategy.branch ?? null,
         baseRef: reused.baseRef,
         stages: ["setup-script", "agent"],
-        fiber: yield* Effect.fiber,
+        fiber: preparationFiber,
       });
     }
     yield* Effect.gen(function* () {
@@ -769,7 +771,9 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
   ) {
     const preparation = Effect.gen(function* () {
-      const prepare = prepareInBackground(input, threadId, runId);
+      // Cancellation must await the failure receipt and reservation release too.
+      // The inner race's preparation fiber exits before either is durable.
+      const prepare = prepareInBackground(input, threadId, runId, yield* Effect.fiber);
       if (
         runId === null ||
         (input.workspaceStrategy.type !== "worktree" && input.reusedWorktree === undefined)

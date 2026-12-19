@@ -527,12 +527,16 @@ async function assignmentStatus(chat: T3ChatCoordinator, assignment: ProjectBotA
   );
   if (run && chat.store.get(`stopped-run:${run.id}`))
     return { ...base, status: "stopped", runId: run.id };
-  if (!run || ["queued", "preparing", "starting"].includes(run.status))
+  if (!run) return {
+    ...base, status: "unconfirmed",
+    note: "Delivery was recorded, but the recipient run could not be confirmed. Recheck this assignment ID without resending.",
+  };
+  if (["queued", "preparing", "starting"].includes(run.status))
     return {
       ...base,
       status: "queued",
-      ...(run ? { runId: run.id } : {}),
-      ...(run?.queueHeld ? { held: true } : {}),
+      runId: run.id,
+      ...(run.queueHeld ? { held: true } : {}),
       note: assignment.kind === "question" ? "The question is queued in the recipient project. Its answer will return here."
         : "The assignment is in the recipient's queue. No acceptance or worker start is confirmed.",
     };
