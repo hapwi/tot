@@ -2524,7 +2524,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // width is reserved separately so pane reflow, the rail and its toggle share one
         // spring, including mid-flight reversals, with no opacity animation.
         let nav = el().key("rail-slide").w(rail_width).h_full().pl(inset)
-            .child(panel_face(navigation(s, &c, rail_width - inset, false), &c, PANEL_RADIUS, true))
+            .child(navigation(s, &c, rail_width - inset, false))
             .absolute(0., 0.).offset(if rail { 0. } else { -rail_width }, 0.)
             .instant_entrances().paint_contained_self().offset_motion(rail_motion);
         root = root.child(el().key("rail-clip")

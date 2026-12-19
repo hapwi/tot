@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- The desktop sidebar sits directly on the window background while the conversation stays inset.
+
 - Aligned the desktop sidebar and composer controls along the bottom of the window.
 
 - Opening a project no longer moves it up the sidebar. Sent and received messages determine recency within pinned and unpinned projects.
