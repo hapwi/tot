@@ -533,7 +533,10 @@ export class OrchestrationEffectWorkerError extends Schema.TaggedError<Orchestra
 
 const isOrchestrationEffectWorkerError = Schema.is(OrchestrationEffectWorkerError);
 
+type LaneWorker = Pick<OrchestrationEffectWorkerV2Shape, "awaitWork" | "runOnce" | "nextClaimableAt">;
+
 export interface OrchestrationEffectWorkerV2Shape {
+  readonly forLane?: (lane: EffectOutbox.EffectLane) => LaneWorker;
   readonly awaitWork: Effect.Effect<void>;
   readonly runOnce: Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly runRecoveryOnce: Effect.Effect<boolean, OrchestrationEffectWorkerError>;
@@ -660,10 +663,10 @@ export const layerWithOptions = (
           ? requeueClaim(effect, cause)
           : terminalizeClaim(effect, cause);
 
-      const runOnce = (excludeRestartContinuations = false) =>
+      const runOnce = (excludeRestartContinuations = false, lane?: EffectOutbox.EffectLane) =>
         Effect.gen(function* () {
           const claimExit = yield* Effect.exit(
-            outbox.claimNext({ workerId, leaseDurationMs, excludeRestartContinuations }),
+            outbox.claimNext({ workerId, leaseDurationMs, excludeRestartContinuations, ...(lane ? { lane } : {}) }),
           );
           yield* increment(orchestrationEffectClaimsTotal, {
             result: Exit.isFailure(claimExit)
@@ -781,19 +784,18 @@ export const layerWithOptions = (
           ),
         );
 
+      const deadlineError = (cause: EffectOutbox.EffectOutboxError) =>
+        new OrchestrationEffectWorkerError({ operation: "next-claimable", cause });
       return OrchestrationEffectWorkerV2.of({
         awaitWork: outbox.awaitAvailable,
         runOnce: runOnce(),
         runRecoveryOnce: runOnce(true),
-        nextClaimableAt: outbox.nextClaimableAt.pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationEffectWorkerError({
-                operation: "next-claimable",
-                cause,
-              }),
-          ),
-        ),
+        nextClaimableAt: outbox.nextClaimableAt.pipe(Effect.mapError(deadlineError)),
+        forLane: lane => ({
+          awaitWork: outbox.awaitLane(lane),
+          nextClaimableAt: outbox.nextLaneDeadline(lane).pipe(Effect.mapError(deadlineError)),
+          runOnce: runOnce(false, lane),
+        }),
         drain: (maxEffects = Number.MAX_SAFE_INTEGER) =>
           Effect.gen(function* () {
             let completed = 0;
@@ -832,7 +834,7 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       // Post-commit notifications are the low-latency path. `availableAt` is the
       // durable retry schedule, and the long liveness poll only recovers from a
       // missed in-process notification or work inserted by another process.
-      const runWorker = Effect.gen(function* () {
+      const runWorker = (worker: LaneWorker) => Effect.gen(function* () {
         while (true) {
           const outcome = yield* worker.runOnce.pipe(
             Effect.map((worked) => (worked ? ("worked" as const) : ("idle" as const))),
@@ -877,8 +879,14 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
         }
       });
 
+      // Explicit concurrency remains a shared pool for callers that supply a hard total.
+      // Keep the existing four turn slots, reserving one each for the other workloads.
+      const workers = options.concurrency === undefined && worker.forLane
+        ? EffectOutbox.effectLanes.flatMap(lane =>
+            Array.from({ length: lane === "turns" ? concurrency : 1 }, () => worker.forLane!(lane)))
+        : Array.from({ length: concurrency }, () => worker);
       return yield* Effect.all(
-        Array.from({ length: concurrency }, () => runWorker),
+        workers.map(runWorker),
         {
           concurrency: "unbounded",
           discard: true,

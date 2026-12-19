@@ -272,6 +272,7 @@ export interface ProjectionRuntimeResponseContext {
 }
 
 export interface ProjectionRecordFilter {
+  readonly nodeId?: NodeId;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
@@ -521,6 +522,10 @@ export interface ProjectionStoreV2Shape {
     scope: TotOutcomeScope,
     messageIds: ReadonlyArray<MessageId>,
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
+  readonly sumTurnStartHistory: (
+    threadId: ThreadId,
+    cost: (item: OrchestrationV2TurnItem) => number,
+  ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getTurnStartHistory: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,

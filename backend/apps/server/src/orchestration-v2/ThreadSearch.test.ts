@@ -120,6 +120,30 @@ const message = (
 });
 
 it.layer(layerTest)("ThreadSearch", (it) => {
+  it.effect("reindexes finished edits and removes reopened messages from search", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:reindex");
+      const id = ThreadId.make("thread:reindex");
+      yield* createProject(project);
+      yield* projections.apply(thread(id, project));
+      const update = (text: string, streaming = false) =>
+        projections.apply(message(id, "edited", "assistant", text, { streaming }));
+      const count = (query: string) => search.search({ query }).pipe(Effect.map(r => r.matches.length));
+      yield* update("AbcDEF 100%_x");
+      assert.equal(yield* count("abcdef 100%_"), 1);
+      assert.equal(yield* count("abcdef 100_x"), 0);
+      yield* update("new text");
+      assert.equal(yield* count("abcdef"), 0);
+      assert.equal(yield* count("new text"), 1);
+      yield* update("new text", true);
+      assert.equal(yield* count("new text"), 0);
+      yield* update("猫🐈");
+      assert.equal(yield* count("猫🐈"), 1);
+    }),
+  );
+
   it.effect("returns one finished user or assistant match per active thread", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

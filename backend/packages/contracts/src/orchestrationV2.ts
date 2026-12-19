@@ -3355,6 +3355,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   acceptBoundedSnapshot: Schema.optionalKey(Schema.Boolean),
   acceptCompactTurnItems: Schema.optionalKey(Schema.Boolean),
   acceptMinimalSnapshot: Schema.optionalKey(Schema.Boolean),
+  /** Wake a host-owned history reader without sending it transcript payloads. */
+  changesOnly: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -3455,6 +3457,7 @@ const OrchestrationV2UnknownThreadStreamEvent = Schema.Struct({
 );
 
 export const OrchestrationV2ThreadStreamItem = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("changed"), sequence: NonNegativeInt }),
   Schema.Struct({
     kind: Schema.Literal("synchronized"),
   }),

@@ -28,6 +28,7 @@ export class ThreadSearchError extends Schema.TaggedError<ThreadSearchError>()(
 
 const SearchRequest = Schema.Struct({
   pattern: Schema.String,
+  trigram: Schema.NullOr(Schema.String),
   prefilterJson: Schema.Boolean,
   limit: Schema.Int,
 });
@@ -87,10 +88,11 @@ export class ThreadSearch extends Context.Service<
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
+  const indexed = (yield* sql`SELECT 1 FROM sqlite_master WHERE name = 'tot_message_search'`).length > 0;
   const searchRows = SqlSchema.findAll({
     Request: SearchRequest,
     Result: SearchRow,
-    execute: ({ pattern, prefilterJson, limit }) => sql`
+    execute: ({ pattern, trigram, prefilterJson, limit }) => sql`
       WITH candidate AS (
         SELECT
           threads.thread_id,
@@ -109,6 +111,11 @@ export const make = Effect.gen(function* () {
           AND threads.thread_id NOT GLOB 'tot-group:*'
           AND projects.deleted_at IS NULL
           AND messages.streaming = 0
+          ${trigram === null ? sql`` : sql`AND messages.message_id IN (
+            SELECT keys.message_id FROM tot_message_search AS hits
+            JOIN tot_search_keys AS keys ON keys.id = hits.rowid
+            WHERE tot_message_search MATCH ${trigram}
+          )`}
           AND messages.role IN ('user', 'assistant')
           ${prefilterJson ? sql`AND messages.payload_json LIKE ${pattern} ESCAPE '!'` : sql``}
           AND json_extract(messages.payload_json, '$.text') LIKE ${pattern} ESCAPE '!'
@@ -152,13 +159,17 @@ export const make = Effect.gen(function* () {
 
   const search: ThreadSearch["Service"]["search"] = Effect.fn("ThreadSearch.search")(
     function* (input) {
-      // The scan reads every message, so run it on the reader worker rather
-      // than the event loop.
+      // A quoted literal trigram only narrows candidates. Keep LIKE authoritative
+      // for escaping, short terms, Unicode and SQLite builds without FTS5.
+      const token = indexed
+        ? input.query.match(/[A-Za-z0-9]{3}/g)?.slice(0, 6).map(part => `"${part}"`).join(" AND ")
+        : undefined;
       const rows = yield* sql
         .withTransaction(
           searchRows({
             pattern: `%${escapeLikePattern(input.query)}%`,
-            prefilterJson: PLAIN_JSON_ASCII.test(input.query),
+            trigram: token ?? null,
+            prefilterJson: !token && PLAIN_JSON_ASCII.test(input.query),
             limit: input.limit ?? 50,
           }),
         )

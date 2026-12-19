@@ -145,7 +145,8 @@ import { recordReleaseCoverage } from "./release-coverage.ts";
 import { localExecutables, T3Error, TotProjectBackendUnavailable } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
-import { allAgents, currentAgents } from "./agents.ts";
+import { timeHandoffRpc } from "./handoff-timing.ts";
+import { allAgents, currentAgents, type AgentInventory } from "./agents.ts";
 import { PendingInputConnections, readPendingInputCollection } from "./pending-input.ts";
 import type { PendingInputRecord } from "./shared/pending-input.ts";
 import { RoutineScheduler, routineWebhookKind, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
@@ -157,6 +158,7 @@ import { isRetiredTotGroupThread } from "../backend/packages/shared/src/totGroup
 import { Processes } from "./processes.ts";
 import { claudeResetRunner } from "./chat/claude-reset.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
+import { sharedRead } from "./shared-read.ts";
 import { readThreadWindow, type ThreadWindowOptions } from "./thread-window.ts";
 import { asyncAnswerRequestId, questionAnswerPairs } from "./shared/question-answer.ts";
 import { projectIcon } from "./project-icons.ts";
@@ -521,6 +523,7 @@ nativeProvider.actAs = chatProvider.actAs = actAs;
 const personaThreads = new PersonaThreads(chatProvider, actAs);
 const threadUpdateRpc = new T3ChatClient(store);
 const threadUpdates = new ThreadUpdates(threadUpdateRpc);
+const recentPage = sharedRead<Awaited<ReturnType<typeof readThreadWindow>> | false | null>();
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
 // Group chats: the user, Tot, personas and project bots in one room.
@@ -886,10 +889,22 @@ stateFeed = new StateFeed(projector, (frame) => {
   for (const response of clients) writeEvent(response, text);
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
+let idleAgents: { inventory: AgentInventory; revision: number } | undefined;
+function unchangedIdleAgents() {
+  return agentsCache && idleAgents && !connections.remotes.size &&
+    !push.native.liveActivities.tracking() && store.taskReadRevision === idleAgents.revision &&
+    Date.now() - Date.parse(agentsCache.checkedAt) < 30_000 &&
+    workerStream.isCurrentInventory(idleAgents.inventory) && !pendingInputs.view().length;
+}
 async function refreshAgents() {
-  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), async (client) => {
+  if (agentsRequest) return agentsRequest;
+  const revision = store.taskReadRevision;
+  const pending = pendingInputs.view();
+  let primary: AgentInventory | undefined;
+  agentsRequest = allAgents(connections, store, pending, async (client) => {
     if (client === t3) {
       const inventory = await workerStream.agentInventory();
+      primary = inventory;
       const environment = client.connection()?.environmentId;
       if (environment)
         pendingInputs.observeNativeQuestions(environment, inventory.threads
@@ -907,6 +922,9 @@ async function refreshAgents() {
       const remembered = rememberProjectActivity(store, data.projectActivity);
       data.projectActivity = remembered.activity;
       agentsCache = data;
+      idleAgents = primary && !pending.length && !connections.remotes.size &&
+        !data.agents.length && !data.paused.length && !data.unverified.length && !data.errors.length
+        ? { inventory: primary, revision } : undefined;
       if (remembered.changed) actAs.changed();
       notify(["agents"]);
       void pendingInputs.refresh().catch(() => {});
@@ -4131,12 +4149,18 @@ const server = createServer(async (req, res) => {
         if (!threadUpdates.open(nativeEnvironment, threadId, {
           response: res, authorized,
           suggestions: !!nativeOwner && view === "messages" && url.searchParams.get("suggestions") === "1",
-          ...(direct ? { content: { compact: url.searchParams.get("delta") === "1", load: async () => {
-            const page = await read({ recent: true });
-            if (!page || res.destroyed || !authorized() ||
+          ...(direct ? { content: { compact: url.searchParams.get("delta") === "1", load: async (sequence) => {
+            // The engine read uses the host grant. Presentation and device authorization
+            // remain per reader, including when a device is revoked during the read.
+            const credential = client.connection()?.credentialId;
+            const key = JSON.stringify([nativeEnvironment, credential, threadId, thread.projectId, sequence,
+              view, projectConversation, workerProgress, workerMessages, workerDetail, workerProgressRequested]);
+            const page = await recentPage(key, () =>
+              timeHandoffRpc(store, "history.recent", { threadId }, () => read({ recent: true })));
+            if (!page || res.destroyed || !authorized() || client.connection()?.credentialId !== credential ||
                 page.thread.threadId !== threadId || page.thread.projectId !== thread.projectId)
               return null;
-            return present(page);
+            return present(structuredClone(page));
           } } } : {}),
         }))
           return json(res, 503, { error: "Live conversation updates are temporarily at capacity." });
@@ -4348,7 +4372,7 @@ const server = createServer(async (req, res) => {
     );
     if (name === "office.html" || /^static\/(?:worker|docxWorker|xlsxSessionWorker|pptxSessionWorker)-[\w-]+\.js$/.test(name)) res.setHeader("content-security-policy", officePolicy);
     cacheClientAsset(res, path);
-    return sendResponse(req, res, 200, readFileSync(path));
+    return sendResponse(req, res, 200, await readFile(path));
   } catch (error) {
     if (["/auth/callback", "/auth/managed/callback"].includes(url.pathname)) {
       store.set(
@@ -4599,7 +4623,7 @@ const recovery = setInterval(() => {
   void push.poll().catch(() => {});
   if (
     (clients.size || push.native.liveActivities.tracking()) &&
-    connections.clients().some((client) => client.connection())
+    connections.clients().some((client) => client.connection()) && !unchangedIdleAgents()
   )
     void refreshAgents().catch(() => {});
 }, 5000);

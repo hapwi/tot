@@ -1054,6 +1054,32 @@ it.effect("memory shell snapshots scope to one project", () =>
 );
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
+  it.effect("seeks sparse history in both directions and accumulates several context pages", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const id = yield* addRolledBackRecoveryCandidate("deep-history");
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed',
+          payload_json = json_set(payload_json, '$.status', 'completed') WHERE thread_id = ${id}`;
+      yield* sql`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 2300),
+        original AS MATERIALIZED (SELECT * FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${id} AND type IN ('user_message','assistant_message','command_execution') LIMIT 1)
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+        SELECT 'deep-' || n, thread_id, run_id, n*3+100, type, status, updated_at,
+          json_set(payload_json, '$.id', 'deep-' || n, '$.ordinal', n*3+100)
+        FROM seq CROSS JOIN original`;
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${id} AND ordinal < 100`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET ordinal=9000 WHERE turn_item_id='deep-2300'`;
+      assert.equal(yield* store.sumTurnStartHistory(id, () => 1), 2300);
+      const older = yield* store.getTimelinePage(id, { recent: true, beforePosition: 1100, limit: 2 });
+      const newer = yield* store.getTimelinePage(id, { afterPosition: 1097, limit: 2 });
+      assert.equal(older.totalItems, 2300);
+      assert.deepEqual(older.items.map(r => r.sourceItemId), ["deep-1099", "deep-1100"]);
+      assert.deepEqual(newer.items, older.items);
+    }),
+  );
+
   it.effect("pages long mixed worker histories without losing the conversation", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;

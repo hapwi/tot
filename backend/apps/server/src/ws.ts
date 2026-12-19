@@ -114,6 +114,7 @@ import {
 } from "effect/http";
 import { type RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
+import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -704,6 +705,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptBoundedSnapshot?: boolean;
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptMinimalSnapshot?: boolean;
+    readonly changesOnly?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -826,10 +828,16 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             updatedAt: thread.updatedAt,
           },
         };
-        return Stream.concat(
-          Stream.concat(rpcInitialItems([snapshotItem]), completionMarker),
-          eventStreamFrom(snapshotSequence),
-        );
+        const tail: Stream.Stream<OrchestrationV2ThreadStreamItem, OrchestrationV2GetThreadProjectionError> =
+          input.changesOnly === true
+            ? threadManagement.streamStoredEventsFrom({ threadId: input.threadId, afterSequence: snapshotSequence }).pipe(
+                Stream.map(stored => ({ kind: "changed" as const, sequence: stored.sequence })),
+                Stream.mapError(cause => new OrchestrationV2GetThreadProjectionError({
+                  threadId: input.threadId, message: "Failed to follow thread changes", cause,
+                })),
+              )
+            : eventStreamFrom(snapshotSequence);
+        return Stream.concat(Stream.concat(rpcInitialItems([snapshotItem]), completionMarker), tail);
       }
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
@@ -3403,8 +3411,12 @@ export const layer = Layer.unwrap(
             ),
             Effect.forkScoped,
           );
+          // Wrap only the authenticated JSON RPC upgrade, leaving every other socket alone.
+          const rpcRequest: HttpServerRequest.HttpServerRequest = Object.create(request, {
+            upgrade: { value: Effect.map(request.upgrade, withSocketHeartbeat) },
+          });
           // @effect-diagnostics-next-line returnEffectInGen:off
-          return httpEffect;
+          return httpEffect.pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, rpcRequest));
         }).pipe(
           Effect.provide(
             layerWsRpc(

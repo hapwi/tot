@@ -326,3 +326,20 @@ test("legacy live previews are ordered and filtered only on the latest message p
   assert.deepEqual(read(), initial);
   assert.equal(workScans(), 1, "rollback removed the last preview");
 });
+
+test("history seeks across equal timestamps without losing or repeating a message", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-message-seek-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const projector = new StateProjector({ store } as never);
+  for (let i = 0; i < 11; i++)
+    store.put("messages", { id: String(i), role: "user", text: String(i),
+      project_id: "__workspace__", created_at: String(Math.floor(i / 4)) });
+  let page = projector.messages(3);
+  const ids = page.messages.map(m => m.id);
+  while (page.cursor && ids.length < 11) {
+    page = projector.messages(3, page.cursor);
+    ids.unshift(...page.messages.map(m => m.id));
+  }
+  assert.deepEqual(ids, Array.from({ length: 11 }, (_, i) => String(i)));
+});

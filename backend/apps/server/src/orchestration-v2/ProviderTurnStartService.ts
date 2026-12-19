@@ -1091,34 +1091,31 @@ export const layer: Layer.Layer<
         const { nativeInputRunIds, legacyInputRunIds, legacyRecoveredRunIds } = inputRunSets(
           yield* loadFullRunHistory,
         );
-        return sameNativeThread
-          ? (yield* projectionStore.getTurnStartHistory(input.threadId)).reduce((sum, item) => {
-              if (
-                item.runId === run.id ||
-                (item.runId !== null &&
-                  missedRunIds.has(item.runId) &&
-                  !deliveredItemIds.has(item.id)) ||
-                (item.providerThreadId !== providerThread.id && !deliveredItemIds.has(item.id))
-              )
-                return sum;
-              const historical = historicalMessage(item);
-              const nativeAttachments =
-                item.type === "user_message" &&
-                item.providerThreadId === providerThread.id &&
-                item.runId !== null &&
-                (nativeInputRunIds.has(item.runId) ||
-                  (legacyInputRunIds.has(item.runId) &&
-                    !coveredItemIds.has(item.id) &&
-                    !legacyRecoveredRunIds.has(item.runId)))
-                  ? attachmentTokenAllowance(item.attachments)
-                  : 0;
-              return (
-                sum +
-                (historical === null ? 0 : Buffer.byteLength(historical.text)) +
-                nativeAttachments
-              );
-            }, 0)
-          : 0;
+        return yield* projectionStore.sumTurnStartHistory(input.threadId, (item) => {
+          if (
+            item.runId === run.id ||
+            (item.runId !== null &&
+              missedRunIds.has(item.runId) &&
+              !deliveredItemIds.has(item.id)) ||
+            (item.providerThreadId !== providerThread.id && !deliveredItemIds.has(item.id))
+          )
+            return 0;
+          const historical = historicalMessage(item);
+          const nativeAttachments =
+            item.type === "user_message" &&
+            item.providerThreadId === providerThread.id &&
+            item.runId !== null &&
+            (nativeInputRunIds.has(item.runId) ||
+              (legacyInputRunIds.has(item.runId) &&
+                !coveredItemIds.has(item.id) &&
+                !legacyRecoveredRunIds.has(item.runId)))
+              ? attachmentTokenAllowance(item.attachments)
+              : 0;
+          return (
+            (historical === null ? 0 : Buffer.byteLength(historical.text)) +
+            nativeAttachments
+          );
+        });
       });
       const modelContextWindow =
         knownModelWindow ??

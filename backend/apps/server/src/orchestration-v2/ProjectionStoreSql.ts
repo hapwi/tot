@@ -822,7 +822,7 @@ export const makeProjectionStoreSql: Effect.Effect<
         case "message.updated": {
           const payloadJson = yield* encodeMessagePayload(event.payload);
           const payload = parseEncodedPayload(payloadJson);
-          yield* sql`
+          const insert = sql`
             INSERT INTO orchestration_v2_projection_messages (
               message_id,
               thread_id,
@@ -844,7 +844,8 @@ export const makeProjectionStoreSql: Effect.Effect<
               ${stringField(payload, "createdAt")},
               ${stringField(payload, "updatedAt")},
               ${payloadJson}
-            )
+            )`;
+          const fullUpdate = sql`
             ON CONFLICT(message_id)
             DO UPDATE SET
               thread_id = excluded.thread_id,
@@ -856,6 +857,24 @@ export const makeProjectionStoreSql: Effect.Effect<
               updated_at = excluded.updated_at,
               payload_json = excluded.payload_json
           `;
+          // Avoid dirtying indexed columns during streaming. A late identity or status
+          // change rejects the narrow update and falls through to the full upsert.
+          if (event.payload.streaming) {
+            const written = yield* sql`${insert}
+              ON CONFLICT(message_id) DO UPDATE SET
+                updated_at = excluded.updated_at, payload_json = excluded.payload_json
+              WHERE thread_id IS excluded.thread_id
+                AND run_id IS excluded.run_id
+                AND node_id IS excluded.node_id
+                AND role IS excluded.role
+                AND streaming IS excluded.streaming
+                AND created_at IS excluded.created_at
+              RETURNING 1
+            `;
+            if (written.length === 0) yield* sql`${insert} ${fullUpdate}`;
+          } else {
+            yield* sql`${insert} ${fullUpdate}`;
+          }
           break;
         }
         case "plan.updated": {
@@ -893,7 +912,7 @@ export const makeProjectionStoreSql: Effect.Effect<
         case "turn-item.updated": {
           const payloadJson = yield* encodeTurnItemPayload(event.payload);
           const payload = parseEncodedPayload(payloadJson);
-          yield* sql`
+          const insert = sql`
             INSERT INTO orchestration_v2_projection_turn_items (
               turn_item_id,
               thread_id,
@@ -921,7 +940,8 @@ export const makeProjectionStoreSql: Effect.Effect<
               ${event.payload.status},
               ${stringField(payload, "updatedAt")},
               ${payloadJson}
-            )
+            )`;
+          const fullUpdate = sql`
             ON CONFLICT(turn_item_id)
             DO UPDATE SET
               thread_id = excluded.thread_id,
@@ -936,6 +956,27 @@ export const makeProjectionStoreSql: Effect.Effect<
               updated_at = excluded.updated_at,
               payload_json = excluded.payload_json
           `;
+          // Avoid dirtying indexed columns during streaming. A late identity or status
+          // change rejects the narrow update and falls through to the full upsert.
+          if (event.payload.status === "running") {
+            const written = yield* sql`${insert}
+              ON CONFLICT(turn_item_id) DO UPDATE SET
+                updated_at = excluded.updated_at, payload_json = excluded.payload_json
+              WHERE thread_id IS excluded.thread_id
+                AND run_id IS excluded.run_id
+                AND node_id IS excluded.node_id
+                AND provider_thread_id IS excluded.provider_thread_id
+                AND provider_turn_id IS excluded.provider_turn_id
+                AND parent_item_id IS excluded.parent_item_id
+                AND ordinal IS excluded.ordinal
+                AND type IS excluded.type
+                AND status IS excluded.status
+              RETURNING 1
+            `;
+            if (written.length === 0) yield* sql`${insert} ${fullUpdate}`;
+          } else {
+            yield* sql`${insert} ${fullUpdate}`;
+          }
           const item = event.payload;
           const observation = item.attemptFailureSource && nativeAttemptObservation(item, DateTime.formatIso(event.occurredAt));
           if (item.runId !== null && observation) {
@@ -1738,6 +1779,7 @@ export const makeProjectionStoreSql: Effect.Effect<
           SELECT payload_json
           FROM orchestration_v2_projection_nodes AS node ${recentRunIndex("nodes_thread_run_idx")}
           WHERE node.thread_id = ${threadId}
+            ${filter?.nodeId === undefined ? sql`` : sql`AND node.node_id = ${filter.nodeId}`}
             ${inRecentRuns("node.run_id")}
             ${
               filter?.omitSettledLeafNodes === true
@@ -2757,10 +2799,15 @@ export const makeProjectionStoreSql: Effect.Effect<
               ) - ${TURN_START_RECENT_RUNS}
               OR run.status <> 'completed'
               OR run.run_id = ${runId}
-              OR json_array_length(run.payload_json, '$.restartCancelledBackgroundWork') > 0
+              OR run.run_id IN (
+                SELECT run_id FROM orchestration_v2_projection_runs
+                WHERE thread_id = ${threadId}
+                  AND json_array_length(payload_json, '$.restartCancelledBackgroundWork') > 0
+              )
               OR run.run_id IN (
                 SELECT json_extract(payload_json, '$.restartContinuationOfRunId')
                 FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}
+                  AND json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
               )
               OR run.run_id IN (
                 SELECT json_extract(payload_json, '$.targetRunId')
@@ -2769,6 +2816,7 @@ export const makeProjectionStoreSql: Effect.Effect<
             )
             ORDER BY run.ordinal ASC
           `.pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
+          const run = runs.find((candidate) => candidate.id === runId);
           const runIds = encodeIdList(runs.map((source) => source.id));
           const attempts = yield* sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_run_attempts
@@ -2778,7 +2826,7 @@ export const makeProjectionStoreSql: Effect.Effect<
           `.pipe(Effect.flatMap(decodeRows(decodeRunAttemptPayload, threadId)));
           const nodes = yield* sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_nodes
-            WHERE thread_id = ${threadId} AND node_id IN (SELECT json_extract(payload_json, '$.rootNodeId') FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId} AND run_id = ${runId}) ORDER BY node_id ASC
+            WHERE thread_id = ${threadId} AND node_id = ${run?.rootNodeId ?? null}
           `.pipe(Effect.flatMap(decodeRows(decodeNodePayload, threadId)));
           const subagents = yield* sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_subagents
@@ -2827,7 +2875,8 @@ export const makeProjectionStoreSql: Effect.Effect<
           );
           const contextTransfers = yield* sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_context_transfers
-            WHERE source_thread_id = ${threadId} OR target_thread_id = ${threadId} ORDER BY rowid ASC
+            WHERE target_thread_id = ${threadId} AND target_run_id = ${runId}
+              AND type = 'fork' AND status = 'pending' ORDER BY rowid ASC
           `.pipe(Effect.flatMap(decodeRows(decodeContextTransferPayload, threadId)));
           const turnItems = yield* sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_turn_items
@@ -2840,7 +2889,6 @@ export const makeProjectionStoreSql: Effect.Effect<
             WHERE bindings.thread_id = ${threadId}
             ORDER BY sessions.updated_at ASC, sessions.provider_session_id ASC
           `.pipe(Effect.flatMap(decodeRows(decodeProviderSessionPayload, threadId)));
-          const run = runs.find((candidate) => candidate.id === runId);
           const messages = run === undefined ? [] : yield* sql<PayloadRow>`
             SELECT message.payload_json FROM json_each(${encodeIdList(turnStartMessageIds(runs, contextHandoffs, run))}) AS input
             CROSS JOIN orchestration_v2_projection_messages AS message
@@ -2944,6 +2992,28 @@ export const makeProjectionStoreSql: Effect.Effect<
       `;
       return yield* decodeRows(decodeTurnItemPayload, threadId)(rows);
     }).pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
+
+  // Keep only a page of decoded payloads alive while estimating native context.
+  // A single read transaction pins the history across page boundaries.
+  const sumTurnStartHistory: ProjectionStoreV2Shape["sumTurnStartHistory"] = (threadId, cost) =>
+    sql.withTransaction(Effect.gen(function* () {
+      let cursor: { ordinal: number; turn_item_id: string } | undefined;
+      let total = 0;
+      while (true) {
+        const rows: ReadonlyArray<PayloadRow & { ordinal: number; turn_item_id: string }> =
+          yield* sql<PayloadRow & { ordinal: number; turn_item_id: string }>`
+            SELECT ordinal, turn_item_id, payload_json FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId}
+              AND type IN ('user_message','assistant_message','command_execution','error',
+                'run_interrupt_result','file_change','proposed_plan')
+              ${cursor ? sql`AND (ordinal, turn_item_id) > (${cursor.ordinal}, ${cursor.turn_item_id})` : sql``}
+            ORDER BY ordinal, turn_item_id LIMIT 128
+          `;
+        for (const item of yield* decodeRows(decodeTurnItemPayload, threadId)(rows)) total += cost(item);
+        if (rows.length < 128) return total;
+        cursor = rows.at(-1);
+      }
+    })).pipe(NodeSqliteClient.readOnly, Effect.mapError(controlReadError(threadId)));
 
   const getThreadProjection: ProjectionStoreV2Shape["getThreadProjection"] = (threadId) =>
     readProjection(threadId, new Set());
@@ -4767,8 +4837,11 @@ export const makeProjectionStoreSql: Effect.Effect<
       const source = workerMessages
         ? sql`orchestration_v2_projection_turn_items INDEXED BY orchestration_v2_projection_turn_items_transcript_idx`
         : sql`orchestration_v2_projection_turn_items`;
-      const [total] = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
-        FROM ${source} WHERE thread_id = ${threadId} ${messageCandidates}`;
+      const [total] = workerMessages
+        ? yield* sql<{ count: number }>`SELECT COUNT(*) AS count
+            FROM ${source} WHERE thread_id = ${threadId} ${messageCandidates}`
+        : yield* sql<{ count: number }>`SELECT SUM(items) AS count
+            FROM tot_timeline_counts WHERE thread_id = ${threadId}`;
       const totalItems = total?.count ?? 0;
       const end = Math.min(options.beforePosition ?? totalItems, totalItems);
       const start = (options.afterPosition ?? -1) + 1;
@@ -4790,6 +4863,21 @@ export const makeProjectionStoreSql: Effect.Effect<
         worker_reasoning: "summary" | "thinking" | null;
         private_notice: number | null;
       };
+      let skip = descending ? totalItems - end : start;
+      let boundary = sql``;
+      if (!workerMessages && skip >= 1024) {
+        const buckets = yield* sql<{ bucket: number; items: number }>`
+          SELECT bucket, items FROM tot_timeline_counts WHERE thread_id = ${threadId}
+          ORDER BY bucket ${order}`;
+        for (const bucket of buckets) {
+          if (skip < bucket.items) {
+            boundary = descending ? sql`AND ordinal < ${(bucket.bucket + 1) * 1024}`
+              : sql`AND ordinal >= ${bucket.bucket * 1024}`;
+            break;
+          }
+          skip -= bucket.items;
+        }
+      }
       const readIndex = (skip: number, limit: number, cursor?: LocalIndexRow) => sql<LocalIndexRow>`
         SELECT turn_item_id, ordinal, type,
           ${worker || workerMessages ? sql`
@@ -4806,7 +4894,7 @@ export const makeProjectionStoreSql: Effect.Effect<
           ` : sql`NULL AS created_by, NULL AS tool_name, NULL AS native_driver, NULL AS native_id,
             NULL AS worker_reasoning, NULL AS private_notice`}
         FROM ${source} WHERE thread_id = ${threadId} ${messageCandidates}
-        ${cursor ? sql`AND (ordinal, turn_item_id) ${descending ? sql`<` : sql`>`} (${cursor.ordinal}, ${cursor.turn_item_id})` : sql``}
+        ${cursor ? sql`AND (ordinal, turn_item_id) ${descending ? sql`<` : sql`>`} (${cursor.ordinal}, ${cursor.turn_item_id})` : boundary}
         ORDER BY ordinal ${order}, turn_item_id ${order} LIMIT ${limit} OFFSET ${skip}`;
       let earlierConversation: PositionedTimelineRow | undefined;
       let needsContext = workerConversationContext(options);
@@ -4814,7 +4902,7 @@ export const makeProjectionStoreSql: Effect.Effect<
       while (found.length <= options.limit || needsContext) {
         const remaining = descending ? position - start : end - position - 1;
         if (remaining <= 0) break;
-        const rows = yield* readIndex(cursor ? 0 : descending ? totalItems - end : start,
+        const rows = yield* readIndex(cursor ? 0 : skip,
           Math.min(remaining, scanSize), cursor);
         scannedRows += rows.length;
         if (rows.length === 0) break;
@@ -5861,6 +5949,7 @@ export const makeProjectionStoreSql: Effect.Effect<
     getTurnStartContext,
     getContextHandoffs,
     getTurnStartHistory,
+    sumTurnStartHistory,
     getUnacknowledgedTotOutcomes,
     acknowledgeTotOutcomes,
     getRuntimeRecoveryProjection,

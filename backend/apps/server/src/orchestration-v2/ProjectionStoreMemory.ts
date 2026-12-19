@@ -482,10 +482,9 @@ export const makeProjectionStoreMemory: Effect.Effect<ProjectionStoreV2["Service
                 membership.turnItemStatuses.has(row.status)) &&
               (filter?.turnItemRunId === undefined || filter.turnItemRunId === row.runId),
           ),
-          nodes:
-            filter?.omitSettledLeafNodes === true
-              ? projection.nodes.filter((node) => !isSettledLeafNode(node, projection.runs))
-              : projection.nodes,
+          nodes: projection.nodes.filter(node =>
+            (filter?.nodeId === undefined || node.id === filter.nodeId) &&
+            (!filter?.omitSettledLeafNodes || !isSettledLeafNode(node, projection.runs))),
         };
         return Object.fromEntries([
           ["thread", projection.thread],
@@ -731,6 +730,9 @@ export const makeProjectionStoreMemory: Effect.Effect<ProjectionStoreV2["Service
             messages: projection.messages.filter((message) => ids.has(message.id) &&
               (message.id === run?.userMessageId ||
                 (message.role === "user" && message.text.trim().toLowerCase() === "/compact"))),
+            contextTransfers: projection.contextTransfers.filter(transfer =>
+              transfer.targetThreadId === threadId && transfer.targetRunId === runId &&
+              transfer.type === "fork" && transfer.status === "pending"),
             hasConversation: projection.messages.some(isNonCompactionInput),
             turnItems: projection.turnItems.filter((item) => item.runId === runId),
           };
@@ -748,6 +750,9 @@ export const makeProjectionStoreMemory: Effect.Effect<ProjectionStoreV2["Service
       ).slice(-24))),
     acknowledgeTotOutcomes: (scope, ids) =>
       Effect.sync(() => { for (const id of ids) outcomeReceipts.add(outcomeKey(scope, id)); }),
+    sumTurnStartHistory: (threadId, cost) =>
+      service.getTurnStartHistory(threadId).pipe(Effect.map(items =>
+        items.reduce((total, item) => total + cost(item), 0))),
     getTurnStartHistory: (threadId, runIds) =>
       { const selectedRunIds = runIds === undefined ? undefined : new Set(runIds);
 return (service

@@ -924,6 +924,18 @@ describe("VcsStatusBroadcaster", () => {
 
     return Effect.gen(function* () {
       const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* broadcaster.getStatus({ cwd: "/repo" });
+      const opened = yield* Deferred.make<void>();
+      const updated = yield* Deferred.make<VcsStatusLocalResult>();
+      yield* broadcaster.streamStatus({ cwd: "/repo" }, {
+        automaticRemoteRefreshInterval: Effect.succeed(Duration.minutes(1)),
+      }).pipe(Stream.runForEach(event =>
+        event._tag === "snapshot" ? Deferred.succeed(opened, undefined).pipe(Effect.ignore)
+          : event._tag === "localUpdated" ? Deferred.succeed(updated, event.local).pipe(Effect.ignore)
+            : Effect.void), Effect.forkScoped);
+      yield* Deferred.await(opened);
+      const early = { ...baseLocalStatus, branchChanges: { baseRef: "origin/main", insertions: 3, deletions: 1 } };
+      state.currentLocalStatus = early;
       const fetchStarted = yield* Deferred.make<void>();
       const finishFetch = yield* Deferred.make<void>();
       state.beforeRemoteStatus = Deferred.succeed(fetchStarted, undefined).pipe(
@@ -931,6 +943,7 @@ describe("VcsStatusBroadcaster", () => {
       );
       const refresh = yield* broadcaster.refreshStatus("/repo").pipe(Effect.forkScoped);
       yield* Deferred.await(fetchStarted);
+      assert.deepStrictEqual(yield* Deferred.await(updated), early);
 
       const fetchedLocal: VcsStatusLocalResult = {
         ...baseLocalStatus,

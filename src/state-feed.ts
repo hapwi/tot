@@ -438,10 +438,10 @@ export class StateProjector {
     }
     const rows = this.store
       .statement(
-        `SELECT m.rowid AS position,m.* FROM messages m WHERE ${visibleTranscriptRow} ${boundary ? "AND (created_at < ? OR (created_at = ? AND rowid < ?))" : ""} ORDER BY created_at DESC,rowid DESC LIMIT ?`,
+        `SELECT m.rowid AS position,m.* FROM messages m WHERE ${visibleTranscriptRow} ${boundary ? "AND (m.created_at, m.rowid) < (?, ?)" : ""} ORDER BY created_at DESC,rowid DESC LIMIT ?`,
       )
       .all(
-        ...(boundary ? [boundary[0], boundary[0], boundary[1]] : []),
+        ...(boundary ?? []),
         limit + 1,
       ) as unknown as (MessageRow & { position: number })[];
     const hasOlder = rows.length > limit;

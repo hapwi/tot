@@ -4,6 +4,7 @@
 // Requests are counted at the HTTP client. A GraphQL request's cost is how far it moved GitHub's
 // `x-ratelimit-used` for the `graphql` resource, which is approximate when anything else spends
 // the same token's quota while this runs.
+import * as RuntimeCrypto from "@t3tools/shared/crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Console from "effect/Console";
@@ -87,6 +88,7 @@ const services = GitHubPullRequestApi.layer.pipe(
   Layer.provideMerge(GitHubRest.layerWithDependencies),
   Layer.provideMerge(measuredHttp),
   Layer.provideMerge(sourceControlHost),
+  Layer.provideMerge(RuntimeCrypto.layer),
 );
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

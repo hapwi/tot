@@ -13,7 +13,7 @@ layer("055_OrchestrationV2", (it) => {
     Effect.sync(() => {
       assert.deepStrictEqual(
         migrationEntries.map(([id]) => id),
-        Array.from({ length: 64 }, (_, index) => index + 1),
+        Array.from({ length: 72 }, (_, index) => index + 1),
       );
     }),
   );
@@ -36,6 +36,14 @@ layer("055_OrchestrationV2", (it) => {
         [62, "ThreadFailureLookupIndex"],
         [63, "DropUnusedV1Projections"],
         [64, "TurnItemMessageOrdinalIndex"],
+        [65, "NativeAttemptReceipts"],
+        [66, "ConversationHistoryIndexes"],
+        [67, "TotOutcomeReceipts"],
+        [68, "PerformanceIndexes"],
+        [69, "TurnItemsThreadTypeIndex"],
+        [70, "RestartRecoveryIndexes"],
+        [71, "TimelineReadIndexes"],
+        [72, "MessageSearch"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
 
@@ -66,6 +74,14 @@ layer("055_OrchestrationV2", (it) => {
         { migration_id: 62, name: "ThreadFailureLookupIndex" },
         { migration_id: 63, name: "DropUnusedV1Projections" },
         { migration_id: 64, name: "TurnItemMessageOrdinalIndex" },
+        { migration_id: 65, name: "NativeAttemptReceipts" },
+        { migration_id: 66, name: "ConversationHistoryIndexes" },
+        { migration_id: 67, name: "TotOutcomeReceipts" },
+        { migration_id: 68, name: "PerformanceIndexes" },
+        { migration_id: 69, name: "TurnItemsThreadTypeIndex" },
+        { migration_id: 70, name: "RestartRecoveryIndexes" },
+        { migration_id: 71, name: "TimelineReadIndexes" },
+        { migration_id: 72, name: "MessageSearch" },
       ]);
 
       const tables = yield* sql<{ readonly name: string }>`

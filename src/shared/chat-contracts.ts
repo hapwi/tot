@@ -3799,6 +3799,7 @@ type ChatRecord233 = {
   acceptBoundedSnapshot?: boolean;
   acceptCompactTurnItems?: boolean;
   acceptMinimalSnapshot?: boolean;
+  changesOnly?: boolean;
 };
 type ChatRecord234 = {
   [key: string]: unknown;
@@ -6203,6 +6204,7 @@ export type ChatOutput6 = { [key: string]: unknown; sequence: number };
 export type ChatInput7 = ChatRecord233;
 type ChatEvent7_Objects_ = ChatRecord234;
 export type ChatEvent7 =
+  | { [key: string]: unknown; kind: "changed"; sequence: number }
   | { [key: string]: unknown; kind: "synchronized" }
   | ChatRecord245
   | ChatRecord271

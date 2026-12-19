@@ -12,7 +12,7 @@ type Reader = {
   authorized: () => boolean;
   suggestions?: boolean;
   content?: {
-    load: () => Promise<unknown>;
+    load: (sequence: number) => Promise<unknown>;
     compact?: boolean;
     base?: NonNullable<Parameters<typeof scopedHistoryFrame>[0]>;
     pending?: number;
@@ -135,7 +135,7 @@ export class ThreadUpdates {
           const id = content.pending;
           content.pending = undefined;
           if (!reader.authorized()) { this.revoke(reader); break; }
-          const page = await content.load();
+          const page = await content.load(id);
           if (reader.response.destroyed || reader.response.writableEnded) break;
           if (!reader.authorized()) { this.revoke(reader); break; }
           const boundedPage = this.compactReaders.has(reader) ? boundedRecentHistory(page) : null;
@@ -204,6 +204,7 @@ export class ThreadUpdates {
           acceptBoundedSnapshot: true,
           acceptCompactTurnItems: true,
           acceptMinimalSnapshot: true,
+          changesOnly: true,
         },
         {
           signal: current.abort.signal,

@@ -136,12 +136,11 @@ it.layer(NodeServices.layer)("PR filesystem cache", (it) => {
         )
         .pipe(Effect.forkChild);
       yield* Deferred.await(started);
-      const invalidate = yield* cache
-        .invalidate("pr")
-        .pipe(Effect.forkChild({ startImmediately: true }));
+      // Neither an unrelated read nor an older revision of this PR may delay invalidation.
+      yield* cache.invalidate("other");
+      yield* cache.invalidate("pr");
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(read);
-      yield* Fiber.join(invalidate);
       const restarted = yield* cacheLayer(directory);
       assert.strictEqual(yield* restarted.get("summary", Effect.succeed("new"), ["pr"]), "new");
     }),

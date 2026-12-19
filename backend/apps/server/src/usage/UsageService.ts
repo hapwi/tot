@@ -411,6 +411,14 @@ export const make = Effect.gen(function* () {
    * than completion order: saved records of deleted transcripts aggregate in
    * cache order, where the first copy of a duplicate wins.
    */
+  // Windows for the same transcript can overlap before either scan publishes to fileCache.
+  const pendingReads = new Map<string, {
+    provider: UsageProviderKind;
+    format: TranscriptUsageFormat<unknown>;
+    size: number;
+    mtimeMs: number;
+    parsed: ReturnType<typeof readTranscriptRecords>;
+  }>();
   const readFileRecords = (
     filePath: string,
     size: number,
@@ -447,9 +455,17 @@ export const make = Effect.gen(function* () {
           ? cached.position
           : undefined;
 
-      const parsed = yield* Effect.promise(() =>
-        readTranscriptRecords(filePath, format, resumeFrom),
-      );
+      const parsed = yield* Effect.promise(() => {
+        if (resumeFrom !== undefined) return readTranscriptRecords(filePath, format, resumeFrom);
+        const pending = pendingReads.get(filePath);
+        if (pending && pending.provider === provider && pending.format === format &&
+            pending.size === size && pending.mtimeMs === mtimeMs) return pending.parsed;
+        const parsed = readTranscriptRecords(filePath, format).finally(() => {
+          if (pendingReads.get(filePath)?.parsed === parsed) pendingReads.delete(filePath);
+        });
+        pendingReads.set(filePath, { provider, format, size, mtimeMs, parsed });
+        return parsed;
+      });
       // A read failure is not an empty transcript: caching it under this
       // (size, mtime) would silently drop the file's usage until it changes.
       if (parsed === null)

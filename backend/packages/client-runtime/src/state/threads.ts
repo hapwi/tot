@@ -550,6 +550,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const applyItemLocked = Effect.fn("EnvironmentThreadState.applyItemLocked")(function* (
     item: OrchestrationV2ThreadStreamItem,
   ) {
+    // Payload-free notices are for explicit changesOnly subscribers. A full
+    // projection must never advance its replay cursor without the actual event.
+    if (item.kind === "changed") return;
     if (item.kind === "synchronized") {
       yield* Ref.set(awaitingCompletion, false);
       yield* SubscriptionRef.update(state, (current) =>
