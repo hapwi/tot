@@ -87,6 +87,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- After you approve a reviewed list of worktrees and branches, Tot rechecks the targets and proceeds without asking you to authorize a full project reset.
+
 - Closing Project knowledge keeps your place in the conversation, including when a new reply arrives while you’re reading.
 - Memory counts and page controls follow the selected view, topic and search. Older hosts show how many entries are on the current page.
 

@@ -8,7 +8,7 @@ import type { ResetScope } from "./project-reset-intent.ts";
 export const projectResetTool = {
   name: "tot_project_reset",
   description:
-    "Remove all secondary Git worktrees, delete local branches except main, or discard all remaining local work and sync the primary checkout to remote main. Never deletes remote branches. Use only for an explicit whole-project cleanup. The host selects the scope from the user's message, stops affected workers and discards dirty work. Ordinary merged-work cleanup uses the existing cleanup tools.",
+    "Remove all secondary Git worktrees, delete local branches except main, or discard all remaining local work and sync the primary checkout to remote main. Never deletes remote branches. Use only for an explicit destructive whole-project cleanup. For approved reviewed targets use tot_worktree_cleanup auto or targeted Git in tot_terminal. The host selects the scope from the user's message, stops affected workers and discards dirty work. Ordinary merged-work cleanup uses the existing cleanup tools.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
 

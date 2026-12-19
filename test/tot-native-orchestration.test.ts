@@ -2425,6 +2425,7 @@ test("a project bot delegates in its project and keeps authority when the native
   const operations = await f.invoke("tot_skills", { action: "read", id: "tot:project-operations" }, claims);
   const guide = operations.result.content[0].text;
   assert.match(guide, /Steer the current unfinished worker/);
+  assert.match(guide, /okay do it.*targeted Git commands in tot_terminal/);
   assert.match(guide, /delegate_task with a stable clientRequestId and its own model selection/);
   assert.match(guide, /After dispatching all ready assignments/);
   assert.match(guide, /A settled, dismissed, or fully completed and merged assignment is read-only history/);
@@ -2465,7 +2466,13 @@ test("a project bot delegates in its project and keeps authority when the native
     else throw new Error("Unexpected reset command");
   });
   f.parent.messages.push(nativeMessage("calendar-request", { threadId: f.parent.thread.id, role: "user",
-    createdBy: "user", creationSource: "web", text: "Remove all Git worktrees and local branches except main." }));
+    createdBy: "user", creationSource: "web", text: "okay do it" }));
+  const reviewed = await f.invoke("tot_project_reset", {}, claims);
+  assert.equal(reviewed.result.isError, true);
+  assert.match(JSON.stringify(reviewed.result.content), /targeted Git commands in tot_terminal/);
+  assert.equal(resetStop.mock.callCount(), 0);
+  assert.equal(readFileSync(join(expendable, "draft.txt"), "utf8"), "in progress");
+  f.parent.messages.at(-1)!.text = "Remove all Git worktrees and local branches except main.";
   f.store.set("chat-access-ceiling", "approval-required");
   assert.equal((await f.invoke("tot_project_reset", {}, claims)).result.isError, true);
   assert.match(git("branch", "--list", "unused").toString(), /unused/);
@@ -2730,7 +2737,9 @@ test("a project bot delegates in its project and keeps authority when the native
     "commit", "--allow-empty", "-qm", "One-off result",
   ]);
   git("merge", "--ff-only", "calendar-worker");
+  project.subagents.push({ ...project.subagents[0]!, childThreadId: "other-worker" });
   const automatic = await f.invoke("tot_worktree_cleanup", { threadId: "prior-thread", auto: true }, claims);
+  project.subagents.pop();
   assert.equal(automatic.result.structuredContent?.status, "removed", JSON.stringify(automatic.result));
   assert.equal((cleaned as { expectedHead: string }).expectedHead, git("rev-parse", "HEAD").toString().trim());
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_project_create"));

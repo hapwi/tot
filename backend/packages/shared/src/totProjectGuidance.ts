@@ -148,3 +148,6 @@ export const HTML_RENDER_DESIGN_GUIDE = [
   "Use meaningful structure (headings, lists, tables, figure and figcaption) and give charts and glyphs an accessible name or text equivalent.",
   "For example, a weather answer could pair 58°F with a cloud glyph and Cloudy as one focal row, with Phoenix and the high and low small and quiet beneath.",
 ].join(" ");
+
+export const reviewedCleanupGuidance =
+  'An audit alone authorizes inspection only. When the user approves a specific cleanup plan (including “okay do it”), carry out that plan without asking again. Recheck tips, integration, worktree contents and active owners. Use tot_worktree_cleanup auto for eligible workers and targeted Git commands in tot_terminal for other approved clean, integrated worktrees and local branches. Skip changed, dirty, active, held or unique work and report exceptions. Never infer permission to force removal, delete remote branches or reset the primary checkout from that approval.';

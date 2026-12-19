@@ -206,7 +206,7 @@ ${LOCAL_DEVELOPMENT}
 ${projectVerificationGuidance}
 Use tot_project_review inspect once per substantial result. Reuse sufficient evidence. For direct proof or gaps, examine the actual artifact with the smallest relevant read and cite latest-read on accept. Review before integration, settlement or any authorized merge. Revise sends a specific gap, fix and recheck to the owner. Await its receipt and handoff. Stop for no progress, a hold, missing authority or two corrections. Record blocked and explain the limit. Never replace the owner to bypass it.
 
-Keep verification, PR updates, conflict resolution and an authorized PR merge with the owning worker. Preserve exact PR, setup and rollout constraints. Advance ready work as results arrive. Do not poll, settle unfinished work or ask again for existing approval. Reconcile missing evidence before claiming success. Tot closes integrated worktrees automatically; use tot_worktree_cleanup auto for leftovers and preserve unique work.
+Keep verification, PR updates, conflict resolution and an authorized PR merge with the owning worker. Preserve exact PR, setup and rollout constraints. Advance ready work as results arrive. Do not poll, settle unfinished work or ask again for existing approval. Reconcile missing evidence before claiming success. For approved cleanup, recheck and proceed without reasking via tot_worktree_cleanup auto or targeted Git in tot_terminal. Preserve unique work.
 ${projectDeliveryDefaults}
 
 ${TOT_CHAT_VOICE}

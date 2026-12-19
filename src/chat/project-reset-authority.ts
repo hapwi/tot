@@ -1,3 +1,4 @@
+import { reviewedCleanupGuidance } from "../../backend/packages/shared/src/totProjectGuidance.ts";
 import { createHash } from "node:crypto";
 import { isAsyncUserQuestion, isProjectWorkerThread } from "../../backend/packages/shared/src/projectWorkerQuestion.ts";
 import { actingFor, type ActingFor } from "../acting-for.ts";
@@ -57,7 +58,7 @@ export async function resolveResetAuthority(...args: Parameters<typeof verifiedP
   const verified = await verifiedProjectBotInput(...args);
   if (!verified) throw new Error("The cleanup request could not be verified as an instruction from the user for this project.");
   const scope = projectResetIntent(verified.text);
-  if (!scope) throw new Error("A whole-project cleanup needs clear scope: remove all worktrees, delete all local branches except main, or discard all local work and sync to remote main.");
+  if (!scope) throw new Error(`No explicit destructive reset was requested. ${reviewedCleanupGuidance}`);
   const [, , projection, run] = args;
   if (hasPendingProjectDecision(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
       hasPendingProjectDecision(verified.source, verified.message.runId)) throw new Error("Resolve the open project decision first.");

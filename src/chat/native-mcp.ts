@@ -149,7 +149,7 @@ const DELEGATED_HANDOFF =
 const worktreeCleanupTool = {
   name: "tot_worktree_cleanup",
   description:
-    "After verifying a finished worker's integration, offer an inline Yes/No card. Use auto only for a quick one-off with one worker. If a separate project thread hosts the integration checkout, pass its exact thread ID.",
+    "After verifying a finished worker's integration, offer an inline Yes/No card. Use auto for integrated worktrees covered by an approved cleanup plan or a quick one-off with one worker. If a separate project thread hosts the integration checkout, pass its exact thread ID.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1388,7 +1388,7 @@ export class NativeMcp {
           threadId: args.threadId,
           integrationThreadId:
             typeof args.integrationThreadId === "string" ? args.integrationThreadId : undefined,
-          auto: args.auto === true && workers.length === 1,
+          auto: args.auto === true,
         },
         assertCurrent,
       );
