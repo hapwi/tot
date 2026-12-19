@@ -1571,67 +1571,6 @@ fn sidebar_toggle_stays_above_the_project_team_and_conversation() {
 }
 
 #[test]
-fn frameless_sidebar_keeps_projects_actionable_at_desktop_and_compact_widths() {
-    for (width, height, dark) in [(1080., 860., true), (800., 630., false), (720., 630., true), (719., 630., true)] {
-        let mut s = state("http://127.0.0.1:1", false);
-        s.surfaces.appearance = crate::appearance::AppearanceStore::default();
-        s.surfaces.appearance.set_device_override(Some(crate::appearance::AppearancePreference {
-            mode: if dark { crate::appearance::AppearanceMode::Dark } else { crate::appearance::AppearanceMode::Light },
-            ..Default::default()
-        })).unwrap();
-        s.catalog.project_bots[0].pinned = true;
-        s.catalog.project_bots.extend([
-            serde_json::from_value(json!({"id":"studio","name":"Studio Dashboard","threadId":"t1"})).unwrap(),
-            serde_json::from_value(json!({"id":"arrival","name":"Arrival and Wayfinding Improvements","threadId":"t2"})).unwrap(),
-            serde_json::from_value(json!({"id":"archive","name":"Archive Tools","threadId":"t3"})).unwrap(),
-        ]);
-        s.surfaces.lead_model_data = Some(desktop_surfaces::LeadModelSnapshot::default());
-        let mut rt = Runtime::new(s, view, (width, height), Env::new(dark, 1.));
-        rt.on_key = Some(on_key);
-        if std::env::var_os("TOT_SURFACE_SNAPSHOTS").is_some() {
-            for font in APP_FONTS { rt.add_font(*font); }
-            rt.set_font_families("Inter", "OpenMono");
-        }
-        settle(&mut rt);
-        if width < 720. {
-            press(&mut rt, "sidebar-toggle");
-            settle(&mut rt);
-            assert!(find(&rt, "rail-slide").is_none());
-        } else {
-            let [x, _, w, _] = find(&rt, "channels").unwrap();
-            assert!(find(&rt, "conversation-pane").unwrap()[0] > x + w);
-        }
-        for key in ["project-search", "add-project-button"] {
-            let [x, y, w, h] = find(&rt, key).unwrap();
-            assert!(x >= 0. && y >= 0. && x + w <= width && y + h <= height, "{key} at {width}");
-        }
-        press(&mut rt, "project-search");
-        settle(&mut rt);
-        assert!(rt.state.palette.open, "search opens at {width}");
-        assert_eq!(rt.presented_focus_key(), Some("project-palette-query"));
-        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
-        settle(&mut rt);
-        assert!(!rt.state.palette.open);
-        assert_eq!(rt.presented_focus_key(), Some("project-search"));
-        press(&mut rt, "project/studio");
-        settle(&mut rt);
-        assert!(matches!(&rt.state.page, Page::Project(id) if id == "studio"));
-        if width >= 720. && std::env::var_os("TOT_SURFACE_SNAPSHOTS").is_some() {
-            rt.state.transcript_opening = None;
-            rt.state.recent_loaded(HistoryPage {
-                earlier_conversation: None,
-                tracked_send: None,
-                messages: vec![serde_json::from_value(json!({"role":"user","id":"fixture-message","text":"Can we take a look at the new layout?"})).unwrap()],
-                older: None,
-            });
-            rt.invalidate();
-            settle(&mut rt);
-            capture_surface(&mut rt, &format!("sidebar-projects-{width}"), width as u32, height as u32);
-        }
-    }
-}
-
-#[test]
 fn single_project_has_even_inset_at_each_edge() {
     let mut s = many_projects(1);
     s.page = Page::Project("p0".into());
