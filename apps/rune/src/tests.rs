@@ -2161,7 +2161,8 @@ fn sidebar_destinations_share_the_project_name_column() {
     settle(&mut rt);
     let elements = rt.elements();
     let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
-    for destination in ["Tot chat", "Personas", "Review", "Usage"] {
+    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("open-review")));
+    for destination in ["Tot chat", "Personas", "Chats", "Usage"] {
         assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
     }
 }

@@ -22,6 +22,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Pending pull requests now appear in Tot chat and their project chats. Project badges replace the Review sidebar entry. Open a pull request beside the conversation on desktop, or find the full review queue in search.
+
 - Desktop pull requests now use underlined tabs, show avatars inside discussion cards, and group consecutive commits in Summary with the same details as the Commits tab.
 
 - On iPhone, the drawer finishes closing before opening the next screen. Live worker chats keep a smaller set of messages on screen and preserve your place while you read earlier replies.

@@ -254,7 +254,12 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
-    /// Pull requests waiting for a decision, for the sidebar count.
+    pub(super) fn pending<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a Item> {
+        self.queue.iter().flat_map(|queue| &queue.items).filter(move |item| {
+            Filter::ToReview.matches(&item.status) && project.is_none_or(|id| id == item.pr.project_id)
+        })
+    }
+
     pub(crate) fn waiting(&self) -> usize { self.queue.as_ref().map_or(0, |q| q.waiting) }
 
     pub(super) fn chat_pr_snapshot(&self) -> Option<(Instant, &[pull_request_links::Observation])> {
@@ -610,6 +615,42 @@ fn segments(s: &State, c: &Colors) -> El {
         bar = bar.child(if on { selected_fill(tab, c) } else { tab.hover_fill(c.hover) });
     }
     bar
+}
+
+pub(super) fn chat_requests(s: &State, project: Option<&Channel>, c: &Colors) -> Option<El> {
+    let scope = match &s.page {
+        Page::Main => None,
+        Page::Project(_) => Some(project?.project_id.as_deref()?),
+        _ => return None,
+    };
+    let mut pending = s.review.pending(scope).peekable();
+    pending.peek()?;
+    let mut links = row().gap(6.).items_center();
+    for item in pending {
+        let pr = item.pr.clone();
+        let name = item.project.title.as_deref().unwrap_or(&pr.repository).to_owned();
+        let caption = if scope.is_some() { format!("#{}", pr.number) }
+            else { format!("{name} #{}", pr.number) };
+        let key = item.key.clone();
+        links = links.child(button_el(&format!("chat-review/{key}"), &caption,
+            Some(&crate::hugeicons::GIT_PULL_REQUEST), Look::Secondary, true, c)
+            .help(&item.title)
+            .on_press(move |s: &mut State| {
+                if s.embedded {
+                    let current = s.review.pending(None).find(|i| i.key == key).cloned();
+                    if let Some(item) = current {
+                        s.open_review();
+                        s.review.filter = Filter::ToReview;
+                        select(s, &item);
+                    }
+                } else {
+                    s.show_project_pulls(&pr.project_id, &name, Some((&pr.repository, pr.number)));
+                }
+            }));
+    }
+    Some(row().w_full().gap(8.).items_center()
+        .child(label("Needs review", META, c.waiting))
+        .child(el().min_w(0.).grow(1.).h(32.).scroll_x().scroll_edge_fade(8.).child(links)))
 }
 
 fn list_view(s: &State, c: &Colors) -> El {
@@ -1071,6 +1112,31 @@ mod tests {
             "mergeability": "mergeable", "blockers": [], "status": status, "byTot": true, "proofCount": 0,
             "task": {"id": "w1", "title": "Add dark mode"},
         })
+    }
+
+    #[test]
+    fn chat_reviews_follow_the_project_and_open_beside_the_conversation() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.project_bots[0].project_id = Some("p1".into());
+        let mut other = item(3, "updated", "Site");
+        other["ref"]["projectId"] = json!("p2");
+        other["project"]["id"] = json!("p2");
+        s.review.load_for_test(json!({
+            "items": [item(1, "needs-review", "App"), item(2, "changes-requested", "App"), other],
+            "waiting": 2,
+        }), None);
+        s.page = Page::Main;
+        let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));
+        settle(&mut rt);
+        assert!(find(&rt, "sidebar-review/project").is_some());
+        assert!(find(&rt, "chat-review/github.com/me/app#3").is_some());
+        assert!(find(&rt, "chat-review/github.com/me/app#2").is_none());
+        rt.update(|s, _| s.page = Page::Project("project".into()));
+        settle(&mut rt);
+        assert!(find(&rt, "chat-review/github.com/me/app#3").is_none());
+        press(&mut rt, "chat-review/github.com/me/app#1");
+        assert!(rt.state.work_area && !rt.state.show_review);
+        assert!(matches!(&rt.state.page, Page::Project(id) if id == "project"));
     }
 
     #[test]
