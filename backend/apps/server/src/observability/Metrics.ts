@@ -27,6 +27,14 @@ export const orchestrationEffectQueueWait = Metric.timer("t3_orchestration_effec
     "Time from an orchestration effect's temporal availability until claim, including same-thread blocking.",
 });
 
+export const runQueueWait = Metric.timer("t3_run_queue_wait", {
+  description: "Time from requesting a run to its start.",
+});
+
+export const runDuration = Metric.timer("t3_run_duration", {
+  description: "Time from starting a run to its first terminal outcome.",
+});
+
 export const providerSessionsTotal = Metric.counter("t3_provider_sessions_total", {
   description: "Total provider session lifecycle operations.",
 });

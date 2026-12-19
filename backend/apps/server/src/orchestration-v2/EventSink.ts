@@ -17,6 +17,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Metric from "effect/Metric";
+import { runQueueWait, runDuration } from "../observability/Metrics.ts";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
@@ -228,8 +230,31 @@ const layerBase: Layer.Layer<
           );
         }
       });
+    // Bounded as in T3 Code's run metrics (MIT). Record only committed
+    // outcomes, excluding rollback rewrites and subsequent metadata changes.
+    const measured = new Set<RunId>();
     const publishStoredEvents = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
-      eventStore.publishCommitted(events).pipe(Effect.andThen(publishLiveEvents(events)));
+      Effect.gen(function* () {
+        yield* eventStore.publishCommitted(events);
+        yield* publishLiveEvents(events);
+        for (const { event } of events) {
+          if (event.type !== "run.updated") continue;
+          const run = event.payload;
+          if (!["completed", "failed", "cancelled", "interrupted"].includes(run.status) ||
+              measured.has(run.id) || !run.startedAt || !run.completedAt) continue;
+          measured.add(run.id);
+          if (measured.size > 4096) measured.delete(measured.values().next().value!);
+          const labels = { outcome: run.status };
+          if (DateTime.toEpochMillis(run.startedAt) >= DateTime.toEpochMillis(run.requestedAt)) {
+            yield* Metric.update(Metric.withAttributes(runQueueWait, labels),
+              DateTime.distance(run.requestedAt, run.startedAt));
+          }
+          if (DateTime.toEpochMillis(run.completedAt) >= DateTime.toEpochMillis(run.startedAt)) {
+            yield* Metric.update(Metric.withAttributes(runDuration, labels),
+              DateTime.distance(run.startedAt, run.completedAt));
+          }
+        }
+      });
 
     // Transactions commit one at a time, but each writer publishes after its
     // commit. If a writer is descheduled in between, a later commit reaches
@@ -409,7 +434,7 @@ const layerBase: Layer.Layer<
         (storedEvents) =>
           Effect.gen(function* () {
             if (input.effects.length > 0) {
-              yield* effectOutbox.notifyAvailable(input.effects.length);
+              yield* effectOutbox.notifyAvailable(input.effects.length, input.effects);
             }
             yield* publishStoredEvents(storedEvents);
           }),
@@ -468,7 +493,7 @@ const layerBase: Layer.Layer<
             Effect.gen(function* () {
               if (!result.committed) return;
               if (input.effects !== undefined && input.effects.length > 0) {
-                yield* effectOutbox.notifyAvailable(input.effects.length);
+                yield* effectOutbox.notifyAvailable(input.effects.length, input.effects);
               }
               yield* publishStoredEvents(result.storedEvents);
             }),
@@ -635,7 +660,7 @@ const layerBase: Layer.Layer<
           Effect.gen(function* () {
             yield* effectOutbox.signalCancellations(result.cancelledEffectIds);
             if (result.committed && input.effects.length > 0) {
-              yield* effectOutbox.notifyAvailable(input.effects.length);
+              yield* effectOutbox.notifyAvailable(input.effects.length, input.effects);
             }
             if (result.committed) yield* publishStoredEvents(result.storedEvents);
           }),

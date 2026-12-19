@@ -1,3 +1,4 @@
+import * as RuntimeCrypto from "@t3tools/shared/crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { type ProviderReplayEntry } from "@t3tools/contracts";
 import { GrokSettings } from "@t3tools/provider-grok/settings";
@@ -461,6 +462,7 @@ const recordScenario = Effect.fn("recordGrokScenario")(function* (fixtureName: s
       Layer.mergeAll(
         TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
         NodeServices.layer,
+        RuntimeCrypto.layer,
         IdAllocator.layer,
       ),
     ),

@@ -45,6 +45,7 @@ export type LiveInventory = {
   /** Pending until the first snapshot arrives; null once the list is live. */
   ready: Promise<AgentInventory> | null;
   lastFrameAt: number;
+  sequence?: number;
   snapshot: AgentInventory | null;
   projects: AgentInventory["projects"];
   threads: Map<string, InventoryThread>;
@@ -60,6 +61,16 @@ export function applyShellEvent(live: LiveInventory, value: unknown) {
     const snapshot = value.snapshot as AgentInventory;
     if (!Array.isArray(snapshot?.threads) || !Array.isArray(snapshot?.archivedThreads))
       throw new Error("The public T3 inventory returned a different identity.");
+    // Repository enrichment frames contain only the affected projects and empty
+    // thread arrays. Treating these as a replacement loses every live worker.
+    if (Array.isArray(value.resolvedRepositoryIdentityRoots)) {
+      if (!live.snapshot) return;
+      const updated = new Map(snapshot.projects.map(project => [project.id, project]));
+      live.projects = live.projects.map(project => updated.get(project.id) ?? project);
+      live.cached = null;
+      return;
+    }
+    live.sequence = snapshot.snapshotSequence;
     live.snapshot = snapshot;
     live.projects = snapshot.projects;
     live.threads = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
@@ -83,6 +94,8 @@ export function applyShellEvent(live: LiveInventory, value: unknown) {
   } else if (value.kind === "project.removed") {
     live.projects = live.projects.filter((item) => item.id !== value.projectId);
   } else return;
+  if (typeof value.sequence === "number" && Number.isSafeInteger(value.sequence))
+    live.sequence = Math.max(live.sequence ?? 0, value.sequence);
   live.cached = null;
 }
 import { AutonomousCoordination, assertWriterAvailable, WriterBusyError, canonicalTaskId, classifyWakeFailure, continuationGate, retryWake, wakeBackoffMs } from "../autonomous-coordination.ts";
@@ -300,6 +313,13 @@ export class WorkerStream {
    * The environment's thread list, kept current by one live shell subscription like T3's own
    * client. A fresh snapshot per read made the backend rebuild a long thread list every poll.
    */
+  isCurrentInventory(view: AgentInventory): boolean {
+    const live = this.inventory;
+    return !!live && live.ready === null && live.cached === view &&
+      live.environmentId === this.worker.connection()?.environmentId &&
+      live.grantId === this.store.get(this.authKey)?.grantId &&
+      Date.now() - live.lastFrameAt <= STREAM_SILENCE_MS;
+  }
   agentInventory(): Promise<AgentInventory> {
     const live = this.inventory;
     const auth = this.store.get(this.authKey);
@@ -314,10 +334,19 @@ export class WorkerStream {
     return this.followInventory();
   }
   private inventory: LiveInventory | null = null;
+  private resumeInventory: LiveInventory | null = null;
   private followInventory(): Promise<AgentInventory> {
     let settle!: { resolve: (value: AgentInventory) => void; reject: (error: unknown) => void };
     const ready = new Promise<AgentInventory>((resolve, reject) => (settle = { resolve, reject }));
     const auth = this.store.get(this.authKey);
+    const saved = this.resumeInventory;
+    this.resumeInventory = null;
+    const connection = this.worker.connection();
+    // Resume only Tot-owned lists and only with an intact base from this grant.
+    const resume = connection?.owner === "tot" && auth?.grantId && saved?.snapshot &&
+      saved.environmentId === connection.environmentId && saved.grantId === auth.grantId &&
+      saved.sequence !== undefined && Date.now() - saved.lastFrameAt <= STREAM_SILENCE_MS
+      ? saved : null;
     const live: LiveInventory = {
       socket: null,
       grantId: auth?.grantId,
@@ -327,7 +356,7 @@ export class WorkerStream {
       projects: [],
       threads: new Map(),
       archivedThreads: new Map(),
-      snapshot: null,
+      snapshot: resume?.snapshot ?? null,
       cached: null,
       view() {
         if (!this.snapshot) throw new Error("The thread list has not arrived.");
@@ -339,6 +368,12 @@ export class WorkerStream {
         });
       },
     };
+    if (resume) {
+      live.projects = resume.projects;
+      live.threads = resume.threads;
+      live.archivedThreads = resume.archivedThreads;
+      live.sequence = resume.sequence;
+    }
     this.inventory = live;
     const end = (error: unknown) => {
       if (this.inventory === live) this.inventory = null;
@@ -356,13 +391,16 @@ export class WorkerStream {
               _tag: "Request",
               id: "1",
               tag: "orchestration.subscribeShell",
-              payload: {},
+              payload: resume
+                ? { afterSequence: resume.sequence, requestCompletionMarker: true }
+                : {},
               headers: [],
             }),
           ),
         );
         socket.addEventListener("message", (event) => {
           try {
+            if (this.inventory !== live) return;
             live.lastFrameAt = Date.now();
             if (typeof event.data !== "string" || Buffer.byteLength(event.data) > 4 * 1024 * 1024)
               throw new Error("Public T3 state exceeds the frame bound.");
@@ -374,8 +412,12 @@ export class WorkerStream {
             if (frame._tag !== "Chunk" || frame.requestId !== "1" || !Array.isArray(frame.values))
               return;
             for (const value of frame.values) applyShellEvent(live, value);
-            if (live.ready && live.snapshot) {
-              if (this.worker.connection()?.environmentId !== live.environmentId)
+            const synchronized = !resume || frame.values.some(value =>
+              isRecord(value) && (value.kind === "synchronized" ||
+                (value.kind === "snapshot" && !Array.isArray(value.resolvedRepositoryIdentityRoots))));
+            if (live.ready && live.snapshot && synchronized) {
+              if (this.worker.connection()?.environmentId !== live.environmentId ||
+                  this.store.get(this.authKey)?.grantId !== live.grantId)
                 throw new Error("The public T3 inventory returned a different identity.");
               clearTimeout(timer);
               live.ready = null;
@@ -392,6 +434,10 @@ export class WorkerStream {
         });
         socket.addEventListener("close", () => {
           clearTimeout(timer);
+          if (this.inventory === live && !live.ready && this.worker.connection()?.owner === "tot") {
+            live.socket = null;
+            this.resumeInventory = live;
+          }
           end(new Error("The public T3 read connection closed before confirmation."));
         });
       },
@@ -403,6 +449,7 @@ export class WorkerStream {
     return ready;
   }
   private stopInventory() {
+    this.resumeInventory = null;
     const live = this.inventory;
     this.inventory = null;
     live?.socket?.close();

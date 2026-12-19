@@ -617,7 +617,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         })
         .pipe(Effect.withTracer(tracer));
 
-      assert.deepEqual(names, ["orchestrationV2.EventSink.write", "sql.transaction"]);
+      // Effect 4.2 records the transaction boundaries separately from the statements in the body.
+      assert.deepEqual(names, ["orchestrationV2.EventSink.write", "sql.transaction", "BEGIN", "COMMIT"]);
     }),
   );
 
@@ -2769,6 +2770,35 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         assert.equal(yield* Ref.get(executions), 2);
       }).pipe(Effect.provide(layerWorker), Effect.scoped);
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("reserves control capacity when provider starts are blocked", () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const started = yield* Queue.unbounded<string>();
+      const stopped = yield* Deferred.make<void>();
+      const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+        execute: effect => effect.request.type === "delegated-tasks.stop"
+          ? Deferred.succeed(stopped, undefined).pipe(Effect.asVoid)
+          : Queue.offer(started, effect.id).pipe(Effect.andThen(Deferred.await(stopped))),
+      });
+      const commandId = CommandId.make("command:control-lane");
+      const worker = EffectWorker.layer.pipe(Layer.provide(
+        Layer.merge(Layer.succeed(EffectOutbox.EffectOutboxV2, outbox), executor)));
+      yield* EffectWorker.runDaemon.pipe(Effect.provide(worker), Effect.forkScoped);
+      yield* outbox.enqueue(Array.from({ length: 4 }, (_, i) => ({
+        id: `effect:busy:${i}`, commandId, threadId: ThreadId.make(`thread:busy:${i}`),
+        request: { type: "provider-turn.start" as const, runId: RunId.make(`run:busy:${i}`) },
+      })));
+      yield* outbox.notifyAvailable(4);
+      for (let i = 0; i < 4; i++) yield* Queue.take(started);
+      yield* outbox.enqueue([{ id: "effect:stop", commandId, threadId: ThreadId.make("thread:stop"),
+        request: { type: "delegated-tasks.stop" } }]);
+      yield* outbox.notifyAvailable();
+      yield* Deferred.await(stopped);
+      yield* outbox.awaitSettled("effect:stop");
+      for (let i = 0; i < 4; i++) yield* outbox.awaitSettled(`effect:busy:${i}`);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("runs distinct threads concurrently while serializing effects within a thread", () =>

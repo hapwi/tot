@@ -34,6 +34,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import { snapshotWriter } from "./ProviderSnapshotWrites.ts";
 import * as TestClock from "effect/testing/TestClock";
 
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -566,9 +567,46 @@ layer("ProviderEventIngestorV2", (it) => {
     }),
   );
 
+  it.effect("shares bounded snapshot commits and returns only each producer's durable result", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const allocator = yield* IdAllocator.IdAllocatorV2;
+      const now = yield* DateTime.now;
+      const thread = yield* threadCreatedEvent(now);
+      yield* sink.write({ events: [thread] });
+      const sizes: number[] = [];
+      const send = snapshotWriter(input => {
+        sizes.push(input.events.length);
+        return sink.write(input);
+      });
+      const events = yield* Effect.forEach(Array.from({ length: 70 }, (_, i) => i), i =>
+        Effect.gen(function* () {
+          return {
+            id: yield* allocator.allocate.event({ threadId: thread.threadId }),
+            threadId: thread.threadId, type: "message.updated", occurredAt: now,
+            providerInstanceId: modelSelection.instanceId,
+            payload: {
+              id: MessageId.make(`batch-${i}`), role: "assistant", text: String(i), streaming: true,
+              createdBy: "agent", creationSource: "provider", threadId: thread.threadId, runId: null,
+              nodeId: null, attachments: [], createdAt: now, updatedAt: now,
+            },
+          } satisfies OrchestrationV2DomainEvent;
+        }));
+      const stored = yield* Effect.forEach(events, send, { concurrency: "unbounded" });
+      assert.deepEqual(stored.map(row => row.event.id), events.map(row => row.id));
+      assert.isBelow(sizes.length, events.length);
+      assert.isAtMost(Math.max(...sizes), 64);
+      const failed = snapshotWriter(() => Effect.fail(new EventSink.EventSinkWriteError({ eventCount: 2 })));
+      const failures = yield* Effect.forEach(events.slice(0, 2), event => Effect.flip(failed(event)),
+        { concurrency: "unbounded" });
+      assert.equal(failures.length, 2);
+    }),
+  );
+
   it.effect("carries plan-step durations through consecutive and restarted ingestion", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-09-07T00:00:00.000Z"));
+      // Only relative durations matter. Avoid advancing periodic services by decades.
+      yield* TestClock.adjust("1 second");
       const now = yield* DateTime.now;
       const eventSink = yield* EventSink.EventSinkV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

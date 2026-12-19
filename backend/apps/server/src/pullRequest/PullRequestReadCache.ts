@@ -24,10 +24,11 @@ import * as ServerConfig from "../config.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const CONCURRENT_READS = 512;
-// Persistence prefixes every entry key with the store id, so each entry file
-// name starts with it. The scope `revisions` file does not.
+const ENTRY_TTL_MS = 60_000;
+// Effect now inserts a URI-encoded colon following the store id. Older entries
+// have no separator. Keep the revision file and unrelated files.
 const STORE_ID = "pr-v2";
-const ENTRY_FILE_NAME = new RegExp(`^${STORE_ID}[0-9a-f]{64}$`);
+const ENTRY_FILE_NAME = new RegExp(`^${STORE_ID}(?:%3A)?[0-9a-f]{64}$`);
 /**
  * A file untouched for a day is long expired; the day only leaves slack for
  * clock changes.
@@ -41,7 +42,7 @@ const revisionCodec = Schema.fromJsonString(
   ),
 );
 class Read extends Persistable.Class<{
-  payload: { key: string; revision: string; lookup: Effect.Effect<string, ReadError> };
+  payload: { key: string; observedAt: number; revision: string; lookup: Effect.Effect<string, ReadError> };
 }>()("PullRequestRead", {
   primaryKey: ({ key }) => key,
   success: Schema.Struct({
@@ -84,6 +85,7 @@ export const make = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   let enabled = true;
   const lock = yield* Semaphore.make(CONCURRENT_READS);
+  const revisionWrites = yield* Semaphore.make(1);
   const digest = (key: string) =>
     crypto.digest("SHA-256", new TextEncoder().encode(key)).pipe(Effect.map(Hex.encode));
   const revisions = yield* Cache.makeWith(
@@ -105,7 +107,8 @@ export const make = Effect.gen(function* () {
       request.lookup.pipe(
         Effect.map((payload) => ({
           payload,
-          expiresAt: clock.currentTimeMillisUnsafe() + 60_000,
+          // A slow read must expire before a newer scope revision stops fencing it out.
+          expiresAt: request.observedAt + ENTRY_TTL_MS,
           revision: request.revision,
         })),
       ),
@@ -130,15 +133,15 @@ export const make = Effect.gen(function* () {
       if (!enabled) return yield* lookup;
       const read = yield* Effect.cached(lookup);
       return yield* Effect.gen(function* () {
-        const current = yield* Cache.get(revisions, undefined);
         const now = clock.currentTimeMillisUnsafe();
+        const current = yield* Cache.get(revisions, undefined);
         const revision = scopes
           .map((scope) => {
             const value = current[scope];
             return value !== undefined && value.expiresAt > now ? value.revision : "";
           })
           .join(":");
-        const request = new Read({ key: yield* digest(key), revision, lookup: read });
+        const request = new Read({ observedAt: now, key: yield* digest(key), revision, lookup: read });
         const stored = yield* cache.get(request);
         return (
           request.matchesRevision(stored.revision) ? stored : yield* Cache.get(refreshes, request)
@@ -159,7 +162,7 @@ export const make = Effect.gen(function* () {
         const next = Object.fromEntries(
           Object.entries(current).filter(([, value]) => value.expiresAt > now),
         );
-        next[scope] = { revision: yield* crypto.randomUUIDv4(), expiresAt: now + 60_000 };
+        next[scope] = { revision: yield* crypto.randomUUIDv4(), expiresAt: now + ENTRY_TTL_MS };
         const encoded = yield* Schema.encodeEffect(revisionCodec)(next);
         yield* backing.set("revisions", encoded);
         yield* Cache.set(revisions, undefined, next);
@@ -169,7 +172,7 @@ export const make = Effect.gen(function* () {
           return Effect.logWarning("PR cache disabled after clearing failed");
         }),
         Effect.uninterruptible,
-        lock.withPermits(CONCURRENT_READS),
+        revisionWrites.withPermits(1),
       ),
   });
 });

@@ -30,7 +30,7 @@ class FakeSocket extends EventTarget {
 
 const thread = (id: string, title = id) => ({ id, projectId: "project", title });
 
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, native = false) {
   const directory = mkdtempSync(join(tmpdir(), "tot-inventory-"));
   const store = new Store(directory);
   t.after(() => {
@@ -39,7 +39,7 @@ function fixture(t: test.TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   const worker = {
-    connection: () => ({ environmentId: "env", endpoint: "http://t3.test" }),
+    connection: () => ({ ...(native ? { owner: "tot" } : {}), environmentId: "env", endpoint: "http://t3.test" }),
     descriptor: async () => ({ environmentId: "env" }),
   } as unknown as T3;
   const stream = new WorkerStream(store, worker, undefined, () => {});
@@ -142,8 +142,10 @@ test("a new read grant or stream shutdown ends the live thread list", async (t) 
     kind: "snapshot",
     snapshot: { snapshotSequence: 1, projects: [], threads: [thread("a")], archivedThreads: [] },
   });
-  await first;
+  const current = await first;
+  assert.equal(stream.isCurrentInventory(current), true);
   store.set(stream.authKey, { ...store.get(stream.authKey)!, grantId: "renewed" });
+  assert.equal(stream.isCurrentInventory(current), false);
   const renewed = stream.agentInventory();
   await settle(2);
   assert.equal(sockets[0]!.closed, true);
@@ -182,4 +184,37 @@ test("a silent worker reconnects from its cursor despite another target failing"
   assert.equal((sockets[1]!.sent[0] as { payload: { afterSequence: number } }).payload.afterSequence, 28);
   await stream.recover();
   assert.equal(sockets.length, 2);
+});
+
+test("native inventory retains workers through enrichment and waits for replay on reconnect", async (t) => {
+  const { stream, sockets, settle, store } = fixture(t, true);
+  const first = stream.agentInventory();
+  await settle();
+  sockets[0]!.chunk({ kind: "snapshot", snapshot: {
+    snapshotSequence: 3, projects: [], threads: [thread("a")], archivedThreads: [],
+  } });
+  await first;
+  sockets[0]!.chunk({ kind: "snapshot", resolvedRepositoryIdentityRoots: ["/repo"],
+    snapshot: { snapshotSequence: 10, projects: [], threads: [], archivedThreads: [] } });
+  assert.equal((await stream.agentInventory()).threads.length, 1);
+  sockets[0]!.close();
+  let complete = false;
+  const next = stream.agentInventory().then(value => { complete = true; return value; });
+  await settle(2);
+  assert.deepEqual((sockets[1]!.sent[0] as { payload: unknown }).payload,
+    { afterSequence: 3, requestCompletionMarker: true });
+  sockets[1]!.chunk({ kind: "thread.updated", sequence: 4, location: "active", thread: thread("b") });
+  await Promise.resolve();
+  assert.equal(complete, false);
+  sockets[1]!.chunk({ kind: "synchronized" });
+  assert.deepEqual((await next).threads.map(item => item.id), ["a", "b"]);
+  sockets[1]!.close();
+  store.set(stream.authKey, { ...store.get(stream.authKey)!, grantId: "replacement" });
+  const fresh = stream.agentInventory();
+  await settle(3);
+  assert.deepEqual((sockets[2]!.sent[0] as { payload: unknown }).payload, {});
+  sockets[2]!.chunk({ kind: "snapshot", snapshot: {
+    snapshotSequence: 1, projects: [], threads: [], archivedThreads: [],
+  } });
+  assert.equal((await fresh).threads.length, 0);
 });

@@ -1,3 +1,4 @@
+import { sharedRead } from "./shared-read.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import { isScratchWorkspace } from "./shared/scratch-workspace.ts";
 import type { Dirent } from "node:fs";
@@ -879,8 +880,14 @@ export async function projectChangelogs(
   }
 }
 
+const pendingChanges = sharedRead<Awaited<ReturnType<typeof readChangeTotals>>>();
+
 async function inspectProjectChanges(store: WorkbenchStore, projectId: string) {
   const { root } = await projectPath(store, projectId, "");
+  return pendingChanges(root, () => readChangeTotals(root));
+}
+
+async function readChangeTotals(root: string) {
   const [{ stdout: status }, { stdout: counts }] = await Promise.all([
     git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
     git(root, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD"]),

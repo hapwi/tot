@@ -9,6 +9,7 @@ import {
   buildBoundedThreadProjection,
   type BoundedProjectionResult,
 } from "./threadHistoryPaging.ts";
+import { serializedSize } from "./LiveStreamBudget.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
 export const THREAD_RESUME_MAX_REPLAY_EVENTS = 128;
@@ -28,8 +29,10 @@ export function isThreadReplayRawPayloadSafe(rawPayloadBytes: number): boolean {
 export function threadReplayEncodedBytes(items: ReadonlyArray<unknown>): number {
   let total = 0;
   for (const item of items) {
-    const encoded = JSON.stringify(item);
-    total += Buffer.byteLength(encoded ?? "", "utf8");
+    total += typeof item === "object" && item !== null
+      ? serializedSize(item)
+      : Buffer.byteLength(JSON.stringify(item) ?? "");
+    if (total > THREAD_RESUME_MAX_REPLAY_ENCODED_BYTES) break;
   }
   return total;
 }

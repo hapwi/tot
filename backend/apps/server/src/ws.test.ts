@@ -251,6 +251,25 @@ const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
+it.live("minimal change subscriptions omit event payloads and preserve sequence", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:changes");
+    const received = yield* subscribeOrchestrationV2Thread({
+      threadId, acceptMinimalSnapshot: true, changesOnly: true,
+    }).pipe(
+      Effect.flatMap(Stream.runCollect),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadRecords: () => Effect.succeed({ thread: { id: threadId } }),
+        streamStoredEventsFrom: () => Stream.make({ sequence: 1, payload: "private" }),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+    );
+    const [initial, ...tail] = Array.from(received);
+    assert.equal(initial?.kind, "snapshot");
+    assert.deepEqual(tail, [{ kind: "changed", sequence: 1 }]);
+  }).pipe(Effect.provide(ReplayTestLayer)),
+);
+
 it.live("thread resume sends only useful updates after a long conversation was offline", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

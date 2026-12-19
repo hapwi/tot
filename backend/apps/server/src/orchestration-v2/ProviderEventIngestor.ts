@@ -17,6 +17,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { snapshotWriter } from "./ProviderSnapshotWrites.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -194,6 +195,7 @@ export interface ProviderEventIngestorV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
   readonly ingestNormalized: (
     input: ProviderEventIngestInput & {
+      readonly batchStreamingSnapshots?: boolean;
       readonly writeIfRunCurrent?: {
         readonly runId: RunId;
         readonly activeAttemptId: RunAttemptId;
@@ -232,6 +234,7 @@ export const layer: Layer.Layer<
   ProviderEventIngestorV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const writeSnapshot = snapshotWriter(eventSink.write);
     const git = yield* GitVcsDriver.GitVcsDriver;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -676,6 +679,13 @@ export const layer: Layer.Layer<
             return ownerResult.storedEvents;
           }
           if (input.writeIfRunCurrent === undefined) {
+            const [only] = events;
+            if (input.batchStreamingSnapshots && input.commandId === undefined && events.length === 1 && only &&
+                ((only.type === "message.updated" && only.payload.role === "assistant" && only.payload.streaming) ||
+                 (only.type === "turn-item.updated" && only.payload.type === "assistant_message" &&
+                  only.payload.status === "running" && only.payload.streaming))) {
+              return [yield* writeSnapshot(only).pipe(Effect.mapError(mapWriteError))];
+            }
             return yield* eventSink
               .write({
                 guardPendingUserInputCancellations: true,

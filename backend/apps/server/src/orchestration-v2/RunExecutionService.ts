@@ -1221,6 +1221,7 @@ export const layer: Layer.Layer<
                     runId: input.run.id,
                     nodeId: input.rootNode.id,
                     event: deliveredEvent,
+                    batchStreamingSnapshots: true,
                     ...(isRootProviderThreadUpdate
                       ? rootTerminalAlreadySeen
                         ? {

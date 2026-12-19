@@ -480,8 +480,16 @@ export const make = Effect.gen(function* () {
       cwd,
       Effect.gen(function* () {
         yield* workflow.invalidateStatus(cwd);
-        // Local after remote: the fetch can move the base that the Changes totals compare with.
-        const remote = yield* workflow.remoteStatus({ cwd });
+        // Publish working-tree changes while fetching. A fetch can move the
+        // comparison base, so the final totals must use a fresh local read.
+        const watching = (yield* SynchronizedRef.get(pollersRef)).has(cwd);
+        const [remote] = yield* Effect.all([
+          workflow.remoteStatus({ cwd }),
+          watching ? workflow.localStatus({ cwd }).pipe(
+            Effect.flatMap(local => updateCachedLocalStatus(cwd, local, { publish: true })),
+          ) : Effect.void,
+        ], { concurrency: 2 });
+        if (watching) yield* workflow.invalidateLocalStatus(cwd);
         const local = yield* workflow.localStatus({ cwd });
         const pulled = yield* maybeAutoPull(cwd, remote, [rawCwd]);
         if (pulled !== null) return mergeGitStatusParts(pulled.local, pulled.remote);

@@ -2652,9 +2652,9 @@ it.effect(
     }),
 );
 
-it.effect(
-  "cascade-terminalizes run-owned subagent rows on interrupt before root finalization",
-  () =>
+it.effect.each(["turn", "paragraph"] as const)(
+  "cascade-terminalizes run-owned subagent rows on interrupt before root finalization (%s)",
+  (responseStreamingMode) =>
     Effect.gen(function* () {
       const ids = backgroundScenarioIds("subagent-interrupt-cascade");
       const childThreadId = ids.childThreadId;
@@ -2686,7 +2686,7 @@ it.effect(
               ingestNormalized: (input) =>
                 Ref.update(ingested, (current) => [...current, input.event]).pipe(Effect.as([])),
             }),
-            ServerSettings.layerTest(),
+            ServerSettings.layerTest({ responseStreamingMode }),
           ),
         ),
       );
@@ -2749,7 +2749,7 @@ it.effect(
         id: TurnItemId.make("turn-item:subagent-interrupt-cascade:foreign-child"),
         runId: foreignSubagent.runId,
       };
-      const suppressedChildAssistantTurnItem = makeLinkedChildTurnItemFixture({
+      const childAssistantItem = makeLinkedChildTurnItemFixture({
         ids: {
           ...ids,
           childItemId: TurnItemId.make("turn-item:subagent-interrupt-cascade:suppressed-assistant"),
@@ -2815,7 +2815,7 @@ it.effect(
                 {
                   type: "turn_item.updated",
                   driver,
-                  turnItem: suppressedChildAssistantTurnItem,
+                  turnItem: childAssistantItem,
                 },
                 {
                   type: "turn_item.updated",
@@ -3013,14 +3013,14 @@ it.effect(
         ),
         "related but unlinked child turn items must not cascade",
       );
-      assert.isFalse(
-        events.some(
-          (event) =>
-            event.type === "turn-item.updated" &&
-            event.payload.id === suppressedChildAssistantTurnItem.id,
-        ),
-        "suppressed streaming child items must not be created by the cascade",
-      );
+      const assistantUpdates = events.flatMap(event =>
+        event.type === "turn-item.updated" && event.payload.id === childAssistantItem.id ? [event.payload] : []);
+      if (responseStreamingMode === "turn") {
+        assert.isEmpty(assistantUpdates, "the cascade must not create a suppressed child item");
+      } else {
+        assert.lengthOf(assistantUpdates, 1);
+        assert.equal(assistantUpdates[0]?.status, "interrupted");
+      }
 
       assert.lengthOf(nodeEvents, 2);
       assert.isTrue(

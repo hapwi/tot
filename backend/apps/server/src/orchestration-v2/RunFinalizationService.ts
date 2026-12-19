@@ -1,6 +1,7 @@
 import { CheckpointScopeId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
@@ -52,6 +53,8 @@ const make = Effect.gen(function* () {
   const checkpointCapture = yield* CheckpointCapture.CheckpointCaptureServiceV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const observer = yield* RunFinalizationObserver;
+  // The server owns display refreshes. A slow remote must not hold the thread's outbox lease.
+  const refreshes = yield* FiberSet.make<void>();
 
   const finalize: RunFinalizationService["Service"]["finalize"] = Effect.fn(
     "RunFinalizationService.finalize",
@@ -63,24 +66,20 @@ const make = Effect.gen(function* () {
           (cause) => new RunFinalizationError({ ...input, operation: "capture-checkpoint", cause }),
         ),
       );
-    const projection = yield* projections
-      .getCheckpointContext(input.threadId)
-      .pipe(
-        Effect.mapError(
-          (cause) => new RunFinalizationError({ ...input, operation: "refresh-workspace", cause }),
-        ),
-      );
-    const cwd = projection.checkpointScopes.find((scope) => scope.id === input.scopeId)?.cwd;
-    if (cwd !== undefined) {
-      yield* observer
-        .refresh({ cwd, threadId: input.threadId, runId: input.runId })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new RunFinalizationError({ ...input, operation: "refresh-workspace", cause }),
-          ),
-        );
-    }
+    yield* Effect.gen(function* () {
+      const projection = yield* projections.getCheckpointContext(input.threadId);
+      const cwd = projection.checkpointScopes.find((scope) => scope.id === input.scopeId)?.cwd;
+      if (cwd !== undefined) {
+        yield* observer.refresh({ cwd, threadId: input.threadId, runId: input.runId });
+      }
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Workspace refresh failed after checkpoint", {
+          threadId: input.threadId, runId: input.runId, cause,
+        }),
+      ),
+      FiberSet.run(refreshes),
+    );
   });
   return RunFinalizationService.of({ finalize });
 });
