@@ -1942,7 +1942,7 @@ impl<'a> TeamRoster<'a> {
     }
 }
 
-fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
+fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors, titled: bool) -> El {
     let accessible = if roster.running > 0 {
         format!("Show project work, {}", roster.running_label())
     } else {
@@ -1950,15 +1950,21 @@ fn open_team_button(s: &State, roster: &TeamRoster<'_>, c: &Colors) -> El {
     };
     let mut contents = row().px(8.).gap(5.).items_center()
         .child(glyph(&icons::PROJECT_TEAM, 16., if roster.running > 0 { c.working } else { c.secondary }).a11y_hidden());
+    if titled {
+        contents = contents.child(label("Work", LABEL, c.text).a11y_hidden());
+    }
     if roster.running > 0 {
-        contents = contents.child(label(&roster.running.to_string(), LABEL, c.text)
+        contents = contents.child(label(&roster.running.to_string(), META, c.working)
             .key("team-trigger-count").a11y_hidden());
     }
     let open = row().key("open-team").h(if s.embedded { 44. } else { 28. }).items_center()
         .radius(8.).continuous_corners().hover_fill(c.hover).cursor(Cursor::Pointer).no_window_drag()
         .help(if roster.running > 0 { format!("Project work · {}", roster.running_label()) } else { "Project work".to_owned() });
-    let open = if s.show_team { selected_fill(open, c) } else { open };
-    open.role("button").label(accessible).focusable(true).press_on_return()
+    let open = if s.show_team { selected_fill(open, c) }
+        else if titled { well(open, c, 8.) } else { open };
+    open.role("button").label(accessible).expanded(s.show_team)
+        .has_popup(rune::HasPopup::Dialog).controls("project-team")
+        .focusable(true).press_on_return()
         .on_press_tx(open_team)
         .child(contents.transition(rune::Transition::none()))
 }
@@ -1999,47 +2005,45 @@ fn team_disclosure(s: &State, c: &Colors, title: &str, count: usize, expanded: b
 }
 
 struct TeamLayout {
-    dismiss: bool,
+    popover: bool,
     motion: bool,
 }
 
-/// The split roster is permanent. Only the dismissible inset takes over the conversation.
+/// The same roster opens over wide project chats or takes the place of compact chats.
 fn project_team(
     s: &State, p: &Channel, roster: &TeamRoster<'_>, c: &Colors, width: f32,
-    TeamLayout { dismiss, motion }: TeamLayout,
+    TeamLayout { popover, motion }: TeamLayout,
 ) -> El {
-    let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
-    if dismiss {
-        pane = pane.on_key_preview(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
-            if ev.key != Key::Escape || ev.mods.cmd || ev.mods.shift || ev.mods.alt || ev.mods.ctrl {
-                return false;
-            }
-            close_team(s, tx);
-            true
-        });
-    }
-    let mut body = col().key("team-body").w_full().h_full().clip_rounded(PANEL_RADIUS);
+    let pane = col().key("project-team").w(width).min_h(0.)
+        .role(if popover { "dialog" } else { "region" }).label("Project work");
+    let pane = if popover {
+        floating_surface(pane.max_h(440.), c, PANEL_RADIUS)
+            .anchored_fit("open-team", rune::Side::Bottom, rune::Align::End, 8.)
+            .anchored_in("conversation-pane")
+            .modal_tx(true, close_team)
+    } else {
+        pane.h_full().on_escape(close_team)
+    };
+    let body = col().key("team-body").w_full().min_h(0.).shrink().clip_rounded(PANEL_RADIUS);
+    let mut body = if popover { body } else { body.h_full() };
     if s.embedded {
         body = body.child(row().w_full().px(4.).child(open_channels(c)));
     }
-    let mut header = panel_header(c)
+    let size = if s.embedded { 44. } else { 28. };
+    let header = panel_header(c)
         .pl(16.)
-        .child(label("Project work", TITLE, c.text).min_w(0.).shrink().max_lines(1));
-    if dismiss {
-        let size = if s.embedded { 44. } else { 28. };
-        header = header.child(el().grow(1.)).child(
-            well(el().key("close-team").size(size, size).center(), c, 8.)
-                .hover_fill(c.well_hover)
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .label("Close project team")
-                .help("Close · Esc")
-                .focusable(true)
-                .press_on_return()
-                .on_press_tx(close_team)
-                .child(glyph(&icons::CLEAR, 12., c.secondary)),
-        );
-    }
+        .child(label("Project work", TITLE, c.text).min_w(0.).shrink().max_lines(1))
+        .child(el().grow(1.))
+        .child(well(el().key("close-team").size(size, size).center(), c, 8.)
+            .hover_fill(c.well_hover)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label("Close project work")
+            .help("Close · Esc")
+            .focusable(true)
+            .press_on_return()
+            .on_press_tx(close_team)
+            .child(glyph(&icons::CLEAR, 12., c.secondary)));
     body = body.child(header);
     let row_h = if s.embedded { 52. } else { 44. };
     let project = Page::Project(p.id.clone());
@@ -2066,7 +2070,8 @@ fn project_team(
                 .child(label(&p.name, LABEL, c.text).max_lines(1)),
         )
         .on_press(move |s: &mut State| s.open(project.clone()));
-    if let Some(state) = activity::project_bot_status(s, p) {
+    let bot_status = activity::project_bot_status(s, p);
+    if let Some(state) = bot_status {
         bot = bot.label(format!("{}, {state}. Open project chat", p.name))
             .child(activity::status_slot(&s.activity, state, 13., 16., c).a11y_hidden())
             .child(label(state, META, c.secondary).a11y_hidden());
@@ -2074,16 +2079,15 @@ fn project_team(
     if s.page == Page::Project(p.id.clone()) {
         bot = selected_fill(bot, c);
     }
-    let mut list = col()
-        .w_full()
-        .grow(1.)
-        .px(8.)
-        .pt(8.)
-        .pb(12.)
-        .gap(1.)
+    let list = col()
+        .w_full().min_h(0.).shrink()
+        .px(8.).pt(8.).pb(12.).gap(1.)
         .clip_fade_linear(0., 6., 0., 12.)
-        .scroll(ScrollSpec::default())
-        .child(bot);
+        .scroll(ScrollSpec::default());
+    let mut list = if popover { list } else { list.grow(1.) };
+    if !popover || s.page.is_worker() || bot_status.is_some() {
+        list = list.child(bot);
+    }
     let section = |name: &str| {
         row().w_full().px(8.).pt(14.).pb(5.)
             .child(label(name, SECTION, c.secondary))
@@ -2124,10 +2128,7 @@ fn project_team(
         }).collect();
         if !workers.is_empty() { groups.push((None, section_name, workers)); }
     }
-    if roster.workers.is_empty() {
-        list = list.child(row().key("team-empty").w_full().px(10.).pt(14.)
-            .child(label("Nothing running", META, c.muted)));
-    }
+
     for (job, section_name, workers) in groups {
         if section_name == "Snoozed" {
             let expanded = s.expanded_snoozed.contains(&p.id);
@@ -2293,20 +2294,15 @@ fn project_team(
         });
     }
     list = list.children(settled_workers::section(s, p, c));
-    if p.workers.is_empty() && p.settled_workers().is_empty()
-        && (p.settled_workers.is_some() || p.thread_id.is_none() && s.catalog_loaded) {
-        list = list.child(el().key("team-empty").pt(12.).child(empty_state(
-            c,
-            &icons::IN_FLIGHT,
-            "No workers yet",
-        )));
+    if roster.current && roster.workers.is_empty() && p.settled_workers().is_empty() {
+        list = list.child(row().key("team-empty").w_full().px(8.).py(10.)
+            .child(label("No workers running", LABEL, c.secondary)));
     }
-    let face = panel_frame(
-        el().key("team-inset-pane").pin(Some(0.), Some(0.), Some(0.), Some(0.)),
-        c,
-    );
-    team_fade(pane, dismiss && motion)
-        .child(face.a11y_hidden()).child(body.child(list).transition(rune::Transition::none()))
+    let face = (!popover).then(|| panel_frame(
+        el().key("team-inset-pane").pin(Some(0.), Some(0.), Some(0.), Some(0.)), c,
+    ).a11y_hidden());
+    team_fade(pane, motion).children(face)
+        .child(body.child(list).transition(rune::Transition::none()))
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -2651,17 +2647,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
     };
-    let split = !work_beside && !narrow && width >= 1000. && project.is_some();
-    let team_width = if split {
-        (width * 0.22).clamp(220., 300.)
-    } else {
-        0.
-    };
+    let wide_project = !work_beside && !narrow && width >= 1000. && project.is_some();
     let roster = project.map(|p| TeamRoster::new(s, p));
     let team_motion = !reduced_motion && s.surfaces.motion_enabled();
     let context_open = matches!(s.page, Page::Project(_)) && s.project_context.is_open()
         && project.and_then(|p| p.project_id.as_ref()) == s.project_context.project.as_ref();
-    if context_open && !split {
+    if context_open && !wide_project {
         let pane_width = if work_beside { bench_row - bench_width } else { content_width };
         let panel = panel_frame(project_context::view(s, &c), &c).w(pane_width);
         root = root.child(slot(panel).instant_entrances());
@@ -2669,21 +2660,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(root, None);
     }
     let inspector_width = (content_width * 0.28).clamp(260., 310.);
-    if !context_open && let Some((p, roster)) = project.zip(roster.as_ref()) {
-        // Team takes the conversation's place, beside the Work area when it's split there, so
-        // the Work area, its tabs and this conversation's draft stay as they are.
-        if !split && s.show_team {
-            if work_beside {
-                let team = project_team(s, p, roster, &c, bench_row - bench_width, TeamLayout { dismiss: true, motion: team_motion });
-                let root = root.child(slot(team));
-                let root = if bench_split { root.child(work_space()) } else { root };
-                return finish(root, None);
-            }
-            return finish(root.child(slot(project_team(s, p, roster, &c, content_width, TeamLayout { dismiss: true, motion: team_motion }))), None);
-        }
-        if split {
-            root = root.child(slot(project_team(s, p, roster, &c, team_width, TeamLayout { dismiss: false, motion: team_motion })));
-        }
+    let team_open = s.show_team && !context_open;
+    if team_open && !wide_project && let Some((p, roster)) = project.zip(roster.as_ref()) {
+        let width = if work_beside { bench_row - bench_width } else { content_width };
+        let team = project_team(s, p, roster, &c, width, TeamLayout { popover: false, motion: team_motion });
+        root = root.child(slot(team));
+        if bench_split { root = root.child(work_space()); }
+        return finish(root, None);
     }
     let in_worker = s.page.is_worker();
     let worker = match &s.page {
@@ -2716,7 +2699,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some([_, _, w, _]) => w,
         None if bench_split => content_width - bench_width - inset,
         None if context_open => content_width - inspector_width,
-        None if split => content_width - team_width - inset,
         None => content_width,
     };
     let column = (panel_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX);
@@ -2771,7 +2753,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .and_then(|p| p.project_id.as_ref().map(|id| (p, id)));
     let mut header_col = col()
         .w(header_width)
-        .pt(if s.embedded { 2. } else if narrow { NARROW_CHAT_HEADER_TOP } else if in_worker && !split && project.is_some() {
+        .pt(if s.embedded { 2. } else if narrow { NARROW_CHAT_HEADER_TOP } else if in_worker && project.is_some() {
             10.
         } else { DESKTOP_CHAT_HEADER_TOP })
         .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
@@ -2782,7 +2764,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut worker_actions = in_worker
         .then(|| worker_header::actions(s, project, worker, &c))
         .flatten();
-    if !split && in_worker {
+    if in_worker {
         let (target, name) = project.map_or((Page::Main, crate::main_chat_name()), |p| (Page::Project(p.id.clone()), p.name.as_str()));
         let back = recessed(
             row()
@@ -2806,7 +2788,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
         let tools = row().gap(8.).items_center()
             .children(if compact_actions { None } else { worker_actions.take() })
-            .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c)));
+            .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c, wide_project)));
         header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
             .items_center().child(back).child(el().grow(1.)).child(tools));
     }
@@ -2922,9 +2904,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let mut tools = row().items_center().gap(1.);
     let mut has_tools = false;
-    if !in_worker && !split && let Some(roster) = roster.as_ref() {
+    if !in_worker && let Some(roster) = roster.as_ref() {
         has_tools = true;
-        tools = tools.child(open_team_button(s, roster, &c));
+        tools = tools.child(open_team_button(s, roster, &c, wide_project));
     }
     if matches!(s.page, Page::Project(_))
         && let Some(button) = project.and_then(|project| project_context::button(s, project, &c))
@@ -3793,8 +3775,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(project_context::view(s, &c).w(inspector_width)
                 .border_sides([0., 0., 0., 1.], c.edge_soft))
     } else { body };
-    let chat = panel_frame(body, &c);
-    let chat = if !split && project.is_some() { team_fade(chat, team_motion) } else { chat };
+    let team_popup = (team_open && wide_project).then(|| project.zip(roster.as_ref()))
+        .flatten().map(|(p, roster)| {
+            project_team(s, p, roster, &c, 388., TeamLayout { popover: true, motion: team_motion })
+        });
+    let chat = panel_frame(body.children(team_popup), &c);
+    let chat = if !wide_project && project.is_some() { team_fade(chat, team_motion) } else { chat };
     if bench_split {
         return finish(root.child(chat_slot(chat)).child(work_space()), None);
     }
