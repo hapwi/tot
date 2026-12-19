@@ -34,6 +34,7 @@ import { issueTools, isIssueRead, isIssueTool, taskIssueCommand } from "../task-
 import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { projectEvidenceCommand, projectEvidenceTool, type CorrectionInput } from "../project-evidence.ts";
+import { discoverSkills } from "./skill-discovery.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { actingFor } from "../acting-for.ts";
 import { resultPreviewView } from "./result-previews.ts";
@@ -4688,7 +4689,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               coordinatorRunId: invocationInput.runId,
             }).assertCurrent();
           }
-          result = callSharedSkill(this.store, requestId, params.arguments ?? {});
+          const args = params.arguments ?? {};
+          const skills = await discoverSkills(this.rpc, claims.providerInstanceId, childProjection?.thread, args);
+          assertInvocation();
+          result = callSharedSkill(this.store, requestId, args, skills);
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (child && !consultation && childProjection && params.name === threadFindingsTool.name) {
