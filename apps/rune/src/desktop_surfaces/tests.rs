@@ -209,7 +209,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
             ),
             (
                 "GET",
-                "/api/routines?includeHistory=1",
+                "/api/routines?view=summary",
                 None,
                 r#"{"owner":"tot","routines":[{"id":"r1","title":"Morning check","prompt":"Summarize","status":"active"}]}"#,
             ),
@@ -3734,4 +3734,198 @@ fn personal_dialog_profile_and_conversation_buttons_save_through_the_writable_ho
     }
     reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn routine_settings_explain_triggers_eligibility_and_safe_outcomes() {
+    use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+    let now = OffsetDateTime::now_utc();
+    let past = (now - Duration::minutes(4)).format(&Rfc3339).unwrap();
+    let next = (now + Duration::minutes(19)).format(&Rfc3339).unwrap();
+    let shortly = (now + Duration::minutes(1)).format(&Rfc3339).unwrap();
+    let previous = (now - Duration::minutes(9)).format(&Rfc3339).unwrap();
+    let output = std::env::var_os("TOT_ROUTINE_CAPTURES").map(std::path::PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+
+    for (width, height, dark) in [(1320, 940, true), (760, 900, true), (420, 860, false)] {
+        let mut surfaces = populated_settings();
+        surfaces.settings_tab = SettingsTab::Routines;
+        surfaces.routines_data = Some(serde_json::from_value(serde_json::json!({
+            "owner": "tot",
+            "routines": [
+                { "id": "fixed", "title": "Morning project brief", "enabled": true,
+                  "schedule": { "type": "fixed_time", "timeOfDay": "09:00" }, "timeZone": "America/Phoenix",
+                  "nextRunAt": next, "lastRunAt": past, "lastRunStatus": "succeeded" },
+                { "id": "interval", "title": "Check preview build", "enabled": true,
+                  "schedule": { "type": "interval", "everyMs": 300_000 },
+                  "nextRunAt": shortly, "lastRunAt": past, "lastRunStatus": "succeeded",
+                  "continuedFrom": { "id": "private-run-id-fixture", "finishedAt": previous } },
+                { "id": "push", "title": "Summarize pushes", "enabled": true,
+                  "schedule": { "type": "event", "event": "github-push" },
+                  "nextEventAt": next, "lastRunAt": past, "lastRunStatus": "succeeded" },
+                { "id": "file", "title": "Watch project files", "enabled": true,
+                  "schedule": { "type": "file_watch", "paths": ["private-path-fixture"] },
+                  "nextRunAt": next, "lastRunStatus": "never", "watchErrorCode": "watch_unavailable" },
+                { "id": "issue", "title": "Triage GitHub issues", "enabled": true,
+                  "schedule": { "type": "event", "event": "github-issues" },
+                  "lastRunAt": past, "lastRunStatus": "failed",
+                  "lastError": "private-provider-error-fixture" },
+                { "id": "reset", "title": "Check provider usage", "enabled": true,
+                  "schedule": { "type": "provider_reset" }, "lastRunStatus": "never" },
+                { "id": "webhook", "title": "Report incoming events", "enabled": false,
+                  "schedule": { "type": "event", "event": "webhook" }, "lastRunStatus": "cancelled" },
+            ],
+        })).unwrap());
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                rune::col().w_full().h_full().fill(c.panel)
+                    .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 680., &Default::default(), 0.))
+            },
+            (width as f32, height as f32),
+            Env::new(dark, 1.),
+        );
+        for _ in 0..20 { rt.frame(1. / 60.); }
+        let elements = rt.elements();
+        for prefix in [
+            "Automatic · Daily at 9:00 AM", "Next scheduled run: in ",
+            "Automatic · Every 5 min", "Continued from previous run",
+            "Automatic · GitHub push", "Daily limit · New events eligible in ",
+            "Next file check: in ", "Hasn’t run yet", "Check that the watched project is available.",
+            "Automatic · GitHub issue", "On the next matching event", "Last run failed",
+            "The host reported an error.", "Waiting for a reset estimate",
+            "Automatic · Webhook", "Last run cancelled",
+        ] {
+            assert!(elements.iter().any(|el| el.text.as_deref().is_some_and(|s| s.starts_with(prefix))),
+                "{width}px missing {prefix}");
+        }
+        assert!(elements.iter().all(|el| !el.text.as_deref().unwrap_or("").contains("private-")));
+        assert!(elements.iter().all(|el| el.text.as_deref() != Some("Next run pending")));
+        if let (Some(output), Some(gpu)) = (&output, &gpu) {
+            std::fs::create_dir_all(output).unwrap();
+            let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+            let target = rune::render::Offscreen::new(&gpu.device, width, height);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            rune::render::write_png(
+                &output.join(format!("{width}-routines-trigger-summary.png")), width, height, &target.read(&gpu.device),
+            ).unwrap();
+        }
+    }
+}
+
+#[test]
+fn routine_webhook_setup_requires_confirmation_masks_and_forgets_the_key() {
+    const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let output = std::env::var_os("TOT_ROUTINE_WEBHOOK_CAPTURES").map(std::path::PathBuf::from);
+    let gpu = output.as_ref().map(|_| rune::render::Gpu::headless());
+    for (width, height) in [(1280, 860), (420, 860)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::clone(&calls);
+        let (origin, server) = spawn_disposable_http(move |method, path, body| {
+            if (method, path) != ("POST", "/api/routines/webhook") { return (404, "{}".into()); }
+            assert_eq!(serde_json::from_str::<Value>(body).unwrap(),
+                serde_json::json!({"id":"push", "expectedEvent":"github-push"}));
+            writes.fetch_add(1, Ordering::SeqCst);
+            (200, serde_json::json!({"path":"/hooks/github/routines/push", "secret":SECRET}).to_string())
+        });
+        let mut surfaces = populated_settings();
+        surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+        surfaces.settings_tab = SettingsTab::Routines;
+        surfaces.routines_data = Some(serde_json::from_value(serde_json::json!({
+            "owner": "tot",
+            "routines": [
+                { "id": "push", "title": "Review main branch pushes", "enabled": true,
+                  "schedule": { "type": "event", "event": "github-push" }, "webhookSetup": "github-push"},
+                { "id": "issue", "title": "Older host issue entry", "enabled": true,
+                  "schedule": { "type": "event", "event": "github-issues" } },
+                { "id": "generic", "title": "Triage incoming webhooks", "enabled": true,
+                  "schedule": { "type": "event", "event": "webhook" }, "webhookSetup": "webhook" },
+            ]
+        })).unwrap());
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                rune::col().w_full().h_full().fill(c.panel)
+                    .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, cx.window_size().0 < 680., &Default::default(), 0.))
+            },
+            (width as f32, height as f32),
+            Env::new(width > 420, 1.),
+        );
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        let settle = |rt: &mut Runtime<HarnessState>| {
+            for _ in 0..20 { rt.frame(1. / 60.); }
+        };
+        let click = |rt: &mut Runtime<HarnessState>, key| {
+            click_key(rt, key);
+            settle(rt);
+        };
+        let mut capture = gpu.as_ref().map(|gpu| (
+            rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT),
+            rune::render::Offscreen::new(&gpu.device, width, height),
+        ));
+        let mut capture = |rt: &mut Runtime<HarnessState>, stage| {
+            if let (Some(output), Some(gpu), Some((renderer, target))) = (&output, &gpu, &mut capture) {
+                std::fs::create_dir_all(output).unwrap();
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
+                rune::render::write_png(
+                    &output.join(format!("{width}-webhook-{stage}.png")), width, height, &target.read(&gpu.device),
+                ).unwrap();
+            }
+        };
+
+        // Older hosts and limited access never expose the mutating control.
+        rt.update(|s, _| s.surfaces.client = DesktopClient::new(
+            &origin, "", "", None, Some(&scopes_vec(&["read", "settings:write"])),
+        ).unwrap());
+        settle(&mut rt);
+        assert!(rt.elements().iter().all(|el| !el.key.as_deref().unwrap_or("").starts_with("routine-webhook-open")));
+        let confirmed = rt.state.surfaces.client.rotate_routine_webhook("push", RoutineWebhookKind::GithubPush);
+        assert!(confirmed.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        rt.update(|s, _| s.surfaces.client = DesktopClient::new(&origin, "", "", None, None).unwrap());
+        settle(&mut rt);
+        assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("routine-webhook-open-issue")));
+
+        click(&mut rt, "routine-webhook-open-push");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|text| text.contains("stop working immediately"))));
+        capture(&mut rt, "confirm");
+        click(&mut rt, "routine-webhook-close-push");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        click(&mut rt, "routine-webhook-open-push");
+        click(&mut rt, "routine-webhook-confirm-push");
+        for _ in 0..300 {
+            rt.update(|s, _| { s.surfaces.poll_routine_webhook(); });
+            rt.frame(1. / 60.);
+            if rt.elements().iter().any(|el| el.key.as_deref() == Some("routine-webhook-copy-key-push")) { break; }
+            thread::sleep(Duration::from_millis(4));
+        }
+        settle(&mut rt);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Signing secret  ••••••••••••")));
+        assert!(rt.elements().iter().all(|el| [el.text.as_deref(), el.label.as_deref()]
+            .into_iter().flatten().all(|value| !value.contains(SECRET))));
+        assert!(clipboard.text().is_none());
+        capture(&mut rt, "masked-result");
+        click(&mut rt, "routine-webhook-copy-endpoint-push");
+        assert!(clipboard.text().is_some_and(|text| text.as_str() == format!("{origin}/hooks/github/routines/push")));
+        click(&mut rt, "routine-webhook-copy-key-push");
+        assert!(clipboard.text().is_some_and(|text| text.as_str() == SECRET));
+
+        rt.update(|s, _| {
+            assert!(s.surfaces.cancel_settings_confirmation());
+            assert!(s.surfaces.begin_webhook_setup("push"));
+        });
+        settle(&mut rt);
+        assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("routine-webhook-copy-key-push")));
+        rt.update(|s, _| { s.surfaces.close(); });
+        assert!(!rt.state.surfaces.is_open());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+        server.join().unwrap();
+    }
 }

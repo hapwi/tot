@@ -591,11 +591,34 @@ impl DesktopClient {
             return Err("Read access is required.".into());
         }
         let path = if force {
-            "/api/routines?includeHistory=1&refresh=1"
+            "/api/routines?view=summary&refresh=1"
         } else {
-            "/api/routines?includeHistory=1"
+            "/api/routines?view=summary"
         };
         self.get_json(path)
+    }
+
+    pub(super) fn rotate_routine_webhook(
+        &self, id: &str, kind: RoutineWebhookKind,
+    ) -> Result<RoutineWebhookCredentials, ()> {
+        if !self.scopes.can_manage_limits || id.is_empty() || id.len() > 160
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(());
+        }
+        #[derive(serde::Deserialize)]
+        struct Created { path: String, secret: String }
+        let response: Created = self.post_json("/api/routines/webhook", &json!({
+            "id": id, "expectedEvent": kind.event(),
+        })).map_err(|_| ())?;
+        if response.path != format!("{}{id}", kind.prefix())
+            || response.secret.len() != 43
+            || !response.secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(());
+        }
+        let endpoint = self.origin.join(&response.path).map_err(|_| ())?;
+        Ok(RoutineWebhookCredentials { endpoint: endpoint.to_string(), secret: response.secret })
     }
 
     pub fn routine_action(&self, id: &str, action: &str) -> Result<(), String> {

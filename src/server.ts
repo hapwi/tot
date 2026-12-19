@@ -25,7 +25,7 @@ import { THEME_CSS_MAX } from "./shared/theme-css.ts";
 import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { routineRelayWake } from "./routine-relay-wake.ts";
-import { githubRoutineSecretKey, isGitHubRoutineEvent, rotateGitHubRoutineWebhook, rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
+import { admitAuthenticatedRoutineWebhook, githubRoutineSecretKey, rotateGitHubRoutineWebhook, rotateRoutineWebhook } from "./routine-events.ts";
 import { readGitHubRoutineEvent } from "./github-routine-ingress.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
@@ -148,7 +148,7 @@ import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections, readPendingInputCollection } from "./pending-input.ts";
 import type { PendingInputRecord } from "./shared/pending-input.ts";
-import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
+import { RoutineScheduler, routineWebhookKind, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
@@ -771,8 +771,8 @@ provider.stream = workerStream;
 nativeProvider.autonomy = workerStream.autonomy;
 chatProvider.autonomy = workerStream.autonomy;
 taskLifecycle.autonomy = workerStream.autonomy;
-workerStream.autonomy.onPullRequestEvent = (event) => {
-  routines.observe(event);
+workerStream.autonomy.onPullRequestEvent = (event, deferWake) => {
+  routines.observe(event, undefined, deferWake);
 };
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const servicePackage = objectJson(
@@ -1062,25 +1062,30 @@ const server = createServer(async (req, res) => {
     const routineHook = /^\/hooks\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
     if (routineHook) {
       if (req.method !== "POST") return json(res, 405, { error: "Use POST." });
-      if (!verifyRoutineWebhook(store, routineHook[1], req.headers.authorization))
-        return json(res, 401, { error: "Invalid webhook key." });
-      const input = await body(req, 32000);
-      if (typeof input.id !== "string" || !input.id || input.id.length > 200)
-        return json(res, 400, { error: "Provide a stable event id for deduplication." });
-      let delivery: WebhookDelivery;
-      try {
-        delivery = routines.deliverWebhook(routineHook[1], {
-          id: input.id,
-          repository: typeof input.repository === "string" ? input.repository : undefined,
-          branch: typeof input.branch === "string" ? input.branch : undefined,
-          data: input.data,
+      const receipt = await admitAuthenticatedRoutineWebhook(
+        store, routineHook[1], req.headers.authorization, () => body(req, 32000), (input) => {
+          if (typeof input.id !== "string" || !input.id || input.id.length > 200)
+            return { outcome: "invalid" } as const;
+          try {
+            return routines.deliverWebhook(routineHook[1], {
+              id: input.id,
+              repository: typeof input.repository === "string" ? input.repository : undefined,
+              branch: typeof input.branch === "string" ? input.branch : undefined,
+              data: input.data,
+            });
+          } catch (error) {
+            console.error("Routine webhook storage or scheduling failed.", errorMessage(error));
+            return { outcome: "retry" } as const;
+          }
         });
-      } catch (error) {
-        console.error("Routine webhook storage or scheduling failed.", errorMessage(error));
-        res.setHeader("Retry-After", "5");
-        return json(res, 503, { error: "Retry this delivery using the same event id." });
-      }
+      if (!receipt.authenticated) return json(res, 401, { error: "Invalid webhook key." });
+      const delivery = receipt.value;
       switch (delivery.outcome) {
+        case "invalid":
+          return json(res, 400, { error: "Provide a stable event id for deduplication." });
+        case "retry":
+          res.setHeader("Retry-After", "5");
+          return json(res, 503, { error: "Retry this delivery using the same event id." });
         case "accepted":
           return json(res, 202, {
             ...delivery,
@@ -2206,13 +2211,15 @@ const server = createServer(async (req, res) => {
         const routine = deviceControls && typeof input.id === "string"
           ? routines.list().find((item) => item.id === input.id)
           : undefined;
-        if (routine?.schedule.type !== "event")
+        const kind = routine && routineWebhookKind(routine);
+        if (!routine || !kind)
           return json(res, 403, { error: "Choose a webhook routine with full control access." });
-        if (routine.schedule.event === "webhook")
-          return json(res, 200, rotateRoutineWebhook(store, routine.id));
-        if (isGitHubRoutineEvent(routine.schedule.event) && routine.projectTarget)
-          return json(res, 200, rotateGitHubRoutineWebhook(store, routine.id));
-        return json(res, 403, { error: "Choose a webhook routine with full control access." });
+        if (input.expectedEvent !== undefined && input.expectedEvent !== kind)
+          return json(res, 409, { error: "The routine’s trigger changed. Open its setup again." });
+        res.setHeader("Cache-Control", "no-store");
+        return json(res, 200, kind === "webhook"
+          ? rotateRoutineWebhook(store, routine.id)
+          : rotateGitHubRoutineWebhook(store, routine.id));
       }
       if (url.pathname === "/api/linked-host-update-stage" || url.pathname === "/api/host-app-update-stage") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });
@@ -3677,6 +3684,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/routines") {
       const history = url.searchParams.get("history");
       if (history) return json(res, 200, routines.history(history));
+      if (url.searchParams.get("view") === "summary") return json(res, 200, routines.summary());
       return json(res, 200, routines.view(url.searchParams.get("includeHistory") === "1"));
     }
     if (url.pathname === "/api/tasks") {

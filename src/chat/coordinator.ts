@@ -1,3 +1,4 @@
+import { routineProviderInput } from "./routine-trigger-facts.ts";
 import { officeTool, runOffice, officeWrite } from "../office-tool.ts";
 import { authorizedProject as officeProject } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
@@ -20,6 +21,14 @@ import { controlScope, finishedWriterResult } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool, projectBotRoutineTool } from "./persona-routines.ts";
+import {
+  assertRegisteredRoutineDispatch,
+  prepareRoutineContinuation,
+  registeredRoutineDispatch,
+  routineContinuationContext,
+  routineModelKey,
+  type RoutineContinuationJournal,
+} from "./routine-continuation.ts";
 import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
 import { issueTools, isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
 import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
@@ -1710,14 +1719,28 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       (event) => isRecord(event) && event.kind === "tot-routine",
     ) as
       | {
+          runId: string;
+          routineId: string;
           title: string;
           prompt: string;
           scheduledFor: string;
           timeZone: string;
           projectId?: string;
           projectTarget?: import("../routines.ts").RoutineProjectTarget;
+          event?: import("../routine-events.ts").RoutineEvent;
+          coalescedEvents?: import("../routine-events.ts").RoutineEvent[];
         }
       | undefined;
+    const registration = routine?.runId === work.id
+      ? registeredRoutineDispatch(this.store, work.id)
+      : null;
+    // Pausing while instructions refresh can cancel the scheduler row before any command is sent.
+    if (routine) assertRegisteredRoutineDispatch(registration, routine.routineId);
+    // Admission is after the live model/instructions refresh. A known-rejected retry is fresh;
+    // it cannot overwrite the first attempt's exact continuation decision or qualify as a donor.
+    const continuation = registration && !previous
+      ? prepareRoutineContinuation(this.store, registration, session, id, messageId)
+      : null;
     const input: InputReceipt = {
       ...(retry ? { rejectedAttempt: previous } : {}),
       backend: "tot-t3",
@@ -1754,6 +1777,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         (event) => isRecord(event) && event.kind === "tot-persona-message",
       ) as { text: string; summary: string } | undefined;
       const context = this.store.get(`chat-draft-context:${work.id}`);
+      const routineInput = routine && routineProviderInput(routine);
       const command: Extract<ChatCommand, { type: "message.dispatch" }> = {
         type: "message.dispatch",
         commandId,
@@ -1766,7 +1790,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             : personaMessage
               ? personaMessage.text
               : routine
-                ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). The chat card already shows this run's status. Start the work directly and report findings or a specific blocker in Tot chat. Carry out this saved authorized request: ${routine.prompt}\n${
+                ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). The chat card already shows this run's status. Start the work directly and report findings or a specific blocker in Tot chat. Carry out this saved authorized request: ${routineInput?.prompt ?? routine.prompt}\n${
                     routine.projectId
                       ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
                       : "For a project overview, status digest or previous-day PR report, call tot_project_overview first. Its default day is anchored to this occurrence in its saved timezone. Report what each project worked on, what merged and which PRs with evidence from the day were not merged by the cutoff. Use completed bot summaries for context, not as proof of a merge. Do not launch workers, page through transcripts or substitute git branch history for PR records just to assemble the report. Finish the readable projects and distinguish unavailable sources from no activity. For other routine requests, use Tot's normal tools."
@@ -1779,6 +1803,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         dispatchMode: { type: "start_immediately" },
         ...(context?.totVoice === true ? voiceActor : actor),
       };
+      if (continuation?.checkpoint)
+        command.text += routineContinuationContext(continuation.checkpoint);
       if (eventBatch)
         Object.assign(command, {
           dispatchMode: { type: "queue_after_active" },
@@ -1796,12 +1822,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                   : routine
                     ? `Tot routine: ${routine.title}`
                     : "Project work update",
-            detail: JSON.stringify(eventBatch),
+            detail: routineInput?.detail ?? JSON.stringify(eventBatch),
           },
         });
       // Save the exact payload atomically with its active input, before dispatch.
       this.store.transaction(() => {
         this.store.set(`provider-input:${id}`, { ...input, command });
+        if (continuation) this.store.set(`routine-continuation:${work.id}`, continuation.journal);
         this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id);
         this.store.set(`chat-message-input:${session.id}:${messageId}`, id);
         this.saveSession({ ...session, activeInputId: id, state: "sending" });
@@ -2211,12 +2238,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           }
         : input.recovery === "observe-only" ? { error: null } : {}),
     });
+    const routineJournal = finished && input.routineScope
+      ? this.store.get<RoutineContinuationJournal>(`routine-continuation:${workId}`)
+      : null;
     this.store.set(`run-state:${workId}`, {
       backend: "tot-t3",
       runId: run.id,
       status: run.status,
       observedAt: now(),
       completedAt: run.completedAt,
+      ...(routineJournal?.inputMessageId === run.userMessageId
+        ? { routineModelKey: routineModelKey(run.modelSelection, run.providerInstanceId) }
+        : {}),
     });
     for (const steered of this.store.all("work", "run_id=?", run.id)) {
       const followup = this.store.get(`provider-input:${steered.id}`);

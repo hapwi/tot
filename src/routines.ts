@@ -1,4 +1,5 @@
 import { privateResetModel } from "./chat/claude-reset.ts";
+import { routineContinuedFrom, routineContinuationRevisionKey } from "./chat/routine-continuation.ts";
 import { specialistRoutinePrompt } from "./specialists.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
@@ -137,9 +138,44 @@ const missedFixedTime = (schedule: RoutineSchedule, scheduledFor: string, now: n
   now - Date.parse(scheduledFor) > 10 * 60000;
 const missedReason =
   "Tot was unavailable for this routine's scheduled time and ten-minute grace period.";
+function routineErrorCode(error: string | null) {
+  switch (error) {
+    case null: return null;
+    case missedReason: return "missed_schedule";
+    case "Daily event run limit reached.": return "daily_limit";
+    case "An earlier run is active; this event is retained in history.": return "active_run";
+    case "Grouped with the routine's pending run.": return "grouped_event";
+    case "The watch's saved project environment or folder is unavailable.":
+    case "The registered project folder is no longer canonical.": return "watch_unavailable";
+    case "Could not read the watched project files.":
+    case "A watched file exceeds 256 KiB.":
+    case "A watched file changed while it was being opened.":
+    case "A watched file changed while it was being read.":
+    case "Watch paths must be ordinary project files, without symlinks or hard links.":
+    case "Earlier file checks are still waiting on the filesystem.":
+    case "The project file check timed out.": return "watch_read";
+    default: return error.startsWith("Could not read a watched project file (") ? "watch_read" : "other";
+  }
+}
+function routineScheduleSummary(schedule: RoutineSchedule) {
+  const { type } = schedule;
+  switch (type) {
+    case "fixed_time": return { type, timeOfDay: schedule.timeOfDay, weekdays: schedule.weekdays };
+    case "interval": return { type, everyMs: schedule.everyMs };
+    case "event": return { type, event: schedule.event };
+    default: return { type };
+  }
+}
 const isWebhook = (routine: Routine) =>
   routine.schedule.type === "event" &&
   (routine.schedule.event === "webhook" || isGitHubRoutineEvent(routine.schedule.event));
+export function routineWebhookKind(routine: Routine) {
+  const schedule = routine.schedule;
+  if (schedule.type !== "event") return undefined;
+  return schedule.event === "webhook" || (isGitHubRoutineEvent(schedule.event) && routine.projectTarget)
+    ? schedule.event
+    : undefined;
+}
 type GitHubSchedule = Extract<RoutineSchedule, { type: "event" }> & { event: GitHubRoutineEventKind };
 const isGitHubWebhook = (schedule: RoutineSchedule): schedule is GitHubSchedule =>
   schedule.type === "event" && isGitHubRoutineEvent(schedule.event);
@@ -740,7 +776,12 @@ export class RoutineScheduler {
         ),
       };
     const run = this.storedRun(prior.id);
-    if (!run) return { status: prior.status as WebhookDeliveryStatus };
+    if (!run) {
+      // Promotion records the run in the same transaction that removes the queue row.
+      // A queued receipt without either row was cancelled. This also covers an older signed
+      // payload alias whose original delivery receipt recorded the cancellation.
+      return { status: prior.status === "queued" ? "cancelled" : prior.status as WebhookDeliveryStatus };
+    }
     return {
       status: terminal(run.status) ? run.status : this.runnerOf(run).inspect(run).status,
     };
@@ -802,6 +843,56 @@ export class RoutineScheduler {
       }),
     };
   }
+  summary() {
+    const view = this.view();
+    const latest = this.store.statement(
+      "SELECT value FROM tot_routine_runs WHERE routine_id=? ORDER BY scheduled_for DESC, rowid DESC LIMIT 1",
+    );
+    const now = this.clock();
+    return {
+      owner: view.owner,
+      checkedAt: view.checkedAt,
+      timezone: view.timezone,
+      routines: view.routines.map((routine) => {
+        const row = latest.get(routine.id);
+        let run = row ? JSON.parse(String(row.value)) as RoutineRun : undefined;
+        let unconfirmed = false;
+        if (run && !terminal(run.status)) {
+          try {
+            run = { ...run, ...this.runnerOf(run).inspect(run) };
+          } catch {
+            unconfirmed = true;
+          }
+        }
+        const schedule = routine.schedule;
+        const limited = routine.enabled && schedule.type === "event" &&
+          this.eventBudget(routine, now).count >= schedule.maxRunsPerDay;
+        const reportedError = routineErrorCode(routine.lastError ?? null);
+        const watchErrorCode = schedule.type === "file_watch" &&
+          (reportedError === "watch_read" || reportedError === "watch_unavailable") ? reportedError : null;
+        return {
+          id: routine.id,
+          title: routine.title,
+          prompt: routine.prompt,
+          timeZone: routine.timeZone,
+          enabled: routine.enabled,
+          nextRunAt: routine.nextRunAt,
+          nextEventAt: limited ? new Date(nextLocalDay(routine.timeZone, now)).toISOString() : null,
+          schedule: routineScheduleSummary(schedule),
+          webhookSetup: routineWebhookKind(routine),
+          lastRunAt: typeof run?.finishedAt === "number" ? new Date(run.finishedAt).toISOString() :
+            (run?.scheduledFor ?? routine.lastRunAt),
+          lastRunStatus: unconfirmed ? "unconfirmed" : (run?.status ?? routine.lastRunStatus),
+          lastRunErrorCode: unconfirmed ? "unconfirmed" : routineErrorCode(run ? run.error ?? null : routine.lastError ?? null),
+          watchErrorCode,
+          continuedFrom: run ? routineContinuedFrom(this.store, run.id) : undefined,
+          actAs: routine.actAs,
+          projectId: routine.projectId,
+        };
+      }),
+    };
+  }
+
   command(args: Record<string, unknown>, sourceWorkId: string) {
     return this.applyCommand(args, sourceWorkId);
   }
@@ -913,6 +1004,14 @@ export class RoutineScheduler {
       });
       return { id: routine.id, deleted: true, historyRetained: true };
     }
+    let continuationChanged = false;
+    const saveConfiguration = () => {
+      if (continuationChanged) {
+        const key = routineContinuationRevisionKey(routine.id);
+        this.store.set(key, this.store.get<number>(key, 0) + 1);
+      }
+      this.save(routine);
+    };
     if (args.action === "pause" || args.action === "resume") {
       const enabled = args.action === "resume";
       if (routine.enabled === enabled) return routine;
@@ -920,6 +1019,7 @@ export class RoutineScheduler {
       if (enabled && !nextRunAt && routine.schedule.type === "once")
         throw new Error("The run time has passed. Choose a time in the future.");
       routine.enabled = enabled;
+      continuationChanged = true;
       delete routine.resetObservation;
       routine.nextRunAt = nextRunAt;
     } else if (args.action === "update") {
@@ -928,6 +1028,7 @@ export class RoutineScheduler {
       const priorGitHub = isGitHubWebhook(routine.schedule) ? routine.schedule : null;
       const priorBearer = routine.schedule.type === "event" && routine.schedule.event === "webhook";
       const priorTimeZone = routine.timeZone;
+      const priorTitle = routine.title;
       const priorPrompt = routine.prompt;
       const priorApps = JSON.stringify(routine.apps ?? []);
       const priorActAs = routine.actAs;
@@ -972,6 +1073,12 @@ export class RoutineScheduler {
         if (!clientId) throw new Error("Connect the Tot desktop browser on the host before selecting it.");
         routine.browserClientId = clientId;
       }
+      if (priorTitle !== routine.title ||
+          priorSchedule !== JSON.stringify(routine.schedule) || priorTimeZone !== routine.timeZone ||
+          priorPrompt !== routine.prompt || priorApps !== JSON.stringify(routine.apps ?? []) ||
+          ownerChanged || priorBrowser !== routine.browserClientId ||
+          priorProject !== JSON.stringify(routine.projectTarget))
+        continuationChanged = true;
       if (
         priorSchedule !== JSON.stringify(routine.schedule) ||
         (routine.schedule.type !== "once" && priorTimeZone !== routine.timeZone)
@@ -1001,13 +1108,14 @@ export class RoutineScheduler {
           if (resetWatch) this.store.set(fileWatchKey(routine.id), null);
           if (revokeKey) this.store.set(githubRoutineSecretKey(routine.id), null);
           if (revokeBearer) this.store.set(routineWebhookKey(routine.id), null);
-          this.save(routine);
+          saveConfiguration();
         });
         return routine;
       }
     } else throw new Error("Unknown Tot routine action.");
     if (args.action === "pause") this.cancelPending(routine);
-    this.save(routine);
+    if (continuationChanged) this.store.transaction(saveConfiguration);
+    else this.save(routine);
     return routine;
   }
   private matches(trigger: RoutineSchedule, event: RoutineEvent) {
@@ -1031,7 +1139,7 @@ export class RoutineScheduler {
     return `routine-event:${digest([routineId, eventId])}`;
   }
   /** Internal PR and CI events use the same saved run/dispatch journal as scheduled occurrences. */
-  observe(event: RoutineEvent, routineId?: string) {
+  observe(event: RoutineEvent, routineId?: string, deferWake?: (wake: () => void) => void) {
     if (!event.id || event.id.length > 200 || !ROUTINE_EVENTS.some((kind) => kind === event.kind))
       throw new Error("Provide a stable event id and supported event kind.");
     if (event.kind === "webhook" || isGitHubRoutineEvent(event.kind))
@@ -1098,8 +1206,11 @@ export class RoutineScheduler {
       if (run.status === "pending") addedPending = true;
       results.push({ id: run.id, status: run.status });
     }
-    // Wake once after the accepted runs are durable. Redeliveries and skipped events stay quiet.
-    if (addedPending) this.wake();
+    // With a caller-owned transaction, wake only after it has committed the observation too.
+    if (addedPending) {
+      if (deferWake) deferWake(() => this.wake());
+      else this.wake();
+    }
     return results;
   }
   private async checkFiles(routine: Routine): Promise<RoutineRun | undefined> {
@@ -1328,8 +1439,11 @@ export class RoutineScheduler {
         .all();
       for (const row of deletedRuns) {
         const run: RoutineRun = JSON.parse(String(row.value));
-        await this.runnerOf(run).refresh?.(run);
-        this.saveRun({ ...run, ...this.runnerOf(run).inspect(run) });
+        const runner = this.runnerOf(run);
+        await runner.refresh?.(run);
+        const current = this.storedRun(run.id);
+        if (current && !terminal(current.status))
+          this.saveRun({ ...current, ...runner.inspect(current) });
       }
       const resetLimits = await this.refreshResetSchedules().catch(() => undefined);
       if (resetLimits) this.applyResetSchedules(resetLimits);
@@ -1341,17 +1455,23 @@ export class RoutineScheduler {
         let run = this.unfinishedRun(id);
         if (run) {
           const runner = this.runnerOf(run);
-          if (runner.refresh) await runner.refresh(run);
-          const previous = run;
+          if (runner.refresh) {
+            await runner.refresh(run);
+            // A pause, deletion or edit may cancel this run while its refresh is in flight.
+            // Retain concurrent changes, including PR observations grouped into a waiting run.
+            const current = this.storedRun(run.id);
+            routine = this.read(id);
+            if (!current || terminal(current.status) || !routine || routine.deletedAt) continue;
+            run = current;
+          }
           run = { ...run, ...runner.inspect(run) };
           if (run.status === "unconfirmed" && routine.enabled &&
               routine.schedule.type === "provider_reset" && routine.nextRunAt &&
               Date.parse(routine.nextRunAt) <= this.clock() && runner.reconcileUnconfirmed) {
             await runner.reconcileUnconfirmed(run).catch(() => {});
             const current = this.storedRun(run.id);
-            run = current && terminal(current.status)
-              ? current
-              : { ...previous, ...runner.inspect(run) };
+            if (!current || terminal(current.status)) continue;
+            run = { ...current, ...runner.inspect(current) };
           }
           this.saveRun(run);
           routine = this.read(id);

@@ -20,6 +20,7 @@ pub(crate) use settings_nav::{settings_view, NAV_WIDTH as SETTINGS_NAV_WIDTH, SE
 mod settings_personal;
 mod settings_system;
 mod settings_workspace;
+mod routine_webhook;
 #[cfg(test)]
 mod tests;
 pub(crate) mod ui;
@@ -199,6 +200,7 @@ pub struct DesktopSurfacesState {
     pub(crate) routine_edit_title: TextEdit,
     pub(crate) routine_edit_prompt: TextEdit,
     pub(crate) routine_confirm_delete_id: Option<String>,
+    routine_webhook: routine_webhook::RoutineWebhookPanel,
 
     // Providers & Lead model
     pub(crate) providers_data: Option<ProvidersSnapshot>,
@@ -454,6 +456,7 @@ impl DesktopSurfacesState {
             routine_edit_title: TextEdit::new(""),
             routine_edit_prompt: TextEdit::new(""),
             routine_confirm_delete_id: None,
+            routine_webhook: Default::default(),
             providers_data: None,
             voice_key: None,
             voice_settings: None,
@@ -577,6 +580,7 @@ impl DesktopSurfacesState {
         self.projects_load.set_waker(waker.clone());
         self.personas_load.set_waker(waker.clone());
         self.routines_load.set_waker(waker.clone());
+        self.routine_webhook.request.set_waker(waker.clone());
         self.providers_load.set_waker(waker.clone());
         self.voice_key_load.set_waker(waker.clone());
         self.voice_settings_load.set_waker(waker.clone());
@@ -638,6 +642,7 @@ impl DesktopSurfacesState {
     }
 
     pub fn open(&mut self, surface: DesktopSurface) {
+        self.routine_webhook.clear();
         self.close_composer_model_picker();
         self.settings_over_usage = surface == DesktopSurface::Settings
             && (self.settings_over_usage || self.active == Some(DesktopSurface::Usage));
@@ -702,7 +707,8 @@ impl DesktopSurfacesState {
                 true
             }
             SettingsTab::Personas => self.persona_confirm_delete_id.take().is_some(),
-            SettingsTab::Routines => self.routine_confirm_delete_id.take().is_some(),
+            SettingsTab::Routines => self.routine_confirm_delete_id.take().is_some()
+                | self.routine_webhook.clear(),
             SettingsTab::Providers => {
                 self.provider_update_review.take().is_some()
                     | self.provider_confirm_remove_id.take().is_some()
@@ -722,6 +728,7 @@ impl DesktopSurfacesState {
     }
 
     pub fn close(&mut self) -> bool {
+        self.routine_webhook.clear();
         self.settings_over_usage = false;
         if self.active == Some(DesktopSurface::Settings) {
             self.cancel_settings_confirmation();
@@ -973,6 +980,8 @@ impl DesktopSurfacesState {
             }
             changed = true;
         }
+
+        changed |= self.poll_routine_webhook();
 
         if let Some(result) = self.providers_load.take() {
             match result {

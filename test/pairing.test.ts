@@ -101,7 +101,15 @@ test("task event APIs enforce device grants and routine webhooks authenticate an
     body: { id: routine.id },
   });
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
   const { path, secret } = (await response.json()) as { path: string; secret: string };
+  assert.equal((await call(host, "/api/routines/webhook", {
+    record: owner, method: "POST", body: { id: routine.id, expectedEvent: "github-push" },
+  })).status, 409);
+  const summary = await call(host, "/api/routines?view=summary", { record: owner });
+  const projected = await summary.text();
+  assert.match(projected, /"webhookSetup":"webhook"/);
+  assert.ok(!projected.includes(secret));
   const send = (authorization?: string, id = "delivery-1") =>
     call(host, path, {
       method: "POST",

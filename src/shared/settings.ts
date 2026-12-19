@@ -944,6 +944,7 @@ export interface Settings {
     /** When T3 recorded the run as finished, on its own clock. */
     completedAt?: string | null;
     backend?: string;
+    routineModelKey?: string | null;
   };
   /** The last value of a fact the user forgot, so older messages cannot quietly teach it back. */
   [key: `memory-forgotten:${string}`]: string | null;

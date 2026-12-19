@@ -19,6 +19,7 @@ import type {
   WorkspaceBinding,
 } from "../src/autonomous-coordination.ts";
 import type { RoutineEvent } from "../src/routine-events.ts";
+import { RoutineScheduler, type Routine } from "../src/routines.ts";
 
 const instant = Date.parse("2026-10-20T15:00:00Z");
 
@@ -105,6 +106,59 @@ test("a mixed pull-request observation emits only waking fields for the linked w
   f.service.pump();
   assert.deepEqual(events.map(({ kind }) => kind), ["ci-failed", "review-changed"]);
 });
+
+test("CI routine admission rolls back with its PR observation and retries the exact wake after restart", (t) => {
+  const f = fixture(t);
+  configureTaskEvents(f.store, "task", {
+    responses: { checks: "react", review: "ignore", conflict: "ignore", state: "ignore" },
+    maxReactionsPerDay: 1,
+  });
+  const schedulerFor = (store: Store) => new RoutineScheduler(store, {
+    ready: () => false,
+    start: async () => { assert.fail("The isolated fixture does not dispatch to a provider."); },
+    inspect: () => ({ status: "pending", error: null }),
+  }, () => instant);
+  const scheduler = schedulerFor(f.store);
+  const routine = scheduler.command({ action: "create", clientRequestId: "ci-recovery", title: "Report CI",
+    prompt: "Summarize the failed checks only.", timeZone: "UTC", schedule: {
+      type: "event", event: "ci-failed", repository: "owner/repo", taskId: "task", maxRunsPerDay: 1,
+    } }, "fixture") as Routine;
+  const receipts: string[][] = [];
+  let wakes = 0;
+  scheduler.onEventPending = () => { wakes += 1; };
+  f.service.onPullRequestEvent = (event, deferWake) => {
+    const [run] = scheduler.observe(event, routine.id, deferWake);
+    assert.equal(run?.status, "pending");
+    receipts.push([event.id, run!.id]);
+    throw new Error("Interrupted before commit");
+  };
+  f.store.set("pull-request-cards", [{
+    id: "github.com/owner/repo#1", repository: "owner/repo", url: "https://github.com/owner/repo/pull/1",
+    workId: "task", linkedThreadId: "thread-task", linkedEnvironmentId: "regular", state: "open",
+    checks: { failed: 1, pending: 0 }, headCommit: "a".repeat(40),
+  }] as never);
+  assert.throws(() => f.service.pump(), /Interrupted before commit/);
+  assert.deepEqual(scheduler.history(routine.id), []);
+  assert.deepEqual(taskEventSettings(f.store, "task").observations, []);
+  assert.equal(wakes, 0);
+
+  const reopened = new Store(f.directory);
+  t.after(() => reopened.close());
+  const recovered = new AutonomousCoordination(reopened, () => "regular", () => instant);
+  const recoveredScheduler = schedulerFor(reopened);
+  recoveredScheduler.onEventPending = () => { wakes += 1; };
+  recovered.onPullRequestEvent = (event, deferWake) => {
+    const [run] = recoveredScheduler.observe(event, routine.id, deferWake);
+    assert.equal(run?.status, "pending");
+    receipts.push([event.id, run!.id]);
+  };
+  recovered.pump();
+  recovered.pump();
+  assert.deepEqual(receipts, [receipts[0], receipts[0]]);
+  assert.deepEqual(recoveredScheduler.history(routine.id).map(run => [run.event?.id, run.id]), [receipts[0]]);
+  assert.equal(wakes, 1);
+});
+
 for (const [name, finish] of [
   [
     "cancelled",

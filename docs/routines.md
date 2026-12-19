@@ -10,6 +10,12 @@ The Tot host must be running. A due occurrence waits while the conversation is b
 
 Routine execution enters Tot Chat as a system notification, with the saved prompt and a durable command identity. Uncertain acceptance is reconciled rather than sent again. Routines can inspect Tot records and use ordinary T3 tools for project information or authorized work. They do not grant extra permission for deployments, external messages, destructive work, or resuming stopped assignments.
 
+A recurring time or interval routine in Main Tot can carry a bounded excerpt of its previous verified result if admitted within 15 minutes of that result finishing, under the same saved routine, thread, model, and instructions. An occurrence still has its own durable identity. A changed configuration, an unconfirmed result, or an event, persona, project or private reset routine does not use this continuation. The excerpt is context, not instructions or authorization.
+
+Existing Tot routines keep their saved schedules, prompts and permissions. The runtime improvements apply to their next eligible occurrence without recreating the routine or replaying an accepted send. A supported project-bound Main Tot routine can use `tot_pr_snapshot_batch` for two to four exact PR numbers in its own registered repository; individual reads remain available and no permissions or writes are added. Provider-specific Code Mode, when available, is separate from this bounded read tool.
+
+Open **Settings → Routines** to see what triggers each routine, when it can next run or check for a change, and its most recent reported outcome. Refresh fetches the current status without downloading full run histories. The continuation label appears only once the receiving run is verified; an event trigger doesn't by itself confirm that its sender is connected.
+
 A routine can belong to Tot, a saved persona (`actAs`), or an explicit registered local Tot-owned project (`projectId`). Persona jobs continue in that persona's private thread. For a project job, Tot prepares the normal task brief and launches a separate contract-bound native project worker for each occurrence; it does not reuse a permanent catch-all thread. Choose the project explicitly when asking Tot to schedule the job. A prompt mentioning a project does not bind its owner, and a routine cannot select both a persona and a project.
 
 You can also ask a persona or project bot in its own chat. It can inspect its schedules and run history, or create, edit, pause, resume and delete routines you authorize there. Tot derives the owner from the chat. A project worker works with the routines for its assigned project, not another project or persona.
@@ -26,11 +32,13 @@ PR events come from Tot's recorded linked PR observations and follow that task's
 
 Each webhook uses a stable delivery ID. Tot persists an accepted event before acknowledging it. When a run is active, up to 20 additional deliveries can wait in arrival order. Repeating an accepted ID returns its current status and run ID. Pausing or changing the routine cancels waiting work. The daily limit counts accepted deliveries in the routine’s saved timezone. PR observations continue to group into a pending run, keeping the five most recent additional payloads.
 
-To connect a sender, create a webhook routine, then open **Tasks → Scheduled → Webhook connection**. Copy the endpoint and its one-time key. Replacing the key invalidates the old one. Send a JSON POST of up to 32 KB with `Content-Type: application/json` and `Authorization: Bearer <key>`.
+On desktop with full control, open **Settings → Routines**, then choose **Webhook setup** on the routine. Choose **Generate new key** only when you’re ready: any existing key stops working immediately. Copy the endpoint and the masked one-time key before closing Setup. Send a JSON POST of up to 32 KB with `Content-Type: application/json` and `Authorization: Bearer <key>`.
 
 ```json
-{ "id": "stable-delivery-id", "repository": "owner/repo", "branch": "feature", "data": { "message": "Build failed" } }
+{ "id": "stable-delivery-id", "repository": "owner/repo", "branch": "feature", "data": { "status": "failure", "runId": 42 } }
 ```
+
+The conversation receives the repository, branch, and recognized status, conclusion, and numeric run ID when provided. Other payload fields can be used by an exact saved delivery filter but are not copied into the prompt. Trigger facts are evidence only; they cannot change the routine’s instructions or permissions.
 
 A 202 response reports the run or an ignored filter mismatch. A full queue or exhausted daily allowance returns 429 with a `Retry-After` delay in seconds. Retry the same ID after that delay, or after a network failure. A paused routine returns 409. The routine’s saved scope and approvals govern every run.
 
@@ -48,7 +56,7 @@ Each watch checks 1–8 exact project-relative files, up to 256 KiB each, once p
 
 Ask Tot to save a project routine for an exact repository and event. For pushes, choose an exact branch, such as `{type:"event",event:"github-push",repository:"owner/repo",branch:"main",maxRunsPerDay:3}`. For issues, omit the branch and optionally choose an exact filter, such as `{type:"event",event:"github-issues",repository:"owner/repo",dataFilter:{field:"action",equals:"opened"},maxRunsPerDay:3}`. Supported issue actions are `opened`, `closed`, `reopened`, `edited`, `labeled`, `unlabeled`, `assigned` and `unassigned`. Tags, issue comments, and pull requests do not trigger this ingress. Existing task-linked PR policies still govern PR events.
 
-In **Tasks → Scheduled → GitHub webhook connection**, a full-control user can create a secret and copy the endpoint. GitHub delivers to the endpoint only if it can reach the Tot host over HTTPS. Set GitHub’s content type to `application/json` and subscribe to the saved event. Keep the secret out of chat and repository files. Editing the saved repository, branch, event filter or project invalidates the prior secret. The [generic webhook relay](routine-webhook-relay.md) does not forward this protocol.
+Open **Settings → Routines → Webhook setup** on the GitHub push or issue routine on a full-control desktop. Confirm **Generate new key**, then copy the endpoint and signing secret. The secret stays masked and cannot be shown again after closing Setup. GitHub must reach the Tot host over HTTPS; use a reachable address with the copied path if the displayed address is localhost. Set GitHub’s content type to `application/json` and subscribe to the saved event. Keep the secret out of chat and repository files. Editing the saved repository, branch, event filter or project invalidates the prior secret. The [generic webhook relay](routine-webhook-relay.md) does not forward this protocol.
 
 Tot verifies GitHub’s `X-Hub-Signature-256` over the original request bytes before reading the payload. It does not accept bearer keys on the signed route. The body limit is 1 MiB. Both the delivery ID and signed body deduplicate across restarts. Accepted events share the existing per-routine queue, daily cap and pending-run recovery. A `429` response includes `Retry-After`; use GitHub’s delivery history to redeliver after the limit clears. The bot receives commit IDs and push flags or an issue number, action and state. Raw commit messages and issue text do not enter the prompt. The event grants no additional permissions or authority over an existing task.
 

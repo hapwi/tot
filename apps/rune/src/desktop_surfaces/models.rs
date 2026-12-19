@@ -674,6 +674,46 @@ pub struct RoutinesSnapshot {
     pub routines: Vec<RoutineEntry>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineContinuation {
+    pub finished_at: String,
+}
+
+fn routine_has_error<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.is_some_and(|value| !value.trim().is_empty()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RoutineWebhookKind {
+    Webhook,
+    GithubPush,
+    GithubIssues,
+}
+
+impl RoutineWebhookKind {
+    pub(super) fn event(self) -> &'static str {
+        match self {
+            Self::Webhook => "webhook",
+            Self::GithubPush => "github-push",
+            Self::GithubIssues => "github-issues",
+        }
+    }
+
+    pub(super) fn prefix(self) -> &'static str {
+        match self {
+            Self::Webhook => "/hooks/routines/",
+            Self::GithubPush | Self::GithubIssues => "/hooks/github/routines/",
+        }
+    }
+}
+
+pub(super) struct RoutineWebhookCredentials {
+    pub(super) endpoint: String,
+    pub(super) secret: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutineEntry {
@@ -688,6 +728,18 @@ pub struct RoutineEntry {
     pub last_run_status: Option<String>,
     #[serde(default)]
     pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub last_run_error_code: Option<String>,
+    #[serde(default)]
+    pub watch_error_code: Option<String>,
+    #[serde(default, rename = "lastError", deserialize_with = "routine_has_error")]
+    pub legacy_has_error: bool,
+    #[serde(default)]
+    pub next_event_at: Option<String>,
+    #[serde(default)]
+    pub continued_from: Option<RoutineContinuation>,
+    #[serde(default)]
+    pub webhook_setup: Option<RoutineWebhookKind>,
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]

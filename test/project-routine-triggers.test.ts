@@ -10,7 +10,7 @@ import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { assertProjectRoutineTarget } from "../src/chat/project-routines.ts";
 import { RoutineChatRunner } from "../src/chat/routines.ts";
 import { readGitHubRoutineEvent } from "../src/github-routine-ingress.ts";
-import { githubRoutineSecretKey, rotateGitHubRoutineWebhook } from "../src/routine-events.ts";
+import { admitAuthenticatedRoutineWebhook, githubRoutineSecretKey, rotateGitHubRoutineWebhook, rotateRoutineWebhook } from "../src/routine-events.ts";
 import { RoutineScheduler, type Routine, type RoutineRun, type RoutineSchedule } from "../src/routines.ts";
 import { Store } from "../src/store.ts";
 
@@ -228,6 +228,56 @@ test("GitHub issue policy filters actions and rejects protocol confusion and sta
   f.ready();
   await f.tick();
   assert.equal(f.started.length, 0);
+});
+
+test("all signed aliases for a cancelled waiting delivery report cancellation after restart", async (t) => {
+  const f = fixture(t);
+  const routine = await f.create(push);
+  const { secret } = rotateGitHubRoutineWebhook(f.store, routine.id);
+  const send = async (data: unknown, id: number) => {
+    const input = await readGitHubRoutineEvent(request(Buffer.from(JSON.stringify(data)), secret, "push", id), () =>
+      f.store.get(githubRoutineSecretKey(routine.id)));
+    assert("event" in input);
+    return f.routines.deliverGitHubWebhook(routine.id, input.event);
+  };
+  assert.equal((await send(payload, 1)).outcome, "accepted");
+  const waiting = { ...payload, after: "c".repeat(40) };
+  const second = await send(waiting, 2);
+  assert(second.outcome === "accepted" && second.status === "queued");
+  await f.command({ action: "pause", id: routine.id });
+  f.restart();
+  for (const id of [2, 3]) {
+    assert.deepEqual(await send(waiting, id), {
+      outcome: "accepted", duplicate: true, runId: second.runId, status: "cancelled",
+    });
+  }
+  await f.command({ action: "resume", id: routine.id });
+  f.ready();
+  await f.tick();
+  assert.deepEqual(f.started, []);
+});
+
+test("generic webhook rechecks its key when the body has arrived, before accepting a delivery", async (t) => {
+  const f = fixture(t);
+  const routine = await f.create({ type: "event", event: "webhook", maxRunsPerDay: 2 }, null);
+  const { secret: oldKey } = rotateRoutineWebhook(f.store, routine.id);
+  const input = { id: "fixture-delivery", data: { checks: "finished" } };
+  const body = Promise.withResolvers<typeof input>();
+  const receive = (key: string, read: () => Promise<typeof input>) => admitAuthenticatedRoutineWebhook(
+    f.store, routine.id, `Bearer ${key}`, read, data => f.routines.deliverWebhook(routine.id, data));
+  let reading = false;
+  const incoming = receive(oldKey, () => { reading = true; return body.promise; });
+  assert.equal(reading, true);
+  const { secret: newKey } = rotateRoutineWebhook(f.store, routine.id);
+  body.resolve(input);
+  assert.deepEqual(await incoming, { authenticated: false });
+  assert.deepEqual(f.routines.history(routine.id), []);
+  assert.equal(f.wakes, 0);
+
+  const accepted = await receive(newKey, () => Promise.resolve(input));
+  assert(accepted.authenticated && accepted.value.outcome === "accepted" && !accepted.value.duplicate);
+  assert.equal(f.routines.history(routine.id).length, 1);
+  assert.equal(f.wakes, 1);
 });
 
 test("new triggers use Tot's project routine bot intake without widening the saved runtime", async (t) => {
