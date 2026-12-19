@@ -2096,7 +2096,13 @@ impl State {
         } else if self.show_review {
             self.show_review = false;
         } else if self.show_personas {
-            self.show_personas = false;
+            if matches!(self.page, Page::Persona { .. }) {
+                self.open(Page::Main);
+            } else {
+                self.show_personas = false;
+            }
+        } else if matches!(self.page, Page::Persona { .. }) {
+            self.open_personas();
         } else if let Page::Worker { project, .. } = &self.page {
             let project = Page::Project(project.clone());
             self.open(project);
@@ -2188,7 +2194,13 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift {
-        return s.back();
+        let from_persona_directory = s.show_personas;
+        let handled = s.back();
+        if handled && !from_persona_directory && s.show_personas
+            && let Page::Persona { id, .. } = &s.page {
+            tx.focus_when_shown(format!("persona/{id}"), tx.by_keys());
+        }
+        return handled;
     }
     if s.work_area && !s.work_area_state.is_browser_visible() && s.work_area_state.on_key(ev, tx) {
         return true;

@@ -614,12 +614,15 @@ fn room_list(s: &State, c: &Colors) -> El {
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list))
 }
 
-fn back_button(c: &Colors) -> El {
-    icon_button("group-back", "Back to chats", &icons::CHEVRON_LEFT, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
-        // This control is only drawn in a single-pane chat, even in a wide window.
-        s.group_chat.back();
-        tx.focus_when_shown("group-new", tx.by_keys());
-    })
+fn back_button(c: &Colors, touch: bool) -> El {
+    back_control("group-back", "Chats", "Back to chats", if touch { 44. } else { WORKER_BACK_H }, c)
+        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            let room = s.group_chat.room.clone();
+            s.group_chat.back();
+            let focus = room.filter(|_| s.group_chat.room.is_none())
+                .map_or_else(|| "group-new".into(), |id| format!("group/{id}"));
+            tx.focus_when_shown(focus, tx.by_keys());
+        })
 }
 
 fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool) -> El {
@@ -654,7 +657,7 @@ fn creator_view(s: &State, creator: &Creator, c: &Colors, narrow: bool) -> El {
         .child(choices)
         .children(s.group_chat.error.as_ref().map(|e| label(e, META, c.error).wrap().role("alert")));
     let mut header = header(c);
-    if narrow { header = header.child(back_button(c)); }
+    if narrow { header = header.child(back_button(c, s.embedded)); }
     col().key("group-creator").w_full().h_full().min_h(0.)
         .child(header.child(label("New chat", LABEL, c.text).grow(1.)).child(create_button))
         .child(col().w_full().grow(1.).min_h(0.).px(16.).pt(14.).pb(24.).items_center()
@@ -797,9 +800,7 @@ fn add_photos(s: &mut State, room: String, paths: &[std::path::PathBuf]) {
 }
 
 fn attach_button(c: &Colors) -> El {
-    el().key("group-attach").size(32., 34.).radius(9.).center().hover_fill(c.hover)
-        .cursor(Cursor::Pointer).role("button").label("Attach photos").help("Attach photos")
-        .focusable(true).press_on_return().child(glyph(&crate::hugeicons::PAPERCLIP, 16., c.secondary))
+    composer_chrome::attach("group-attach", "Attach photos", c).press_on_return()
         .on_press_tx(|s: &mut State, tx| {
             let Some(room) = s.group_chat.room.clone() else { return };
             let options = rune::FileDialogOptions {
@@ -817,9 +818,10 @@ fn attach_button(c: &Colors) -> El {
 
 fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
     let panel = &s.group_chat;
-    let can_send = s.can_chat && !panel.job.is_pending() && if panel.photos.entries(&room.id).is_empty() {
-        !panel.draft.text.trim().is_empty()
-    } else { panel.photos.all_ready(&room.id) };
+    let has_photos = !panel.photos.entries(&room.id).is_empty();
+    let has_text = !panel.draft.text.trim().is_empty();
+    let can_send = s.can_chat && !panel.job.is_pending()
+        && if has_photos { panel.photos.all_ready(&room.id) } else { has_text };
     let found = suggestions(s);
     let mut stack = col().w_full().gap(6.);
     if !found.is_empty() {
@@ -845,38 +847,39 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
         }
         stack = stack.child(list);
     }
-    // Styled like the main composer: same card, type size and centred single line.
-    stack.children(composer_files::draft_strip(s, c, (width - 32.).clamp(64., 760.)))
-        .on_drop_files(|s: &mut State, paths, tx| {
+    // Share the conversation composer chrome. Drafts, mention picking and photos remain room-scoped.
+    let send_button = (has_text || has_photos || s.embedded || cfg!(target_os = "ios")).then(|| {
+        composer_chrome::send("group-send", "group-send-face", "Send message", can_send, false, c)
+            .on_press_tx(send)
+    });
+    let prompt = format!("Message {}", room.name);
+    let field = text_input(&panel.draft, thread_font(s, BODY)).w_full().wrap_anywhere()
+        .key("group-input").label(prompt.clone()).color(c.text).placeholder(prompt, c.muted).max_len(20_000)
+        .spans(mention_ranges(&panel.draft.text, &room_names(s, room)).into_iter()
+            .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>())
+        .on_edit(|s: &mut State| &mut s.group_chat.draft)
+        .on_input_change(|s: &mut State, _| super::automatic_period(&mut s.group_chat.draft, &mut s.previous_space))
+        .on_input_paste(|s: &mut State, content, _| {
+            if s.can_chat && let Some(image) = content.image() && let Some(id) = s.group_chat.room.clone() {
+                s.group_chat.error = s.group_chat.photos.add_png(id, "Pasted image.png", image.png(), &s.host, s.wake.as_ref());
+                return content.text().is_empty();
+            }
+            false
+        })
+        .on_input_key(mention_key)
+        .on_submit(send);
+    let input = composer_chrome::input_row("group-composer-input-row", Some(attach_button(c)))
+        .child(composer_chrome::editor("group-composer-text-viewport", field, false, s.narrow.get()))
+        .children(send_button.as_ref().map(|_| el().size(44., 44.).a11y_hidden()))
+        .children(send_button.map(|button| button.pin(None, None, Some(4.), Some(0.))));
+    stack.on_drop_files(|s: &mut State, paths, tx| {
             if let Some(room) = s.group_chat.room.clone() { add_photos(s, room, paths); }
             tx.focus("group-input", false);
         })
-        .child(row().key("group-composer").w_full().min_h(52.).px(8.).py(8.).gap(6.).items_center()
-        .children(s.can_chat.then(|| attach_button(c)))
-        .radius(16.).continuous_corners().fill(c.composer).border_gradient(1., c.edge_top, c.edge)
-        .shadow(4., 16., c.shadow)
-        .on_background_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("group-input", false))
-        .child(rune::auto_grow(text_input(&panel.draft, thread_font(s, BODY)).w_full().wrap_anywhere()
-            .key("group-input").label(format!("Message {}", room.name)).color(c.text)
-            .placeholder(format!("Message {}", room.name), c.muted).max_len(20_000)
-            .spans(mention_ranges(&panel.draft.text, &room_names(s, room)).into_iter()
-                .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>())
-            .on_edit(|s: &mut State| &mut s.group_chat.draft)
-            .on_input_change(|s: &mut State, _| super::automatic_period(&mut s.group_chat.draft, &mut s.previous_space))
-            .on_input_paste(|s: &mut State, content, _| {
-                if s.can_chat && let Some(image) = content.image() && let Some(id) = s.group_chat.room.clone() {
-                    s.group_chat.error = s.group_chat.photos.add_png(id, "Pasted image.png", image.png(), &s.host, s.wake.as_ref());
-                    return content.text().is_empty();
-                }
-                false
-            })
-            .on_input_key(mention_key)
-            .on_submit(send), 1, 8).grow(1.).min_w(0.))
-        .child(el().key("group-send").size(34., 34.).center().radius(17.).self_end()
-            .fill(if can_send { c.accent } else { c.well_hover }).role("button").label("Send")
-            .disabled(!can_send).focusable(true).press_on_return().cursor(Cursor::Pointer)
-            .child(glyph(&icons::ARROW_UP, 15., if can_send { c.card } else { c.muted }))
-            .on_press_tx(send)))
+        .child(composer_chrome::shell("group-composer", false, c).w_full()
+            .on_background_press_tx(|_: &mut State, tx: &mut Tx| tx.focus("group-input", false))
+            .children(composer_files::draft_strip(s, c, (width - 32.).clamp(1., CHAT_COLUMN_MAX)))
+            .child(input))
 }
 
 fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) -> El {
@@ -884,7 +887,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) 
     let now = crate::work_area_project::models::now_secs();
     let people = format!("{} {}", room.members.len(), if room.members.len() == 1 { "member" } else { "members" });
     let mut header = header(c);
-    if narrow { header = header.child(back_button(c)); }
+    if narrow { header = header.child(back_button(c, s.embedded)); }
     let details = row().key("group-details").h(28.).px(9.).gap(6.).items_center().radius(8.).no_window_drag()
         .continuous_corners().border(1., c.edge_soft)
         .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
@@ -905,7 +908,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) 
         .child(if panel.details { selected_fill(details, c) } else { details });
 
     // Keyed by room: opening another chat lands its messages at once instead of growing them in.
-    let mut transcript = col().key(format!("group-rows/{}", room.id)).w_full().max_w(760.).gap(4.).px(4.)
+    let mut transcript = col().key(format!("group-rows/{}", room.id)).w_full().max_w(CHAT_COLUMN_MAX).gap(4.).px(4.)
         .growth(rune::GrowthSpec::default());
     if panel.messages.is_empty() && !panel.job.is_pending() {
         transcript = transcript.child(col().w_full().gap(8.).pt(24.).pb(12.)
@@ -958,13 +961,17 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) 
                         .on_press_tx(|_: &mut State, tx| tx.scroll_to_bottom_instant("group-transcript")))
             })))
         .child(col().w_full().px(16.).pb(12.).gap(4.).items_center()
-            .child(row().w_full().max_w(760.).h(20.).px(4.).children(typing))
+            .child(row().w_full().max_w(CHAT_COLUMN_MAX).h(20.).px(4.).children(typing))
             .child(if room.closed {
-                row().w_full().max_w(760.).items_center().justify_center().gap(10.)
+                row().w_full().max_w(CHAT_COLUMN_MAX).items_center().justify_center().gap(10.)
                     .child(label("Chat closed", LABEL, c.muted))
                     .child(quiet_button("group-reopen", "Reopen chat", c.accent, c)
                         .disabled(panel.job.is_pending()).on_press(|s: &mut State| update(s, json!({"closed": false}))))
-            } else { col().w_full().max_w(760.).child(composer(s, room, c, width)) }))
+            } else if s.can_chat {
+                col().w_full().max_w(CHAT_COLUMN_MAX).child(composer(s, room, c, width))
+            } else {
+                label("Read-only connection", META, c.muted).py(14.)
+            }))
 }
 
 fn save_goal(s: &mut State) {
@@ -1106,9 +1113,14 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors) -> El {
                 .on_press(move |s: &mut State| { run(s, json!({"action": "delete", "id": id.clone()}), |_| Ok(Done::Deleted)); })));
     col().key("group-details-panel").w_full().h_full().min_h(0.)
         .child(header(c)
-            .child(label("Details", LABEL, c.text).grow(1.))
-            .child(icon_button("group-details-close", "Close details", &crate::hugeicons::CANCEL, c)
-                .on_press(|s: &mut State| { s.group_chat.details = false; s.group_chat.confirm_delete = false; })))
+            .child(back_control("group-details-close", "Chat", "Back to chat",
+                if s.embedded { 44. } else { WORKER_BACK_H }, c)
+                .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                    s.group_chat.details = false;
+                    s.group_chat.confirm_delete = false;
+                    tx.focus_when_shown("group-details", tx.by_keys());
+                }))
+            .child(label("Details", LABEL, c.text).grow(1.).min_w(0.).max_lines(1)))
         .children(confirm)
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
@@ -1274,6 +1286,89 @@ mod tests {
     }
 
     #[test]
+    fn group_composer_shares_the_conversation_surface_in_wide_and_narrow_windows() {
+        for (width, dark) in [(1440., true), (390., false)] {
+            let runtime = |mut s: super::State| {
+                s.sidebar = false;
+                let mut rt = Runtime::new(s, view, (width, 760.), Env::new(dark, 1.));
+                for font in crate::APP_FONTS { rt.add_font(*font); }
+                rt.set_system_reduced_motion(true);
+                settle(&mut rt);
+                rt
+            };
+            let mut s = room_state();
+            s.show_groups = false;
+            s.editor = TextEdit::new("Check the preview.");
+            let mut conversation = runtime(s);
+            let mut s = room_state();
+            super::show_for_test(&mut s, "g1", json!([]));
+            let mut group = runtime(s);
+            if !cfg!(target_os = "ios") {
+                assert!(find(&group, "group-send").is_none(), "idle desktop need not show Send");
+            }
+            group.update(|s, _| s.group_chat.draft = TextEdit::new("Check the preview."));
+            settle(&mut group);
+
+            let node = |rt: &Runtime<super::State>, key| rt.elements().into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key} at {width}"));
+            let standard = node(&conversation, "composer");
+            let room = node(&group, "group-composer");
+            assert_eq!(room.radius, standard.radius);
+            assert_eq!(room.fill, standard.fill);
+            assert_eq!(room.border_color, standard.border_color);
+            assert!((room.rect[3] - standard.rect[3]).abs() <= 1.);
+            assert_eq!(node(&group, "group-input").text_style, node(&conversation, "message").text_style);
+            for (main_key, group_key, leading) in [
+                ("attach-files", "group-attach", true),
+                ("send-button", "group-send", false),
+                ("composer-send-face", "group-send-face", false),
+            ] {
+                let reference = node(&conversation, main_key);
+                let actual = node(&group, group_key);
+                let offsets = |[sx, sy, sw, sh]: [f32; 4], [x, y, w, h]: [f32; 4]| {
+                    [if leading { x - sx } else { sx + sw - x - w }, sy + sh - y - h, w, h]
+                };
+                for (left, right) in offsets(standard.rect, reference.rect).into_iter().zip(offsets(room.rect, actual.rect)) {
+                    assert!((left - right).abs() <= 1., "{width}: {group_key} differs from {main_key}");
+                }
+                assert_eq!(actual.radius, reference.radius);
+                assert_eq!(actual.fill, reference.fill);
+            }
+            assert_eq!(node(&group, "group-send").rect[2..], [44., 44.]);
+            assert_eq!(node(&group, "group-send-face").rect[2..], [30., 30.]);
+
+            crate::tests::capture_surface(&mut group, &format!("group-composer-{width}"), width as u32, 760);
+            crate::tests::capture_surface(&mut conversation, &format!("conversation-composer-{width}"), width as u32, 760);
+            let lines = "a\n".repeat(18);
+            group.update(|s, _| s.group_chat.draft = TextEdit::new(&lines));
+            conversation.update(|s, _| s.editor = TextEdit::new(&lines));
+            settle(&mut group);
+            settle(&mut conversation);
+            let group_height = node(&group, "group-composer-text-viewport").rect[3];
+            let conversation_height = node(&conversation, "composer-text-viewport").rect[3];
+            assert!((group_height - conversation_height).abs() <= 1. && group_height > 44.);
+            assert_eq!(group.state.group_chat.draft.text, lines);
+
+            group.update(|s, tx| {
+                s.group_chat.draft = TextEdit::new("résumé 🧪");
+                tx.focus_when_shown("group-input", true);
+            });
+            settle(&mut group);
+            group.key(KeyEvent { key: Key::End, mods: Default::default() });
+            group.key(KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
+            group.frame(0.);
+            assert_eq!(group.state.group_chat.draft.text, "résumé 🧪\n");
+            assert!(group.state.group_chat.messages.is_empty());
+            assert!(group.state.editor.text.is_empty());
+            group.update(|s, _| s.can_chat = false);
+            settle(&mut group);
+            assert!(find(&group, "group-input").is_none() && find(&group, "group-send").is_none());
+            assert!(group.elements().iter().any(|e| e.text.as_deref() == Some("Read-only connection")));
+        }
+    }
+
+    #[test]
     fn routing_does_not_claim_a_member_is_replying() {
         let mut s = room_state();
         s.catalog.groups[0].routing = true;
@@ -1302,7 +1397,10 @@ mod tests {
         settle(&mut rt);
         assert!(find(&rt, "group-attach").is_some());
         assert!(find(&rt, "group/posted/file/0").is_some());
-        assert!(find(&rt, "attachment-strip").is_some());
+        let [_, strip_y, _, strip_h] = find(&rt, "attachment-strip").unwrap();
+        let [_, frame_y, _, _] = find(&rt, "group-composer").unwrap();
+        let [_, input_y, _, _] = find(&rt, "group-composer-input-row").unwrap();
+        assert!(strip_y >= frame_y && strip_y + strip_h <= input_y, "photos stay inside the composer");
         press(&mut rt, "group-send");
         settle(&mut rt);
         let (_, post) = rt.state.group_chat.retry.as_ref().unwrap();
@@ -1387,6 +1485,35 @@ mod tests {
         press(&mut rt, "group-closed");
         settle(&mut rt);
         assert!(find(&rt, "group/g1").is_some());
+    }
+
+    #[test]
+    fn back_from_group_details_restores_the_chat_and_its_draft() {
+        for width in [1440., 700., 390.] {
+            let mut s = room_state();
+            super::show_for_test(&mut s, "g1", json!([]));
+            s.group_chat.draft = TextEdit::new("Keep this draft.");
+            let mut rt = Runtime::new(s, view, (width, 720.), Env::new(true, 1.));
+            settle(&mut rt);
+            press(&mut rt, "group-details");
+            settle(&mut rt);
+            let [x, y, w, h] = find(&rt, "group-details-close").unwrap();
+            assert!(x >= 0. && x + w <= width && y >= 0. && h >= 28.);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("group-details-close")
+                && e.label.as_deref() == Some("Back to chat") && e.focusable));
+            press(&mut rt, "group-details-close");
+            settle(&mut rt);
+            assert!(find(&rt, "group-details-panel").is_none());
+            assert!(find(&rt, "group-room").is_some());
+            assert_eq!(rt.state.group_chat.draft.text, "Keep this draft.");
+            if width < 760. {
+                press(&mut rt, "group-back");
+                settle(&mut rt);
+                press(&mut rt, "group/g1");
+                settle(&mut rt);
+                assert_eq!(rt.state.group_chat.draft.text, "Keep this draft.");
+            }
+        }
     }
 
     #[test]

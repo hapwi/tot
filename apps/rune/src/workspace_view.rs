@@ -21,6 +21,7 @@ use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, i
 #[cfg(not(target_os = "ios"))]
 pub(crate) mod composer_dictation;
 mod composer_files;
+mod composer_chrome;
 pub(crate) mod document_preview;
 pub(crate) mod composer_commands;
 mod composer_suggestion;
@@ -448,6 +449,18 @@ fn recessed(target: El, c: &Colors) -> El {
         .cursor(Cursor::Pointer)
 }
 
+fn back_control(key: &str, destination: &str, action: &str, height: f32, c: &Colors) -> El {
+    recessed(row().key(key)
+        .h(height)
+        .shrink().min_w(0.)
+        .no_window_drag()
+        .role("button").label(action).help(action)
+        .focusable(true).press_on_return()
+        .focus_ring(2., 1.5, c.secondary)
+        .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary).icon_stroke_scale(1.15).a11y_hidden())
+        .child(label(destination, META, c.secondary).shrink().min_w(0.).max_lines(1).a11y_hidden()), c)
+}
+
 /// The project list's recess, from the theme's well tokens: a shaded upper rim with a deeper
 /// inner top shadow than [`well`] gives a short control, a faint lit lower rim, soft sides.
 pub(crate) fn list_well(node: El, c: &Colors, radius: f32) -> El {
@@ -853,12 +866,13 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         home
     });
 
-    let foreground = if s.show_personas { c.text } else { c.secondary };
+    let personas_selected = s.show_personas || (conversation_shown(s) && matches!(s.page, Page::Persona { .. }));
+    let foreground = if personas_selected { c.text } else { c.secondary };
     let mut personas = utility("open-personas", "Personas", c)
-        .min_h(row_h)
+        .min_h(row_h).press_on_return()
         .on_press(State::open_personas)
         .child(rail_mark(glyph(&icons::PERSONAS, 17., foreground)))
-        .child(label("Personas", if s.show_personas { NAV } else { NAV_ITEM }, foreground).grow(1.));
+        .child(label("Personas", if personas_selected { NAV } else { NAV_ITEM }, foreground).grow(1.));
     if s.catalog.personas.iter().any(|p| {
         let primary = p.threads.iter().find(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref());
         (!primary.is_some_and(|t| t.unread == Some(false)) &&
@@ -870,7 +884,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
     }
-    let primary = primary.child(if s.show_personas { rail_selected(personas, c) } else { personas });
+    let primary = primary.child(if personas_selected {
+        rail_selected(personas.current(rune::Current::Page), c)
+    } else { personas });
     let foreground = if s.show_groups { c.text } else { c.secondary };
     let mut chats = utility("open-groups", "Chats", c)
         .min_h(row_h)
@@ -1448,7 +1464,7 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
     let page = Page::Persona { id: p.id.clone(), thread: None };
     let primary = p.threads.iter().find(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref());
     let unread = primary.is_some_and(|t| t.unread == Some(true));
-    let status = p.status();
+    let status = p.thread_status(None);
     let when = p.latest_reply_at.as_deref()
         .map(|at| crate::work_area_project::models::relative_time(at, now));
     let line = match status {
@@ -1472,9 +1488,57 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
     }
     button(page, s, c, format!("Open {}{}", p.name, if unread { " (unread)" } else { "" }))
         .key(format!("persona/{}", p.id))
-        .min_h(56.).px(10.).py(8.).gap(12.)
+        .min_h(56.).px(10.).py(8.).gap(12.).press_on_return()
         .child(mark)
         .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
+}
+
+fn persona_directory_item(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
+    let chat = persona_roster_row(s, p, c, now);
+    let earlier = p.threads.iter()
+        .filter(|thread| Some(thread.thread_id.as_str()) != p.thread_id.as_deref())
+        .collect::<Vec<_>>();
+    if earlier.is_empty() { return chat; }
+
+    let expanded = s.expanded_persona_history.contains(&p.id);
+    let active = earlier.iter().any(|thread| thread.status().is_some());
+    let unread = earlier.iter().any(|thread| thread.unread == Some(true) &&
+        unread_dot(s, &thread.thread_id, thread.latest_reply_id.as_deref(), c).is_some());
+    let action = if expanded { "Hide" } else { "Show" };
+    let activity = if active { ", active work" } else if unread { ", unread" } else { "" };
+    let name = format!("{action} earlier threads for {} ({}){activity}", p.name, earlier.len());
+    let id = p.id.clone();
+    let history = el().key(format!("persona-history/{id}"))
+        .size(if s.embedded { 44. } else { 32. }, if s.embedded { 44. } else { 32. })
+        .mr(6.).center().radius(7.).continuous_corners()
+        .hover_fill(c.hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
+        .no_window_drag().role("button").label(&name).help(&name)
+        .focusable(true).press_on_return().expanded(expanded)
+        .child(glyph(&icons::ARCHIVE, 16., c.secondary).a11y_hidden())
+        .children((active || unread).then(|| el().key(format!("persona-history-activity/{id}"))
+            .size(5., 5.).radius(3.).fill(if active { c.waiting } else { c.accent })
+            .pin(None, Some(6.), Some(6.), None).a11y_hidden()))
+        .on_press(move |s: &mut State| {
+            if !s.expanded_persona_history.remove(&id) { s.expanded_persona_history.insert(id.clone()); }
+        });
+    let history = if expanded { rail_selected(history, c) } else { history };
+
+    col().key(format!("persona-directory/{}", p.id)).w_full().min_w(0.)
+        .child(row().w_full().min_w(0.).items_center().gap(4.)
+            .child(chat.w(0.).grow(1.).shrink().min_w(0.)).child(history))
+        .children(expanded.then(|| list_well(col(), c, 8.).key(format!("persona-archive/{}", p.id))
+            .w_full().padding(3.).gap(2.)
+            .children(earlier.iter().map(|thread|
+                persona_row(s, p, c, if s.embedded { 44. } else { 40. }, false, Some(thread)).press_on_return()))))
+}
+
+fn persona_back_button(id: &str, embedded: bool, c: &Colors) -> El {
+    let key = format!("persona/{id}");
+    back_control("persona-back", "Personas", "Back to personas", if embedded { 44. } else { WORKER_BACK_H }, c)
+        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            s.open_personas();
+            tx.focus_when_shown(key.clone(), tx.by_keys());
+        })
 }
 
 fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
@@ -1502,35 +1566,14 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
             !p.threads.iter().any(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref() && t.unread == Some(true)));
         rank(a).cmp(&rank(b)).then_with(|| b.latest_reply_at.cmp(&a.latest_reply_at))
     });
-    let earlier = personas.iter().flat_map(|p| p.threads.iter()
-        .filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref()).map(move |t| (*p, t)))
-        .collect::<Vec<_>>();
     let body = if personas.is_empty() {
         col().w_full().max_w(640.).items_center().gap(12.)
             .child(empty_state(c, &icons::PERSONAS, "No personas yet"))
             .child(label("A persona is a bot with its own job, instructions and conversation. Tot and your project bots can ask it for help.",
                 META, c.muted).max_w(360.))
     } else {
-        let mut list = col().w_full().max_w(640.).gap(14.)
-            .child(list_well(col(), c, 12.).w_full().padding(4.).gap(2.)
-                .children(personas.iter().map(|p| persona_roster_row(s, p, c, now))));
-        if !earlier.is_empty() {
-            const EARLIER: &str = "__earlier__";
-            let expanded = s.expanded_persona_history.contains(EARLIER);
-            list = list.child(col().w_full().gap(4.)
-                .child(row().key("persona-earlier").h(28.).px(10.).gap(6.).items_center().radius(6.)
-                    .hover_fill(c.hover).focusable(true).press_on_return().cursor(Cursor::Pointer).role("button")
-                    .label(format!("{} earlier threads", if expanded { "Hide" } else { "Show" }))
-                    .child(glyph(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
-                    .child(label("Earlier threads", SECTION, c.muted))
-                    .child(label(&earlier.len().to_string(), META, c.muted))
-                    .on_press(|s: &mut State| {
-                        if !s.expanded_persona_history.remove(EARLIER) { s.expanded_persona_history.insert(EARLIER.into()); }
-                    }))
-                .children(expanded.then(|| list_well(col(), c, 12.).w_full().padding(4.).gap(2.)
-                    .children(earlier.iter().map(|(p, t)| persona_row(s, p, c, 40., false, Some(t)))))));
-        }
-        list
+        list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
+            .children(personas.iter().map(|p| persona_directory_item(s, p, c, now)))
     };
     panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
         .child(header)
@@ -2638,9 +2681,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(panels, None);
     }
 
-    let (persona, persona_thread) = if let Page::Persona { id, thread } = &s.page {
-        (s.persona(id), thread.as_deref())
-    } else { (None, None) };
+    let (persona, persona_thread, persona_id) = if let Page::Persona { id, thread } = &s.page {
+        (s.persona(id), thread.as_deref(), Some(id.as_str()))
+    } else { (None, None, None) };
     let project = match &s.page {
         Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => None,
         Page::Project(id) | Page::Worker { project: id, .. } => {
@@ -2716,20 +2759,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         && project.and_then(|p| p.project_id.as_deref()) == Some(project_tab.project_id.as_str())
     {
         let supported = s.work_area_state.capabilities.as_ref().is_none_or(|caps| caps.pull_requests);
-        let back = recessed(row()
-            .key("project-pulls-back")
-            .h(if narrow { 44. } else { WORKER_BACK_H })
-            .role("button")
-            .label("Back to messages")
-            .help("Back to messages")
-            .focusable(true)
-            .press_on_return()
+        let back = back_control("project-pulls-back", "Chat", "Back to messages",
+            if narrow { 44. } else { WORKER_BACK_H }, &c)
             .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
                 s.close_project_pulls();
-                tx.focus_when_shown("project-pulls-open", false);
-            })
-            .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary))
-            .child(label("Chat", META, c.secondary)), &c);
+                tx.focus_when_shown("project-pulls-open", tx.by_keys());
+            });
         let bar = row().key("project-pulls-heading").w_full().min_h(if narrow { 46. } else { 30. })
             .gap(10.).items_center().child(back)
             .child(label("Pull requests", TITLE, c.text).shrink().min_w(0.).max_lines(1));
@@ -2759,7 +2794,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
-    if s.embedded { header_col = header_col.child(open_channels(&c)); }
+    if s.embedded {
+        let channels = open_channels(&c);
+        header_col = header_col.child(if let Some(id) = persona_id {
+            row().w_full().gap(8.).items_center().child(channels).child(persona_back_button(id, true, &c))
+        } else { channels });
+    }
     let compact_actions = header_width < 425.;
     let mut worker_actions = in_worker
         .then(|| worker_header::actions(s, project, worker, &c))
@@ -2802,6 +2842,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(30.)
         .gap(heading_gap);
     heading = if in_worker && !s.embedded { heading.items_start() } else { heading.items_center() };
+    if !s.embedded && !mini && let Some(id) = persona_id {
+        heading = heading.child(persona_back_button(id, false, &c));
+    }
     if let Some(status) = worker_status() {
         heading = heading.child(status);
     } else if let Some(p) = persona {
@@ -2818,7 +2861,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if project.is_some() {
         Some("Project")
     } else if persona.is_some() {
-        Some("Persona")
+        Some(if persona_thread.is_some() { "Earlier thread" } else { "Persona" })
     } else {
         None
     };
@@ -3560,39 +3603,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let has_draft_files = s.accepts_attachments() && !s.attachments.entries(&s.page).is_empty();
             let composer_title = composer_commands::recipient(s).map_or(title, |to| to.name.as_str());
             let attach = composer_files::attach_button(s, &c);
-            let send_icon = if !ready && sending {
-                glyph(&icons::SENDING, 14., c.muted)
-            } else {
-                glyph(
-                    &icons::ARROW_UP,
-                    14.,
-                    if ready { c.on_action } else { c.muted },
-                )
-            };
-            let mut send_face = el().key("composer-send-face").size(30., 30.).center().radius(15.).fill(if ready {
-                c.action
-            } else {
-                c.pill
-            });
-            if ready {
-                send_face = send_face.gradient(c.action_top, c.action);
-            }
             use rune::AnimExt;
             let send_motion = !sending && !has_draft_files && s.activity.motion_allowed(s.surfaces.motion_enabled());
             let action = match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                 Some(stop) => Some(stop),
-                None if ready || has_draft_files || sending || s.embedded || cfg!(target_os = "ios") => Some(el().size(44., 44.)
-                    .key("send-button")
-                    .center()
-                    .role("button")
-                    .label(if !ready && sending {
+                None if ready || has_draft_files || sending || s.embedded || cfg!(target_os = "ios") => Some(composer_chrome::send(
+                    "send-button", "composer-send-face",
+                    if !ready && sending {
                         if s.page == Page::Main { "Sending message" } else { "Message pending" }
-                    } else {
-                        "Send message"
-                    })
-                    .focusable(true)
-                    .disabled(!ready)
-                    .press_on_return()
+                    } else { "Send message" },
+                    ready, sending, &c,
+                )
                     .transition(if send_motion {
                         rune::Transition::offset(9., 0.).combined(rune::Transition::opacity())
                     } else {
@@ -3602,7 +3623,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         if send_motion { rune::Curve::tween(0.11, rune::Easing::EASE_OUT).delay(0.11) } else { rune::Anim::INSTANT },
                         if send_motion { rune::Curve::tween(0.07, rune::Easing::EASE_OUT).into() } else { rune::Anim::INSTANT },
                     )
-                    .child(send_face.child(send_icon))
                     .on_press_tx(|s: &mut State, tx| {
                         if s.send() {
                             tx.focus_when_shown("message", false);
@@ -3628,17 +3648,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .children(action.as_ref().map(|_| el().size(44., 44.).a11y_hidden()));
             let actions = if sending { actions.frame_motion(rune::Anim::INSTANT) } else { actions };
             let suggestion = composer_suggestion::current(s);
-            let input_row = row()
-                .key("composer-input-row")
-                .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
-                .w_full()
-                .items_center()
-                .gap(8.)
-                .pl(if attach.is_some() { 6. } else { 16. })
-                .pr(4.)
-                .children(attach.map(El::self_end))
+            let input_row = composer_chrome::input_row("composer-input-row", attach)
                 .child(
-                    el().grow(1.).min_w(0.).child(rune::auto_grow(text_input(&s.editor, thread_body)
+                    composer_chrome::editor("composer-text-viewport", text_input(&s.editor, thread_body)
                         .w_full()
                         .wrap_anywhere()
                         .key("message")
@@ -3686,8 +3698,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 tx.focus_when_shown("message", false);
                                 tx.scroll_to_bottom("transcript");
                             }
-                        }), 1, if mini { 3 } else if narrow { 4 } else { 7 })
-                        .key("composer-text-viewport").w_full().min_w(0.))
+                        }), mini, narrow)
                         .children(suggestion.as_ref().map(|hint| row()
                             .pin(Some(0.), Some(0.), Some(0.), Some(0.)).items_center().gap(7.)
                             .child(label(&hint.text, thread_body, c.muted).shrink().min_w(0.).truncate().a11y_hidden())
@@ -3698,16 +3709,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .children(action.map(|button| button.pin(None, None, Some(4.), Some(0.))));
             #[cfg(not(target_os = "ios"))]
             let input_row = composer_dictation::recording_controls(s, &c).unwrap_or(input_row);
-            let composer = col()
-                .key("composer")
+            let composer = composer_chrome::shell("composer", mini, &c)
                 .w(column)
-                .min_h(if mini { 44. } else { 52. })
-                .py(if mini { 3. } else { 5. })
-                .gap(3.)
-                .radius(24.)
-                .continuous_corners()
-                .fill(c.composer)
-                .border(1., c.edge)
                 .on_background_press_tx(|s: &mut State, tx| {
                     s.browser.composer_focused();
                     #[cfg(not(target_os = "ios"))]
