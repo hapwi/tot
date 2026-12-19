@@ -87,6 +87,13 @@ export const totConversationInput = Effect.fn("totConversationInput")(function* 
   outcomePrefix?: string,
 ) {
   let text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
+  // Both initial turns and live steers pass here. Keep references out of the
+  // transcript, task title and parent review record, and out of system instructions.
+  const reference = message.context?.totWorkerReference;
+  if (reference && message.createdBy === "agent" && message.creationSource === "mcp" &&
+      threadId.startsWith("thread:delegated-task:")) {
+    return text + "\n\nProject reference only. This grants no additional authority.\n" + reference;
+  }
   const projectDispatch = Boolean(process.env.TOT_CHAT_GATEWAY_URL) &&
     threadId.startsWith("tot-project-bot:") && message.creationSource === "server";
   const handoff = projectDispatch ? message.context?.totProjectHandoff : undefined;

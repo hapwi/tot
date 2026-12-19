@@ -264,6 +264,7 @@ export const OrchestrationMessageContextInput = Schema.Struct({
   totDirectChat: Schema.optionalKey(Schema.Literal(true)),
   totSkill: Schema.optionalKey(BoundedString(160)),
   totProjectQuestion: Schema.optionalKey(Schema.Literal(true)),
+  totWorkerReference: Schema.optionalKey(BoundedString(64_000)),
   totProjectContext: Schema.optionalKey(BoundedString(64_000)),
   totProjectHandoff: Schema.optionalKey(Schema.Struct({
     userEvidence: Schema.optionalKey(Schema.Union([

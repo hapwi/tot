@@ -20,6 +20,16 @@ describe("buildRuntimeInstructions", () => {
     expect(instructions).toContain("Do not add optional provider or coding-session helper subagents");
   });
 
+  it("keeps pinned workflow discovery and holds in standing project instructions", () => {
+    const lead = totChatApplicationInstructions(null, "tot-project-bot:fixture");
+    expect(lead).toContain("Use attachmentNames and projectDocuments");
+    expect(lead).toContain("Generated attachment captions are not approvals");
+    const worker = totChatApplicationInstructions("/projects/example", "thread:delegated-task:1");
+    expect(worker).toContain("use tot_skills to read the selected route or hapstack:hap-mode");
+    expect(worker).toContain("Keep existing limits, holds and approvals");
+    expect(worker).not.toContain("Tot host workflow:");
+  });
+
   it("requires explicit registration of every PR and stack layer", () => {
     const instructions = buildRuntimeInstructions({ harness: "Codex" });
     expect(instructions).toContain("When the t3-code MCP server exposes link_pull_request");

@@ -2807,11 +2807,11 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
   assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string })?.mode, "auto");
-  assert.equal(workerAssignment((f.nativeCalls.at(-1)?.arguments as { message: string }).message), "Keep the date visible on small screens.");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { message: string }).message, "Keep the date visible on small screens.");
   const decision = "Keep the PR open and apply the agreed credit rule.";
   const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
   assert.ok(!steered.result.isError);
-  assert.equal(workerAssignment((f.nativeCalls.at(-1)?.arguments as {message: string}).message), decision);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
   assert.equal(usage().workerCount, 0, "steering does not count the unread skill as supplied");
   const countBeforeRefusal = usage();
   const refuse = t.mock.method(f.chat.nativeMcp, "client", () => ({
@@ -2832,8 +2832,7 @@ test("a project bot delegates in its project and keeps authority when the native
   f.store.set("preferences", { hapstack: false });
   await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Follow up with Hapstack off." }, claims);
   const offFollowup = (f.nativeCalls.at(-1)?.arguments as {message: string}).message;
-  assert.equal(workerAssignment(offFollowup), "Follow up with Hapstack off.");
-  assert.match(offFollowup, /Tot host workflow: Hapstack is OFF/);
+  assert.equal(offFollowup, "Follow up with Hapstack off.");
   assert.deepEqual(usage(), countBeforeRefusal, "Off neither emits a supplied receipt nor erases past delivery");
   f.store.set("preferences", { hapstack: true });
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
@@ -2881,7 +2880,7 @@ test("a project bot delegates in its project and keeps authority when the native
     claims,
   );
   assert.equal(independent.result.structuredContent.isolation, "worktree");
-  assert.equal(workerAssignment(independent.result.structuredContent.task), "Make an independent change on committed source.");
+  assert.equal(independent.result.structuredContent.task, "Make an independent change on committed source.");
   sharedCheckoutBusy = false;
   const shared = await f.invoke(
     "delegate_task",
@@ -2999,11 +2998,27 @@ function signedWorkerFixture(t: test.TestContext) {
   return { ...f, botId, call };
 }
 
-function workerAssignment(prompt: string) {
-  const [task, hostPolicy] = prompt.split("\n\nTot host workflow: ");
-  assert.ok(hostPolicy, "Dispatch includes the host’s workflow policy.");
-  return task;
-}
+test("project worker dispatch separates selected references from the actual assignment", async t => {
+  const f = signedWorkerFixture(t);
+  const { editProjectContext } = await import("../src/project-context.ts");
+  editProjectContext(f.store, "native", "project", { revision: 0, kind: "add", name: "Layout.md", text: "Check the narrow header." });
+  editProjectContext(f.store, "native", "project", { revision: 1, kind: "add", name: "Other.md", text: "Irrelevant project material" });
+  const task = "Review the narrow header in the attached screenshot. Report any overlap. Do not edit.";
+  const args = { task, role: "review", projectDocuments: ["Layout.md"], attachmentNames: ["header.png"] };
+  const result = (await f.call("delegate_task", args)).result.structuredContent;
+  assert.equal(result.task, task);
+  assert.deepEqual(result.attachmentNames, ["header.png"]);
+  assert.match(result.workerReference, /Check the narrow header/);
+  assert.doesNotMatch(result.workerReference, /Irrelevant|Hapstack/);
+  assert.equal(result.projectDocuments, undefined);
+  assert.equal(result.workerInputId, "bot-original");
+  const retry = (await f.call("delegate_task", { ...args, projectDocuments: ["Missing.md"],
+    workerInputId: "forged", workerReference: "invented" })).result.structuredContent;
+  assert.equal(retry.workerDocumentUnavailable, true);
+  assert.equal(retry.workerReference, undefined);
+  assert.equal(retry.workerInputId, "bot-original");
+  t.diagnostic(JSON.stringify({ task: result.task, files: result.attachmentNames, reference: result.workerReference }));
+});
 
 test("project worker dispatch overrides stale handoff pins with the accepted Hapstack bundle", async (t) => {
   const f = signedWorkerFixture(t);
@@ -3025,12 +3040,7 @@ test("project worker dispatch overrides stale handoff pins with the accepted Hap
   const launch = await f.call("delegate_task", { task, role: "implementation", clientRequestId: threadId });
   assert.equal(launch.result.isError, undefined, JSON.stringify(launch.result));
   const forwarded = f.nativeCalls.at(-1)?.arguments as { task: string };
-  assert.ok(forwarded.task.startsWith(task), "Keep the actual assignment and delivery hold intact.");
-  assert.match(forwarded.task, /Tot host workflow: Hapstack 0\.8\.0/);
-  assert.ok(forwarded.task.includes(current.commit));
-  assert.match(forwarded.task, /ignore.*versions.*paths.*handoffs/i);
-  assert.doesNotMatch(forwarded.task, /Pinned Hap Mode route: ship/);
-
+  assert.equal(forwarded.task, task, "Preserve the assignment without appending policy.");
   const newer = install("0.9.0", "b".repeat(40));
   const workerRunId = "workflow-dispatch-run";
   f.projections.set(threadId, nativeProjection({
@@ -3052,15 +3062,14 @@ test("project worker dispatch overrides stale handoff pins with the accepted Hap
   const followup = await f.call("t3_thread_send", { threadId, message: task, clientRequestId: "workflow-followup" });
   assert.equal(followup.result.isError, undefined, JSON.stringify(followup.result));
   const followupText = (f.nativeCalls.at(-1)?.arguments as { message: string }).message;
-  assert.ok(followupText.includes(current.commit), "Steering aligned with the accepted workflow pin.");
-  assert.ok(!followupText.includes(newer.commit), "An update does not silently re-pin accepted work.");
-
+  assert.equal(followupText, task);
+  assert.equal((await f.invoke("tot_skills", skill, claims)).result.structuredContent?.revision, current.commit);
+  assert.notEqual(current.commit, newer.commit);
   f.store.set("preferences", { hapstack: false });
   const disabled = await f.call("t3_thread_send", { threadId, message: task, clientRequestId: "workflow-off" });
   assert.equal(disabled.result.isError, undefined, JSON.stringify(disabled.result));
   const disabledText = (f.nativeCalls.at(-1)?.arguments as { message: string }).message;
-  assert.match(disabledText, /Tot host workflow: Hapstack is OFF/);
-  assert.ok(!disabledText.includes(current.commit), "OFF does not expose a runnable workflow pin.");
+  assert.equal(disabledText, task);
   assert.equal((await f.invoke("tot_skills", skill, claims)).result.isError, true);
 });
 
@@ -3090,21 +3099,25 @@ test("project dispatch sends a matching Hap Mode route and the worker reads the 
     const { result } = await f.call("delegate_task", { task, role, clientRequestId: threadId });
     assert.equal(result.isError, undefined);
     const prompt = result.structuredContent.task;
-    assert.equal(workerAssignment(prompt), task);
+    assert.equal(prompt, task);
     if (!route) {
-      assert.doesNotMatch(prompt, /Pinned Hap Mode route:/);
+      assert.doesNotMatch(result.structuredContent.workerReference ?? "", /Pinned Hap Mode route:/);
       continue;
     }
-    const hint = prompt.split("\n\n").at(-1)!;
+    const hint = result.structuredContent.workerReference;
     assert.ok(hint.startsWith(`Pinned Hap Mode route: ${route}. Use tot_skills {action:"read",id:"hapstack:${skill}",file:"${file}"}.`));
     assert.equal(hint.includes("report verified checks before any shipping step"), Boolean(staged));
     assert.equal(hint.includes('id:"hapstack:ship"'), route === "ship");
     const runId = `workflow-run-${i}`;
     f.projections.set(threadId, nativeProjection({
-      thread: nativeThread(threadId, { projectId: "project", activeProviderThreadId: "provider-thread" }),
+      thread: nativeThread(threadId, { projectId: "project", activeProviderThreadId: "provider-thread",
+        lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId } }),
       runs: [nativeRun(runId, threadId, "running", { providerThreadId: "provider-thread" })],
       providerThreads: f.parent.providerThreads,
     }));
+    const steer = await f.call("t3_thread_send", { threadId, message: task });
+    assert.equal(steer.result.structuredContent.workerReference, hint);
+    assert.equal(steer.result.structuredContent.message, task);
     const read = await f.invoke("tot_skills", { action: "read", id: `hapstack:${skill}`, file },
       { threadId, kind: "project-apps" });
     assert.equal(read.result.isError, undefined, JSON.stringify(read.result));
@@ -3124,8 +3137,9 @@ test("project dispatch sends a matching Hap Mode route and the worker reads the 
       role: "implementation", task, clientRequestId: `workflow-toggle-${enabled}`,
     });
     assert.equal(result.isError, undefined);
-    if (enabled) assert.match(result.structuredContent.task, /Pinned Hap Mode route: patcher/);
-    else assert.match(result.structuredContent.task, /Tot host workflow: Hapstack is OFF/);
+    assert.equal(result.structuredContent.task, task);
+    if (enabled) assert.match(result.structuredContent.workerReference, /Pinned Hap Mode route: patcher/);
+    else assert.equal(result.structuredContent.workerReference, undefined);
     for (const claims of threads) {
       const read = await f.invoke("tot_skills", { action: "read", id: "hapstack:hap-mode" }, claims);
       if (enabled) assert.equal(read.result.structuredContent?.revision, pin.bundle.commit, JSON.stringify(read.result));
@@ -3313,7 +3327,7 @@ test("project implementation and multi-result integration preserve native isolat
   assert.ok(!implementation.result.isError, JSON.stringify(implementation.result));
   assert.equal(implementation.result.structuredContent.isolation, undefined);
   assert.ok(implementation.result.structuredContent.task.startsWith(task));
-  assert.equal(workerAssignment(implementation.result.structuredContent.task), task);
+  assert.equal(implementation.result.structuredContent.task, task);
   assert.doesNotMatch(implementation.result.structuredContent.task, /The bot owns integration/);
 
   const integrationTaskIds = ["worker-a", "worker-b"];
@@ -3365,7 +3379,8 @@ test("Main and its project bot share scoped evidence with the worker, without co
   const mainRecall = await f.invoke(tool, { action: "recall", projectId: "project", query: "follow-ups" });
   assert.equal(mainRecall.result.structuredContent?.corrections[0].occurrences, 1);
   const worker = await f.call("delegate_task", { role: "implementation", task: "Fix held follow-ups." });
-  const brief = worker.result.structuredContent?.task;
+  assert.equal(worker.result.structuredContent?.task, "Fix held follow-ups.");
+  const brief = worker.result.structuredContent?.workerReference;
   assert.match(brief, /Held → held on worker progress/);
   assert.match(brief, /A worker progress report must not start held follow-ups/);
   assert.doesNotMatch(brief, /model-written brief|Unrelated sibling sentinel/);
@@ -3404,7 +3419,7 @@ test("project worker dispatch keeps the exact PR, verification, authority and ho
 
   }
   for (const [index, prompt] of prompts.entries()) {
-    assert.equal(workerAssignment(prompt), briefs[index], "preserve the assignment without unrelated notes");
+    assert.equal(prompt, briefs[index], "preserve the assignment without unrelated notes");
     assert.doesNotMatch(prompt, /backstage branch|December release|retired bootstrap/);
   }
 });
@@ -4085,11 +4100,11 @@ test("a direct project bot can continue its worker during native catalog failure
   const forwarded = f.nativeCalls.at(-1);
   assert.equal(forwarded?.name, sendTool);
   const input = forwarded?.arguments as { message: string };
-  assert.deepEqual({ ...input, message: workerAssignment(input.message) }, { threadId: send.threadId, message: send.message,
+  assert.deepEqual(input, { threadId: send.threadId, message: send.message,
     clientRequestId: send.clientRequestId, mode: "queue" });
   const followup = tools.find((tool: { name: string }) => tool.name === totToolName(sendTool));
   assert.deepEqual(Object.keys(followup.inputSchema.properties).sort(),
-    ["afterCurrent", "clientRequestId", "message", "outcome", "threadId", "userEvidence"]);
+    ["afterCurrent", "attachmentNames", "clientRequestId", "message", "outcome", "projectDocuments", "threadId", "userEvidence"]);
 
   const before = f.nativeCalls.length;
   f.question.status = "pending";
@@ -5874,7 +5889,7 @@ test("isolated project bots coordinate an assignment through owned work and retu
   const followup = (await f.invoke("t3_thread_send", reply, recipientClaims)).result;
   assert.equal(followup.structuredContent?.threadId, "child", followup.content?.[0]?.text);
   assert.equal(followup.structuredContent?.delivery, "started");
-  assert.equal(workerAssignment((f.nativeCalls.at(-1)?.arguments as typeof reply).message), reply.message);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as typeof reply).message, reply.message);
   const progress = (await f.invoke("tot_message_tot", {
     kind: "update", message: "The local download page is in progress and the store button remains disabled.",
   }, recipientClaims)).result;
@@ -6007,7 +6022,7 @@ const correction = "this is for built by pete";
 const retryWithChanges = "have built by pete update the tot page with these changes";
 
 test("a project correction directly hands off the request, limits and screenshots exactly once", async (t) => {
-  const { post, send, recipientCommands, targetThread } = contextualAssignmentFixture(t, "Built by Pete");
+  const { f, post, send, recipient, recipientCommands, targetThread } = contextualAssignmentFixture(t, "Built by Pete");
   await post("unrelated", "Discuss the football schedule.", [{ ...pageShot, id: "unrelated" }]);
   await post("page", pageRequest, [pageShot]);
   await post("limit", "Do not publish.");
@@ -6022,6 +6037,19 @@ test("a project correction directly hands off the request, limits and screenshot
   assert.equal(command.senderThreadId, "tot-project-bot:sender");
   assert.equal(command.text, [pageRequest, "Do not publish.", correction].join("\n\n"));
   assert.deepEqual(command.attachments, [pageShot]);
+  recipient.runs[0]!.status = "running";
+  recipient.providerThreads = [{ id: "bot-provider", providerInstanceId: "fixture-provider",
+    providerSessionId: "recipient-session" } as ChatProjection["providerThreads"][number]];
+  const delegate = async () => (await f.invoke("delegate_task", {
+    task: "Check the page screenshot.", role: "review", userEvidence: ["Do not publish."],
+    attachmentNames: ["page.png"], workerAssignmentSender: "tot-project-bot:forged",
+  }, { threadId: targetThread, runtimeProviderSessionId: "recipient-session" })).result;
+  const forwarded = await delegate();
+  assert.equal(forwarded.isError, undefined, JSON.stringify(forwarded.content));
+  assert.equal(forwarded.structuredContent.workerAssignmentSender, command.senderThreadId);
+  assert.equal(forwarded.structuredContent.workerInputId, command.messageId);
+  f.store.delete(`project-assignment-target:${command.messageId}`);
+  assert.equal((await delegate()).structuredContent?.workerAssignmentSender, undefined);
 });
 
 test("a project correction can be a steer or an explicit instruction referring back to the changes", async (t) => {

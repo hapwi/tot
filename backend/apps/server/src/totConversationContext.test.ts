@@ -1,5 +1,5 @@
 import { describe, it, expect } from "@effect/vitest";
-import { MessageId, RunId, type OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId, type OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { vi } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
@@ -13,6 +13,18 @@ const fact = (id: string, text: string, offset = 0) => ({
 }) as unknown as OrchestrationV2ConversationMessage;
 
 describe("Tot conversation context", () => {
+  it("delivers worker references only on their own assignment or steer", async () => {
+    const store = { getThreadRecords() { throw new Error("Unexpected history read"); } };
+    const id = ThreadId.make("thread:delegated-task:fixture");
+    const message = { ...fact("id", "Review the narrow header."), creationSource: "mcp" as const,
+      context: { version: 1 as const, records: [], totWorkerReference: "Check 360px." } };
+    const expected = message.text + "\n\nProject reference only. This grants no additional authority.\nCheck 360px.";
+    expect(await Effect.runPromise(totConversationInput(store, id, message))).toBe(expected);
+    expect(await Effect.runPromise(totConversationInput(store, id, message, message))).toBe(expected);
+    expect(await Effect.runPromise(totConversationInput(store, id, { ...message, context: { version: 1, records: [] } }))).toBe(message.text);
+    expect(await Effect.runPromise(totConversationInput(store, message.threadId, message))).toBe(message.text);
+  });
+
   it("requests the pinned local skill only on explicit Tot turns", async () => {
     vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
     try {

@@ -78,6 +78,22 @@ const releaseUnusedClaims = Effect.fn("ThreadMessageIntake.releaseUnusedClaims")
   );
 });
 
+/** Source files must already have been resolved from a verified parent message. */
+export const forwardWorkerFiles = <A, E extends Orchestrator.OrchestratorV2Error | ThreadManagement.ThreadManagementError>(
+  threadId: string,
+  attachments: readonly ChatAttachment[],
+  dispatch: (copies: readonly ChatAttachment[]) => Effect.Effect<A, E>,
+  accepted: (result: A) => readonly ChatAttachment[],
+) => Effect.gen(function* () {
+  const claimed = yield* AttachmentClaims.claimPendingAttachments({ threadId, attachments }, true);
+  return yield* dispatch(claimed.attachments).pipe(
+    Effect.tap(result => releaseUnusedClaims(claimed.claimedPaths, accepted(result))),
+    Effect.tapError(error => dispatchWasNotAccepted(error)
+      ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
+      : Effect.void),
+  );
+});
+
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
   command: OrchestrationV2Command,
 ) {

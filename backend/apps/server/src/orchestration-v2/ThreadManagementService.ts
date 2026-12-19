@@ -133,6 +133,7 @@ export interface ThreadManagementSendInput {
   readonly notification?: OrchestrationV2Notification | undefined;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly workerReference?: string | undefined;
   readonly modelSelection?: ModelSelection | undefined;
   readonly mode: ThreadManagementSendMode;
   readonly createdBy: OrchestrationV2Actor;
@@ -813,6 +814,7 @@ const make = Effect.gen(function* () {
         ...(input.notification === undefined ? {} : { notification: input.notification }),
         text: input.text,
         attachments: input.attachments,
+        ...(input.workerReference ? { context: { version: 1 as const, records: [], totWorkerReference: input.workerReference } } : {}),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.mode === "steer_or_start" ||
         (input.mode === "auto" && input.resumeRunId === undefined)

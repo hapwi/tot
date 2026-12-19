@@ -3029,6 +3029,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentRunId: RunId,
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
+    workerReference: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64_000))),
+    attachments: Schema.optional(Schema.Array(ChatAttachment)),
     title: Schema.optional(TrimmedNonEmptyString),
     predecessorTaskId: Schema.optionalKey(NodeId),
     modelSelection: ModelSelection,

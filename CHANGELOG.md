@@ -17,6 +17,7 @@ Candidate: 2.30.2
 ### Changed
 
 - Large files, diffs, project lists and search results now render rows near the viewport. Refreshing the same file or diff keeps its contents on screen while the host responds.
+- Project workers get shorter assignments and follow-ups. Tot resolves Hapstack in the background and lets the project lead pass selected attachments and reference documents separately.
 - On desktop, open a project’s pull requests or a linked PR beside the conversation. The work area keeps each linked PR in its own tab with a compact summary, branch direction, checks and file changes. Merged PRs are purple, drafts gray, open PRs green and failures red.
 - In desktop worker threads, Workers, Stop and Delete stay together on the top row, including beside the work area.
 - New Tot host builds include the Node.js security fixes through 26.15.1.

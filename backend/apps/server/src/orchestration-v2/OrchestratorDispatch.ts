@@ -728,7 +728,10 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
             );
           yield* verifyOwner(receipt);
           if (
-            command.type === "queued-run.edit" &&
+            // Only a durable rejection allows intake to discard its private file copies.
+            (command.type === "queued-run.edit" ||
+              ((command.type === "delegated_task.request" || command.type === "message.dispatch") &&
+                command.creationSource === "mcp" && command.attachments?.length)) &&
             receipt.status === "rejected" &&
             cause._tag === "OrchestratorDispatchError"
           ) {
