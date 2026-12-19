@@ -1505,6 +1505,7 @@ fn client_self_update_section<S: 'static>(
             |offer| offer.display_version(),
         ),
     };
+    let local_only = offer.is_some_and(|o| o.snapshot.is_some()) && !s.update_plan().hosts.is_empty();
     let action = match phase {
         ClientUpdatePhase::Available { offer, .. } if !s.fleet_busy() && s.fleet.confirm.is_none() => {
             if env.manual_reason.is_some() {
@@ -1520,7 +1521,7 @@ fn client_self_update_section<S: 'static>(
                     "client-updates-download",
                     if checking_download { "Checking release…" }
                     else if offer.returning_to_stable { "Download Stable" }
-                    else { "Download update" },
+                    else if local_only { "Download here only" } else { "Download update" },
                     !can_read || checking,
                     c,
                     move |root: &mut S| write(root).request_client_update_download(),
@@ -1532,7 +1533,7 @@ fn client_self_update_section<S: 'static>(
                 || s.update_controls_locked() || s.mutation.is_pending();
             let reviewed = offer.clone();
             Some(primary_button("client-updates-install",
-                if reviewed.returning_to_stable { "Review Stable switch" } else { "Install & relaunch" },
+                if reviewed.returning_to_stable { "Review Stable switch" } else if local_only { "Install here only" } else { "Install & relaunch" },
                 disabled, c,
                 move |root: &mut S| { write(root).request_client_update_install(&reviewed); }))
         }
@@ -2029,6 +2030,26 @@ pub fn settings_updates_body<S: 'static>(
     if !delegated_local {
         body = body.child(client_self_update_section(s, write, c, false));
     }
+    let mut update_all = (plan.count() > 1 && !confirming).then(|| {
+        let plan = plan.clone();
+        secondary_button("updates-all".into(), "Update all", false,
+            checking || s.update_controls_locked() || mutating || s.waiting_for_preparation(&plan), c,
+            move |root: &mut S| {
+                let s = write(root);
+                if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(plan.clone()); }
+            })
+    });
+    let latest_fleet = plan.desktop_snapshot.is_some() && update_all.is_some();
+    if latest_fleet {
+        let mut actions = row().w_full().flex_wrap().gap(8.).items_center()
+            .child(txt(&format!("{} computers can update on their selected channels.", plan.count()), META, c.secondary)
+                .grow(1.).min_w(140.).wrap());
+        if s.can_prepare_fleet(&plan) {
+            actions = actions.child(secondary_button("updates-prepare-all".into(), "Download all", false,
+                busy || s.update_controls_locked(), c, move |root: &mut S| write(root).prepare_fleet(None)));
+        }
+        body = body.child(settings_group(actions.children(update_all.take()).padding(12.), c, 10.));
+    }
     let mut devices = col().key("updates-device-list").w_full();
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
         let installed = status.map(|v| v.display_version()).filter(|v| !v.is_empty());
@@ -2252,19 +2273,10 @@ pub fn settings_updates_body<S: 'static>(
             peer.version.as_deref(), peer.error.as_deref(), target, !peer.control)
             .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
     }
-    let show_update_all = plan.count() > 1 && !confirming;
     let computer_heading = row().w_full().min_h(34.).flex_wrap().gap(8.).items_center().px(3.)
         .child(txt("Connected computers", SETTINGS_HEADING, c.text).grow(1.).min_w(0.)
             .wrap().role("heading").level(2))
-        .children(show_update_all.then(|| {
-            let plan = plan.clone();
-            secondary_button("updates-all".into(), "Update all", false,
-                checking || s.update_controls_locked() || mutating || s.waiting_for_preparation(&plan), c,
-                move |root: &mut S| {
-                    let s = write(root);
-                    if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(plan.clone()); }
-                })
-        }));
+        .children(update_all);
     if delegated_local || !local_hosted || host_news || !s.fleet.peers.is_empty() {
         body = body.child(col().key("updates-machines").w_full().gap(8.)
             .child(computer_heading).child(settings_group(devices, c, 10.)));
@@ -2277,8 +2289,7 @@ pub fn settings_updates_body<S: 'static>(
     if s.preparation_request_pending() {
         body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
             .w_full().wrap().role("status"));
-    } else if plan.count() > 1 && !confirming && !working
-        && (s.can_prepare_desktop(&plan) || plan.hosts.iter().any(|t| s.can_prepare_target(t)))
+    } else if !latest_fleet && plan.count() > 1 && !confirming && !working && s.can_prepare_fleet(&plan)
     {
         body = body.child(settings_group(col().key("updates-prepare-fleet").w_full().padding(12.).gap(8.)
             .child(txt("Download and verify updates on supported computers. Nothing restarts until you confirm installation.", META, c.secondary).w_full().wrap())
