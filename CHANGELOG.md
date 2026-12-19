@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- With a Latest update available, download updates for eligible fleet computers from the sidebar or Settings. Review which computers will restart before installing. Each keeps its selected channel.
+
 - On iPhone, search Channels for projects, personas, workers and loaded Tot messages. Type `@` to narrow results to workers or `>` for tools. Select a message to jump to its place in chat.
 
 - Find loaded messages, source lines and diff lines with Ctrl+F or ⌘F. Use Ctrl+G or ⌘G to jump to a source line. Click a line number to reference that line and checkout in a draft.

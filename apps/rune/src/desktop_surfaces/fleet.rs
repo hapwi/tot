@@ -1589,6 +1589,10 @@ impl DesktopSurfacesState {
             })
     }
 
+    pub(super) fn can_prepare_fleet(&self, plan: &Plan) -> bool {
+        self.can_prepare_desktop(plan) || plan.hosts.iter().any(|t| self.can_prepare_target(t))
+    }
+
     pub(super) fn can_prepare_desktop(&self, plan: &Plan) -> bool {
         plan.desktop.is_some() && matches!(self.client_update_phase, ClientUpdatePhase::Available { .. })
     }
@@ -3035,6 +3039,10 @@ fn sidebar_offer_card<S: 'static>(
                 else if offer.returning_to_stable { "Download Stable" } else { "Download update" };
             footer = footer.child(primary_button("sidebar-update-download", label, busy, c,
                 move |root: &mut S| write(root).request_client_update_download()));
+        }
+        if count > 1 && plan.desktop_snapshot.is_some() && s.can_prepare_fleet(&plan) {
+            footer = footer.child(secondary_button("sidebar-update-prepare-all".into(), "Download all",
+                false, busy, c, move |root: &mut S| write(root).prepare_fleet(None)));
         }
         if count > 0 {
             let reviewed = plan.clone();
