@@ -293,6 +293,9 @@ struct ConversationView: View {
                 readerTookControl = true
                 guard let index = allRows.firstIndex(where: { $0.id == target || $0.contains(message: target) }) else { return }
                 let row = allRows[index]
+                // A drawer result can open Tot chat before its initial bottom landing.
+                preparingReadingPosition = false
+                tail.landed = true
                 tail.following = false
                 if index < start {
                     pageAnchor = row.id
@@ -313,7 +316,7 @@ struct ConversationView: View {
                       !tail.following || !(scroller.atEnd ?? tail.atEnd) || userScrolling || returning else { return }
                 returnToLatest()
             }
-            .onChange(of: store.state == nil || store.restoredSnapshot ? nil : allRows.flatMap(\.confirmedReplyIDs),
+            .onChange(of: store.state == nil || store.restoredSnapshot ? nil : store.confirmedReplyIDs,
                       initial: true) { _, ids in
                 if let ids { newReplies.observe(ids) }
             }

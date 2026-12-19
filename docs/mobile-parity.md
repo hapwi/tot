@@ -6,7 +6,7 @@ The iPhone app connects to the same Tot host as desktop. This inventory describe
 | --- | --- |
 | Conversation | SwiftUI timeline, native Markdown, paginated history, live activity, multi-task references, photos and files, replies, prompt suggestions, persona selection and addressing, inline questions and approvals in their owning threads |
 | Composer | Liquid Glass controls, protected drafts and retry receipts, shared saved prompts with attachments and context, workflow preparation, model favorites and worker defaults |
-| Channels | Open Chats and Review from the drawer. Open the project menu to manage its team or knowledge. Full-control devices can edit instructions and manage text documents. |
+| Channels | Search the drawer for projects, personas, loaded Tot messages and available workers, including previously loaded settled workers. Use `@` for workers or `>` for tools. Open Chats and Review from the drawer. Open the project menu to manage its team or knowledge. Full-control devices can edit instructions and manage text documents. |
 | Context | On-demand context reports for the main conversation, project and persona chats and worker threads. Expand categories for details and inspect the last 20 turns. |
 | Tasks | Active, Up next and Done views, schedules, reviews, follow-through, proof links, worker threads, questions and approvals |
 | Results | Worker and project outcomes, pull requests, release cards, thread-bound previews, published HTML, images and video |

@@ -11,6 +11,8 @@ struct ChannelsDrawer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let close: () -> Void
     let main: () -> Void
+    let openMessage: (String) -> Void
+    let openWorker: (WorkerReference) -> Void
     let usage: () -> Void
     let terminals: () -> Void
     let chats: () -> Void
@@ -22,6 +24,8 @@ struct ChannelsDrawer: View {
     let openingFolders: [ProjectFolder]
     @State private var unreadChats = false
     @State private var query = ""
+    @State private var matches: [MessageMatch] = []
+    @State private var searched = ""
     @State private var refreshedFolders: [ProjectFolder]?
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -70,7 +74,7 @@ struct ChannelsDrawer: View {
             .navigationTitle("Channels")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "Find a project")
+                        prompt: "Find projects, workers or messages")
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .toolbar {
@@ -93,6 +97,21 @@ struct ChannelsDrawer: View {
         .accessibilityIdentifier("tot.channels.drawer")
         .accessibilityAction(.escape) { close() }
         .gesture(ChannelsDismissPan(direction: direction, close: close))
+        .task(id: query) {
+            let term = query
+            guard !term.isEmpty, !term.hasPrefix("@"), !term.hasPrefix(">") else {
+                matches = []
+                searched = ""
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+            let rows = store.conversationRows
+            let search = Task.detached(priority: .userInitiated) { MessageMatch.find(term, in: rows) }
+            let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+            guard !Task.isCancelled, query == term else { return }
+            matches = result
+            searched = term
+        }
         .task(id: scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
@@ -125,13 +144,35 @@ struct ChannelsDrawer: View {
 
     @ViewBuilder private var projects: some View {
         let channels = store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders)
-            .filter { query.isEmpty || $0.title.localizedStandardContains(query) }
+            .filter { query.isEmpty || (!query.hasPrefix("@") && !query.hasPrefix(">") && $0.title.localizedStandardContains(query)) }
         let pinned = channels.filter(\.pinned)
         let others = channels.filter { !$0.pinned }
-        if channels.isEmpty && !offline {
+        let workersOnly = query.hasPrefix("@")
+        let toolsOnly = query.hasPrefix(">")
+        let term = String(query.dropFirst(workersOnly || toolsOnly ? 1 : 0)).trimmingCharacters(in: .whitespaces)
+        let workers = query.isEmpty || toolsOnly ? [] : store.searchableWorkers.filter {
+            term.isEmpty || $0.title.localizedStandardContains(term) || $0.projectTitle?.localizedStandardContains(term) == true
+        }
+        let people = query.isEmpty || workersOnly || toolsOnly ? [] : store.phonePersonas.filter {
+            $0.title.localizedStandardContains(query)
+        }
+        let messages = searched == query ? matches : []
+        if toolsOnly {
+            let tools = [("Usage", usage), ("Terminals", terminals), ("Settings", settings)]
+                .filter { term.isEmpty || $0.0.localizedStandardContains(term) }
+            if tools.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else {
+                Section("Tools") {
+                    ForEach(tools, id: \.0) { tool in
+                        Button(tool.0, action: tool.1)
+                    }
+                }
+            }
+        } else if channels.isEmpty && workers.isEmpty && people.isEmpty && messages.isEmpty && (!offline || !query.isEmpty) {
             if query.isEmpty {
                 ContentUnavailableView("No projects yet", systemImage: "folder")
-            } else {
+            } else if workersOnly || searched == query {
                 ContentUnavailableView.search(text: query)
                     .accessibilityIdentifier("tot.channels.no-results")
             }
@@ -149,6 +190,35 @@ struct ChannelsDrawer: View {
                         Text(others.count, format: .number).monospacedDigit()
                             .contentTransition(reduceMotion ? .identity : .numericText())
                             .accessibilityIdentifier("tot.channels.project-count")
+                    }
+                }
+            }
+            if !people.isEmpty {
+                Section("Personas") {
+                    ForEach(people) { person in
+                        Button(person.title) { openChannel(person) }
+                    }
+                }
+            }
+            if !workers.isEmpty {
+                Section("Workers") {
+                    ForEach(workers) { worker in
+                        Button { openWorker(worker) } label: {
+                            VStack(alignment: .leading) {
+                                Text(worker.title).lineLimit(2)
+                                Text([worker.projectTitle, worker.status.capitalized].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            if !messages.isEmpty {
+                Section("Loaded Tot messages") {
+                    ForEach(messages) { match in
+                        Button { openMessage(match.id) } label: {
+                            Text(match.excerpt).lineLimit(3)
+                        }
                     }
                 }
             }
@@ -252,5 +322,31 @@ private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
             guard let scroll = other.view as? UIScrollView else { return other is UITapGestureRecognizer }
             return other === scroll.panGestureRecognizer
         }
+    }
+}
+
+private struct MessageMatch: Identifiable, Sendable {
+    let id: String
+    let excerpt: String
+
+    nonisolated static func find(_ query: String, in rows: [ConversationRow]) -> [Self] {
+        var results: [Self] = []
+        for row in rows.reversed() {
+            guard !Task.isCancelled else { return [] }
+            let messages: [ChatMessage]
+            switch row {
+            case .user(let message), .agent(let message), .workerResult(let message): messages = [message]
+            case .response(_, let group), .routine(_, let group): messages = group
+            case .day, .workLog, .visual: continue
+            }
+            for message in messages.reversed() {
+                let text = message.text
+                guard let range = text.localizedStandardRange(of: query) else { continue }
+                let start = text.index(range.lowerBound, offsetBy: -32, limitedBy: text.startIndex) ?? text.startIndex
+                let snippet = text[start...].prefix(180).replacingOccurrences(of: "\n", with: " ")
+                results.append(Self(id: message.id, excerpt: (start == text.startIndex ? "" : "…") + snippet))
+            }
+        }
+        return results
     }
 }

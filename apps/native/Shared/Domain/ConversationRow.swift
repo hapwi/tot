@@ -191,7 +191,7 @@ struct ConversationInput: Sendable {
 
     static let knownLimit = 300
 
-    typealias Projection = (messages: [ChatMessage], rows: [ConversationRow], order: [String], speakers: [String: Speaker])
+    typealias Projection = (messages: [ChatMessage], rows: [ConversationRow], order: [String], speakers: [String: Speaker], confirmed: [String])
 
     func project() -> Projection {
         var items = optimistic
@@ -237,7 +237,7 @@ struct ConversationInput: Sendable {
         let order = next.lazy.filter { $0.localEcho != true && evidence.contains($0.id) }.map(\.id).suffix(Self.knownLimit)
         let rows = ConversationRow.build(messages: next, activityStarts: activity,
                                          routines: routines, personaImages: personaImages)
-        return (next, rows, Array(order), ConversationRow.precedingSpeakers(rows))
+        return (next, rows, Array(order), ConversationRow.precedingSpeakers(rows), rows.flatMap(\.confirmedReplyIDs))
     }
 
     private static func arrangeReplies(_ messages: inout [ChatMessage], by order: [String]) {
