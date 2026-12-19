@@ -147,6 +147,7 @@ function buildTotChatApplicationInstructions(workspace?: string | null, threadId
     ] : !coordinator && !persona ? [SHADCN_SKILL, TOT_PULL_REQUEST_LINKING] : []),
     browserBlock,
     SIMULATOR_INTERACTION,
+    ...(!coordinator ? ["For development servers and watchers use tot_terminal in the assigned checkout, one named foreground session per service. Check list and pages first, read output and verify readiness. If unavailable, report that to the lead instead of starting a background shell."] : []),
     ...(!privateWorker ? [APP_REFERENCES] : []),
     ...(privateWorker
       ? ["Return verified findings and sources to the owning lead. The lead formats the chat reply. Deliver any artifacts specifically assigned to you."]

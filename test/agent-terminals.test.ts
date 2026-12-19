@@ -281,10 +281,10 @@ test("Live pages finds an interface-bound HTTP preview for its bot and worker, n
   skip: process.platform !== "linux",
 }, async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "tot-live-page-interface-")));
-  const launch = async (ip: string) => {
+  const launch = async (ip: string, title = "fixture") => {
     const child = spawn(process.execPath, ["-e",
-      "const s=require('node:http').createServer((q,r)=>{r.setHeader('Content-Type','text/html');r.end('<title>Worker preview</title>')});s.listen(0,process.argv[1],()=>console.log(s.address().port))",
-      ip,
+      "const [ip,title]=process.argv.slice(1);process.title=title;const s=require('node:http').createServer((q,r)=>{r.setHeader('Content-Type','text/html');r.end('<title>Worker preview</title>')});s.listen(0,ip,()=>console.log(s.address().port))",
+      ip, title,
     ], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
     t.after(async () => { child.kill(); await once(child, "exit"); });
     const [line] = (await once(child.stdout!, "data")) as [Buffer];
@@ -293,6 +293,8 @@ test("Live pages finds an interface-bound HTTP preview for its bot and worker, n
   const ip = "127.0.0.2";
   const port = await launch(ip);
   const loopbackPort = await launch("127.0.0.1");
+  const nextPort = await launch("0.0.0.0", "next-server (v16)");
+  const unknownPort = await launch("0.0.0.0");
   t.after(() => rm(root, { recursive: true, force: true }));
   const host = "fixture.example.ts.net";
   const fetchHttp = globalThis.fetch;
@@ -321,7 +323,10 @@ test("Live pages finds an interface-bound HTTP preview for its bot and worker, n
   assert.deepEqual(await service.pages("worker", undefined, loopbackPort), []);
   assert.equal(await service.browserPreviewUrl(`http://${ip}:${port}/tot`, "worker"),
     `http://${host}:${port}/tot`);
-  assert.deepEqual(new Set(fetch.mock.calls.map(({ arguments: [url] }) => String(url))), new Set([link.url]));
+  const next = { ...link, url: `http://${host}:${nextPort}/` };
+  assert.deepEqual(await service.pages("worker", undefined, nextPort), [next]);
+  assert.deepEqual(await service.pages("worker", undefined, unknownPort), []);
+  assert.deepEqual(new Set(fetch.mock.calls.map(({ arguments: [url] }) => String(url))), new Set([link.url, next.url]));
 });
 
 test("the terminal menu inventory follows one native lifecycle stream", async () => {

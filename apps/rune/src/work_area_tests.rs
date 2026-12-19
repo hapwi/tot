@@ -1409,7 +1409,7 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
 }
 
 #[test]
-fn window_actions_stay_fixed_through_work_and_sidebar_reversals() {
+fn work_toggle_stays_fixed_and_chat_actions_follow_split_pane() {
     for width in [360., 900., 1400.] {
         let mut rt = app(width);
         rt.set_titlebar_inset(76.);
@@ -1422,10 +1422,18 @@ fn window_actions_stay_fixed_through_work_and_sidebar_reversals() {
             for _ in 0..frames {
                 rt.frame(1. / 60.);
                 assert_eq!(track(&rt, "work-area").unwrap(), toggle);
-                assert_eq!(track(&rt, "chrome-actions").unwrap(), actions);
                 let [x, w, _] = track(&rt, "work-area-chrome-viewport").unwrap();
-                assert!(x + w <= actions[0] - 7.5);
+                assert!(x + w <= toggle[0] - 7.5);
                 assert!(track(&rt, "work-area-chrome-lane").unwrap()[0] >= 76.);
+            }
+            if frames < 35 { continue; }
+            let current = track(&rt, "chrome-actions").unwrap();
+            if rt.state.work_area && rt.state.work_area_state.bench.split() {
+                let pane_x = track(&rt, "work-area-page").unwrap()[0];
+                let gap = pane_x - current[0] - current[1];
+                assert!((0.0..=12.).contains(&gap), "gap {gap} at {width}");
+            } else {
+                assert!((current[0] - actions[0]).abs() <= 1.);
             }
         }
     }
