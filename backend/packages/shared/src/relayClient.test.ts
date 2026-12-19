@@ -1,5 +1,6 @@
-import { sha256 } from "@noble/hashes/sha2";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { testProcessHandle } from "./testProcessHandle.ts";
+import { sha256 } from "@noble/hashes/sha2.js";
+import * as NodeServices from "./nodeServices.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
@@ -31,7 +32,7 @@ const layerHostRuntime = (env: Record<string, string> = {}, platform: NodeJS.Pla
 
 function makeHandle(exitCode = 0, output = "") {
   const stdout = output ? Stream.make(new TextEncoder().encode(output)) : Stream.empty;
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(100),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
     isRunning: Effect.succeed(false),

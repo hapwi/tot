@@ -1,7 +1,7 @@
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as NodeUtil from "node:util";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeCrypto from "@t3tools/shared/crypto";
 import { assert, it } from "@effect/vitest";
 import { ScheduledTaskError } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";

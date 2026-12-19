@@ -2,7 +2,7 @@ import { verifyTotFactProof } from "./totFact.ts";
 import { TextGenerationError, type OrchestrationV2ThreadStreamItem } from "@t3tools/contracts";
 import { isRetiredTotGroupThread } from "@t3tools/shared/totGroupThread";
 import { OrchestrationDispatchCommandError, ServerSettingsError } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";

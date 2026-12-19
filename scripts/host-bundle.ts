@@ -1,3 +1,4 @@
+import { assertNodeRuntime } from "./node-runtime.ts";
 import { execFileSync } from "node:child_process";
 import {
   cp,
@@ -56,6 +57,7 @@ export function hostBundleFiles(root: string) {
       "scripts/desktop-host-session.ts",
       "scripts/desktop-service.ts",
       "scripts/host-install.ts",
+      "scripts/node-runtime.ts",
       "scripts/pair-machine.ts",
       "scripts/routine-webhook-relay.ts",
       "scripts/runtime.ts",
@@ -76,6 +78,7 @@ export function hostBundleFiles(root: string) {
 
 /** Copy clean program files, never the machine's data, environment, provider homes or configuration. */
 export async function stageHostBundle(root: string, output: string) {
+  assertNodeRuntime(process.versions.node);
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   execFileSync(
     "git",

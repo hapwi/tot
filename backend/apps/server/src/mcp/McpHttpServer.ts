@@ -1,7 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -651,7 +651,7 @@ const imageToolFailure =
  */
 const registerImageTool = <T extends Tool.Any, E, R>(
   tool: T,
-  handle: (payload: Tool.Parameters<T>) => Effect.Effect<{ readonly encodedResult: unknown }, E, R>,
+  handle: (payload: Schema.Json) => Effect.Effect<{ readonly encodedResult: unknown }, E, R>,
   provide: (
     effect: Effect.Effect<{ readonly encodedResult: unknown }, E, R>,
   ) => Effect.Effect<
@@ -687,7 +687,7 @@ const registerImageTool = <T extends Tool.Any, E, R>(
             fiber.context,
             McpInvocationContext.McpInvocationContext,
           );
-          return provide(handle(payload as Tool.Parameters<T>)).pipe(
+          return provide(handle(payload)).pipe(
             Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
             Effect.matchCauseEffect({
               onFailure: imageToolFailure(tool.name, operation, failureText),
@@ -804,12 +804,8 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, advertisingServer));
 });
 
-/**
- * `McpServer.toolkit` asks for every service its tools declare when it
- * registers them, but the auth middleware provides `McpInvocationContext` to
- * each request instead. Registration must not get one: the services it
- * captures would replace the request's.
- */
+// Tool dependencies are request-level in Effect 4.2. Supply the long-lived
+// services through MCP middleware, leaving the caller identity to HTTP auth.
 export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
   toolkit: Toolkit.Toolkit<Tools>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
@@ -818,13 +814,28 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   const registration = Layer.effectDiscard(
     withAdvertisedSchemas(toolkit, McpServer.registerToolkit(toolkit)),
   ).pipe(Layer.provide(McpServer.McpServer.layer));
-  // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off - the auth middleware provides it per request.
-  const registered = registration as Layer.Layer<
-    never,
-    never,
-    Exclude<Layer.Services<typeof registration>, McpInvocationContext.McpInvocationContext>
-  >;
-  return registered.pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
+  type Requirements = Tool.Requirements<Tools[keyof Tools]>;
+  type Services = Exclude<Requirements, McpInvocationContext.McpInvocationContext>;
+  const toolServices = McpServer.middleware<{ provides: Requirements }>()(
+    Effect.map(Effect.context<Services>(), (services) => {
+      const shared = Context.omit(McpInvocationContext.McpInvocationContext)(services);
+      return (effect) =>
+        Effect.contextWith((request: Context.Context<never>) => {
+          const identity = McpInvocationContext.McpInvocationContext;
+          const invocation = Context.getOption(request, identity);
+          if (Option.isNone(invocation)) return Effect.die("Missing authenticated MCP invocation");
+          // Preserve the request's scope and services over registration defaults.
+          return Effect.provide(
+            effect,
+            Context.add(Context.merge(shared, request), identity, invocation.value),
+          );
+        });
+    }),
+  );
+  return registration.pipe(
+    Layer.provide(toolServices.layer),
+    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
+  );
 };
 
 const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, EX, RX>(

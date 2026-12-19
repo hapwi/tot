@@ -699,7 +699,7 @@ test("routine dispatch uses a Tot system control and the existing journal, never
   f.reopen();
   f.now("2026-10-21T16:00:00Z");
   await f.scheduler.tick();
-  assert.deepEqual(f.scheduler.read(routine.id)?.schedule, routine.schedule);
+  assert.deepEqual(f.scheduler.list().find((item) => item.id === routine.id)?.schedule, routine.schedule);
   const run = f.calls[0]!;
   assert.equal(run.prompt, routine.prompt);
   const session = {

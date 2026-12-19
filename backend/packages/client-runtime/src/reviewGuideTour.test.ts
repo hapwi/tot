@@ -1,4 +1,4 @@
-import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
+import { parsePatchFiles } from "@pierre/diffs";
 import type { PullRequestReviewGuideStop } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -29,7 +29,7 @@ const PATCH = `diff --git a/src/tray.ts b/src/tray.ts
 `;
 
 function parse(patch: string) {
-  const file = parsePatchFiles(patch, `test:${patch.length}`)[0]?.files[0];
+  const file = parsePatchFiles(patch, { cacheKeyPrefix: `test:${patch.length}` })[0]?.files[0];
   if (file === undefined) throw new Error("patch did not parse");
   return file;
 }

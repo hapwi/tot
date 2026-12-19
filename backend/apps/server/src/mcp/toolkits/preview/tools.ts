@@ -142,13 +142,13 @@ export const PreviewSnapshotTool = safeBrowserTool(
       "Use it only when the current request asks for browser work, including checking an edit in the browser. Never use it unasked to verify your own edit, or to repeat a snapshot from an earlier turn. Works on a tab the user is driving. Returns page state, elements, diagnostics, and screenshot size. Target one element with `locator='aria-ref=<ref>'` from `accessibilityTree`, even in frames. Refs die on navigation, a new snapshot, or handoff. Text caps near 20 KB; on your own or an unclaimed tab, `preview_evaluate` reads more. To show a screenshot when asked: `save=true`, then embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
-      includeImage: Schema.optional(
+      includeImage: Schema.optionalKey(
         Schema.Boolean.annotate({
           description:
             "Include the PNG image in the tool response. Defaults to false; no screenshot is captured unless this or save is true. Set true only when you need to see the page.",
         }),
       ),
-      save: Schema.optional(
+      save: Schema.optionalKey(
         Schema.Boolean.annotate({
           description:
             "Write the screenshot PNG to disk and return its absolute path as screenshotPath. Unless includeImage=true, return only the url and screenshotPath. Defaults to false.",

@@ -94,7 +94,12 @@ test("all included Hapstack skills invoke from the shipped local release, withou
   const store = new Store(root);
   t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
   const noNetwork = t.mock.method(globalThis, "fetch", () => { throw new Error("Offline"); });
-  const invoke = (id: string) => callSharedSkill(store, "offline", { action: "invoke", id });
+  const invoke = (id: string) => {
+    const result = callSharedSkill(store, "offline", { action: "invoke", id });
+    const content = result.structuredContent;
+    assert.ok(content && "invoked" in content);
+    return { ...result, structuredContent: content };
+  };
   const page = (offset: number) => JSON.parse(callSharedSkill(store, "offline", { action: "search", offset }).content[0]!.text);
   const first = page(0), second = page(first.nextOffset);
   const skills = [...first.skills, ...second.skills].filter(({ id }) => id.startsWith("hapstack:"));

@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -9,8 +10,8 @@ import {
   type ServerSettings as Settings,
   type SshDeviceHostConfig,
 } from "@t3tools/contracts";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@t3tools/shared/crypto";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -929,7 +930,7 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make(() =>
           Effect.succeed(
-            ChildProcessSpawner.makeHandle({
+            testProcessHandle({
               pid: ChildProcessSpawner.ProcessId(123),
               stdout: Stream.make(new TextEncoder().encode("hostname 192.0.2.1\nport 22\n")),
               stderr: Stream.empty,

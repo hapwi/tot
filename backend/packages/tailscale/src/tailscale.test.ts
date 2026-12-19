@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { assert, describe, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -61,7 +62,7 @@ const tailscaleStatusJson = `{"Self":{"DNSName":"desktop.tail.ts.net.","Tailscal
 const tailscaleStatusWithSingleIpJson = `{"Self":{"DNSName":"desktop.tail.ts.net.","TailscaleIPs":["100.90.1.2"]}}`;
 
 function mockHandle(result: { stdout?: string; stderr?: string; code?: number }) {
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
     isRunning: Effect.succeed(false),
@@ -77,7 +78,7 @@ function mockHandle(result: { stdout?: string; stderr?: string; code?: number })
 }
 
 function neverFinishingMockHandle() {
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.never,
     isRunning: Effect.succeed(true),

@@ -1,7 +1,8 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -402,7 +403,7 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
             return yield* Effect.die("Expected one validation process.");
           }
           const profile = command.options.env?.GEMINI_HOME;
-          if (!profile) return yield* Effect.die("Expected a disposable validation profile.");
+          if (typeof profile !== "string" || !profile) return yield* Effect.die("Expected a disposable validation profile.");
           profiles.add(profile);
           const helper = command.args[0] === "-e";
           if (!helper) childProcessesRunning = true;
@@ -429,7 +430,7 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
               ),
             ),
           );
-          return ChildProcessSpawner.makeHandle({
+          return testProcessHandle({
             pid: ChildProcessSpawner.ProcessId(helper ? 1 : 2),
             exitCode: helper
               ? Effect.succeed(ChildProcessSpawner.ExitCode(0))

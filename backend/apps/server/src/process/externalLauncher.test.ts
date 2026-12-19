@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - the Windows launch smoke tests use filesystem notifications to observe real PowerShell launches.
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -35,7 +36,7 @@ interface MockSpawnResult {
 }
 
 function makeMockDetachedHandle(input: MockSpawnResult & { readonly onUnref?: () => void } = {}) {
-  return ChildProcessSpawner.makeHandle({
+  return testProcessHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: input.stall
       ? Effect.never
@@ -146,7 +147,7 @@ it.effect.each(["win32", "linux"] as const)(
         "-EncodedCommand",
       ]);
       const encodedCommand = spawned.args[spawned.args.length - 1] ?? "";
-      const decodedCommand = Buffer.from(encodedCommand, "base64").toString("utf16le");
+      const decodedCommand = Buffer.from(String(encodedCommand), "base64").toString("utf16le");
       assert.equal(
         decodedCommand,
         "$ProgressPreference = 'SilentlyContinue'; Start 'https://example.com/some path'",
@@ -383,7 +384,7 @@ it.effect("reveals a file in File Explorer through PowerShell on Windows", () =>
       "-EncodedCommand",
     ]);
     const encodedCommand = spawned.args[spawned.args.length - 1] ?? "";
-    const decodedCommand = Buffer.from(encodedCommand, "base64").toString("utf16le");
+    const decodedCommand = Buffer.from(String(encodedCommand), "base64").toString("utf16le");
     assert.equal(
       decodedCommand,
       "$ProgressPreference = 'SilentlyContinue'; Start-Process 'explorer.exe' -ArgumentList ('/select,\"' + 'C:\\workspace with spaces\\media\\author''s clip.mp4' + '\"')",
@@ -427,7 +428,7 @@ for (const kind of ["browser", "reveal"] as const) {
                 const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
                 const recordingSpawner = ChildProcessSpawner.make((command) => {
                   assert.ok(ChildProcess.isStandardCommand(command));
-                  const source = Buffer.from(command.args.at(-1) ?? "", "base64")
+                  const source = Buffer.from(String(command.args.at(-1) ?? ""), "base64")
                     .toString("utf16le")
                     .replace("'explorer.exe'", `'${recorderPath.replaceAll("'", "''")}'`);
                   return realSpawner.spawn(
@@ -553,7 +554,7 @@ it.effect.skipIf(windowsHost)(
       assert.equal(spawned.command, "powershell.exe");
       assert.equal(spawned.options.detached, true);
       const encodedCommand = spawned.args[spawned.args.length - 1] ?? "";
-      const decodedCommand = Buffer.from(encodedCommand, "base64").toString("utf16le");
+      const decodedCommand = Buffer.from(String(encodedCommand), "base64").toString("utf16le");
       assert.equal(
         decodedCommand,
         "$ProgressPreference = 'SilentlyContinue'; Start-Process 'explorer.exe' -ArgumentList ('/select,\"' + '\\\\wsl.localhost\\Ubuntu-24.04\\home\\t3\\workspace\\media\\clip.mp4' + '\"')",

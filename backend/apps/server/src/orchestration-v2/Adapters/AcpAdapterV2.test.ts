@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import {
   extractCopilotSubagentUpdate,
   makeCopilotSubagentRouting,
@@ -10,7 +11,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -251,7 +252,7 @@ function makeTaskkillSpawner(input: {
       ? Stream.fail(taskkillPlatformError("output"))
       : Stream.encodeText(Stream.make(input.output ?? ""));
     return Effect.succeed(
-      ChildProcessSpawner.makeHandle({
+      testProcessHandle({
         pid: ChildProcessSpawner.ProcessId(1234),
         exitCode: input.exitFailure
           ? Effect.fail(taskkillPlatformError("exitCode"))

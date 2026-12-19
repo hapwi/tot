@@ -913,7 +913,7 @@ export class NativeMcp {
       return undefined;
     }
   }
-  private browserClient(route: BrowserRoute) {
+  private browserClient(route: BrowserRoute): string | null {
     if (route.binding === "device" && this.browsers?.available && !this.browsers.available(route.clientId)) {
       const host = this.hostFallback();
       if (host) return host;

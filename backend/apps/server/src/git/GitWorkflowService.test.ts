@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 
 import { VcsRepositoryDetectionError } from "@t3tools/contracts";
 
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServices from "@t3tools/shared/nodeServices";
 import * as FileSystem from "effect/FileSystem";
 
 import * as ServerConfig from "../config.ts";

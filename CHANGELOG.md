@@ -9,6 +9,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- New Tot host builds include the Node.js security fixes through 26.15.1.
+
 - Chats show the conversation name in the header. The goal and linked project remain in Details.
 - Persona conversations label scheduled routines with their title and time. Expand a run to read its task.
 - Reset timers in Settings offer recovery guidance when a provider, account, model or usage check fails.

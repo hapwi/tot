@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Repository helpers also run directly in the Node host without an Effect runtime.
 import { dirname, join, relative, sep } from "node:path";
 
 // Old contributor identities and their private checkouts were issued with narrower permissions.

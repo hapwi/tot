@@ -1,4 +1,4 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeCrypto from "@t3tools/shared/crypto";
 import { expect, it } from "@effect/vitest";
 import { ServerConfigStreamEvent, UsageLimitSourceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";

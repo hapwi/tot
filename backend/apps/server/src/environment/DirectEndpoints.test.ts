@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import type * as NodeOS from "node:os";
@@ -173,7 +174,7 @@ const layerTailscaleUp = Layer.succeed(
   ChildProcessSpawner.ChildProcessSpawner,
   ChildProcessSpawner.make(() =>
     Effect.succeed(
-      ChildProcessSpawner.makeHandle({
+      testProcessHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
         isRunning: Effect.succeed(false),

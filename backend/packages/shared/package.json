@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./nodeServices": "./src/nodeServices.ts",
+    "./testProcessHandle": "./src/testProcessHandle.ts",
+    "./crypto": "./src/crypto.ts",
     "./totSkillInvocation": "./src/totSkillInvocation.ts",
     "./totGroupThread": "./src/totGroupThread.ts",
     "./retiredProjectSession": "./src/retiredProjectSession.ts",
@@ -505,6 +508,7 @@
     "test": "node ../../scripts/run-package-tests.mjs"
   },
   "dependencies": {
+    "@effect/platform-node": "catalog:",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/contracts": "workspace:*",
@@ -523,7 +527,6 @@
     "yaml": "catalog:"
   },
   "devDependencies": {
-    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "micromark-util-types": "catalog:",

@@ -1,4 +1,4 @@
-import * as Crypto from "effect/Crypto";
+import * as Crypto from "@t3tools/shared/crypto";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";

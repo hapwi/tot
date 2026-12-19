@@ -1,3 +1,4 @@
+import { testProcessHandle } from "@t3tools/shared/testProcessHandle";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -31,9 +32,9 @@ const spawner = ChildProcessSpawner.make((command) =>
       command: "hostname 127.0.0.1\nport 22\nproxycommand nc remote 22\n",
       unresolved: "hostname example.invalid\nport 22\n",
     };
-    return ChildProcessSpawner.makeHandle({
+    return testProcessHandle({
       pid: ChildProcessSpawner.ProcessId(123),
-      stdout: Stream.make(new TextEncoder().encode(configs[target ?? ""] ?? "")),
+      stdout: Stream.make(new TextEncoder().encode(configs[String(target ?? "")] ?? "")),
       stderr: Stream.empty,
       all: Stream.empty,
       exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),

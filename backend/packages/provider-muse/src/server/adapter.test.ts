@@ -125,13 +125,13 @@ const makeFakeMuse = Effect.fnUntraced(function* (idPrefix = "native") {
   const host: MuseSdkHost = {
     connection: {
       mintCommandId: () => `${idPrefix}-${++sequence}`,
-      command: (method, params, options) =>
+      command: (method: string, params: NativeCall["params"], options?: { commandId?: string }) =>
         respond({
           method,
           params,
           ...(options?.commandId ? { commandId: options.commandId } : {}),
         }),
-      request: (method, params = {}) => respond({ method, params }),
+      request: (method: string, params: NativeCall["params"] = {}) => respond({ method, params }),
       onNotification: (handler) => {
         notify = handler;
       },

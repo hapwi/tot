@@ -344,10 +344,12 @@ test("missing build, old Node, origin mismatch and unavailable user manager fail
   await rm(join(f.root, "dist/pdf-preview.html"));
   await assert.rejects(prepareDesktopService(f.options), /vp run build/);
   await writeFile(join(f.root, "dist/pdf-preview.html"), "ready");
-  await assert.rejects(
-    prepareDesktopService({ ...f.options, run: async () => ({ stdout: "v22.0.0" }) }),
-    /Node 24\+/,
-  );
+  for (const version of ["v22.0.0", "v26.14.9", "v26.15.0", "v27.0.0-alpha.0"]) {
+    await assert.rejects(
+      prepareDesktopService({ ...f.options, run: async () => ({ stdout: version }) }),
+      /Node 26\.15\.1/,
+    );
+  }
   await assert.rejects(
     prepareDesktopService({
       ...f.options,

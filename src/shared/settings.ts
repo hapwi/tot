@@ -951,6 +951,8 @@ export interface Settings {
   /** A final reply whose <tot-facts> block was already applied to memory. */
   [key: `memory-applied:${string}`]: boolean;
   [key: `message-source:${string}`]: {
+    threadId?: string;
+    environmentId?: string;
     itemId: string;
     backend?: string;
     sessionId?: string;

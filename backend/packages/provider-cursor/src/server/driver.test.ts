@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import * as NodeServices from "@t3tools/shared/nodeServices";
+import { assert, expect, it } from "@effect/vitest";
 import { ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -97,7 +97,9 @@ it.layer(layerTest)("CursorDriver", (it) => {
             assertComplete: Effect.void,
             open: (request) =>
               Effect.sync(() => {
-                openedKeys.push(request.options.apiKey);
+                const key = request.options.apiKey;
+                assert.ok(key === undefined || typeof key === "string");
+                openedKeys.push(key);
                 return {
                   agentId: "browser-auth-agent",
                   listMessages: Effect.succeed([]),

@@ -129,7 +129,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   if (process.argv.includes("--help"))
     console.log(`Usage: vp run desktop:install
 
-Supported install: Linux x64 with a logged-in systemd user manager and Node 24+.
+Supported install: Linux x64 with a logged-in systemd user manager and Node 26.15.1+.
 Keep this complete checkout and its selected Node executable available after installation.
 Prepare the document viewers and desktop artifact with vp run build and vp run desktop:build.
 This command installs the shell and a durable per-user tot-local.service, without starting,

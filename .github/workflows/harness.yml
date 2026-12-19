@@ -17,9 +17,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: '24'
+          node-version: '26.15.1'
           package-manager-cache: false
-      # Vite+ installs with the pinned Bun; tests keep setup-node's Node 24.
+      # Vite+ installs with the pinned Bun; tests keep setup-node's Node 26.
       - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
         with:
           node-manager: false

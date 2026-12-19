@@ -24,6 +24,7 @@ test("released host source loads host links without the development checkout", a
     "scripts/desktop-host-session.ts",
     "scripts/desktop-service.ts",
     "scripts/host-install.ts",
+    "scripts/node-runtime.ts",
     "scripts/pair-machine.ts",
     "scripts/routine-webhook-relay.ts",
     "backend/packages/contracts/src/projectWorkerUpdate.ts",
