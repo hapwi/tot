@@ -110,10 +110,22 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
     surface: &TabSurface,
     tab_id: u64,
     z: f32,
-    access: fn(&mut S) -> &mut BrowserHost,
+    access: impl Fn(&mut S) -> Option<&mut BrowserHost> + Copy + 'static,
     target: OsrTarget<S>,
 ) -> El {
     wire_osr_pointer_and_keys_inner(node, surface, tab_id, z, None, access, target)
+}
+
+// A delayed event may outlive the popup or even its browser engine.
+fn surface_host<'a, S>(
+    s: &'a mut S,
+    read: Option<fn(&S) -> &BrowserHost>,
+    access: impl Fn(&mut S) -> Option<&mut BrowserHost>,
+) -> Option<&'a BrowserHost> {
+    match read {
+        Some(get) => Some(get(s)),
+        None => access(s).map(|host| &*host),
+    }
 }
 
 fn wire_osr_pointer_and_keys_inner<S: 'static>(
@@ -122,7 +134,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
     tab_id: u64,
     z: f32,
     read: Option<fn(&S) -> &BrowserHost>,
-    access: fn(&mut S) -> &mut BrowserHost,
+    access: impl Fn(&mut S) -> Option<&mut BrowserHost> + Copy + 'static,
     target: OsrTarget<S>,
 ) -> El {
     let is_popup = matches!(target, OsrTarget::Popup);
@@ -130,10 +142,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
         .surface_anchor(Align::Start, Align::Start)
         .surface_unscaled(!surface.is_downscaled())
         .on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx| {
-            let host: &BrowserHost = match read {
-                Some(r) => r(s),
-                None => access(s),
-            };
+            let Some(host) = surface_host(s, read, access) else { return };
             if !is_popup {
                 if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
                     clear_hovered_cursor_for_tab(host, tab_id, tx);
@@ -145,10 +154,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
             tx.live_only();
         })
         .on_hover_change(move |s: &mut S, inside: bool, tx| {
-            let host: &BrowserHost = match read {
-                Some(r) => r(s),
-                None => access(s),
-            };
+            let Some(host) = surface_host(s, read, access) else { return };
             if inside {
                 if !is_popup {
                     note_hovered_tab(host, tab_id, tx);
@@ -164,10 +170,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx| {
             let modal = {
-                let host: &BrowserHost = match read {
-                    Some(r) => r(s),
-                    None => access(s),
-                };
+                let Some(host) = surface_host(s, read, access) else { return };
                 !is_popup && host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal())
             };
             if modal {
@@ -178,9 +181,9 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 Phase::Down => {
                     match target {
                         OsrTarget::Tab { pressed } => pressed(s, tab_id),
-                        OsrTarget::Popup => access(s).set_popup_focused(true),
+                        OsrTarget::Popup => if let Some(h) = access(s) { h.set_popup_focused(true); },
                     }
-                    let host = access(s);
+                    let Some(host) = access(s) else { return };
                     if !is_popup && let Some(t) = host.tab_mut(tab_id) {
                         t.prompts.record_document_input();
                     }
@@ -190,18 +193,12 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                     host.send_mouse_button(tab_id, d.x * z, d.y * z, btn, false, d.clicks, mods);
                 }
                 Phase::Move => {
-                    let host: &BrowserHost = match read {
-                        Some(r) => r(s),
-                        None => access(s),
-                    };
+                    let Some(host) = surface_host(s, read, access) else { return };
                     host.send_mouse_move(tab_id, d.x * z, d.y * z, mods, false);
                     tx.live_only();
                 }
                 Phase::Up => {
-                    let host: &BrowserHost = match read {
-                        Some(r) => r(s),
-                        None => access(s),
-                    };
+                    let Some(host) = surface_host(s, read, access) else { return };
                     host.send_mouse_button(tab_id, d.x * z, d.y * z, btn, true, d.clicks, mods);
                     tx.live_only();
                 }
@@ -209,10 +206,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
         })
         .on_wheel(move |s: &mut S, w: WheelEvent, tx| {
             let step_dir = {
-                let host: &BrowserHost = match read {
-                    Some(r) => r(s),
-                    None => access(s),
-                };
+                let Some(host) = surface_host(s, read, access) else { return false };
                 if !is_popup {
                     if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
                         return false;
@@ -258,26 +252,23 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 }
             };
             if let Some(dir) = step_dir {
-                access(s).step_zoom(tab_id, dir);
+                if let Some(h) = access(s) { h.step_zoom(tab_id, dir); }
                 return true;
             }
             if !is_popup && read.is_none() {
-                access(s).note_wheel_scroll(tab_id);
+                if let Some(h) = access(s) { h.note_wheel_scroll(tab_id); }
             }
-            let host: &BrowserHost = match read {
-                Some(r) => r(s),
-                None => access(s),
-            };
+            let Some(host) = surface_host(s, read, access) else { return false };
             host.send_wheel(tab_id, w.x * z, w.y * z, w.dx, w.dy, pack_mods(w.mods));
             tx.live_only();
             true
         })
         .on_key(move |s: &mut S, ev: &KeyEvent, tx| {
             if is_popup && ev.key == Key::Escape {
-                access(s).close_extension_popup();
+                if let Some(h) = access(s) { h.close_extension_popup(); }
                 return true;
             }
-            let host = access(s);
+            let Some(host) = access(s) else { return false };
             let out = host.forward_key(tab_id, ev, true);
             if !is_popup && !matches!(out, KeyForward::Ignored) && let Some(t) = host.tab_mut(tab_id) {
                 t.prompts.record_document_input();
@@ -291,7 +282,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 KeyForward::StateChanged => true,
                 KeyForward::PasteHost => {
                     tx.read_clipboard(move |s: &mut S, content, _| {
-                        access(s).paste_host_clipboard(tab_id, content.text());
+                        if let Some(h) = access(s) { h.paste_host_clipboard(tab_id, content.text()); }
                     });
                     tx.live_only();
                     true
@@ -303,7 +294,8 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 tx.live_only();
                 return true;
             }
-            match access(s).forward_key(tab_id, ev, false) {
+            let Some(host) = access(s) else { return false };
+            match host.forward_key(tab_id, ev, false) {
                 KeyForward::Ignored => false,
                 KeyForward::Forwarded | KeyForward::PasteHost => {
                     tx.live_only();
@@ -478,7 +470,7 @@ impl BrowserHost {
             tab_id,
             z,
             read,
-            access,
+            move |s| Some(access(s)),
             OsrTarget::Tab { pressed },
         )
             .on_focus_change(move |s: &mut S, focused: bool, _tx| {

@@ -270,6 +270,12 @@ impl BrowserHost {
         false
     }
 
+    /// The engine has delivered pixels for this popup, beyond accepting the click.
+    pub fn popup_has_frame(&self) -> bool {
+        matches!(&self.extensions.popup, PopupState::Open { surface, .. }
+            if surface.latest().is_some() || surface.cpu_frame_bytes() > 0)
+    }
+
     /// Active anchored extension popup for layout/rendering, if one is open.
     pub fn extension_popup(&self) -> Option<OpenExtensionPopup<'_>> {
         match &self.extensions.popup {
@@ -306,7 +312,7 @@ impl BrowserHost {
         key: impl Into<String>,
         scale: f32,
         view_zoom: f32,
-        access: fn(&mut S) -> &mut BrowserHost,
+        access: impl Fn(&mut S) -> Option<&mut BrowserHost> + Copy + 'static,
     ) -> Option<El> {
         if !matches!(self.extensions.popup, PopupState::Open { .. }) {
             return None;
@@ -319,7 +325,7 @@ impl BrowserHost {
         key: String,
         scale: f32,
         view_zoom: f32,
-        access: fn(&mut S) -> &mut BrowserHost,
+        access: impl Fn(&mut S) -> Option<&mut BrowserHost> + Copy + 'static,
     ) -> Option<El> {
         let PopupState::Open { surface, .. } = &self.extensions.popup else {
             return None;
@@ -335,12 +341,13 @@ impl BrowserHost {
         Some(
             wire_osr_pointer_and_keys(node, surface, tab_id, z, access, OsrTarget::Popup)
                 .on_focus_change(move |s: &mut S, focused: bool, _tx| {
-                    access(s).set_popup_focused(focused);
+                    if let Some(host) = access(s) { host.set_popup_focused(focused); }
                 })
                 .on_layout_tx(move |s: &mut S, [_, _, w, h], tx| {
                     let width_pt = (w * z).max(POPUP_MIN_W as f32);
                     let height_pt = (h * z).max(POPUP_MIN_H as f32);
-                    access(s).send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: scale.max(1.0) });
+                    let Some(host) = access(s) else { return };
+                    host.send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: scale.max(1.0) });
                     tx.live_only();
                 }),
         )

@@ -312,7 +312,7 @@ pub(crate) struct Engine {
     events: Receiver<Event>,
     imp: Option<imp::Engine>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-    chromium: Option<chromium::Engine>,
+    pub(crate) chromium: Option<chromium::Engine>,
 }
 impl Engine {
     pub(crate) fn start(parent: &rune::WindowHandle, wake: rune::Waker) -> Result<Self, String> {

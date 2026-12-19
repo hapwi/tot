@@ -3,6 +3,10 @@
 ## Unreleased
 Candidate: 2.30.2
 
+### Added
+
+- The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
+
 ### Changed
 
 - Chats show the conversation name in the header. The goal and linked project remain in Details.
