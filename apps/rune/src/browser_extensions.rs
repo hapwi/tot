@@ -263,6 +263,7 @@ impl Store {
             };
         } else {
             next.installed.push(swap.record.clone());
+            next.pinned.insert(0, id.clone());
         }
         // Keep the old files until the verified replacement's index is durable.
         if let Err(error) = self.commit(next, id) {
@@ -417,7 +418,8 @@ mod tests {
         store.execute(Command::Approve(review.token.clone())).unwrap();
         assert!(store.execute(Command::Approve(review.token)).is_err());
         assert_eq!(store.snapshot().specs[0].id, id);
-        store.execute(Command::Pin(id.clone(), true)).unwrap();
+        assert_eq!(store.snapshot().pinned, [id.clone()]);
+        store.execute(Command::Pin(id.clone(), false)).unwrap();
         store.execute(Command::Enable(id.clone(), false)).unwrap();
         let (update, _) = profile.stage_version(&mut store, "2.0", &[fixture]);
         assert_eq!(update.id, id);
@@ -427,7 +429,7 @@ mod tests {
         drop(store);
         let mut store = profile.open();
         let snapshot = store.snapshot();
-        assert_eq!(snapshot.pinned, [id.clone()]);
+        assert!(snapshot.pinned.is_empty());
         assert_eq!(snapshot.installed[0].version.as_deref(), Some("2.0"));
         assert!(!snapshot.installed[0].enabled);
         assert!(snapshot.specs.is_empty());

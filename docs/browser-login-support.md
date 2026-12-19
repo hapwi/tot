@@ -22,11 +22,11 @@ The sign-in choices shown by a site are not capability detection. For example, a
 
 ### Chrome Web Store extensions
 
-In the Chromium Work area, open **Extensions** (the puzzle piece) beside the address bar. Open a Chrome Web Store listing and use Tot’s Extensions menu to review it, or paste the listing link or ID in the extension manager. Review the publisher’s requested site access, permissions and any compatibility warnings before installing. The store page cannot grant access on your behalf.
+In the Chromium Work area, open **Extensions** (the puzzle piece) beside the address bar. Choose **Chrome Web Store**, open a listing and select **Add to Tot** above the page. Review the publisher’s requested site access, permissions and any compatibility warnings before installing. The store page cannot grant access on your behalf.
 
-The extension manager is local to this desktop browser profile. Pin an action to keep it beside the address bar. Unpinning hides the shortcut and leaves the extension enabled. Save work in open tabs before installing, updating, disabling or removing extensions because the embedded browser may reload those pages. To update, review the current store package again. Tot verifies packages before activation and checks enabled files at startup.
+The extension manager is local to this desktop browser profile. New actions are pinned beside the address bar when space allows. Open an action there or from **Extensions**. Unpinning hides the shortcut and leaves the extension enabled. Save work in open tabs before installing, updating, disabling or removing extensions because the embedded browser may reload those pages. To update, review the current store package again. Tot verifies packages before activation and checks enabled files at startup.
 
-Only compatible Manifest V3 extensions can run. Native messaging and extension-initiated tabs are unavailable. A password manager may require features that this browser does not provide. Private sign-in prevents Tot automation and screenshots. It is not a guarantee against access by a third-party extension you authorize. Review permissions carefully and disable extensions you don’t trust before signing in.
+Only compatible Manifest V3 extensions can run. A toolbar click can open the extension’s own setup page in a popup. Native messaging and unrestricted extension-initiated tabs are unavailable. A password manager may require features that this browser does not provide. Private sign-in prevents Tot automation and screenshots. It is not a guarantee against access by a third-party extension you authorize. Review permissions carefully and disable extensions you don’t trust before signing in.
 
 ### Save and fill a password on Linux
 

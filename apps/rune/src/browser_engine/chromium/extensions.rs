@@ -121,10 +121,22 @@ impl Engine {
             }
             _ => {}
         }
-        // Extension-initiated windows must not bypass Tot's URL and tab ownership policy.
+        // Some actions open their own onboarding page instead of a popup.
+        // Bind one same-extension response to the local click, never to an
+        // agent-visible page or an unsolicited background request.
         let requests: Vec<_> = host.drain_extension_open_requests().collect();
         for request in requests {
-            host.cancel_extension_open_tab(request.request_id);
+            if request.active && host.extension_popup().is_none()
+                && ext.click.as_ref().is_some_and(|(tab, id, when)| {
+                    request.ext_id == *id && host.focused_tab_id() == Some(*tab)
+                        && when.elapsed() < Duration::from_secs(10)
+                        && request.url.starts_with(&format!("chrome-extension://{id}/"))
+                })
+            {
+                host.answer_extension_popup(request);
+            } else {
+                host.cancel_extension_open_tab(request.request_id);
+            }
         }
         host.drain_extension_focus_tabs().for_each(drop);
         host.drain_extension_lifecycle_events().for_each(drop);
@@ -208,6 +220,10 @@ impl Engine {
     pub(crate) fn popup_host(&mut self, popup: u64) -> Option<&mut BrowserHost> {
         let host = &mut self.state.get_mut().host;
         (host.popup_tab_id() == Some(popup)).then_some(host)
+    }
+
+    pub(crate) fn take_popup_focus(&self) -> bool {
+        self.state.borrow_mut().host.take_popup_needs_focus()
     }
 
     pub(crate) fn dismiss_popup(&self) {
@@ -296,6 +312,20 @@ mod tests {
     #[test]
     #[ignore = "runs the real Chromium sidecar and a store extension in an isolated test profile"]
     fn ext_action_popup() {
+        exercise_action(DARK_READER, LISTING, false);
+    }
+
+    #[test]
+    #[ignore = "runs 1Password onboarding in an isolated Chromium profile"]
+    fn ext_onboarding_popup() {
+        exercise_action(
+            "aeblfdkhhhdcdjpifhhbdiojplfjncoa",
+            "https://chromewebstore.google.com/detail/1password/aeblfdkhhhdcdjpifhhbdiojplfjncoa",
+            true,
+        );
+    }
+
+    fn exercise_action(extension: &str, listing: &str, onboarding: bool) {
         let root =
             std::env::var_os("TOT_BROWSER_TEST_ROOT").expect("provide a disposable engine root");
         let dirs = rune::dirs::AppDirs::rooted(root, "tot.smoke");
@@ -363,10 +393,10 @@ mod tests {
             .installed
             .is_empty()
         {
-            command(Command::Remove(DARK_READER.into()));
+            command(Command::Remove(extension.into()));
         }
         engine.blocker(true, vec![], None);
-        engine.open(id, url, false, None);
+        engine.open(id, if onboarding { listing.into() } else { url }, false, None);
         engine.send(Cmd::Show {
             id: Some(id),
             rect: [0, 0, 800, 600],
@@ -376,10 +406,14 @@ mod tests {
         let ready = |s: &State| {
             s.pages
                 .get(&id)
-                .is_some_and(|p| p.title == "Extensions fixture" && !p.loading)
+                .is_some_and(|p| !p.loading && if onboarding {
+                    p.url.starts_with("https://chromewebstore.google.com/detail/") && p.url.contains(extension)
+                } else {
+                    p.title == "Extensions fixture"
+                })
         };
         until(&ready);
-        command(Command::Review(LISTING.into()));
+        command(Command::Review(listing.into()));
         let token = engine
             .state
             .borrow()
@@ -396,14 +430,20 @@ mod tests {
                 && s.host
                     .extension_actions()
                     .iter()
-                    .any(|a| a.ext_id == DARK_READER && a.enabled)
+                    .any(|a| a.ext_id == extension && a.enabled)
         };
         until(&loaded);
-        assert!(engine.click_extension(id, DARK_READER));
+        if onboarding {
+            // The service worker replaces the manifest popup with an action
+            // that requests a tab once startup completes.
+            until(&|s| s.host.extension_actions().iter()
+                .any(|a| a.ext_id == extension && a.popup.is_none()));
+        }
+        assert!(engine.click_extension(id, extension));
         until(&|s| {
             s.host
                 .extension_popup()
-                .is_some_and(|p| p.ext_id == DARK_READER && p.about_tab == Some(s.tabs[&id].native))
+                .is_some_and(|p| p.ext_id == extension && p.about_tab == Some(s.tabs[&id].native))
         });
         assert!(
             engine
@@ -413,12 +453,12 @@ mod tests {
         until(&|s| s.host.popup_has_frame());
         engine.dismiss_popup();
         assert!(engine.state.borrow().host.extension_popup().is_none());
-        command(Command::Enable(DARK_READER.into(), false));
-        assert!(!engine.click_extension(id, DARK_READER));
-        command(Command::Enable(DARK_READER.into(), true));
-        until(&loaded);
-        command(Command::Remove(DARK_READER.into()));
-        assert!(!engine.click_extension(id, DARK_READER));
+        command(Command::Enable(extension.into(), false));
+        assert!(!engine.click_extension(id, extension));
+        command(Command::Enable(extension.into(), true));
+        until(&|s| (onboarding || ready(s)) && s.host.extension_actions().iter().any(|a| a.ext_id == extension && a.enabled));
+        command(Command::Remove(extension.into()));
+        assert!(!engine.click_extension(id, extension));
         assert_eq!(engine.state.borrow().extensions.filters.len(), 1);
         engine.send(Cmd::Shutdown);
     }
