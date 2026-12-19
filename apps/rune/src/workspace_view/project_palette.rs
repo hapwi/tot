@@ -1,4 +1,5 @@
 use super::*;
+use crate::work_area::ProjectSubView;
 use rune::{HasPopup, TextEdit, Tx};
 
 const DIALOG: &str = "project-palette";
@@ -19,31 +20,104 @@ fn project_key(project: &Channel) -> String {
     format!("project-palette/{}", project.id)
 }
 
-fn matches<'a>(query: &str, projects: &'a [Channel]) -> Vec<&'a Channel> {
-    let query = query.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    if query.is_empty() {
-        return projects.iter().collect();
-    }
-    let mut ranked = projects.iter().filter_map(|project| {
-        let name = project.name.to_lowercase();
-        if !query.split_whitespace().all(|term| name.contains(term)) {
-            return None;
-        }
-        Some((if name == query { 0 } else if name.starts_with(&query) { 1 } else { 2 }, project))
-    }).collect::<Vec<_>>();
-    ranked.sort_by_key(|(rank, _)| *rank);
-    ranked.into_iter().map(|(_, project)| project).collect()
+#[derive(Clone)]
+enum Destination {
+    Chat(Page),
+    Tool(String, String, ProjectSubView),
+    Settings,
+    Review,
 }
 
-fn selected(palette: &Palette, projects: &[&Channel]) -> Option<String> {
+struct ResultRow {
+    key: String,
+    title: String,
+    detail: String,
+    project: Option<usize>,
+    destination: Destination,
+}
+
+fn results(s: &State) -> Vec<ResultRow> {
+    let input = s.palette.query.text.trim();
+    let threads = input.starts_with('@');
+    let tools = input.starts_with('>');
+    let query = input.trim_start_matches(['@', '>']).split_whitespace()
+        .collect::<Vec<_>>().join(" ").to_lowercase();
+    let mut rows = Vec::new();
+    let mut push = |row: ResultRow| {
+        let title = row.title.to_lowercase();
+        let search = if matches!(row.destination, Destination::Chat(Page::Project(_))) {
+            title.clone()
+        } else {
+            format!("{title} {}", row.detail.to_lowercase())
+        };
+        if query.split_whitespace().all(|term| search.contains(term)) {
+            let rank = if title == query { 0 } else if title.starts_with(&query) { 1 } else { 2 };
+            rows.push((rank, row));
+        }
+    };
+    let projects = &s.catalog.project_bots;
+    if !tools && !threads {
+        for (i, p) in projects.iter().enumerate() {
+            push(ResultRow { key: project_key(p), title: p.name.clone(), detail: "Project".into(),
+                project: Some(i), destination: Destination::Chat(Page::Project(p.id.clone())) });
+        }
+    }
+    if !threads && (tools || !input.is_empty()) {
+        for (key, title, destination) in [
+            ("main", "Main chat", Destination::Chat(Page::Main)),
+            ("review", "Review queue", Destination::Review),
+            ("settings", "Settings", Destination::Settings),
+        ] {
+            push(ResultRow { key: format!("palette-{key}"), title: title.into(),
+                detail: "Workspace".into(), project: None, destination });
+        }
+        if !s.embedded {
+            for (i, p) in projects.iter().enumerate() {
+                let Some(id) = &p.project_id else { continue };
+                for view in [ProjectSubView::Files, ProjectSubView::Changes, ProjectSubView::PullRequests,
+                    ProjectSubView::Changelog, ProjectSubView::Brief] {
+                    push(ResultRow { key: format!("palette-tool/{view:?}/{}", p.id),
+                        title: view.label().into(), detail: p.name.clone(), project: Some(i),
+                        destination: Destination::Tool(id.clone(), p.name.clone(), view) });
+                }
+            }
+        }
+    }
+    if !tools && !input.is_empty() {
+        for settled in [false, true] {
+            for (i, p) in projects.iter().enumerate() {
+                let mut worker = |thread: &str, title: String, status: &str| {
+                    push(ResultRow { key: format!("palette-worker/{}/{}", p.id, thread),
+                        title, detail: format!("{} · {status}", p.name), project: Some(i),
+                        destination: Destination::Chat(Page::Worker {
+                            project: p.id.clone(), thread: thread.into(),
+                        }) });
+                };
+                if settled {
+                    for w in p.settled_workers() {
+                        worker(&w.thread_id, w.task_title(), "Settled");
+                    }
+                } else {
+                    for w in &p.workers {
+                        worker(&w.thread_id, w.task_title(), w.run.status_label());
+                    }
+                }
+            }
+        }
+    }
+    rows.sort_by_key(|(rank, _)| *rank);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn selected(palette: &Palette, rows: &[ResultRow]) -> Option<String> {
     if let Some(key) = palette.selection.as_deref()
-        && (key == ADD || projects.iter().any(|project| project_key(project) == key))
+        && (key == ADD || rows.iter().any(|row| row.key == key))
     {
         return Some(key.to_owned());
     }
     let query = palette.query.text.trim().to_lowercase();
-    projects.first().map(|project| project_key(project)).or_else(|| {
-        (query.is_empty() || "add project".contains(&query)).then(|| ADD.to_owned())
+    rows.first().map(|row| row.key.clone()).or_else(|| {
+        "add project".contains(&query).then(|| ADD.to_owned())
     })
 }
 
@@ -86,13 +160,34 @@ pub(crate) fn close(s: &mut State, tx: &mut Tx) {
     s.palette.open = false;
 }
 
-fn activate(s: &mut State, tx: &mut Tx, key: &str) {
-    if key == ADD {
-        add(s, tx);
-    } else if let Some(id) = key.strip_prefix("project-palette/") {
-        s.palette.open = false;
-        s.open(Page::Project(id.to_owned()));
-        tx.focus_when_shown(if s.can_chat { "message" } else { "open-team" }, false);
+fn activate(s: &mut State, tx: &mut Tx, destination: Destination) {
+    s.palette.open = false;
+    match destination {
+        Destination::Chat(page) => {
+            s.open(page);
+            if s.can_chat { tx.focus_when_shown("message", false); }
+        }
+        Destination::Review => s.open_review(),
+        Destination::Settings => {
+            if let Some(phone) = &s.phone_host {
+                (phone.open)(crate::PhoneDestination::Settings);
+            } else {
+                s.open_surface(DesktopSurface::Settings);
+                tx.focus_when_shown("settings-search", tx.by_keys());
+            }
+        }
+        Destination::Tool(id, title, ProjectSubView::PullRequests) => {
+            s.show_project_pulls(&id, &title, None);
+            tx.focus_when_shown("pulls-search-input", tx.by_keys());
+        }
+        Destination::Tool(id, title, view) => {
+            s.open_work_area();
+            let wa = &mut s.work_area_state;
+            wa.open_project(&id, &title);
+            if let Some(tab) = wa.active_tab() {
+                wa.set_project_view(tab.id, view);
+            }
+        }
     }
 }
 
@@ -102,8 +197,8 @@ fn shortcut() -> &'static str {
 
 pub(super) fn trigger(c: &Colors, open_now: bool) -> El {
     row().key("project-search")
-        .role("button").label("Find a project").has_popup(HasPopup::Dialog)
-        .expanded(open_now).help(format!("Find a project ({})", shortcut()))
+        .role("button").label("Search workspace").has_popup(HasPopup::Dialog)
+        .expanded(open_now).help(format!("Search workspace ({})", shortcut()))
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
         .on_press_tx(|s: &mut State, tx| open(s, tx, Some("project-search")))
         .size(28., 28.).center().radius(7.).hover_fill(c.hover).focus_fill(c.hover)
@@ -115,25 +210,43 @@ fn keycap(text: &str, c: &Colors) -> El {
         .border_gradient(1., c.edge, c.edge_soft).child(label(text, META, c.muted))
 }
 
+fn filter(prefix: &'static str, title: &'static str, query: &str, c: &Colors) -> El {
+    let active = query.trim_start().starts_with(prefix);
+    row().key(format!("palette-filter-{title}")).role("button").label(title)
+        .focusable(true).press_on_return().cursor(Cursor::Pointer)
+        .gap(6.).items_center().px(6.).h(30.).radius(6.)
+        .fill(if active { c.active } else { c.active.alpha(0.) })
+        .hover_fill(c.hover).focus_fill(c.hover)
+        .child(keycap(prefix, c)).child(label(title, META, if active { c.text } else { c.secondary }))
+        .on_press_tx(move |s: &mut State, tx| {
+            let query = s.palette.query.text.trim_start();
+            let mode = if query.starts_with(prefix) { "" } else { prefix };
+            s.palette.query = TextEdit::new(format!("{mode}{}", query.trim_start_matches(['@', '>'])));
+            s.palette.selection = None;
+            tx.focus_when_shown(SEARCH, false);
+        })
+}
+
 fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
-    let projects = matches(&s.palette.query.text, &s.catalog.project_bots);
-    let current = selected(&s.palette, &projects);
+    let rows = results(s);
+    let current = selected(&s.palette, &rows);
     let query = text_input(&s.palette.query, TextStyle::new(16., 400.).lh(22.))
-        .key(SEARCH).role("combobox").label("Find a project").color(c.text)
+        .key(SEARCH).role("combobox").label("Search workspace").color(c.text)
         .expanded(true).has_popup(HasPopup::Listbox).controls(RESULTS).active_descendant(current.clone().unwrap_or_default())
         .autofocus().grow(1.).min_w(0.).h(40.).py(9.)
-        .placeholder("Find a project…", c.muted)
+        .placeholder("Search projects, threads and tools…", c.muted)
         .on_edit(|s: &mut State| &mut s.palette.query)
         .on_input_change(|s: &mut State, _| s.palette.selection = None)
         .on_input_key(|s: &mut State, ev, tx| {
             if ev.mods.alt || ev.mods.shift || ev.mods.ctrl || ev.mods.cmd {
                 return false;
             }
-            let projects = matches(&s.palette.query.text, &s.catalog.project_bots);
-            let current = selected(&s.palette, &projects);
+            if !matches!(ev.key, Key::Down | Key::Up | Key::Enter) { return false; }
+            let rows = results(s);
+            let current = selected(&s.palette, &rows);
             match ev.key {
                 Key::Down | Key::Up => {
-                    let keys = projects.iter().map(|project| project_key(project))
+                    let keys = rows.iter().map(|row| row.key.clone())
                         .chain(std::iter::once(ADD.to_owned())).collect::<Vec<_>>();
                     let next = current.as_ref().and_then(|key| keys.iter().position(|k| k == key))
                         .map_or(0, |at| if ev.key == Key::Up {
@@ -149,7 +262,11 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
                 }
                 Key::Enter => {
                     if !tx.key_repeat() && let Some(key) = current {
-                        activate(s, tx, &key);
+                        if key == ADD {
+                            add(s, tx);
+                        } else if let Some(row) = rows.into_iter().find(|row| row.key == key) {
+                            activate(s, tx, row.destination);
+                        }
                     }
                     true
                 }
@@ -158,9 +275,9 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
         });
     let mut list = col().key(SCROLL).w_full().min_h(0.).shrink().max_h(296.)
         .gap(1.).px(7.).scroll(ScrollSpec::default());
-    if projects.is_empty() {
+    if rows.is_empty() {
         let text = if !s.palette.query.text.trim().is_empty() {
-            "No matching projects"
+            "No matching results"
         } else if s.catalog_error.is_some() {
             "Project list is unavailable"
         } else if s.refresh.is_pending() {
@@ -170,15 +287,17 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
         };
         list = list.child(label(text, NAV_ITEM, c.secondary).role("status").padding(13.));
     }
-    for project in projects {
-        let key = project_key(project);
-        let active = current.as_deref() == Some(key.as_str());
-        let title = &project.name;
-        list = list.child(option(key.clone(), title, active, narrow, c)
-            .child(mark(s, Some(project), 22., c))
-            .child(label(title, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
-            .child(glyph(&icons::CHEVRON_RIGHT, 13., c.muted))
-            .on_press_tx(move |s: &mut State, tx| activate(s, tx, &key)));
+    for result in rows {
+        let active = current.as_deref() == Some(&result.key);
+        let title = format!("{} · {}", result.title, result.detail);
+        let leading = result.project.map_or_else(
+            || el().size(22., 22.).center().child(glyph(&icons::CHEVRON_RIGHT, 14., c.secondary)),
+            |i| mark(s, Some(&s.catalog.project_bots[i]), 22., c));
+        list = list.child(option(result.key, &title, active, narrow, c)
+            .help(title).child(leading)
+            .child(label(&result.title, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
+            .child(label(&result.detail, META, c.secondary).max_w(if narrow { 116. } else { 185. }).max_lines(1))
+            .on_press_tx(move |s: &mut State, tx| activate(s, tx, result.destination.clone())));
     }
     let add_row = option(ADD.into(), "Add project", current.as_deref() == Some(ADD), narrow, c)
         .child(el().size(22., 22.).center().child(icon(&work_area_view::ICON_PLUS, 14.).color(c.text)))
@@ -188,7 +307,7 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
     col().w_full().min_h(0.).shrink()
         .child(row().w_full().items_center().gap(10.).px(14.).py(6.)
             .child(glyph(&icons::SEARCH, 17., c.secondary)).child(query)
-            .child(el().key("project-palette-close").role("button").label("Close project search")
+            .child(el().key("project-palette-close").role("button").label("Close workspace search")
                 .focusable(true).press_on_return().cursor(Cursor::Pointer)
                 .size(if narrow { 42. } else { 30. }, if narrow { 42. } else { 30. })
                 .center().radius(7.).hover_fill(c.hover).on_press_tx(close)
@@ -198,10 +317,14 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
             .child(el().w_full().h(1.).fill(c.edge))
             .child(list.mt(6.).mb(6.))
             .child(col().w_full().px(7.).py(6.).border_sides([1., 0., 0., 0.], c.edge).child(add_row)))
-        .children((!narrow).then(|| row().w_full().items_center().gap(7.).px(15.).py(8.)
+        .child(row().w_full().items_center().gap(6.).px(9.).py(5.)
             .border_sides([1., 0., 0., 0.], c.edge)
-            .child(keycap("↑ ↓", c)).child(label("Navigate", META, c.secondary))
-            .child(keycap("↵", c)).child(label("Open", META, c.secondary))))
+            .child(filter("@", "Threads", &s.palette.query.text, c))
+            .child(filter(">", "Tools", &s.palette.query.text, c))
+            .child(el().grow(1.))
+            .children((!narrow).then(|| row().items_center().gap(7.).pr(6.)
+                .child(keycap("↑ ↓", c)).child(label("Navigate", META, c.secondary))
+                .child(keycap("↵", c)).child(label("Open", META, c.secondary)))))
 }
 
 fn option(key: String, title: &str, active: bool, narrow: bool, c: &Colors) -> El {
@@ -218,7 +341,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], n
     let adding = s.add_project.open;
     let body = if adding { add_project::pane(s, c, narrow) } else { search_view(s, c, narrow) };
     let dialog = floating_surface(
-        col().key(DIALOG).role("dialog").label(if adding { "Add project" } else { "Find a project" })
+        col().key(DIALOG).role("dialog").label(if adding { "Add project" } else { "Search workspace" })
             .w((size.0 - left - right - 24.).clamp(0., 500.))
             .max_h((size.1 - top - bottom - 24.).max(0.)).min_h(0.)
             .modal_tx(true, close)

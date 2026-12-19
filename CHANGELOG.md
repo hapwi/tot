@@ -5,6 +5,9 @@ Candidate: 2.30.2
 
 ### Added
 
+- Press Ctrl+K or ⌘K to find a project or worker by name. Use `@` for active and settled threads or `>` for tools. On desktop, open a project’s files, changes, pull requests, changelog or brief alongside the current chat.
+- In a pull request, mark a file viewed to jump to the next unread diff. Hide viewed files or reopen one to undo the mark. Progress stays in the open tab and resets when the revision changes.
+
 - The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
 
 ### Changed

@@ -113,7 +113,11 @@ fn project_pr_diff_reviews_code_without_patch_syntax() {
         assert!(rt.elements().iter().any(|el| el.scroll_axes == [true, true]
             && el.key.as_deref().is_some_and(|key| key.starts_with("pull-diff-scroll/"))));
         click(&mut rt, "pull-file-wrap");
-        click(&mut rt, "pull-file-next");
+        click(&mut rt, "pull-toggle-viewed");
+        click(&mut rt, "pull-file-back");
+        click(&mut rt, "pull-hide-viewed");
+        assert!(rt.find("pull-file-0").is_none());
+        click(&mut rt, "pull-file-1");
         assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Page 1 of 2")));
         click(&mut rt, "pull-diff-next-page");
         assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("last line")));
@@ -442,4 +446,18 @@ fn inset_pulls_refresh_visible_reads_and_recover_without_manual_refresh() {
     settle(wa);
     assert_eq!(status(wa).as_deref(), Some("merged"));
     assert!(!wa.extra_mut(id).unwrap().pull.as_ref().unwrap().confirming_merge);
+}
+
+#[test]
+fn project_pr_diff_viewed_marks_follow_the_revision() {
+    let mut pull = PullRequestState::new(17);
+    let mut detail = PullRequestDetail { head_sha: "first".into(), ..Default::default() };
+    accept_detail(&mut pull, detail.clone());
+    pull.viewed.insert("src/lib.rs".into());
+    pull.hide_viewed = true;
+    assert!(!accept_detail(&mut pull, detail.clone()));
+    assert!(pull.viewed.contains("src/lib.rs"));
+    detail.head_sha = "second".into();
+    assert!(accept_detail(&mut pull, detail));
+    assert!(pull.viewed.is_empty() && !pull.hide_viewed);
 }
