@@ -226,14 +226,21 @@ async function directPreviewListeners(ip: string | undefined): Promise<Discovere
     return [];
   try {
     const { stdout } = await exec(process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof",
-      ["-nP", "-a", `-iTCP@${ip}`, "-sTCP:LISTEN", "-Fpn"],
+      ["-nP", "+c", "0", "-a", "-i4TCP", "-sTCP:LISTEN", "-Fpcn"],
       { timeout: 1500, maxBuffer: 64 * 1024 });
     const rows: DiscoveredServer[] = [];
     let pid = 0;
+    let nextServer = false;
     for (const line of stdout.split("\n")) {
-      if (line.startsWith("p")) pid = Number(line.slice(1));
-      if (!pid || !line.startsWith(`n${ip}:`)) continue;
-      const port = Number(line.slice(ip.length + 2));
+      if (line.startsWith("p")) {
+        pid = Number(line.slice(1));
+        nextServer = false;
+      }
+      if (line.startsWith("c")) nextServer = /^cnext-server(?: |$)/.test(line);
+      // Next listens on all interfaces by default. Never send HTTP to arbitrary
+      // wildcard listeners. The caller also verifies checkout and sole ownership.
+      if (!pid || !(line.startsWith(`n${ip}:`) || (nextServer && line.startsWith("n*:")))) continue;
+      const port = Number(line.slice(line.lastIndexOf(":") + 1));
       if (Number.isInteger(port) && port >= 1024 && port <= 65535)
         rows.push({ url: `http://${ip}:${port}/`, pid, terminal: null });
     }
@@ -301,7 +308,7 @@ function projectPageOwner(shell: ShellSnapshot, cwd: string | null): PageOwner |
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "List configured project scripts with scripts. Start a script by scriptId or use command for an authorized foreground process. Run it in the exact project thread or worker checkout. Manage host-owned sessions visible in Tot’s Agent terminals. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Unused web previews sleep after 45 quiet minutes. Start again on demand. Use keepAlive only when the user wants a persistent server. " +
+    "Use this for development servers and watchers so the user can see output and stop them in Agent terminals. List configured project scripts with scripts. Start a script by scriptId or use command for an authorized foreground process. Run it in the exact project thread or worker checkout. Reuse the returned threadId and terminalId to read output, stop, or restart a session. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Unused web previews sleep after 45 quiet minutes. Start again on demand. Use keepAlive only when the user wants a persistent server. " +
     previewGuidance,
   inputSchema: {
     type: "object",
@@ -323,6 +330,21 @@ export const terminalTool = {
     },
     required: ["action"],
     additionalProperties: false,
+  },
+};
+
+// Only Main can select another project. Workers and project bots keep their bound scope.
+export const mainTerminalTool = {
+  ...terminalTool,
+  inputSchema: {
+    ...terminalTool.inputSchema,
+    properties: {
+      ...terminalTool.inputSchema.properties,
+      projectId: {
+        type: "string",
+        description: "Registered project ID for its main checkout. Use threadId instead for a specific worker checkout.",
+      },
+    },
   },
 };
 
@@ -556,8 +578,12 @@ export class AgentTerminals {
     const proxyListeners = await configuredListeners([...missing.values()]);
     let workspace: Promise<ShellSnapshot | null> | undefined;
     const getWorkspace = () => (workspace ??= this.rpc.shellSnapshot().catch(() => null));
+    // Prefer the managed session (or an existing proxy) over a second direct link.
+    const known = [...servers, ...proxyListeners];
+    const directOnly = directListeners.filter(listener => !known.some(server =>
+      server.pid === listener.pid && URL.parse(server.url)?.port === URL.parse(listener.url)?.port));
     const pages = await Promise.all(
-      [...servers, ...directListeners, ...proxyListeners].map(async (server) => {
+      [...known, ...directOnly].map(async (server) => {
         const owner =
           server.terminal && managed.test(server.terminal.terminalId) ? server.terminal : null;
         const key = owner && JSON.stringify([owner.threadId, owner.terminalId]);
@@ -1124,7 +1150,7 @@ export class AgentTerminals {
         owner.interactionMode === "plan"
       )
         throw new Error("Choose a full-access project thread to host this terminal.");
-      const project = (await this.rpc.projectSnapshot()).find((p) => p.id === owner.projectId);
+      const project = (await this.rpc.projectSnapshot()).find((p) => p.id === owner.projectId && !p.deletedAt);
       if (!project) throw new Error("The thread’s project is unavailable.");
       const cwd = owner.worktreePath ?? project.workspaceRoot;
       guard();

@@ -728,6 +728,48 @@ test("a legacy child receipt keeps its requesting device when the main chat chan
   assert.deepEqual(routed, ["mac"]);
 });
 
+test("Main starts named dev servers in separate registered project terminals", async (t) => {
+  const f = fixture(t);
+  f.parent.thread.runtimeMode = "full-access";
+  const projects = ["site", "pool"].map(id => ({ id, title: id, workspaceRoot: join(f.directory, id) }));
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", { projects });
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const threads = projects.map(({ id }) => {
+    const bot = actAs.recipient(`project:${id}`);
+    const thread = nativeThread(`tot-project-bot:${id}`, { projectId: id, runtimeMode: "full-access" });
+    actAs.bindThread(bot.id, thread.id);
+    f.store.set(`act-as-thread-project:${thread.id}`, id);
+    f.projections.set(thread.id, nativeProjection({ thread }));
+    return thread;
+  });
+  const rows: Record<string, unknown>[] = [];
+  const writes: string[] = [];
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => projects);
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({ threads, projects }));
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  t.mock.method(f.chat.rpc, "request", async (tag: string, args: any, options: any) => {
+    if (tag === "subscribeTerminalMetadata") return options.onItem({ type: "snapshot", terminals: rows });
+    if (tag === "terminal.open") return rows.push({ ...args, status: "running" });
+    if (tag === "terminal.write") return writes.push(args.data);
+    return request(tag as never, args as never);
+  });
+  const start = (projectId: string) => f.invoke("tot_terminal", {
+    action: "start", name: "Dev", command: "vp run dev", projectId,
+  });
+  const results = await Promise.all(projects.map(p => start(p.id)));
+  for (const [i, result] of results.entries()) {
+    assert.equal(JSON.parse(result.result.content[0].text).threadId, threads[i]!.id);
+    assert.equal(rows.find(row => row.threadId === threads[i]!.id)?.cwd, projects[i]!.workspaceRoot);
+  }
+  assert.equal(await f.chat.terminals.runningCount(), 2);
+  assert.equal(JSON.parse((await start("site")).result.content[0].text).reused, true);
+  assert.equal((await start("unregistered")).result.isError, true);
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every(line => line.includes("vp run dev")));
+});
+
 test("project bots and workers can use the request browser and workers can attach screenshots", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot" });

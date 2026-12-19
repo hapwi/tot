@@ -5,6 +5,9 @@ Candidate: 2.30.2
 
 ### Changed
 
+- In split view, Agent terminals and Project changes sit above the conversation beside the Work area.
+- Tot can start development servers directly in each project’s Agent terminals, where you can read output and stop them. Live pages also finds reachable Next.js servers started outside Tot’s terminal in registered projects.
+
 - Event-triggered routines pass compact trigger facts to Main Tot and personas instead of copying raw delivery payloads into the conversation.
 
 - Eligible project routines can read several exact pull request snapshots in one tool call. Retries for cancelled GitHub deliveries report the cancelled run, and a failed CI event can be retried if its routine was not saved.

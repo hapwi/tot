@@ -2424,15 +2424,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let work_shift = if s.work_area && !nav_only { 0. } else { pane_width + 2. * inset + right };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
-    // Keep global controls anchored to the right edge of the window.
+    // In split view, terminal and changes belong to the conversation. Only the
+    // Work toggle stays at the window edge. Menus share the button anchors.
     let toggle_x = width - chrome_right - inset - CHROME_BUTTON_W;
-    let actions_x = toggle_x - CHROME_ACTION_GAP - CHROME_ACTION_W;
     let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
     let sidebar_x = left + if lights > 0. { lights + CHROME_LIGHTS_GAP } else { INSET };
     const GROUP_GAP: f32 = 8.;
     // Keep a single stationary target after the native window controls. Tabs and
     // usage indicators share the remaining lane even when the rail is hidden.
     let chrome_start = sidebar_x + SIDEBAR_TOGGLE_W + GROUP_GAP;
+    let tabs_x = (width - right - inset - pane_width).max(chrome_start);
+    let actions_end = if bench_split { tabs_x - inset } else { toggle_x - CHROME_ACTION_GAP };
+    let actions_x = actions_end - CHROME_ACTION_W;
+    let tabs_end = if bench_split { toggle_x } else { actions_x } - GROUP_GAP;
     let frame = |root: El| {
         let mut window = col()
             .w_full()
@@ -2471,9 +2475,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(sidebar_toggle(s, &c, narrow).absolute(sidebar_x, sidebar_y));
             // Usage belongs to the conversation. A full-width Work pane covers it.
             let thread_x = (width - right - inset - content_width).max(chrome_start);
-            let tabs_x = (width - right - inset - pane_width).max(chrome_start);
-            let tabs_end = actions_x - GROUP_GAP;
-            let thread_end = if bench_split { tabs_x - inset } else { tabs_end };
+            let thread_end = actions_x - GROUP_GAP;
             if !narrow && (!s.work_area || bench_split)
                 && let Some((pins, pins_w)) = pinned_usage(s, &c)
                 && thread_x + pins_w <= thread_end
@@ -2503,7 +2505,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(el().key("work-area-chrome-viewport").absolute(0., 0.)
                 .size(tabs_end.max(0.), content_y).clip_rounded(0.)
                 .child(if show_work_tabs { lane } else { lane.inert() }));
-            window = window.child(chrome_actions(s, &c).absolute(actions_x, action_y))
+            window = window.child(chrome_actions(s, &c).absolute(actions_x, action_y).frame_motion(work_motion))
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
         }
         if settings_open {

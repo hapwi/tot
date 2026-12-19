@@ -10,7 +10,7 @@ import { selectedChatProject } from "../shared/chat-recipients.ts";
 import { requestCommand } from "../request-commands.ts";
 import { workerResultLinks } from "../worker-facts.ts";
 import { ownerRequestId } from "../request-owner.ts";
-import { AgentTerminals, terminalTool } from "./agent-terminals.ts";
+import { AgentTerminals, mainTerminalTool, terminalTool } from "./agent-terminals.ts";
 import { PrivateNetwork } from "../private-network.ts";
 import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -4607,7 +4607,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(!child || persona ? [usageTool] : []),
             sharedSkillTool,
             ...(!consultation ? [threadFindingsTool] : []),
-            ...(!consultation ? [terminalTool] : []),
+            ...(!consultation ? [child ? terminalTool : mainTerminalTool] : []),
             ...(!consultation ? shadcnTools : []),
             ...appTools,
             ...(child
@@ -5107,14 +5107,31 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           if (params.name === terminalTool.name) {
             if (this.store.get(`report-only:${work.id}`)) throw new Error("This update can only report a result.");
             this.source(binding).assertCurrent();
+            const args = (params.arguments ?? {}) as Record<string, unknown>;
+            let projectId: string | undefined;
+            let owner: string | undefined;
+            if (args.projectId !== undefined) {
+              if (typeof args.projectId !== "string" || !args.projectId || !this.actAs || args.threadId != null)
+                throw new Error("Choose a registered projectId or a worker threadId, not both.");
+              projectId = args.projectId;
+              const bot = this.actAs.recipient(`project:${projectId}`);
+              if (args.action === "scripts" || args.action === "start") {
+                const primary = this.actAs.threadOf(bot.id);
+                if (!primary || this.store.get(`project-bot-thread:${primary}`) !== bot.id ||
+                    this.store.get(`act-as-thread-project:${primary}`) !== projectId)
+                  throw new Error("No active project terminal owner. Ask this project bot via tot_act_as to run tot_terminal.");
+                owner = primary;
+              }
+            }
             const value = await this.terminals.call(
               projection,
-              (params.arguments ?? {}) as Record<string, unknown>,
+              owner ? { ...args, threadId: owner } : args,
               true,
               () => {
                 assertInvocation();
                 this.source(binding).assertCurrent();
               },
+              projectId,
             );
             return reply(200, {
               jsonrpc: "2.0",
