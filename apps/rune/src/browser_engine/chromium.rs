@@ -134,6 +134,8 @@ fn idle_action(elapsed: Duration, frozen: bool, disposable: bool) -> Option<Idle
 
 #[path = "chromium/extensions.rs"]
 mod extensions;
+#[path = "chromium/prompts.rs"]
+pub(crate) mod prompts;
 
 struct State {
     extensions: extensions::Runtime,
@@ -154,6 +156,7 @@ pub(crate) struct Engine {
     runtime: tokio::runtime::Runtime,
     shown: Cell<Option<TabId>>,
     floating: Cell<Option<TabId>>,
+    prompt_deadline: Cell<Option<rune::time::Instant>>,
     frame_wake: std::cell::OnceCell<rune::Waker>,
 }
 fn browser_dirs() -> Option<rune::dirs::AppDirs> {
@@ -204,6 +207,7 @@ impl Engine {
             runtime,
             shown: Cell::new(None),
             floating: Cell::new(None),
+            prompt_deadline: Default::default(),
             frame_wake: Default::default(),
             state: RefCell::new(State {
                 extensions,
@@ -494,6 +498,7 @@ impl Engine {
                     s.host.close_extension_popup_without_engine_focus();
                     self.visibility(&mut s);
                     if let Some(n) = n {
+                        s.host.rearm_tab_prompts(n);
                         s.host.focus_tab(n);
                     }
                 }
@@ -524,6 +529,13 @@ impl Engine {
                 guard,
             } => {
                 if guard.live() && super::bot_input(id) {
+                    if self.prompt(id).is_some() {
+                        self.out.post(Event::DeviceAction {
+                            request,
+                            result: Some(json!({"browserError": "A site request needs a person. Ask the user to take control of this tab, respond and hand it back."})),
+                        });
+                        return;
+                    }
                     let mut s = self.state.borrow_mut();
                     Self::awaken(&mut s, id, false);
                     if !action.is_read() {
@@ -829,8 +841,15 @@ impl Engine {
         let mut s = self.state.borrow_mut();
         s.host.poll();
         let now = rune::time::Instant::now();
-        if s.host.scroll_cursor_wake_at().is_some_and(|at| at <= now) {
-            s.host.tick_prompts(now);
+        let (tick, deadline) = s.host.prompt_tick_or_wake(now);
+        let deadline = if tick { s.host.tick_prompts(now).1 } else { deadline };
+        if self.prompt_deadline.replace(deadline) != deadline && let Some(at) = deadline {
+            let wake = self.out.wake.clone();
+            let delay = at.saturating_duration_since(now);
+            self.runtime.spawn(async move {
+                tokio::time::sleep(delay).await;
+                wake();
+            });
         }
         for text in s.host.drain_copied_texts() {
             self.out.post(Event::CopyText(text));
@@ -903,6 +922,7 @@ impl Engine {
             artifacts,
             ..
         } = &mut *s;
+        let mut store_pages = Vec::new();
         for (&id, t) in tabs.iter() {
             let n = t.native;
             let Some(page) = host.tab(n) else { continue };
@@ -938,6 +958,12 @@ impl Engine {
                 let _ = self.out.send.send(Event::ChromiumCursor { id, cursor });
             }
             let changed = old.url != page.url;
+            if (changed || old.loading && !page.loading)
+                && page.url.starts_with("https://chromewebstore.google.com/")
+                && !page.context.is_isolated()
+            {
+                store_pages.push(id);
+            }
             // Chromium can report back navigation to its initial blank page.
             // Preserve real navigation history and any past personal ownership.
             if !agent || (changed && !old.loading && !old.url.is_empty() && old.url != "about:blank") {
@@ -1074,6 +1100,9 @@ impl Engine {
             (self.out.wake)();
         }
         drop(s);
+        for id in store_pages {
+            self.script(id, include_str!("chromium/store.js"), Reply::Control);
+        }
         for (reply, result) in replies {
             self.complete(reply, result);
         }
@@ -1529,6 +1558,17 @@ fn cef_managed_smoke() {
     assert_eq!(snap["layoutViewport"]["widthCssPx"], width - 120);
     assert!(snap["layoutViewport"]["scrollYCssPx"].as_f64().unwrap() > 0.);
     super::set_bot_input(id, false);
+    e.poll();
+    e.script(id, "setTimeout(() => document.title = prompt('Local question', 'initial'), 0)", Reply::Control);
+    until(5, &|| e.prompt(id).is_some_and(|p| p.armed));
+    let question = e.prompt(id).unwrap();
+    assert!(matches!(&question.request, prompts::Request::Dialog(d) if d.default_text == "initial"));
+    super::set_bot_input(id, true);
+    assert!(!e.answer_prompt(&question, true, "agent".into()));
+    super::set_bot_input(id, false);
+    assert!(e.answer_prompt(&question, true, "answered".into()));
+    assert!(!e.answer_prompt(&question, true, "stale".into()));
+    until(5, &|| e.state.borrow().pages[&id].title == "answered");
     hide();
     assert!(advance_idle(125).is_frozen());
     assert!(advance_idle(905).is_frozen());

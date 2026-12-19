@@ -89,6 +89,10 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Site dialogs and permission requests appear inside the browser. When Tot needs your answer, take control of that tab and hand it back when you’re done. Agent clicks recheck targets after scrolling and when embedded frames change.
+
+- Add extensions from their Chrome Web Store listing, review permissions in Tot and open new toolbar actions right after installation. The compact Extensions menu stays still when its contents fit.
+
 - After you approve a reviewed list of worktrees and branches, Tot rechecks the targets and proceeds without asking you to authorize a full project reset.
 
 - Closing Project knowledge keeps your place in the conversation, including when a new reply arrives while you’re reading.

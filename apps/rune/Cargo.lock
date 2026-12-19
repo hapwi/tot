@@ -618,7 +618,7 @@ dependencies = [
 [[package]]
 name = "browse-cdp"
 version = "0.3.1"
-source = "git+https://github.com/hapwi/tot-browse?rev=da9bbb629b695f488517bc2a317be0ed3cc6e06c#da9bbb629b695f488517bc2a317be0ed3cc6e06c"
+source = "git+https://github.com/hapwi/tot-browse?rev=d160f8ea56a4535c1db68f5b516a1b74dcc33b3d#d160f8ea56a4535c1db68f5b516a1b74dcc33b3d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -635,7 +635,7 @@ dependencies = [
 [[package]]
 name = "browse-core"
 version = "0.3.1"
-source = "git+https://github.com/hapwi/tot-browse?rev=da9bbb629b695f488517bc2a317be0ed3cc6e06c#da9bbb629b695f488517bc2a317be0ed3cc6e06c"
+source = "git+https://github.com/hapwi/tot-browse?rev=d160f8ea56a4535c1db68f5b516a1b74dcc33b3d#d160f8ea56a4535c1db68f5b516a1b74dcc33b3d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -653,7 +653,7 @@ dependencies = [
 [[package]]
 name = "browse-page"
 version = "0.3.1"
-source = "git+https://github.com/hapwi/tot-browse?rev=da9bbb629b695f488517bc2a317be0ed3cc6e06c#da9bbb629b695f488517bc2a317be0ed3cc6e06c"
+source = "git+https://github.com/hapwi/tot-browse?rev=d160f8ea56a4535c1db68f5b516a1b74dcc33b3d#d160f8ea56a4535c1db68f5b516a1b74dcc33b3d"
 dependencies = [
  "anyhow",
  "async-trait",

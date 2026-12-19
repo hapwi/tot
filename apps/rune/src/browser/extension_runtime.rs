@@ -30,12 +30,17 @@ impl Browser {
         let Some(update) = engine.extension_update() else {
             return false;
         };
+        let stale_review = update.snapshot.review.is_some() && !update.busy
+            && self.panel != Some(Panel::Extensions);
         self.extension_runtime = Client {
             snapshot: update.snapshot,
             actions: update.actions,
             busy: update.busy,
             error: update.error,
         };
+        if stale_review {
+            self.extension_command(Command::Cancel);
+        }
         true
     }
 
@@ -90,6 +95,11 @@ pub(super) fn popup<S: 'static>(
             .fill(c.card)
             .border(1., c.edge)
             .clip_rounded(10.)
+            .on_layout_tx(move |s: &mut S, _, tx| {
+                if get(s).extension_engine().is_some_and(|engine| engine.take_popup_focus()) {
+                    tx.focus_when_shown("browser-extension-content", true);
+                }
+            })
             .child(surface)
             .focus_return("browser-extensions")
             .modal_tx(true, move |s: &mut S, tx| {

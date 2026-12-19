@@ -17,7 +17,6 @@ const PUZZLE: Icon = Icon {
 
 pub(super) struct Ui {
     manage: bool,
-    input: TextEdit,
     details: Option<String>,
     removing: Option<String>,
     icons: RefCell<std::collections::HashMap<String, (String, rune::Pixels)>>,
@@ -29,7 +28,6 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             manage: false,
-            input: TextEdit::new(""),
             details: None,
             removing: None,
             icons: Default::default(),
@@ -82,15 +80,13 @@ impl Browser {
         if !self.ready() || self.extension_runtime.snapshot.review.is_some() {
             return;
         }
-        self.extension_ui.manage = true;
+        if self.panel != Some(Panel::Extensions) {
+            self.dismiss_panel();
+            self.send(Cmd::FocusParent);
+            self.panel = Some(Panel::Extensions);
+        }
         self.extension_ui.removing = None;
         self.dispatch_extension(Command::Review(id));
-    }
-
-    fn review_input(&mut self) {
-        if let Some(id) = chrome_id(&self.extension_ui.input.text) {
-            self.review_extension(id);
-        }
     }
 
     pub(super) fn dismiss_extensions(&mut self) {
@@ -236,14 +232,11 @@ pub(super) fn toolbar<S: 'static>(toolbar: El, b: &Browser, get: fn(&mut S) -> &
     let pins = snapshot
         .pinned
         .iter()
-        .filter_map(|id| snapshot.installed.iter().find(|e| e.enabled && e.id == *id))
+        .filter_map(|id| snapshot.installed.iter().find(|e| e.enabled && e.id == *id && b.action(id).is_some()))
         .take(slots.min(6))
         .map(|e| action_button(b, get, e, true, c));
-    let listing = b.listing().is_some();
     let label = if !active {
         "Take control of a regular tab to manage extensions"
-    } else if listing {
-        "Extensions · Review this listing"
     } else {
         "Extensions"
     };
@@ -263,7 +256,7 @@ pub(super) fn toolbar<S: 'static>(toolbar: El, b: &Browser, get: fn(&mut S) -> &
     if open {
         trigger = trigger.fill(c.well_hover);
     }
-    if b.extension_runtime.error.is_some() || snapshot.review.is_some() || listing || b.extension_runtime.busy {
+    if b.extension_runtime.error.is_some() || snapshot.review.is_some() || b.extension_runtime.busy {
         trigger = trigger.child(
             el().size(7., 7.)
                 .radius(4.)
@@ -299,24 +292,28 @@ fn pin<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, ext: &StoredExt
     if pinned { button.fill(c.action.alpha(0.22)) } else { button }
 }
 
-fn listing_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> Option<El> {
+pub(super) fn listing_bar<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> Option<El> {
     let id = b.listing()?;
-    let installed = b.extension_runtime.snapshot.installed.iter().any(|e| e.id == id);
-    let label = if installed { "Review update" } else { "Add to Tot" };
-    Some(
-        section(c)
-            .child(text("Current store listing").font(HEADING).color(c.secondary))
-            .child(text(&b.tab()?.label()).font(ROW).color(c.text).truncate())
-            .child(
-                controls::primary("extension-add-listing", label, b.ready(), c, move |s: &mut S, _| {
-                    let b = get(s);
-                    if b.listing().as_ref() == Some(&id) {
-                        b.review_extension(id.clone());
-                    }
-                })
-                .help("Review permissions before installing"),
-            ),
-    )
+    let installed = b.extension_runtime.snapshot.installed.iter().find(|e| e.id == id);
+    let mut bar = row().w_full().items_center().gap(8.).px(12.).py(6.).fill(c.well)
+        .child(icon(&PUZZLE, 16.).color(c.secondary))
+        .child(text(&b.tab()?.label()).font(ROW).color(c.text).grow(1.).min_w(0.).truncate());
+    if let Some(ext) = installed {
+        bar = bar.child(text(if ext.enabled { "Installed" } else { "Disabled" }).font(META).color(c.secondary));
+        if b.action_enabled(ext) {
+            bar = bar.child(controls::primary("extension-open", "Open", true, c, move |s: &mut S, _| {
+                get(s).run_action(&id);
+            }));
+        }
+    } else {
+        bar = bar.child(controls::primary("extension-add-listing", "Add to Tot", b.ready(), c, move |s: &mut S, _| {
+            let b = get(s);
+            if b.listing().as_ref() == Some(&id) {
+                b.review_extension(id.clone());
+            }
+        }).help("Review permissions before installing"));
+    }
+    Some(bar)
 }
 
 fn store_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
@@ -329,33 +326,25 @@ fn store_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &Th
     .help("Browse the Chrome Web Store in a new tab")
 }
 
+fn empty<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    col().w_full().items_center().gap(8.).py(12.)
+        .child(icon(&PUZZLE, 28.).color(c.secondary))
+        .child(text("No extensions yet").font(ROW).color(c.text))
+        .child(text("Choose Add to Tot on a store listing.").font(META).color(c.secondary))
+        .child(store_button(b, get, c).fill(c.well))
+}
+
 fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let installed = &b.extension_runtime.snapshot.installed;
-    col()
-        .w_full()
-        .gap(4.)
-        .children(listing_button(b, get, c))
-        .children(installed.is_empty().then(|| {
-            col()
-                .w_full()
-                .gap(4.)
-                .padding(8.)
-                .child(text("No extensions yet").font(ROW).color(c.text))
-                .child(note("Find an extension in the store, then open this menu to add it.", c.secondary))
-        }))
+    col().w_full().gap(4.)
+        .children(installed.is_empty().then(|| empty(b, get, c)))
         .children(installed.iter().map(|ext| {
             row().w_full().gap(4.).items_center().child(action_button(b, get, ext, false, c)).child(pin(b, get, ext, c))
         }))
-        .child(el().w_full().h(1.).fill(c.edge_soft))
-        .child(
-            controls::button("extensions-manage", "Manage extensions", true, c, move |s: &mut S, tx| {
-                get(s).extension_ui.manage = true;
-                tx.instant();
-            })
-            .w_full()
-            .fill(c.well),
-        )
-        .child(store_button(b, get, c).w_full())
+        .child(controls::button("extensions-manage", "Manage extensions", true, c, move |s: &mut S, tx| {
+            get(s).extension_ui.manage = true;
+            tx.instant();
+        }).w_full().justify_center())
 }
 
 fn access_label(access: &ExtensionAccess) -> &'static str {
@@ -443,9 +432,14 @@ fn installed_card<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, ext:
                 })),
         );
     }
+    let action_id = id.clone();
     let (details_id, update_id, remove_id) = (id.clone(), id.clone(), id.clone());
     card = card.child(
         actions()
+            .children(b.action_enabled(ext).then(|| controls::button(
+                &format!("extension-open-{id}"), "Open", !locked, c,
+                move |s: &mut S, _| get(s).run_action(&action_id),
+            )))
             .child(
                 controls::lifted_button(
                     &format!("extension-details-{id}"),
@@ -474,42 +468,11 @@ fn installed_card<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, ext:
 
 fn manager<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
     let installed = &b.extension_runtime.snapshot.installed;
-    let input = &b.extension_ui.input;
-    let valid = chrome_id(&input.text).is_some();
-    let field = text_input(input, FIELD)
-        .single_line()
-        .max_len(4097)
-        .key("extension-input")
-        .grow(1.)
-        .min_w(0.)
-        .color(c.text)
-        .label("Chrome Web Store link or extension ID")
-        .placeholder("Paste listing link or ID", c.muted)
-        .on_edit(move |s: &mut S| &mut get(s).extension_ui.input)
-        .on_submit(move |s: &mut S, _| get(s).review_input());
-    col()
-        .w_full()
-        .gap(10.)
-        .children(listing_button(b, get, c))
-        .child(
-            col()
-                .w_full()
-                .gap(5.)
-                .child(actions().child(text("Add from store").font(ROW).color(c.text).grow(1.)).child(store_button(b, get, c)))
-                .child(actions().child(controls::inset_field(field, c)).child(controls::primary(
-                    "extension-review",
-                    "Review",
-                    valid && b.ready(),
-                    c,
-                    move |s: &mut S, _| get(s).review_input(),
-                )))
-                .children(
-                    (!valid && !input.text.trim().is_empty())
-                        .then(|| note("Enter a Chrome Web Store listing link or extension ID.", c.error)),
-                ),
-        )
-        .child(text(&format!("Installed · {}", installed.len())).font(ROW).color(c.text))
-        .children(installed.is_empty().then(|| note("Extensions you add will appear here.", c.muted)))
+    if installed.is_empty() {
+        return empty(b, get, c);
+    }
+    col().w_full().gap(10.)
+        .child(actions().child(text("Installed").font(ROW).color(c.text).grow(1.)).child(store_button(b, get, c)))
         .children(installed.iter().map(|e| installed_card(b, get, e, c)))
 }
 
@@ -538,7 +501,7 @@ fn supported(r: &InstallReview) -> bool {
     !r.unsupported && r.compatibility.level != CompatibilityLevel::Unsupported
 }
 
-fn review<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, r: &InstallReview, c: &ThemeColors) -> El {
+fn review(b: &Browser, r: &InstallReview, c: &ThemeColors) -> El {
     let compatible = supported(r);
     let verdict = if !compatible {
         "Unsupported in Tot"
@@ -547,8 +510,6 @@ fn review<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, r: &InstallR
     } else {
         "Supported in Tot"
     };
-    let token = r.token.clone();
-    let updating = r.replaces.is_some();
     let mut content = col()
         .w_full()
         .gap(10.)
@@ -561,7 +522,6 @@ fn review<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, r: &InstallR
                     .child(note(&format!("Chrome Web Store · v{}", r.version), c.secondary)),
             ),
         )
-        .child(note(&r.id, c.muted))
         .children(r.replaces.as_ref().map(|old| note(&format!("Replaces {old}"), c.secondary)))
         .child(section(c).child(text(verdict).font(ROW).color(if compatible { c.text } else { c.error })).children(
             (!r.compatibility.missing.is_empty()).then(|| {
@@ -572,8 +532,15 @@ fn review<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, r: &InstallR
     if let Some(added) = &r.added {
         content = content.child(section(c).child(text("New access requested").font(ROW).color(c.text)).child(grants(added, c)));
     }
-    content
-        .child(section(c).child(text("Requested access").font(ROW).color(c.text)).child(grants(&r.grants, c)))
+    content.child(text("This extension can access").font(ROW).color(c.text))
+        .child(grants(&r.grants, c))
+}
+
+fn approval<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, r: &InstallReview, c: &ThemeColors) -> El {
+    let token = r.token.clone();
+    let updating = r.replaces.is_some();
+    let compatible = supported(r);
+    col().w_full().gap(8.)
         .child(note("Save your work first. Approving this installation or update reloads open browser tabs.", c.secondary))
         .child(
             actions()
@@ -587,7 +554,7 @@ fn review<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, r: &InstallR
                 ))
                 .child(controls::primary(
                     "extension-approve",
-                    if updating { "Update" } else { "Install" },
+                    if updating { "Update" } else { "Add extension" },
                     compatible && b.ready(),
                     c,
                     move |s: &mut S, _| {
@@ -611,8 +578,10 @@ pub(super) fn panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c:
     let pending = snapshot.review.as_ref();
     let manage = b.extension_ui.manage;
     let (title, key, content) = if let Some(r) = pending {
-        let title = if r.replaces.is_some() { "Review update" } else { "Review extension" };
-        (title, "extension-review-scroll", review(b, get, r, c))
+        let title = if r.replaces.is_some() { "Review update" } else { "Add extension?" };
+        (title, "extension-review-scroll", review(b, r, c))
+    } else if client.busy && !manage {
+        ("Extensions", "extension-progress", note("Preparing extension…", c.secondary).role("status"))
     } else if manage {
         ("Manage extensions", "extension-manager-scroll", manager(b, get, c))
     } else {
@@ -621,20 +590,23 @@ pub(super) fn panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c:
     let [_, _, w, h] = b.panel_rect.unwrap_or([0., 0., 340., 520.]);
     let large = manage || pending.is_some();
     let width = (w - 16.).clamp(0., if large { 436. } else { 324. });
-    let rows = snapshot.installed.len().max(1) as f32;
-    let extra = if b.listing().is_some() { 115. } else { 0. };
-    let height = (h - 16.).clamp(
-        0.,
-        if client.error.is_some() || !snapshot.warnings.is_empty() {
-            560.
-        } else if pending.is_some() {
-            480.
-        } else if manage {
-            (224. + rows * 112. + if b.extension_ui.details.is_some() { 140. } else { 0. } + extra).min(560.)
-        } else {
-            (132. + rows * 46. + extra + if snapshot.installed.is_empty() { 14. } else { 0. }).min(480.)
-        },
-    );
+    let rows = snapshot.installed.len();
+    let simple = pending.is_none() && (!manage || rows == 0) && client.error.is_none()
+        && snapshot.warnings.is_empty() && !client.busy && b.human_tab();
+    let natural = if rows == 0 { if manage { 220. } else { 252. } } else { 100. + rows as f32 * 46. };
+    let compact = (simple && natural <= (h - 16.).min(480.) && width >= 270.)
+        || (client.busy && !manage && pending.is_none() && h >= 140. && snapshot.warnings.is_empty());
+    let limit = if pending.is_some() {
+        420.
+    } else if simple {
+        480.
+    } else if manage
+        && rows == 1 && b.extension_ui.details.is_none() && client.error.is_none() && snapshot.warnings.is_empty() {
+        320.
+    } else {
+        520.
+    };
+    let height = (h - 16.).clamp(0., limit);
     let header = row()
         .w_full()
         .gap(7.)
@@ -658,29 +630,32 @@ pub(super) fn panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c:
             c.secondary,
         )
     };
-    let warn = manage && pending.is_none();
-    let scroll = col().key(key).w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).child(
-        col()
-            .w_full()
-            .gap(8.)
-            .py(2.)
-            .children((warn && height < 280.).then(warning))
-            .children(client.error.as_ref().map(|e| note(e, c.error).role("alert")))
-            .children(snapshot.warnings.iter().map(|w| note(w, c.error).role("alert")))
-            .child(content),
-    );
+    let warn = manage && rows > 0 && pending.is_none();
+    let body = col()
+        .w_full()
+        .gap(8.)
+        .py(2.)
+        .children((warn && height < 280.).then(warning))
+        .children(client.error.as_ref().map(|e| note(e, c.error).role("alert")))
+        .children(snapshot.warnings.iter().map(|w| note(w, c.error).role("alert")))
+        .child(content)
+        .children(pending.filter(|_| height < 300.).map(|r| approval(b, get, r, c)));
+    let body = if compact { body } else {
+        col().key(key).w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).child(body)
+    };
     let panel = col()
         .key("extensions-panel")
         .w(width)
-        .h(height)
         .gap(8.)
         .padding(12.)
         .instant_changes()
         .child(header)
         .children((warn && height >= 280.).then(warning))
-        .children(client.busy.then(|| note("Working on extensions…", c.working).role("status")))
+        .children((client.busy && (manage || pending.is_some())).then(|| note("Working on extensions…", c.working).role("status")))
         .children((!b.human_tab()).then(|| note("Take control of a regular tab to manage extensions.", c.secondary)))
-        .child(scroll);
+        .child(body)
+        .children(pending.filter(|_| height >= 300.).map(|r| approval(b, get, r, c)));
+    let panel = if compact { panel } else { panel.h(height) };
     let left = b.panel_rect.zip(b.occluder()).is_some_and(|([px, _, pw, _], [mx, _, mw, _])| mx + mw / 2. > px + pw / 2.);
     card_box(panel, c, 14.)
         .fill(c.card.alpha(1.))
@@ -781,6 +756,17 @@ mod tests {
     }
 
     #[test]
+    fn ext_empty_menu() {
+        let mut rt = fixture(320, "https://example.org/", false);
+        click(&mut rt, "browser-extensions");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("extensions-menu-scroll")));
+        capture(&mut rt, "empty", 320);
+        click(&mut rt, "extensions-manage");
+        click(&mut rt, "extensions-store");
+        assert_eq!(rt.state.tab().unwrap().url, STORE);
+    }
+
+    #[test]
     fn ext_toolbar_menu() {
         let mut rt = fixture(600, "https://example.org/", true);
         let viewport = rect(&rt, "browser-viewport");
@@ -813,7 +799,7 @@ mod tests {
         click(&mut rt, "extensions-manage");
         let [x, y, w, h] = rect(&rt, "extensions-panel");
         assert!(x >= 0. && x + w <= 320. && y + h <= HEIGHT as f32);
-        for key in ["extension-input", "extension-review", &format!("extension-toggle-{ID}"), &format!("extension-remove-{ID}")]
+        for key in ["extensions-store", &format!("extension-toggle-{ID}"), &format!("extension-remove-{ID}")]
         {
             let [left, _, width, _] = rect(&rt, key);
             assert!(left >= x && left + width <= x + w, "{key} overflows manager");
@@ -831,20 +817,12 @@ mod tests {
         click(&mut rt, &format!("extension-remove-{ID}"));
         click(&mut rt, "extension-confirm-remove");
         assert!(matches!(&sent(&mut rt)[..], [Command::Remove(id)] if id == ID));
-        click(&mut rt, "extension-input");
-        rt.paste(ID);
-        settle(&mut rt);
-        click(&mut rt, "extension-review");
-        assert!(matches!(&sent(&mut rt)[..], [Command::Review(id)] if id == ID));
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("extension-input")));
     }
 
     #[test]
     fn ext_listing_install() {
-        let listing = || {
-            let mut rt = fixture(560, &format!("https://chromewebstore.google.com/detail/page-notes/{ID}?hl=en"), false);
-            click(&mut rt, "browser-extensions");
-            rt
-        };
+        let listing = || fixture(560, &format!("https://chromewebstore.google.com/detail/page-notes/{ID}?hl=en"), false);
         // Each offscreen renderer needs its own runtime with a fresh glyph atlas.
         if std::env::var_os("TOT_EXT_CAPTURE").is_some() {
             capture(&mut listing(), "listing", 560);

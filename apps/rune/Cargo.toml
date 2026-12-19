@@ -45,9 +45,9 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 # Embedded Chromium and managed Tot Browse transport.
 anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1", optional = true }
-browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "da9bbb629b695f488517bc2a317be0ed3cc6e06c", optional = true }
-browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "da9bbb629b695f488517bc2a317be0ed3cc6e06c", optional = true }
-browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "da9bbb629b695f488517bc2a317be0ed3cc6e06c", optional = true }
+browse-cdp = { git = "https://github.com/hapwi/tot-browse", rev = "d160f8ea56a4535c1db68f5b516a1b74dcc33b3d", optional = true }
+browse-core = { git = "https://github.com/hapwi/tot-browse", rev = "d160f8ea56a4535c1db68f5b516a1b74dcc33b3d", optional = true }
+browse-page = { git = "https://github.com/hapwi/tot-browse", rev = "d160f8ea56a4535c1db68f5b516a1b74dcc33b3d", optional = true }
 png = { version = "0.18", optional = true }
 
 # Enable WKWebView clipping and the browser's native Mac controls.

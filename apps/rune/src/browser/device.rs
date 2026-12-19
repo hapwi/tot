@@ -570,7 +570,7 @@ impl Browser {
             return reply(&pending.session, &pending.request_id, fail("changed"));
         };
         let Some(Value::Object(mut observed)) = observation else { return reply(&pending.session, &pending.request_id, fail("failed")); };
-        if let Some(url) = pending.capture.take() {
+        if !observed.contains_key("browserError") && let Some(url) = pending.capture.take() {
             let tab = &self.tabs[index];
             if url != page_url(tab) { return reply(&pending.session, &pending.request_id, fail("changed")); }
             if tab.binding.as_ref().is_some_and(|b| b.control == Control::Tot) && !tab.floating {

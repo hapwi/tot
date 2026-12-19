@@ -18,13 +18,15 @@ mod device_channel;
 mod extension_runtime;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 mod extensions;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+mod prompts;
 mod library;
 use controls::{Panel, Viewport};
 use library::{Library, Page};
 
 const NO_DISPLAY: &str = "Open Tot from your Linux desktop to use the native browser.";
 pub(crate) const HOME: &str = "about:blank";
-const TAKE_CONTROL_NOTICE: &str = "Take control to navigate this tab.";
+const TAKE_CONTROL_NOTICE: &str = "Tot is using this tab. Choose Take control to interact.";
 const ADDRESS_PROTOCOL_NOTICE: &str = "Tot didn’t open this address. Enter an HTTP or HTTPS address.";
 const ADDRESS_KEY: &str = "browser-address";
 const START_KEY: &str = "browser-start-search";
@@ -243,6 +245,8 @@ pub struct Browser {
     extension_runtime: extension_runtime::Client,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     extension_ui: extensions::Ui,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    site_prompt: prompts::Ui,
     float_window: Option<(TabId, rune::WindowHandle)>,
     copied: Option<String>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -373,6 +377,8 @@ impl Browser {
             extension_runtime: Default::default(),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             extension_ui: Default::default(),
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            site_prompt: Default::default(),
             float_window: None,
             copied: None,
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -799,7 +805,7 @@ impl Browser {
     pub(crate) fn poll_native_events(&mut self, wake: Option<&rune::Waker>) -> (bool, bool) {
         let (events, full) = self.engine.as_ref().map(Engine::drain).unwrap_or_default();
         #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-        let changed = self.poll_extensions();
+        let changed = self.poll_extensions() | self.poll_prompt();
         #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
         let changed = false;
         if full && let Some(wake) = wake {
@@ -1150,6 +1156,15 @@ impl Browser {
             self.dismiss_panel();
             return true;
         }
+        if key.key == Key::Escape && tx.focused() == Some(ADDRESS_KEY) {
+            self.sync_address();
+            if self.tab().is_some_and(|t| !t.blank() && !t.bot_controlled()) {
+                tx.focus("browser-viewport", false);
+            } else {
+                tx.blur();
+            }
+            return true;
+        }
         let s = match &key.key {
             _ if key.is_command('l') => Shortcut::Address,
             _ if key.is_command('t') => Shortcut::NewTab,
@@ -1428,7 +1443,7 @@ fn chromium_surface<S: 'static>(
         view = view.fill(if dark { rune::color::hex("#121212").unwrap() } else { rune::Color::WHITE });
         view = surface.draw(view).surface_unscaled(fixed.is_none() && !surface.is_downscaled()).surface_anchor(rune::Align::Start,rune::Align::Start);
     }
-    if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id) {
+    if let Some((_, [x, y])) = browser.chromium_pointer.filter(|(tab, _)| *tab == id && crate::browser_engine::bot_input(id)) {
         let (sx, sy) = page_scale(browser);
         view = view.child(el().absolute(x / sx - 3., y / sy - 2.).size(21., 21.)
             .child(icon(&AGENT_POINTER, 21.).color(agent_blue(c))).inert().a11y_hidden());
@@ -1470,6 +1485,13 @@ fn chromium_surface<S: 'static>(
         .pointer_buttons([rune::PointerButton::Secondary, rune::PointerButton::Middle])
         .on_drag(move |s: &mut S, d, tx| {
             if d.phase == rune::Phase::Down {
+                let b = get(s);
+                if b.tab().is_none_or(|t| t.id != id) { return; }
+                if b.tabs[b.active].bot_controlled() {
+                    b.can_navigate();
+                    tx.instant();
+                    return;
+                }
                 tx.focus("browser-viewport", false);
             }
             let (sx, sy) = page_scale(get(s));
@@ -1579,7 +1601,20 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             row().w_full().min_h(44.).px(12.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
                 .child(text(title).font(HEADING).color(c.text).single_line())
         } else if let Some(label) = b.device_control_label() {
-            toolbar.child(controls::button("browser-device-control", label, true, c, move |s: &mut S, _| get(s).toggle_device_control()))
+            let id = active.map(|t| t.id);
+            toolbar.child(controls::button("browser-device-control", label, true, c, move |s: &mut S, tx| {
+                let b = get(s);
+                if b.tab().map(|t| t.id) == id && b.device_control_label() == Some(label) {
+                    b.toggle_device_control();
+                    if b.tab().is_some_and(|t| !t.bot_controlled() && !t.blank()) {
+                        tx.focus("browser-viewport", false);
+                    }
+                }
+            }).fill(c.action.alpha(0.16)).help(if active.is_some_and(|t| t.bot_controlled()) {
+                "Tot is using this tab. Pause its input and take control."
+            } else {
+                "You control this tab. Return control to Tot."
+            }))
         } else { toolbar }
     };
 
@@ -1637,6 +1672,10 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     if crate::browser_engine::chromium_requested() {
         // The local start page and Chromium viewport swap without a fade through the panel.
         shell = shell.instant_entrances();
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    if crate::browser_engine::chromium_requested() {
+        shell = shell.children(extensions::listing_bar(b, get, c)).children(prompts::bar(b, get, c));
     }
     if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport)) {
         shell = shell.child(controls::inline_panel(b, get, c));
