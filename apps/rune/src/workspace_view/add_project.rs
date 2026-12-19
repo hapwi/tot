@@ -280,7 +280,7 @@ fn folder_name(path: &str) -> String {
 }
 
 /// The sidebar's + beside Projects.
-pub(super) fn button(s: &State, c: &Colors) -> El {
+pub(super) fn button(s: &State, c: &Colors, narrow: bool) -> El {
     let open = s.add_project.open;
     el().key("add-project-button")
         .size(22., 22.)
@@ -299,7 +299,7 @@ pub(super) fn button(s: &State, c: &Colors) -> El {
             super::project_palette::open(s, tx, Some("add-project-button"));
             super::project_palette::add(s, tx);
         })
-        .child(icon(&work_area_view::ICON_PLUS, 12.).color(if open { c.text } else { c.muted }))
+        .child(icon(&work_area_view::ICON_PLUS, 12.).color(if open { c.text } else if narrow { c.muted } else { c.secondary }))
 }
 
 fn place_name(a: &AddProject, place: Place) -> String {

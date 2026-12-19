@@ -5,7 +5,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- The desktop sidebar sits directly on the window background while the conversation stays inset.
+- The desktop sidebar sits directly on the window background. Projects use individual rows, and the conversation stays inset.
 
 - Aligned the desktop sidebar and composer controls along the bottom of the window.
 

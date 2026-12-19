@@ -899,13 +899,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     nav = nav.child(primary.child(if s.show_review { rail_selected(reviews, c) } else { reviews }));
 
-    let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
-        .gap(3.).items_center()
-        .child(label("Projects", SECTION, c.muted))
+    let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.)
+        .pt(if narrow { 12. } else { 20. }).pb(3.)
+        .gap(if narrow { 3. } else { 6. }).items_center()
+        .child(label("Projects", SECTION,
+            if narrow { c.muted } else { c.secondary }))
         .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
         .child(el().grow(1.))
         .child(project_palette::trigger(c, s.palette.open))
-        .child(add_project::button(s, c).size(28., 28.));
+        .child(add_project::button(s, c, narrow).size(28., 28.));
     nav = nav.child(projects_header);
 
     // Inset the rows without shifting their icon and status columns.
@@ -921,6 +923,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
+    let project_fill = c.chrome.mix(c.panel, if c.dark { 0.42 } else { 0.20 });
+    let project_edge = c.edge_soft.alpha(if c.dark { 0.48 } else { 0.24 });
     let mut visible = 0;
     for p in &s.catalog.project_bots {
         let selected = conversation_shown(s)
@@ -928,7 +932,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         let menu_id = p.id.clone();
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
             .hover_fill(if selected { c.active } else { c.hover })
-            .min_h(row_h)
+            .min_h(if narrow { row_h } else { 36. })
             .pl(RAIL_ROW_PAD - INSET).pr(RAIL_TRAILING_PAD - INSET)
             .py(3.)
             .on_secondary_press(move |s: &mut State, press, tx| {
@@ -949,6 +953,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             );
         if selected && !matches!(s.page, Page::Project(_)) {
             item = rail_selected(item, c);
+        } else if !narrow && !selected {
+            item = item.fill(project_fill).border(1., project_edge);
         }
         let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
         let slot_key = format!("sidebar-status/{}", p.id);
@@ -986,8 +992,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         };
         projects = projects.child(label(msg, META, c.muted).padding(10.));
     }
-    // Keep the rim outside the scroll viewport so its gutters never scroll or fade.
-    nav = nav.child(list_well(col().key("project-group"), c, 8. + INSET)
+    let project_group = col().key("project-group");
+    let project_group = if narrow { list_well(project_group, c, 8. + INSET) } else { project_group };
+    nav = nav.child(project_group
         .w_full().min_h(0.).shrink().padding(INSET)
         .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
         .child(projects));
