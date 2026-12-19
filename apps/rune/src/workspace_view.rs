@@ -33,6 +33,7 @@ mod result_cards;
 mod merge_events;
 pub(crate) mod pull_request_links;
 mod worker_activity;
+pub(crate) mod chat_find;
 #[cfg(test)]
 mod worker_activity_fixture;
 mod worker_header;
@@ -938,8 +939,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    let mut visible = 0;
-    for p in &s.catalog.project_bots {
+    let visible = s.catalog.project_bots.len();
+    let colors = *c;
+    let project_row = move |s: &State, i: usize| {
+        let c = &colors;
+        let p = &s.catalog.project_bots[i];
         let selected = conversation_shown(s)
             && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let menu_id = p.id.clone();
@@ -990,8 +994,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         } else {
             item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
         }
-        projects = projects.child(item);
-        visible += 1;
+        item
+    };
+    if visible > 24 {
+        projects = projects.child(col().w_full().gap(2.).growth(rune::GrowthSpec::default())
+            .virtual_rows(visible, row_h,
+                |s: &State, i| format!("project/{}", s.catalog.project_bots[i].id).into(),
+                project_row).virtual_overscan(0.5, 0.5));
+    } else {
+        projects = projects.children((0..visible).map(|i| project_row(s, i)));
     }
     if let Some(err) = &s.catalog_error {
         projects = projects.child(label(err, META, c.waiting).w_full().wrap().padding(10.));
@@ -2980,6 +2991,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
             .child(face));
     }
+    if !s.embedded && !constrained && !mini {
+        has_tools = true;
+        tools = tools.child(chat_find::trigger(&c));
+    }
     if has_tools {
         heading = heading.child(tools.padding(2.));
     }
@@ -3180,6 +3195,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         first_failed_used |= primary_failed;
         transcript.child(sent_row(s, outgoing_bubble(s, entry, primary_failed, &c, column, bubble_width)))
     };
+    let mut matches = chat_find::Matches::new(s);
     let mut latest_has_live_work = false;
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
     while let Some((index, message)) = entries.next() {
@@ -3272,6 +3288,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         let continues_project_reply = project_reply.is_some() && project_reply == previous_project_reply;
         let follows_merge = project_reply.is_some_and(|(run, sender)| merge_run == Some(run) && sender.is_none());
+        // Search jumps must address the outer virtual row even when its contents are offscreen.
+        let continuation = (follows_merge || continues_project_reply).then(|| format!("continuation/{entry}"));
+        let row_key = continuation.as_deref().unwrap_or(&entry);
+        matches.record(row_key, paced_body);
+        let found = s.chat_find.current.as_deref() == Some(row_key);
         if !follows_merge { merge_run = None; }
         let verified_merges = if message.role == "assistant" {
             message.thread_run().and_then(|run| merged_pr_runs.get(&run)).map(Vec::as_slice).unwrap_or_default()
@@ -3287,6 +3308,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(column)
                 .gap(6.)
                 .items_start();
+            if found { item = item.radius(7.).fill(c.action.alpha(0.13)); }
             if follows_merge {
                 item = item.mt(-9.).pl(11.).border_sides([0., 0., 0., 1.], c.edge_top);
             } else if continues_project_reply {
@@ -3442,7 +3464,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 (
                     (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded, thread_body.family),
-                    (expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply, verified_merges, live_prs.version()),
+                    (found, expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply, verified_merges, live_prs.version()),
                 ),
                 build_entry,
             )
@@ -3451,8 +3473,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         // Growth stacks space each direct child uniformly. Keep the tighter
         // margin for a continuation inside the measured row.
-        let item = if follows_merge || continues_project_reply {
-            col().key(format!("continuation/{entry}")).w(column).child(item)
+        let item = if let Some(continuation) = continuation {
+            col().key(continuation).w(column).child(item)
         } else { item };
         previous_speaker = Some(speaker_group);
         previous_project_reply = project_reply;
@@ -3551,6 +3573,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     // Compact keeps only the draft and its controls.
     if !compact {
+        if s.chat_find.open { body = body.child(matches.bar(s, &c)); }
         body = body.grow(1.).h_full().child(stage).children(mini_status);
     }
 

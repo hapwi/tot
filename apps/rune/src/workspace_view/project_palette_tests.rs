@@ -187,3 +187,53 @@ fn project_palette_fixture_snapshots() {
             .try_run().unwrap();
     }
 }
+
+#[test]
+fn search_across_projects_opens_the_exact_settled_thread() {
+    let mut rt = runtime((1000., 700.));
+    press(&mut rt, "project-search");
+    settle(&mut rt);
+    press(&mut rt, "palette-filter-Threads");
+    settle(&mut rt);
+    assert!(focused(&rt, SEARCH));
+    assert_eq!(rt.state.palette.query.text, "@");
+    key(&mut rt, Key::Text("notes narrow".into()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.page, Page::Worker { project: "notes".into(), thread: "settled-search".into() });
+    assert!(!rt.state.palette.open);
+}
+
+#[test]
+fn tools_target_the_repository_without_switching_chat() {
+    let mut rt = runtime((1000., 700.));
+    rt.update(|s, _| s.catalog.project_bots[2].project_id = Some("repository".into()));
+    press(&mut rt, "project-search");
+    settle(&mut rt);
+    key(&mut rt, Key::Text(">notes changes".into()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.page, Page::Main);
+    let tab = rt.state.work_area_state.active_tab().unwrap();
+    let crate::work_area::WorkTabKind::Project(project) = &tab.kind else { panic!() };
+    assert_eq!(project.project_id, "repository");
+    assert_eq!(project.view, ProjectSubView::Changes);
+}
+
+#[test]
+fn searching_open_tabs_returns_to_the_same_project_file() {
+    let mut rt = runtime((1440., 820.));
+    rt.update(|s,_| {
+        let wa = &mut s.work_area_state;
+        wa.open_project("demo","Demo");
+        let id = wa.active_tab().unwrap().id;
+        wa.open_file_tab(id, "src/lib.rs");
+        wa.select_tab(0);
+    });
+    let file_id = rt.state.work_area_state.tabs.last().unwrap().id;
+    press(&mut rt, "project-search");
+    settle(&mut rt);
+    key(&mut rt, Key::Text(">tab demo lib.rs".into()));
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.work_area);
+    assert_eq!(rt.state.work_area_state.active_tab().unwrap().id, file_id);
+    assert_eq!(rt.state.page, Page::Main);
+}

@@ -1,6 +1,10 @@
 use crate::appearance::ThemeColors;
 use rune::{Color, El, Span, TextStyle, col, el, row, text};
 use rune_kit::syntax::{Highlight, SyntaxTheme, highlight};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
 
 const CODE: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
 const GUTTER: TextStyle = TextStyle::new(11., 400.).lh(18.).mono();
@@ -30,28 +34,15 @@ pub(super) fn spans(
     let row = tokens[first..]
         .iter()
         .take_while(|(range, _)| range.start < end)
-        .map(|(range, paint)| {
-            (
-                range.start.max(start) - start..range.end.min(end) - start,
-                *paint,
-            )
-        })
+        .map(|(range, paint)| (range.start.max(start) - start..range.end.min(end) - start, *paint))
         .collect::<Vec<_>>();
     theme.spans(&row, prefix)
 }
 
 pub(super) fn code_text(value: &str, spans: Vec<Span>, wrap: bool, fg: Color) -> El {
     let preview = if value.is_empty() { " " } else { value };
-    let view = text(preview)
-        .font(CODE)
-        .color(fg)
-        .spans(spans)
-        .selectable(true);
-    if wrap {
-        view.grow(1.).min_w(0.).wrap_anywhere()
-    } else {
-        view.w_fit().single_line()
-    }
+    let view = text(preview).font(CODE).color(fg).spans(spans).selectable(true);
+    if wrap { view.grow(1.).min_w(0.).wrap_anywhere() } else { view.w_fit().single_line() }
 }
 
 pub(super) fn gutter(value: String, fg: Color) -> El {
@@ -63,144 +54,238 @@ pub(super) fn stack(key: &str, wrap: bool) -> El {
     if wrap { list.w_full() } else { list.w_fit() }
 }
 
-pub fn source<S: 'static>(
-    path: &str,
-    source: &str,
-    wrap: bool,
-    anchor: Option<(usize, u64)>,
-    c: &ThemeColors,
-) -> El {
-    const LIMIT: usize = 2000;
-    let count = source.split('\n').count();
-    let line = anchor.map(|(line, _)| line.clamp(1, count));
-    let from = line.filter(|line| *line > LIMIT).map_or(0, |line| {
-        (line - LIMIT / 2).min(count.saturating_sub(LIMIT))
-    });
-    let theme = SyntaxTheme::neutral(c.dark);
-    let tokens = highlight(language(path), source);
-    let mut stack = stack("file-source-lines", wrap);
-    if count > LIMIT {
-        stack = stack.child(
-            text(format!(
-                "Showing lines {}–{} of {count}",
-                from + 1,
-                (from + LIMIT).min(count)
-            ))
-            .font(GUTTER)
-            .color(c.muted),
-        );
-    }
-    let mut offset = 0;
-    for (idx, raw) in source.split('\n').enumerate().take(from + LIMIT) {
-        let start = offset;
-        offset += raw.len() + 1;
-        if idx < from {
-            continue;
-        }
-        let value = raw.strip_suffix('\r').unwrap_or(raw);
-        let number = idx + 1;
-        let highlighted = line == Some(number);
-        let mut entry = row()
-            .gap(10.)
-            .px(6.)
-            .child(
-                el().w(44.)
-                    .child(text(format!("{number:>4}")).font(GUTTER).color(c.muted)),
-            )
-            .child(code_text(
-                value,
-                spans(&theme, &tokens, start, value.len(), 0),
-                wrap,
-                c.text,
-            ));
-        if wrap {
-            entry = entry.w_full();
-        }
-        if highlighted && let Some((_, request)) = anchor {
-            let key = format!("file-source-anchor-{request}");
-            entry = entry
-                .fill(c.action.alpha(0.16))
-                .key(&key)
-                .on_mount(move |_: &mut S, tx| {
-                    tx.scroll_center_in_instant("file-viewer-body", key.clone())
-                });
-        } else {
-            entry = entry.key(format!("file-source-line-{number}"));
-        }
-        stack = stack.child(entry);
-    }
-    stack
+#[derive(Default)]
+pub(crate) struct Find {
+    pub open: bool,
+    pub query: rune::TextEdit,
+    pub matches: Vec<usize>,
+    pub index: usize,
+    // The visible rows own the index. Searching can reuse it without pinning large files in background tabs.
+    document: RefCell<Weak<Document>>,
 }
 
-/// Preserve add/delete backgrounds while highlighting the language of the hunk
-/// on each side. Never feed diff markers to the language lexer.
-pub fn diff(path: &str, patch: &str, wrap: bool, key: &str, c: &ThemeColors) -> El {
-    let mut old = String::new();
-    let mut new = String::new();
-    let mut in_hunk = false;
-    let rows: Vec<_> = patch
-        .lines()
-        .take(3000)
-        .map(|line| {
-            let marker = line.as_bytes().first().copied();
-            let mut side = None;
-            if line.starts_with("@@") {
-                in_hunk = true;
-            } else if in_hunk {
-                match marker {
-                    Some(b'-') => {
-                        side = Some((false, old.len()));
-                        old.push_str(&line[1..]);
-                        old.push('\n');
-                    }
-                    Some(b'+') => {
-                        side = Some((true, new.len()));
-                        new.push_str(&line[1..]);
-                        new.push('\n');
-                    }
-                    Some(b' ') => {
-                        side = Some((true, new.len()));
-                        for buffer in [&mut old, &mut new] {
-                            buffer.push_str(&line[1..]);
-                            buffer.push('\n');
-                        }
-                    }
-                    _ => {}
+impl Find {
+    pub fn update(&mut self, text: &str, diff: bool) {
+        self.matches.clear();
+        self.index = 0;
+        let query = self.query.text.to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        if !diff && let Some(number) = query.strip_prefix(':').and_then(|s| s.parse::<usize>().ok()) {
+            if number > 0 && text.split('\n').nth(number - 1).is_some() {
+                self.matches.push(number);
+            }
+            return;
+        }
+        for (i, line) in text.to_lowercase().split('\n').enumerate() {
+            if line.contains(&query) {
+                self.matches.push(i + 1);
+            }
+        }
+    }
+
+    pub fn current(&self) -> Option<usize> {
+        self.open.then(|| self.matches.get(self.index).copied()).flatten()
+    }
+
+    pub fn reveal(&mut self, diff: bool, step: isize, tx: &mut rune::Tx) {
+        if self.matches.is_empty() {
+            return;
+        }
+        self.index = (self.index as isize + step).rem_euclid(self.matches.len() as isize) as usize;
+        let scope = if diff { "diff-viewer-body" } else { "file-viewer-body" };
+        tx.scroll_center_in_instant(scope, line_key(diff, self.matches[self.index]));
+    }
+}
+
+fn line_key(diff: bool, number: usize) -> String {
+    if diff { format!("diff-line-{number}") } else { format!("file-source-line-{number}") }
+}
+
+struct Line {
+    range: std::ops::Range<usize>,
+    before: Option<usize>,
+    after: Option<usize>,
+    token: Option<(bool, usize)>,
+}
+
+struct Document {
+    path: String,
+    content: String,
+    diff: bool,
+    lines: Vec<Line>,
+    previous: Rc<[Highlight]>,
+    current: Rc<[Highlight]>,
+}
+
+impl Document {
+    fn new(path: &str, content: &str, diff: bool) -> Self {
+        let mut old = String::new();
+        let mut new = String::new();
+        let mut hunk = None;
+        let mut offset = 0;
+        let mut lines = Vec::new();
+        for (i, raw) in content.split('\n').enumerate() {
+            let value = raw.strip_suffix('\r').unwrap_or(raw);
+            let mut line =
+                Line { range: offset..offset + value.len(), before: None, after: None, token: None };
+            if !diff {
+                line.after = Some(i + 1);
+                line.token = Some((true, offset));
+            } else if value.starts_with("@@") {
+                hunk = super::patch::hunk_header(value).map(|(a, b, _)| (a, b));
+            } else if let Some((before, after)) = &mut hunk {
+                if value.starts_with(['-', ' ']) {
+                    line.before = before.next();
+                    line.token = Some((false, old.len()));
+                    old.push_str(&value[1..]);
+                    old.push('\n');
+                }
+                if value.starts_with(['+', ' ']) {
+                    line.after = after.next();
+                    line.token = Some((true, new.len()));
+                    new.push_str(&value[1..]);
+                    new.push('\n');
                 }
             }
-            (line, side)
-        })
-        .collect();
-    let lang = language(path);
-    let previous = highlight(lang, &old);
-    let current = highlight(lang, &new);
-    let theme = SyntaxTheme::neutral(c.dark);
-    let mut body = stack(key, wrap).padding(6.);
-    for (line, side) in rows {
-        let (fg, bg) = match side {
-            Some(_) if line.starts_with('+') => {
-                (c.status("Finished"), c.status("Finished").alpha(0.1))
-            }
-            Some(_) if line.starts_with('-') => (c.error, c.error.alpha(0.1)),
-            _ if line.starts_with("@@") => (c.action, c.search),
-            _ => (c.text, Color::TRANSPARENT),
-        };
-        let colors = side
-            .map(|(new, start)| {
-                spans(
-                    &theme,
-                    if new { &current } else { &previous },
-                    start,
-                    line.len() - 1,
-                    1,
-                )
-            })
-            .unwrap_or_default();
-        let entry = row()
-            .fill(bg)
-            .px(6.)
-            .child(code_text(line, colors, wrap, fg));
-        body = body.child(if wrap { entry.w_full() } else { entry });
+            offset += raw.len() + 1;
+            lines.push(line);
+        }
+        let lang = language(path);
+        let previous = highlight(lang, &old);
+        let current = highlight(lang, if diff { &new } else { content });
+        Self { path: path.to_owned(), content: content.to_owned(), diff, lines, previous, current }
     }
-    body
+}
+
+/// Build the index and syntax spans once per revision. Only visible rows create text elements.
+pub(crate) fn viewer<S: 'static>(
+    tab_id: u64,
+    project: &crate::work_area::ProjectTab,
+    path: &str,
+    content: &str,
+    diff: bool,
+    c: &ThemeColors,
+    get_mut: fn(&mut S) -> &mut crate::work_area::WorkAreaState,
+) -> El {
+    let wrap = project.wrap_lines;
+    let anchor = if diff { None } else { project.extra.document.line };
+    let restore = project.file_position.get()[1] > 0.;
+    let selected = if diff { project.diff_find.current() } else { project.file_find.current() };
+    let key = if diff { "change-diff-lines" } else { "file-source-lines" };
+    let color = |v: Color| [v.r, v.g, v.b, v.a].map(f32::to_bits);
+    let palette = [c.text, c.muted, c.action, c.error, c.search, c.status("Finished"), c.hover].map(color);
+    let version = (
+        tab_id,
+        path,
+        content,
+        wrap,
+        anchor,
+        selected,
+        c.dark,
+        palette,
+        &project.target,
+        &project.project_title,
+    );
+    rune::memo::memo(key, version, || {
+        let search = if diff { &project.diff_find } else { &project.file_find };
+        let doc = search
+            .document
+            .borrow()
+            .upgrade()
+            .filter(|d| d.content == content && d.path == path && d.diff == diff)
+            .unwrap_or_else(|| Rc::new(Document::new(path, content, diff)));
+        search.document.replace(Rc::downgrade(&doc));
+        let theme = SyntaxTheme::neutral(c.dark);
+        let c = *c;
+        let project_name = project.project_title.clone();
+        let target = project.target.clone();
+        let anchor = anchor.map(|(n, id)| (n.clamp(1, doc.lines.len()), id));
+        let mut body = stack(key, wrap)
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                doc.lines.len(),
+                18.,
+                move |_: &S, i| line_key(diff, i + 1).into(),
+                move |_: &S, i| {
+                    let line = &doc.lines[i];
+                    let path = &doc.path;
+                    let value = &doc.content[line.range.clone()];
+                    let prefix = usize::from(diff);
+                    let colors = line
+                        .token
+                        .map(|(new, start)| {
+                            spans(
+                                &theme,
+                                if new { &doc.current } else { &doc.previous },
+                                start,
+                                value.len() - prefix,
+                                prefix,
+                            )
+                        })
+                        .unwrap_or_default();
+                    let (fg, bg) = if selected.or(anchor.map(|a| a.0)) == Some(i + 1) {
+                        (c.text, c.action.alpha(0.2))
+                    } else if diff && value.starts_with("@@") {
+                        (c.action, c.search)
+                    } else if diff && line.token.is_some() && value.starts_with('+') {
+                        (c.status("Finished"), c.status("Finished").alpha(0.1))
+                    } else if diff && line.token.is_some() && value.starts_with('-') {
+                        (c.error, c.error.alpha(0.1))
+                    } else {
+                        (c.text, Color::TRANSPARENT)
+                    };
+                    let mut entry = row().fill(bg).gap(6.).px(4.);
+                    for (number, side) in
+                        [(line.before, "before"), (line.after, if diff { "after" } else { "source" })]
+                    {
+                        if !diff && side == "before" {
+                            continue;
+                        }
+                        let width = if diff { 38. } else { 46. };
+                        let Some(number) = number else {
+                            entry = entry.child(el().w(width));
+                            continue;
+                        };
+                        let location = format!("{path}:{number}");
+                        let suffix =
+                            if side == "source" { String::new() } else { format!(" ({side} change)") };
+                        let reference = format!("`{location}`{suffix} in {project_name} [{target}]");
+                        entry = entry.child(
+                            gutter(number.to_string(), c.muted)
+                                .align(rune::Align::End)
+                                .w(width)
+                                .h(18.)
+                                .radius(4.)
+                                .key(format!("code-reference-{side}-{number}"))
+                                .role("button")
+                                .label(format!("Reference {location}{suffix} in message"))
+                                .help("Reference line in message")
+                                .cursor(rune::Cursor::Pointer)
+                                .hover_fill(c.hover)
+                                .on_press(move |s: &mut S| get_mut(s).reference(reference.clone())),
+                        );
+                    }
+                    let mut code = code_text(value, colors, wrap, fg);
+                    if let Some((number, id)) = anchor
+                        && number == i + 1
+                    {
+                        code = code.key(format!("file-source-anchor-{id}"));
+                    }
+                    entry = entry.child(code);
+                    if wrap { entry.w_full() } else { entry }
+                },
+            )
+            .virtual_rows_version(diff)
+            .virtual_overscan(0.5, 0.5);
+        if let Some((number, _)) = anchor
+            && !restore
+        {
+            body = body.on_mount(move |_: &mut S, tx| {
+                tx.scroll_center_in_instant("file-viewer-body", line_key(false, number));
+            });
+        }
+        body
+    })
 }

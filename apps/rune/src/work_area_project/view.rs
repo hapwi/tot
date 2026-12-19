@@ -1067,7 +1067,7 @@ fn pull_request_overview<S: 'static>(
         }), pull.tab, c, move |s: &mut S, tab| get_mut(s).set_pull_request_tab(tab_id, tab));
     let content = match pull.tab {
         PullRequestTab::Conversation => conversation(tab_id, pull, pr, avatars, c, narrow, get_mut),
-        PullRequestTab::Files => files(tab_id, pr, c, narrow, get_mut),
+        PullRequestTab::Files => files(tab_id, pull, pr, c, narrow, get_mut),
         PullRequestTab::Checks => checks(pr, c, get_mut),
         PullRequestTab::Commits => commit_list(pr, avatars, c),
     };
@@ -1590,6 +1590,7 @@ fn file_path(path: &str, c: &ThemeColors) -> El {
 
 fn files<S: 'static>(
     tab_id: u64,
+    pull: &PullRequestState,
     pr: &PullRequestDetail,
     c: &ThemeColors,
     narrow: bool,
@@ -1605,8 +1606,26 @@ fn files<S: 'static>(
         .max()
         .unwrap_or(1)
         .max(1);
+    let count = pull.viewed.len();
+    let total = pr.files.len();
+    let progress = if pr.changed_files > total as u64 {
+        format!("{count}/{total} shown viewed · {} files total", pr.changed_files)
+    } else {
+        format!("{count}/{total} viewed")
+    };
+    let header = row().w_full().items_center().flex_wrap().gap(6.)
+        .child(txt(progress, META, c.secondary).grow(1.))
+        .child(chip("pull-hide-viewed", if pull.hide_viewed { "Show all" } else { "Hide viewed" },
+            pull.hide_viewed, c, move |s: &mut S| get_mut(s).toggle_viewed_filter(tab_id)).press_on_return());
+    let body = col().w_full().gap(8.).child(header);
+    if pull.hide_viewed && count == total {
+        return body.child(state_message("pull-all-viewed", "All listed files viewed", c.muted));
+    }
+    let mut first = true;
     let mut list = card(c).key("pull-files").clip_rounded(10.);
     for (index, file) in pr.files.iter().enumerate() {
+        let viewed = pull.viewed.contains(&file.path);
+        if viewed && pull.hide_viewed { continue; }
         let path = file.path.clone();
         let mut line = row()
             .key(format!("pull-file-{index}"))
@@ -1616,13 +1635,15 @@ fn files<S: 'static>(
             .gap(10.)
             .items_center()
             .role("button")
-            .label(format!("Changes to {}", file.path))
+            .press_on_return()
+            .label(format!("Changes to {}{}", file.path, if viewed { ", viewed" } else { "" }))
             .cursor(Cursor::Pointer)
             .focusable(true)
             .hover_fill(c.hover)
             .on_press(move |s: &mut S| {
                 get_mut(s).open_pull_request_file(tab_id, Some(path.clone()))
             })
+            .children(viewed.then(|| txt("✓", LABEL, success(c))))
             .child(file_path(&file.path, c))
             .child(diff_stat(file.additions, file.deletions, c));
         if !narrow {
@@ -1641,12 +1662,13 @@ fn files<S: 'static>(
             );
         }
         line = line.child(txt("›", LABEL, c.muted));
-        if index > 0 {
+        if !first {
             line = line.border_sides([1., 0., 0., 0.], c.edge_soft);
         }
+        first = false;
         list = list.child(line);
     }
-    list
+    body.child(list)
 }
 
 /// One changed file at a time, full height, like the project's Changes view.
@@ -1712,6 +1734,11 @@ fn pull_request_file<S: 'static>(
     if let Some(file) = file {
         title = title.child(diff_stat(file.additions, file.deletions, c));
     }
+    let viewed = pull.viewed.contains(path);
+    nav = nav.flex_wrap().child(chip("pull-toggle-viewed",
+        if viewed { "✓ Viewed" } else if pull.viewed.len() + 1 == pr.files.len() { "Mark viewed" } else { "Viewed & next" },
+        viewed, c, move |s: &mut S| get_mut(s).toggle_file_viewed(tab_id))
+        .press_on_return().help(if viewed { "Mark unviewed" } else { "Mark viewed locally and move to the next unviewed file" }));
     let bar = col()
         .key("pull-file-bar")
         .w_full()

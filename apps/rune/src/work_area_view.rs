@@ -16,6 +16,7 @@ use rune::{
 };
 
 mod chrome;
+mod code_find;
 mod context;
 mod launcher;
 mod simulator;
@@ -929,6 +930,55 @@ fn files_view<S: 'static>(
     }
 }
 
+fn list_filter<S: 'static>(
+    tab_id: u64, p: &ProjectTab, changes: bool, c: &ThemeColors,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let (key, title, list, edit) = if changes {
+        ("changes-filter", "Filter changed paths", "changes-list", &p.change_filter)
+    } else {
+        ("files-filter", "Filter this folder", "files-list", &p.file_filter)
+    };
+    let input = text_input(edit, BODY).key(key).label(title).placeholder(title, c.muted)
+        .grow(1.).min_w(0.).color(c.text).py(5.)
+        .on_edit(move |s: &mut S| {
+            let p = get_mut(s).project_tab_mut(tab_id).expect("visible project");
+            if changes { &mut p.change_filter } else { &mut p.file_filter }
+        })
+        .on_input_change(move |_: &mut S, tx| tx.scroll_to_instant(list, 0., 0.))
+        .on_input_key(move |s: &mut S, ev, tx| {
+            if ev.key != Key::Enter || tx.key_repeat() { return false; }
+            let wa = get_mut(s);
+            let Some(p) = wa.project_tab_mut(tab_id) else { return false };
+            if changes {
+                let q = p.change_filter.text.trim().to_lowercase();
+                if let Some(ch) = p.changes_files.iter().find(|f| f.path.to_lowercase().contains(&q)) {
+                    let path = ch.path.clone();
+                    wa.select_change(tab_id, &path);
+                }
+            } else {
+                let q = p.file_filter.text.trim().to_lowercase();
+                if let Some(entry) = p.entries.iter().find(|e| e.name.to_lowercase().contains(&q)) {
+                    let path = entry.path.clone();
+                    if entry.kind == "directory" { wa.load_files(tab_id, &path); }
+                    else { wa.open_file(tab_id, &path); }
+                }
+            }
+            true
+        });
+    row().w_full().items_center().gap(6.).px(10.).py(3.)
+        .border_sides([0.,0.,1.,0.], c.edge_soft)
+        .child(icon(&icons::SEARCH, 13.).color(c.muted)).child(input)
+        .children((!edit.text.is_empty()).then(|| viewer_action("clear-list-filter", "Clear filter", &icons::CLEAR, false, c,
+            move |s: &mut S, tx| {
+                if let Some(p) = get_mut(s).project_tab_mut(tab_id) {
+                    if changes { p.change_filter = Default::default(); }
+                    else { p.file_filter = Default::default(); }
+                }
+                tx.focus_when_shown(key, false);
+            })))
+}
+
 fn files_list_pane<S: 'static>(
     tab_id: u64,
     p: &ProjectTab,
@@ -1014,67 +1064,82 @@ fn files_list_pane<S: 'static>(
     } else if p.entries.is_empty() {
         list = list.child(el().padding(12.).child(txt("This directory is empty.", BODY, c.muted)));
     } else {
-        for entry in &p.entries {
-            let is_dir = entry.kind == "directory";
-            let selected = p.selected_file.as_deref() == Some(entry.path.as_str());
-            let target_path = entry.path.clone();
-            let mut item = row()
-                .key(format!("file-entry-{}", entry.path))
-                .w_full()
-                .min_h(30.)
-                .px(8.)
-                .gap(7.)
-                .items_center()
-                .radius(6.)
-                .role("button")
-                .label(&entry.name)
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .focus_selected(selected)
-                .focus_ring(1., 0., c.secondary)
-                .on_press(move |s: &mut S| {
-                    let wa = get_mut(s);
-                    if is_dir {
-                        wa.load_files(tab_id, &target_path);
-                    } else {
-                        wa.open_file(tab_id, &target_path);
-                    }
-                })
-                .child(icon(
-                    if is_dir { &ICON_FOLDER } else { &ICON_FILE },
-                    13.,
-                ).color(if is_dir { c.action } else { c.muted }))
-                .child(
-                    txt(&entry.name, BODY, if selected { c.text } else { c.secondary })
-                        .truncate_middle()
-                        .help(entry.name.clone())
-                        .grow(1.)
-                        .min_w(0.),
-                );
-            if !is_dir {
-                let key_path = entry.path.clone();
-                let mouse_path = key_path.clone();
-                item = item
-                    .on_key(move |s: &mut S, event, tx| {
-                        if event.key != Key::Enter || !(event.mods.cmd || event.mods.ctrl) {
-                            return false;
-                        }
-                        if !tx.key_repeat() {
-                            get_mut(s).open_file_tab(tab_id, &key_path);
-                        }
-                        true
-                    })
-                    .on_middle_press(move |s: &mut S, _| {
-                        get_mut(s).open_file_tab(tab_id, &mouse_path);
-                    });
-            }
-            item = if selected {
-                item.fill(c.active)
-            } else {
-                item.hover_fill(c.hover)
-            };
-            list = list.child(item);
+        let query = p.file_filter.text.trim().to_lowercase();
+        let entries = if query.is_empty() { p.entries.clone() } else {
+            p.entries.iter().filter(|entry| entry.name.to_lowercase().contains(&query)).cloned().collect()
+        };
+        if entries.is_empty() {
+            list = list.child(txt("No matching entries", BODY, c.muted).padding(10.));
         }
+        let keys = entries.clone();
+        let selected_file = p.selected_file.clone();
+        let colors = *c;
+        let rows = col().w_full().gap(2.).growth(rune::GrowthSpec::default())
+            .virtual_rows(entries.len(), 30., move |_: &S, i| format!("file-entry-{}", keys[i].path).into(),
+                move |_: &S, i| {
+                    let c = &colors;
+                    let entry = &entries[i];
+                    let is_dir = entry.kind == "directory";
+                    let selected = selected_file.as_deref() == Some(entry.path.as_str());
+                    let target_path = entry.path.clone();
+                    let mut item = row()
+                        .key(format!("file-entry-{}", entry.path))
+                        .w_full()
+                        .min_h(30.)
+                        .px(8.)
+                        .gap(7.)
+                        .items_center()
+                        .radius(6.)
+                        .role("button")
+                        .label(&entry.name)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .focus_selected(selected)
+                        .focus_ring(1., 0., c.secondary)
+                        .on_press(move |s: &mut S| {
+                            let wa = get_mut(s);
+                            if is_dir {
+                                wa.load_files(tab_id, &target_path);
+                            } else {
+                                wa.open_file(tab_id, &target_path);
+                            }
+                        })
+                        .child(icon(
+                            if is_dir { &ICON_FOLDER } else { &ICON_FILE },
+                            13.,
+                        ).color(if is_dir { c.action } else { c.muted }))
+                        .child(
+                            txt(&entry.name, BODY, if selected { c.text } else { c.secondary })
+                                .truncate_middle()
+                                .help(entry.name.clone())
+                                .grow(1.)
+                                .min_w(0.),
+                        );
+                    if !is_dir {
+                        let key_path = entry.path.clone();
+                        let mouse_path = key_path.clone();
+                        item = item
+                            .on_key(move |s: &mut S, event, tx| {
+                                if event.key != Key::Enter || !(event.mods.cmd || event.mods.ctrl) {
+                                    return false;
+                                }
+                                if !tx.key_repeat() {
+                                    get_mut(s).open_file_tab(tab_id, &key_path);
+                                }
+                                true
+                            })
+                            .on_middle_press(move |s: &mut S, _| {
+                                get_mut(s).open_file_tab(tab_id, &mouse_path);
+                            });
+                    }
+                    item = if selected {
+                        item.fill(c.active)
+                    } else {
+                        item.hover_fill(c.hover)
+                    };
+                    item
+                });
+        list = list.child(rows);
         if p.entries_truncated {
             list = list.child(
                 el().px(8.)
@@ -1090,7 +1155,19 @@ fn files_list_pane<S: 'static>(
         .min_w(0.)
         .min_h(0.)
         .child(crumbs)
+        .children((p.entries.len() > 8 || !p.file_filter.text.is_empty()).then(|| list_filter(tab_id, p, false, c, get_mut)))
         .child(list)
+}
+
+// A tab owns its scroll position. Switching files must not inherit the previous viewport.
+fn reading_position<S: 'static>(
+    body: El, key: &'static str, position: &std::rc::Rc<std::cell::Cell<[f32; 2]>>,
+) -> El {
+    let [x, y] = position.get();
+    let saved = position.clone();
+    body.key(key)
+        .on_scroll_offset(move |pos| saved.set(pos.offset))
+        .on_mount(move |_: &mut S, tx| tx.scroll_to_instant(key, x, y))
 }
 
 fn file_viewer_pane<S: 'static>(
@@ -1146,17 +1223,21 @@ fn file_viewer_pane<S: 'static>(
             move |s: &mut S, _| get_mut(s).open_file_tab(tab_id, &path)));
     }
     actions = actions.child(reference_action("file-reference", selected_path, &p.project_title, c, get_mut));
-    if let Some(content) = p.file_content.as_ref().and_then(|file| file.text.clone()) {
+    if p.file_content.as_ref().is_some_and(|file| file.text.is_some()) {
+        actions = actions.child(viewer_action("file-find", "Find in source or go to line", &icons::SEARCH, p.file_find.open, c,
+            move |s: &mut S, tx| { get_mut(s).find_code(false, tx); }));
         actions = actions.child(viewer_action("file-copy", "Copy file", &ICON_COPY, false, c,
-            move |_: &mut S, tx| tx.copy(content.clone())));
+            move |s: &mut S, tx| {
+                if let Some(file) = get_mut(s).project_tab_mut(tab_id).and_then(|p| p.file_content.as_ref())
+                    && let Some(content) = &file.text { tx.copy(content.clone()); }
+            }));
     }
     let reload_path = selected_path.clone();
     actions = actions.child(viewer_action("file-viewer-refresh", "Refresh file", &ICON_REFRESH, false, c,
         move |s: &mut S, _| get_mut(s).open_file(tab_id, &reload_path)));
     let header = header.child(actions);
 
-    let body = col()
-        .key("file-viewer-body")
+    let body = reading_position::<S>(col(), "file-viewer-body", &p.file_position)
         .w_full()
         .grow(1.)
         .min_w(0.)
@@ -1206,8 +1287,8 @@ fn file_viewer_pane<S: 'static>(
                             .w_full(),
                     );
                 } else {
-                    body = body.child(code::source::<S>(
-                        selected_path, text_body, p.wrap_lines, p.extra.document.line, c,
+                    body = body.child(code::viewer(
+                        tab_id, p, selected_path, text_body, false, c, get_mut,
                     ));
                 }
             }
@@ -1245,12 +1326,13 @@ fn file_viewer_pane<S: 'static>(
         }
     }
 
-    col()
+    col().key(format!("source-view/{tab_id}/{}/{selected_path}", p.target))
         .w_full()
         .h_full()
         .min_w(0.)
         .min_h(0.)
         .child(header)
+        .children(p.file_find.open.then(|| code_find::bar(tab_id, &p.file_find, false, c, get_mut)))
         .child(body)
 }
 
@@ -1291,14 +1373,18 @@ fn changes_view<S: 'static>(
                 move |s: &mut S, _| get_mut(s).open_change_file(tab_id, &path)));
         }
         actions = actions.child(reference_action("diff-reference", path, &p.project_title, c, get_mut));
-        if let Some(diff) = &p.change_diff {
+        if p.change_diff.is_some() {
             let label = if p.wrap_lines { "Turn line wrap off" } else { "Turn line wrap on" };
-            let diff = diff.clone();
+
             actions = actions
                 .child(viewer_action("diff-toggle-wrap", label, &ICON_WRAP, p.wrap_lines, c,
                     move |s: &mut S, _| get_mut(s).toggle_wrap(tab_id)))
                 .child(viewer_action("diff-copy", "Copy diff", &ICON_COPY, false, c,
-                    move |_: &mut S, tx| tx.copy(diff.clone())));
+                    move |s: &mut S, tx| {
+                        if let Some(diff) = get_mut(s).project_tab_mut(tab_id).and_then(|p| p.change_diff.as_ref()) {
+                            tx.copy(diff.clone());
+                        }
+                    }));
         }
     }
     actions = actions.child(viewer_action("changes-refresh", "Refresh changes", &ICON_REFRESH, false, c,
@@ -1363,55 +1449,76 @@ fn changes_list_pane<S: 'static>(
     } else if p.changes_files.is_empty() {
         list = list.child(el().padding(12.).child(txt("No changes found.", BODY, c.muted)));
     } else {
-        for ch in &p.changes_files {
-            let selected = p.selected_change.as_deref() == Some(ch.path.as_str());
-            let (badge, badge_color) = match ch.status.as_str() {
-                "added" => ("A", c.status("Finished")),
-                "deleted" => ("D", c.status("Failed")),
-                "renamed" | "copied" => ("R", c.action),
-                "untracked" => ("U", c.waiting),
-                "conflicted" => ("!", c.status("Failed")),
-                _ => ("M", c.secondary),
-            };
-            let path = ch.path.clone();
-            let mut item = row()
-                .key(format!("change-entry-{}", ch.path))
-                .w_full()
-                .min_h(32.)
-                .px(8.)
-                .gap(6.)
-                .items_center()
-                .radius(6.)
-                .role("button")
-                .label(&ch.path)
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .on_press(move |s: &mut S| get_mut(s).select_change(tab_id, &path))
-                .child(
-                    el().min_w(16.)
-                        .center()
-                        .child(txt(badge, BADGE, badge_color)),
-                )
-                .child(
-                    txt(&ch.path, BODY, if selected { c.text } else { c.secondary })
-                        .key(format!("change-path-{}", ch.path))
-                        .truncate_middle()
-                        .help(ch.path.clone())
-                        .grow(1.)
-                        .min_w(0.),
-                );
-            if let (Some(a), Some(d)) = (ch.additions, ch.deletions) {
-                item = item.child(change_counts(a, d, c));
-            }
-            item = if selected {
-                item.fill(c.active)
-            } else {
-                item.hover_fill(c.hover)
-            };
-            list = list.child(item);
+        let query = p.change_filter.text.trim().to_lowercase();
+        let files = if query.is_empty() { p.changes_files.clone() } else {
+            p.changes_files.iter().filter(|file| file.path.to_lowercase().contains(&query)).cloned().collect()
+        };
+        if files.is_empty() {
+            list = list.child(txt("No matching changes", BODY, c.muted).padding(10.));
+        }
+        let keys = files.clone();
+        let selected_change = p.selected_change.clone();
+        let colors = *c;
+        let rows = col().w_full().gap(2.).growth(rune::GrowthSpec::default())
+            .virtual_rows(files.len(), 32., move |_: &S, i| format!("change-entry-{}", keys[i].path).into(),
+                move |_: &S, i| {
+                    let c = &colors;
+                    let ch = &files[i];
+                    let selected = selected_change.as_deref() == Some(ch.path.as_str());
+                    let (badge, badge_color) = match ch.status.as_str() {
+                        "added" => ("A", c.status("Finished")),
+                        "deleted" => ("D", c.status("Failed")),
+                        "renamed" | "copied" => ("R", c.action),
+                        "untracked" => ("U", c.waiting),
+                        "conflicted" => ("!", c.status("Failed")),
+                        _ => ("M", c.secondary),
+                    };
+                    let path = ch.path.clone();
+                    let mut item = row()
+                        .key(format!("change-entry-{}", ch.path))
+                        .w_full()
+                        .min_h(32.)
+                        .px(8.)
+                        .gap(6.)
+                        .items_center()
+                        .radius(6.)
+                        .role("button")
+                        .label(&ch.path)
+                        .cursor(Cursor::Pointer)
+                        .focusable(true).press_on_return().focus_fill(c.hover)
+                        .on_press(move |s: &mut S| get_mut(s).select_change(tab_id, &path))
+                        .child(
+                            el().min_w(16.)
+                                .center()
+                                .child(txt(badge, BADGE, badge_color)),
+                        )
+                        .child(
+                            txt(&ch.path, BODY, if selected { c.text } else { c.secondary })
+                                .key(format!("change-path-{}", ch.path))
+                                .truncate_middle()
+                                .help(ch.path.clone())
+                                .grow(1.)
+                                .min_w(0.),
+                        );
+                    if let (Some(a), Some(d)) = (ch.additions, ch.deletions) {
+                        item = item.child(change_counts(a, d, c));
+                    }
+                    item = if selected {
+                        item.fill(c.active)
+                    } else {
+                        item.hover_fill(c.hover)
+                    };
+                    item
+                });
+        list = list.child(rows);
+        if p.changes_truncated {
+            list = list.child(txt("The host returned a partial file list.", META, c.waiting).padding(8.));
         }
     }
-    list
+    col().w_full().h_full().min_h(0.)
+        .children((p.changes_files.len() > 8 || !p.change_filter.text.is_empty())
+            .then(|| list_filter(tab_id, p, true, c, get_mut)))
+        .child(list.shrink())
 }
 
 /// A file's added and removed line counts, green and red, kept whole beside a truncating path.
@@ -1467,6 +1574,31 @@ fn diff_viewer_pane<S: 'static>(
     {
         title = title.child(change_counts(a, d, c));
     }
+    if p.changes_files.len() > 1 {
+        let query = p.change_filter.text.trim().to_lowercase();
+        let paths = p.changes_files.iter().filter(|ch| query.is_empty() || ch.path.to_lowercase().contains(&query))
+            .map(|ch| &ch.path).collect::<Vec<_>>();
+        if let Some(at) = paths.iter().position(|p| *p == path) {
+            for (key, title_text, glyph, index) in [
+                ("diff-previous", "Previous changed file", &icons::CHEVRON_LEFT, at.checked_sub(1)),
+                ("diff-next", "Next changed file", &icons::CHEVRON_RIGHT, Some(at+1)),
+            ] {
+                let target = index.and_then(|i| paths.get(i)).map(|p| (*p).clone());
+                let disabled = target.is_none();
+                title = title.child(viewer_action(key, title_text, glyph, false, c,
+                    move |s: &mut S, tx| {
+                        if let Some(path) = &target {
+                            get_mut(s).select_change(tab_id, path);
+                            tx.scroll_into_view_in("changes-list", format!("change-entry-{path}"));
+                        }
+                    }).disabled(disabled).press_on_return());
+            }
+        }
+    }
+    if p.change_diff.is_some() {
+        title = title.child(viewer_action("diff-find", "Find in diff", &icons::SEARCH, p.diff_find.open, c,
+            move |s: &mut S, tx| { get_mut(s).find_code(false, tx); }));
+    }
     let header = col()
         .key("diff-viewer-header")
         .w_full()
@@ -1475,8 +1607,7 @@ fn diff_viewer_pane<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(title);
 
-    let body = col()
-        .key("diff-viewer-body")
+    let body = reading_position::<S>(col(), "diff-viewer-body", &p.diff_position)
         .w_full()
         .grow(1.)
         .min_w(0.)
@@ -1485,7 +1616,7 @@ fn diff_viewer_pane<S: 'static>(
         .gap(1.);
     let mut body = if p.wrap_lines { body.scroll(ScrollSpec::default()) } else { body.scroll_xy() };
 
-    if p.diff_loading {
+    if p.diff_loading && p.change_diff.is_none() {
         body = body.child(txt("Loading diff…", BODY, c.muted));
     } else if let Some(err) = &p.diff_error {
         body = body.child(txt(err, BODY, c.status("Failed")));
@@ -1495,16 +1626,17 @@ fn diff_viewer_pane<S: 'static>(
         if diff.trim().is_empty() {
             body = body.child(txt("No textual diff for this file.", BODY, c.muted));
         } else {
-            body = body.child(code::diff(path, diff, p.wrap_lines, "change-diff-lines", c));
+            body = body.child(code::viewer(tab_id, p, path, diff, true, c, get_mut));
         }
     }
 
-    col()
+    col().key(format!("patch-view/{tab_id}/{}/{path}", p.target))
         .w_full()
         .h_full()
         .min_w(0.)
         .min_h(0.)
         .child(header)
+        .children(p.diff_find.open.then(|| code_find::bar(tab_id, &p.diff_find, true, c, get_mut)))
         .child(body)
 }
 

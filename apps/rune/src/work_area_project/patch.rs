@@ -377,7 +377,7 @@ impl Review {
     }
 }
 
-fn hunk_header(line: &str) -> Option<(Range<usize>, Range<usize>, &str)> {
+pub(super) fn hunk_header(line: &str) -> Option<(Range<usize>, Range<usize>, &str)> {
     let (ranges, heading) = line.strip_prefix("@@ -")?.split_once(" @@")?;
     let heading = if heading.is_empty() {
         heading

@@ -7699,3 +7699,32 @@ fn generated_attachment_waits_for_its_exact_run_and_the_sibling_text() {
     assert!(page.messages[0].attachment_run_pending);
     assert_eq!(page.messages[0].thread_run(), Some(("worker", "run")));
 }
+
+#[test]
+fn chat_find_reveals_loaded_matches_and_preserves_the_draft() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.history_loaded = true;
+    s.transcript_windowed = Some(true);
+    s.editor = TextEdit::new("draft");
+    s.messages = serde_json::from_value(json!((0..80).map(|i| json!({
+        "id":format!("find-{i}"), "role":"assistant",
+        "text":if i == 4 || i == 62 { format!("Needle {i}") } else { format!("Other {i}") }
+    })).collect::<Vec<_>>())).unwrap();
+    let mut rt = Runtime::new(s, view, (1100., 735.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    settle(&mut rt);
+    rt.key(chord('f'));
+    settle(&mut rt);
+    rt.key(KeyEvent { key: Key::Text("needle".into()), mods: Default::default() });
+    settle(&mut rt);
+    assert_eq!(rt.state.chat_find.current.as_deref(), Some("entry/find-62"));
+    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    settle(&mut rt);
+    assert_eq!(rt.state.chat_find.current.as_deref(), Some("entry/find-4"));
+    let y = find(&rt, "entry/find-4").unwrap()[1];
+    assert!((0. ..735.).contains(&y), "offscreen result at {y}");
+    rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+    settle(&mut rt);
+    assert!(!rt.state.chat_find.open);
+    assert_eq!(rt.state.editor.text, "draft");
+}
