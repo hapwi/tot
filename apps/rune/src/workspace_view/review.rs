@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const REFRESH_OPEN: Duration = Duration::from_secs(60);
 const REFRESH_CLOSED: Duration = Duration::from_secs(300);
+const CHAT_PR_FRESHNESS: Duration = Duration::from_secs(330);
 const BODY_LINES: usize = 14;
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
@@ -122,6 +123,8 @@ pub(crate) struct Queue {
     waiting: usize,
     #[serde(default)]
     errors: Vec<Problem>,
+    #[serde(default, rename = "chatPullRequests")]
+    chat_pull_requests: Vec<pull_request_links::Observation>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -230,6 +233,7 @@ enum Done {
 pub(crate) struct Panel {
     queue: Option<Queue>,
     loaded_at: Option<Instant>,
+    chat_pr_at: Option<Instant>,
     list_error: Option<String>,
     list_job: Latest<Result<Queue, String>>,
     pub(crate) filter: Filter,
@@ -253,6 +257,12 @@ impl Panel {
     /// Pull requests waiting for a decision, for the sidebar count.
     pub(crate) fn waiting(&self) -> usize { self.queue.as_ref().map_or(0, |q| q.waiting) }
 
+    pub(super) fn chat_pr_snapshot(&self) -> Option<(Instant, &[pull_request_links::Observation])> {
+        let at = self.chat_pr_at.filter(|at| at.elapsed() < CHAT_PR_FRESHNESS)?;
+        let rows = &self.queue.as_ref()?.chat_pull_requests;
+        (!rows.is_empty()).then_some((at, rows.as_slice()))
+    }
+
     /// Steps back one layer: the image, the feedback box, then (narrow) the selection.
     pub(crate) fn back(&mut self, narrow: bool) -> bool {
         if self.viewer.take().is_some() { return true; }
@@ -275,12 +285,19 @@ impl Panel {
     #[cfg(test)]
     pub(crate) fn load_for_test(&mut self, queue: Value, detail: Option<Value>) {
         self.queue = Some(serde_json::from_value(queue).unwrap());
-        self.loaded_at = Some(Instant::now());
+        let at = Instant::now();
+        self.loaded_at = Some(at);
+        self.chat_pr_at = Some(at);
         if let Some(detail) = detail {
             let detail: Detail = serde_json::from_value(detail).unwrap();
             self.selected = Some(detail.item.key.clone());
             self.detail = Some(detail);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn age_chat_prs_for_test(&mut self) {
+        self.chat_pr_at = Some(Instant::now() - CHAT_PR_FRESHNESS);
     }
 }
 
@@ -319,8 +336,12 @@ pub(crate) fn poll(s: &mut State) -> bool {
             Ok(queue) => {
                 s.review.list_error = None;
                 s.review.queue = Some(queue);
+                s.review.chat_pr_at = s.review.loaded_at;
             }
-            Err(error) => s.review.list_error = Some(error),
+            Err(error) => {
+                s.review.list_error = Some(error);
+                s.review.chat_pr_at = None;
+            }
         }
     }
     if let Some(result) = s.review.detail_job.take() {
@@ -347,6 +368,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 }
                 s.review.notice = Some((true, if draft { "Cleared. This draft will appear when ready." } else { "Moved back to review." }.into()));
                 s.review.loaded_at = None;
+                s.review.chat_pr_at = None;
             }
             Ok(Done::Approved(key, message) | Done::Sent(key, message)) => {
                 s.review.compose = None;
@@ -357,6 +379,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                     load_detail(s, pr);
                 }
                 s.review.loaded_at = None;
+                s.review.chat_pr_at = None;
             }
             Err(error) => s.review.notice = Some((false, error)),
         }
@@ -367,6 +390,10 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     if let Some(result) = s.review.save_job.take() {
         s.review.notice = Some(match result { Ok(name) => (true, format!("Saved {name}.")), Err(e) => (false, e) });
+        changed = true;
+    }
+    if s.review.chat_pr_at.is_some_and(|at| at.elapsed() >= CHAT_PR_FRESHNESS) {
+        s.review.chat_pr_at = None;
         changed = true;
     }
     let due = if s.show_review { REFRESH_OPEN } else { REFRESH_CLOSED };

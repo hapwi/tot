@@ -2195,7 +2195,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift {
         let from_persona_directory = s.show_personas;
+        let from_group = workspace_view::group_chat::back_origin(s);
         let handled = s.back();
+        if handled && let Some(origin) = from_group {
+            workspace_view::group_chat::restore_back_focus(s, origin, tx);
+        }
         if handled && !from_persona_directory && s.show_personas
             && let Page::Persona { id, .. } = &s.page {
             tx.focus_when_shown(format!("persona/{id}"), tx.by_keys());

@@ -33,7 +33,11 @@ type PullRequest = {
   updatedAt: string;
   closedAt?: string | null;
   mergedAt?: string | null;
+  observedAt?: number;
+  checksState?: "passing" | "failing" | "pending";
 };
+
+type ListOptions = { maxBytes?: number; includeObservation?: boolean };
 
 export type ProjectPullRequestListPage = {
   entries: PullRequest[];
@@ -50,7 +54,7 @@ export async function readRegisteredProjectPullRequests(
   rpc: Pick<T3ChatClient, "projectSnapshot" | "runtime" | "request">,
   input: Record<string, unknown>,
   assertCurrent = () => {},
-  options: { maxBytes?: number } = {},
+  options: ListOptions = {},
 ) {
   const runtime = rpc.runtime();
   const projects = await rpc.projectSnapshot();
@@ -132,7 +136,7 @@ export async function readProjectPullRequests(
   input: Record<string, unknown>,
   read: (input: ProjectPullRequestListInput) => Promise<ProjectPullRequestListPage>,
   /** The model's tools keep pages small; the Review page reads the whole list. */
-  { maxBytes = 23_000 }: { maxBytes?: number } = {},
+  { maxBytes = 23_000, includeObservation = false }: ListOptions = {},
 ) {
   const mergedBetween = readWindow(input.mergedBetween);
   const state = input.state ?? (mergedBetween ? "merged" : "open");
@@ -196,6 +200,8 @@ export async function readProjectPullRequests(
       headBranch,
       updatedAt,
       mergedAt,
+      observedAt,
+      checksState,
     } of page.entries) {
       next.set(`${host}/${repository.toLowerCase()}#${number}`, {
         host,
@@ -211,6 +217,8 @@ export async function readProjectPullRequests(
         headBranch,
         updatedAt,
         mergedAt,
+        ...(includeObservation && observedAt !== undefined ? { observedAt } : {}),
+        ...(includeObservation && checksState !== undefined ? { checksState } : {}),
       });
     }
     if (Buffer.byteLength(JSON.stringify([...next.values()])) > maxBytes) {

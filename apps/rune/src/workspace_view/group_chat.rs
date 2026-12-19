@@ -614,13 +614,48 @@ fn room_list(s: &State, c: &Colors) -> El {
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list))
 }
 
+pub(crate) struct BackOrigin {
+    details: bool,
+    room: Option<String>,
+}
+
+pub(crate) fn back_origin(s: &State) -> Option<BackOrigin> {
+    s.show_groups.then(|| BackOrigin {
+        details: s.group_chat.details,
+        room: s.group_chat.room.clone(),
+    })
+}
+
+fn room_list_return_key(s: &State, id: &str) -> String {
+    match s.catalog.groups.iter().find(|room| room.id == id) {
+        Some(room) if !room.closed || s.group_chat.show_closed => format!("group/{id}"),
+        Some(_) => "group-closed".into(),
+        None => "group-new".into(),
+    }
+}
+
+pub(crate) fn restore_back_focus(s: &State, origin: BackOrigin, tx: &mut Tx) {
+    let key = if !s.show_groups {
+        if s.embedded { "open-channels" }
+        else if s.narrow.get() || s.rail_hidden { "sidebar-toggle" }
+        else { "open-groups" }.into()
+    } else if origin.details && !s.group_chat.details && origin.room == s.group_chat.room {
+        "group-details".into()
+    } else if let Some(id) = origin.room.filter(|_| s.group_chat.room.is_none()) {
+        room_list_return_key(s, &id)
+    } else {
+        return;
+    };
+    tx.focus_when_shown(key, tx.by_keys());
+}
+
 fn back_button(c: &Colors, touch: bool) -> El {
     back_control("group-back", "Chats", "Back to chats", if touch { 44. } else { WORKER_BACK_H }, c)
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
             let room = s.group_chat.room.clone();
             s.group_chat.back();
             let focus = room.filter(|_| s.group_chat.room.is_none())
-                .map_or_else(|| "group-new".into(), |id| format!("group/{id}"));
+                .map_or_else(|| "group-new".into(), |id| room_list_return_key(s, &id));
             tx.focus_when_shown(focus, tx.by_keys());
         })
 }
@@ -1506,9 +1541,21 @@ mod tests {
             assert!(find(&rt, "group-details-panel").is_none());
             assert!(find(&rt, "group-room").is_some());
             assert_eq!(rt.state.group_chat.draft.text, "Keep this draft.");
+            assert_eq!(rt.presented_focus_key(), Some("group-details"));
+
+            rt.on_key = Some(on_key);
+            let escape = |rt: &mut Runtime<super::State>| {
+                rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+                settle(rt);
+            };
+            press(&mut rt, "group-details");
+            settle(&mut rt);
+            escape(&mut rt);
+            assert!(find(&rt, "group-details-panel").is_none());
+            assert_eq!(rt.presented_focus_key(), Some("group-details"));
             if width < 760. {
-                press(&mut rt, "group-back");
-                settle(&mut rt);
+                escape(&mut rt);
+                assert_eq!(rt.presented_focus_key(), Some("group/g1"));
                 press(&mut rt, "group/g1");
                 settle(&mut rt);
                 assert_eq!(rt.state.group_chat.draft.text, "Keep this draft.");

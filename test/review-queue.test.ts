@@ -19,7 +19,8 @@ function detail(overrides: Partial<Detail> = {}): Detail {
   };
 }
 
-function queue(t: test.TestContext, current: { detail: Detail }) {
+function queue(t: test.TestContext, current: { detail: Detail },
+  entries: Awaited<ReturnType<ConstructorParameters<typeof ReviewQueue>[0]["list"]>>["entries"] = []) {
   const directory = mkdtempSync(join(tmpdir(), "tot-review-"));
   const store = new Store(directory);
   t.after(() => {
@@ -29,6 +30,7 @@ function queue(t: test.TestContext, current: { detail: Detail }) {
   const actions: string[] = [];
   const sent: { id: string; text: string; sourceId: string }[] = [];
   const comments: string[] = [];
+  const detailReads: Ref[] = [];
   const proofDir = join(directory, "proof");
   mkdirSync(proofDir);
   const review = new ReviewQueue({
@@ -36,9 +38,10 @@ function queue(t: test.TestContext, current: { detail: Detail }) {
     async list() {
       const d = current.detail;
       return { entries: [{ host: "github.com", repository: d.repository, projectId: d.projectId, projectTitle: d.projectTitle,
-        number: d.number, title: d.title, url: d.url, state: d.state, isDraft: d.isDraft, updatedAt: d.updatedAt }], errors: [] };
+        number: d.number, title: d.title, url: d.url, state: d.state, isDraft: d.isDraft, updatedAt: d.updatedAt,
+        observedAt: d.observedAt }, ...entries], errors: [] };
     },
-    async detail() { return current.detail; },
+    async detail(ref) { detailReads.push(ref); return current.detail; },
     async action(_ref, action, options) {
       actions.push(options?.mergeMethod ? `${action}:${options.mergeMethod}` : action);
       if (action === "merge") current.detail = { ...current.detail, state: "merged" };
@@ -50,8 +53,54 @@ function queue(t: test.TestContext, current: { detail: Detail }) {
     proofDirectories: [proofDir],
     changed() {},
   });
-  return { review, store, actions, sent, comments, proofDir };
+  return { review, store, actions, sent, comments, proofDir, detailReads };
 }
+
+test("chat link observations include exact registered draft and terminal PRs without extra details", async (t) => {
+  const at = Date.now() - 1000;
+  const current = { detail: detail({ observedAt: at, checks: [{ name: "ci", status: "failure" }] }) };
+  const entry = (number: number) => ({ ...REF, host: "github.com", number, title: `PR ${number}`, projectTitle: "App",
+    url: `https://github.com/me/app/pull/${number}`, updatedAt: current.detail.updatedAt,
+    observedAt: at, isDraft: false, state: "closed" });
+  const { review, detailReads } = queue(t, current, [
+    { ...entry(8), state: "open", isDraft: true, checksState: "failing" },
+    { ...entry(9), state: "merged" },
+    entry(10),
+    { ...entry(11), observedAt: at - 121_000 },
+    { ...entry(12), observedAt: undefined },
+    { ...entry(13), observedAt: at + 60_000 },
+    { ...entry(14), url: "https://github.com/another/app/pull/14" },
+    { ...entry(15), host: "origin.cursor.com" },
+  ]);
+  const result = await review.list();
+  assert.deepEqual(result.items.map(i => i.ref.number), [7]);
+  assert.equal(result.waiting, 1);
+  assert.deepEqual(detailReads, [REF]);
+  assert.deepEqual(result.chatPullRequests.map(pr => [pr.number, pr.state, pr.isDraft, pr.checksFailing, pr.failedChecks, pr.observedAt]), [
+    [7, "open", false, true, 1, at], [8, "open", true, true, undefined, at],
+    [9, "merged", false, undefined, undefined, at], [10, "closed", false, undefined, undefined, at],
+  ]);
+});
+
+test("chat link observations favor live work, stay bounded, and ignore incoherent check detail", async (t) => {
+  const at = Date.now() - 1000;
+  const current = { detail: detail({ observedAt: at, checks: [{ name: "old CI", status: "failure" }] }) };
+  const entry = (number: number) => ({ ...REF, host: "github.com", number, title: `PR ${number}`, projectId: "p2", projectTitle: "Another checkout",
+    url: `https://github.com/me/app/pull/${number}`, updatedAt: "2026-12-17T00:00:00Z", observedAt: at, isDraft: true, state: "open" });
+  const { review, detailReads } = queue(t, current, [
+    { ...entry(8), isDraft: false },
+    { ...entry(9), state: "closed", isDraft: false, updatedAt: "2026-12-18T00:00:00Z" },
+    ...Array.from({ length: 240 }, (_, i) => entry(i + 10)),
+  ]);
+  const result = await review.list();
+  assert.equal(result.chatPullRequests.length, 240);
+  assert.ok(result.chatPullRequests.every(pr => pr.state === "open"));
+  const eight = result.chatPullRequests.find(pr => pr.number === 8);
+  assert.equal(eight?.projectId, "p2");
+  assert.equal(eight?.checksFailing, undefined);
+  assert.equal(eight?.failedChecks, undefined);
+  assert.deepEqual(detailReads.map(ref => ref.number), [8, 7]);
+});
 
 test("status follows the decision only while the head it was made on is current", () => {
   assert.equal(reviewStatus({ state: "open", headSha: "a" }), "needs-review");
