@@ -6,14 +6,14 @@ use std::time::{Duration, Instant};
 
 pub(crate) const ICON_TERMINAL: rune::Icon = crate::hugeicons::TERMINAL;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Inventory {
     terminals: Vec<Terminal>,
     can_stop: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct TerminalCount {
     running_count: usize,
@@ -21,7 +21,7 @@ struct TerminalCount {
 
 type TerminalId = (String, String);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct TerminalOutput {
     status: String,
@@ -29,7 +29,7 @@ struct TerminalOutput {
     output: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Terminal {
     thread_id: String,
@@ -71,6 +71,8 @@ pub(crate) struct TerminalsMenu {
     selected: Option<TerminalId>,
     output: Option<Result<TerminalOutput, String>>,
     output_checked: Option<Instant>,
+    frozen: bool,
+    filter: rune::TextEdit,
     read_output: Latest<(TerminalId, Result<TerminalOutput, String>)>,
 }
 
@@ -91,6 +93,8 @@ impl TerminalsMenu {
     ) {
         self.selected = (self.selected.as_ref() != Some(&id)).then_some(id);
         self.output = None;
+        self.frozen = false;
+        self.filter = Default::default();
         self.refresh_output(client, wake);
     }
 
@@ -178,14 +182,23 @@ impl TerminalsMenu {
                     if self.data.is_none() {
                         self.error = None;
                     }
+                    if !data.can_stop || self.selected.as_ref().is_some_and(|id|
+                        !data.terminals.iter().any(|row| row.matches(id))) {
+                        self.selected = None;
+                        self.output = None;
+                        self.read_output.cancel();
+                        self.frozen = false;
+                        self.filter = Default::default();
+                    }
+                    changed |= self.data.as_ref() != Some(&data);
                     self.data = Some(data);
                 }
                 Err(error) => {
+                    changed |= self.data.is_some() || self.error.as_ref() != Some(&error);
                     self.data = None;
                     self.error = Some(error);
                 }
             }
-            changed = true;
         }
         if let Some(result) = self.stop.take() {
             let stopped = self.busy.take();
@@ -201,13 +214,14 @@ impl TerminalsMenu {
             changed = true;
         }
         if let Some((id, result)) = self.read_output.take()
-            && self.selected.as_ref() == Some(&id)
+            && !self.frozen && self.selected.as_ref() == Some(&id)
         {
+            changed |= self.output.as_ref() != Some(&result);
             self.output = Some(result);
-            changed = true;
         }
-        if self.open
-            && self.data.as_ref().is_some_and(|data| data.can_stop)
+        if self.open && !self.frozen
+            && self.selected.as_ref().is_some_and(|id| self.data.as_ref().is_some_and(|data|
+                data.can_stop && data.terminals.iter().any(|row| row.matches(id))))
             && !self.read_output.is_pending()
             && self
                 .output_checked
@@ -361,7 +375,10 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
             }
             rows = rows.child(row);
             if showing {
-                rows = rows.child(output(&id, menu.output.as_ref(), c));
+                if let Some(Ok(value)) = menu.output.as_ref() {
+                    rows = rows.child(output_controls(menu, value, c));
+                }
+                rows = rows.child(output(&id, menu.output.as_ref(), &menu.filter.text, c));
             }
         }
         if running == 0 && selected.is_none() && menu.error.is_none() {
@@ -409,7 +426,31 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_
         .child(card.instant_entrances())
 }
 
-fn output(id: &TerminalId, output: Option<&Result<TerminalOutput, String>>, c: &Colors) -> El {
+fn output_controls(menu: &TerminalsMenu, value: &TerminalOutput, c: &Colors) -> El {
+    let filter = text_input(&menu.filter, META).key("terminal-filter")
+        .label("Filter terminal output").placeholder("Filter lines", c.muted)
+        .color(c.text).fill(c.search).radius(6.).grow(1.).min_w(60.).h(28.).px(7.).py(5.)
+        .on_edit(|s: &mut State| &mut s.terminals_menu.filter);
+    let toggle = button(if menu.frozen { "Resume" } else { "Freeze" }, 64., c)
+        .key("terminal-freeze").press_on_return()
+        .help(if menu.frozen { "Resume live output" } else { "Freeze this view while the process keeps running" })
+        .on_press(|s: &mut State| {
+            let menu = &mut s.terminals_menu;
+            menu.frozen = !menu.frozen;
+            if menu.frozen { menu.read_output.cancel(); }
+            else { menu.refresh_output(s.work_area_state.client(), s.wake.as_ref()); }
+        });
+    let copy = button("Copy", 50., c).key("terminal-copy").press_on_return()
+        .help("Copy all received output").disabled(value.output.is_empty())
+        .on_press_tx(|s: &mut State, tx| {
+            if let Some(Ok(value)) = &s.terminals_menu.output {
+                tx.copy(value.output.clone());
+            }
+        });
+    row().w_full().items_center().flex_wrap().gap(4.).child(filter).child(toggle).child(copy)
+}
+
+fn output(id: &TerminalId, output: Option<&Result<TerminalOutput, String>>, filter: &str, c: &Colors) -> El {
     let view = col()
         .key(format!("agent-terminal-console/{}/{}", id.0, id.1))
         .w_full()
@@ -424,10 +465,23 @@ fn output(id: &TerminalId, output: Option<&Result<TerminalOutput, String>>, c: &
                 .scroll(ScrollSpec::stick_bottom())
                 .padding(10.)
                 .gap(4.);
+            let query = filter.trim().to_lowercase();
+            let filtered;
+            let lines = if query.is_empty() {
+                output.output.as_str()
+            } else {
+                filtered = output.output.lines().filter(|line| line.to_lowercase().contains(&query))
+                    .collect::<Vec<_>>().join("\n");
+                &filtered
+            };
             view = view.child(if output.output.trim().is_empty() {
                 label("No output yet", META, c.muted).role("status")
             } else {
-                label(&output.output, CODE_META, c.text)
+                if lines.is_empty() {
+                    label("No matching lines", META, c.muted).role("status")
+                } else {
+                    label(lines, CODE_META, c.text)
+                }
                     .w_full()
                     .wrap_anywhere()
                     .selectable(true)

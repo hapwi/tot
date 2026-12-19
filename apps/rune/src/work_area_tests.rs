@@ -1159,6 +1159,20 @@ fn agent_terminals_show_running_worker_and_its_output() {
     click_app(&mut rt, "agent-terminal-output/delegated-worker/worker-preview");
     wait_for_text(&mut rt, "Worker server listening");
     assert!(on(&rt, "agent-terminal-console/delegated-worker/worker-preview"));
+    settle_app(&mut rt);
+    crate::tests::capture_surface(&mut rt, "terminal-output", 1400, 820);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    click_app(&mut rt, "terminal-freeze");
+    assert!(visible_text(&rt, "Resume"));
+    click_app(&mut rt, "terminal-filter");
+    rt.key(KeyEvent { key: Key::Text("missing".into()), mods: Mods::default() });
+    settle_app(&mut rt);
+    assert!(visible_text(&rt, "No matching lines"));
+    click_app(&mut rt, "terminal-copy");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("Worker server listening"));
+    click_app(&mut rt, "terminal-freeze");
+    assert!(visible_text(&rt, "Freeze"));
     click_app(&mut rt, "agent-terminal-output/delegated-worker/worker-preview");
     assert!(!on(&rt, "agent-terminal-console/delegated-worker/worker-preview"));
     assert!(on(&rt, "stop-agent-terminal/delegated-worker/worker-preview"));
@@ -2022,4 +2036,165 @@ fn linked_pr_opens_only_the_matching_repository_in_the_work_area() {
     let wa = &mut rt.state.work_area_state;
     assert_eq!(wa.active_tab().unwrap().id, id);
     assert_eq!(wa.pull_comment_edit(id).text, "Unsent");
+}
+
+/// Compare the input-to-layout path on the same machine and build profile.
+#[test]
+#[ignore = "local timing fixture"]
+fn developer_typing_latency() {
+    for surface in ["chat", "source", "diff", "palette"] {
+        let mut rt = app(1440.);
+        rt.update(|s, tx| {
+            s.history_loaded = true;
+            s.transcript_windowed = Some(true);
+            s.messages = serde_json::from_value(json!((0..120).map(|i| json!({
+                "id": format!("m{i}"), "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "text": format!("Investigate changes in `src/module{i}.rs` and check for regressions."),
+            })).collect::<Vec<_>>())).unwrap();
+            if surface == "palette" {
+                s.catalog = serde_json::from_value(json!({"projectBots": (0..30).map(|i| json!({
+                    "id":format!("p{i}"), "name":format!("Repository {i}"),
+                    "settledWorkers": (0..20).map(|j| json!({"threadId":format!("{i}-{j}"),
+                        "title":format!("Investigate changes {j}")})).collect::<Vec<_>>()
+                })).collect::<Vec<_>>() })).unwrap();
+                crate::workspace_view::project_palette::open(s, tx, None);
+                return;
+            }
+            if surface != "chat" {
+                s.open_work_area();
+                let wa = &mut s.work_area_state;
+                wa.open_project("demo", "Demo");
+                let p = wa.project_tab_mut(wa.active_tab().unwrap().id).unwrap();
+                if surface == "source" {
+                    p.selected_file = Some("src/lib.rs".into());
+                    p.file_content = Some(serde_json::from_value(json!({"kind":"text",
+                        "text":"fn sample() -> usize { 42 }\n".repeat(2000)})).unwrap());
+                } else {
+                    p.view = ProjectSubView::Changes;
+                    p.selected_change = Some("src/lib.rs".into());
+                    p.change_diff = Some(format!("@@ -1,500 +1,500 @@\n{}", "-fn old() {}\n+fn new() {}\n".repeat(500)));
+                }
+            }
+            tx.focus_when_shown("message", false);
+        });
+        for _ in 0..4 { rt.frame(0.016); }
+        let mut samples = Vec::new();
+        let input = if surface == "palette" { "@investigate changes" } else { "investigate changes" };
+        for ch in input.chars() {
+            let start = Instant::now();
+            rt.key(KeyEvent { key: Key::Text(ch.to_string()), mods: Mods::default() });
+            rt.frame(0.016);
+            samples.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        samples.sort_by(f64::total_cmp);
+        println!("{surface} median_ms={:.2} p95_ms={:.2} elements={}", samples[samples.len()/2],
+            samples[samples.len()*95/100], rt.elements().len());
+        if surface == "palette" {
+            assert!(on(&rt, "palette-worker/p0/0-0"));
+        } else {
+            assert_eq!(rt.state.editor.text, input);
+            if surface == "source" { assert!(on(&rt, "file-source-lines")); }
+            if surface == "diff" { assert!(on(&rt, "change-diff-lines")); }
+        }
+    }
+}
+
+#[test]
+fn code_navigation_searches_beyond_the_old_preview_and_references_the_selected_target() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.open_work_area();
+        let wa = &mut s.work_area_state;
+        wa.open_project("demo", "Demo");
+        let p = wa.project_tab_mut(wa.active_tab().unwrap().id).unwrap();
+        p.target = "thread:active".into();
+        p.selected_file = Some("src/example.rs".into());
+        p.file_content = Some(serde_json::from_value(json!({"kind":"text",
+            "text":format!("needle\n{}Needle", "let x = 42;\n".repeat(2600))})).unwrap());
+    });
+    settle_app(&mut rt);
+    click_app(&mut rt, "file-find");
+    rt.key(KeyEvent { key: Key::Text("needle".into()), mods: Mods::default() });
+    settle_app(&mut rt);
+    click_app(&mut rt, "code-next");
+    settle_app(&mut rt);
+    let y = crate::tests::find(&rt, "file-source-line-2602").unwrap()[1];
+    assert!((0. ..820.).contains(&y), "line outside pane at {y}");
+    click_app(&mut rt, "code-reference-source-2602");
+    assert_eq!(rt.state.work_area_state.take_reference().as_deref(),
+        Some("`src/example.rs:2602` in Demo [thread:active]"));
+    rt.key(chord('g', false));
+    settle_app(&mut rt);
+    rt.key(KeyEvent { key: Key::Text("1234".into()), mods: Mods::default() });
+    settle_app(&mut rt);
+    assert!(on(&rt,"file-source-line-1234"));
+    crate::tests::capture_surface(&mut rt, "source-navigation", 1440, 820);
+    rt.update(|s,_| {
+        let wa = &mut s.work_area_state;
+        let id = wa.active_tab().unwrap().id;
+        wa.open_file_tab(id, "other.rs");
+    });
+    settle_app(&mut rt);
+    rt.update(|s,_| s.work_area_state.select_tab(0));
+    settle_app(&mut rt);
+    assert!(on(&rt,"file-source-line-1234"), "return to the same source position");
+    rt.key(KeyEvent {key: Key::Escape, mods: Mods::default()});
+    settle_app(&mut rt);
+    assert!(rt.state.work_area && !on(&rt,"code-find-input"));
+}
+
+#[test]
+fn changed_file_filter_and_navigation_stay_in_the_filtered_set() {
+    let mut rt = app(1440.);
+    rt.update(|s,_| {
+        s.open_work_area();
+        let wa = &mut s.work_area_state;
+        wa.open_project("demo", "Demo");
+        let p = wa.project_tab_mut(wa.active_tab().unwrap().id).unwrap();
+        p.view = ProjectSubView::Changes;
+        p.changes_files = (0..50).map(|i| crate::work_area_client::ChangeFile {
+            path: format!("src/{}.rs",i), status:"modified".into(), previous_path:None,
+            additions:Some(1),deletions:Some(1)
+        }).collect::<Vec<_>>().into();
+    });
+    settle_app(&mut rt);
+    click_app(&mut rt, "changes-filter");
+    rt.key(KeyEvent { key: Key::Text("1.rs".into()), mods: Mods::default() });
+    settle_app(&mut rt);
+    assert!(!on(&rt,"change-entry-src/0.rs"));
+    click_app(&mut rt, "change-entry-src/1.rs");
+    click_app(&mut rt, "diff-next");
+    assert!(matches!(&rt.state.work_area_state.active_tab().unwrap().kind, WorkTabKind::Project(p)
+        if p.selected_change.as_deref() == Some("src/11.rs")));
+}
+
+#[test]
+fn worker_diff_references_return_to_the_project_draft_with_correct_line_numbers() {
+    let mut rt = app(1440.);
+    let project = crate::Page::Project("demo".into());
+    rt.update(|s, _| {
+        s.catalog = serde_json::from_value(json!({"projectBots":[{"id":"demo", "name":"Demo",
+            "workers":[{"threadId":"worker","title":"Investigate","status":"working"}]}]})).unwrap();
+        s.open(project.clone());
+        s.editor = rune::TextEdit::new("Please review");
+        s.open(crate::Page::Worker { project: "demo".into(), thread: "worker".into() });
+        s.open_work_area();
+        let wa = &mut s.work_area_state;
+        wa.open_project("demo", "Demo");
+        let p = wa.project_tab_mut(wa.active_tab().unwrap().id).unwrap();
+        p.view = ProjectSubView::Changes;
+        p.target = "thread:worker".into();
+        p.selected_change = Some("src/example.rs".into());
+        p.change_diff = Some("@@ -40,2 +42,2 @@\n same\n-before\n+after".into());
+    });
+    settle_app(&mut rt);
+    click_app(&mut rt, "code-reference-before-41");
+    rt.update(|s, tx| { crate::poll(s, 0., tx); });
+    settle_app(&mut rt);
+    assert_eq!(rt.state.page, project);
+    assert_eq!(rt.state.editor.text, "Please review");
+    assert!(rt.state.composed_text().contains("`src/example.rs:41` (before change) in Demo [thread:worker]"));
+    click_app(&mut rt, "code-reference-after-43");
+    rt.update(|s, tx| { crate::poll(s, 0., tx); });
+    assert!(rt.state.composed_text().contains("`src/example.rs:43` (after change) in Demo [thread:worker]"));
 }

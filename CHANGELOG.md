@@ -5,6 +5,10 @@ Candidate: 2.30.2
 
 ### Added
 
+- Find loaded messages, source lines and diff lines with Ctrl+F or ⌘F. Use Ctrl+G or ⌘G to jump to a source line. Click a line number to reference that line and checkout in a draft.
+- Filter large folders and changed file lists. Step through matching diffs, see before and after line numbers and return to your place when switching tabs.
+- Search open work area tabs from Ctrl+K or ⌘K. The same menu opens agent terminals and project changes.
+- Freeze the terminal output view while a process keeps running, filter lines and copy the received output.
 - Press Ctrl+K or ⌘K to find a project or worker by name. Use `@` for active and settled threads or `>` for tools. On desktop, open a project’s files, changes, pull requests, changelog or brief alongside the current chat.
 - In a pull request, mark a file viewed to jump to the next unread diff. Hide viewed files or reopen one to undo the mark. Progress stays in the open tab and resets when the revision changes.
 
@@ -12,6 +16,7 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Large files, diffs, project lists and search results now render rows near the viewport. Refreshing the same file or diff keeps its contents on screen while the host responds.
 - On desktop, open a project’s pull requests or a linked PR beside the conversation. The work area keeps each linked PR in its own tab with a compact summary, branch direction, checks and file changes. Merged PRs are purple, drafts gray, open PRs green and failures red.
 - In desktop worker threads, Workers, Stop and Delete stay together on the top row, including beside the work area.
 - New Tot host builds include the Node.js security fixes through 26.15.1.
