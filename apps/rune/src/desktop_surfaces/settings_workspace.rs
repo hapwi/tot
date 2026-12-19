@@ -975,7 +975,7 @@ pub fn settings_routines_body<S: 'static>(
 ) -> El {
     let can_write = s.client.scopes().can_write_settings;
     let can_edit = s.client.scopes().can_manage_limits;
-    let busy = s.routines_load.is_pending() || s.mutation.is_pending();
+    let busy = s.routines_load.is_pending() || s.mutation.is_pending() || s.routine_webhook.pending();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -1093,7 +1093,18 @@ pub fn settings_routines_body<S: 'static>(
             );
         }
 
-        let actions = row().gap(6.).items_center()
+        let webhook_id = rid.clone();
+        let webhook_open = s.webhook_setup_open(&rid);
+        let actions = row().gap(6.).items_center().flex_wrap()
+            .children((can_edit && snapshot.owner.as_deref() == Some("tot") && routine.webhook_setup.is_some())
+                .then(|| secondary_button(
+                    format!("routine-webhook-open-{rid}"), "Webhook setup", webhook_open, busy || webhook_open, c, |_: &mut S| {},
+                ).press_on_return().on_press_tx(move |root: &mut S, tx| {
+                    if !busy && !webhook_open && write(root).begin_webhook_setup(&webhook_id) {
+                        tx.scroll_into_view_in("settings-scroll", &format!("routine-webhook-panel-{webhook_id}"));
+                        tx.focus_when_shown(format!("routine-webhook-close-{webhook_id}"), true);
+                    }
+                })))
             .child(secondary_button(
                 format!("routine-toggle-{}", routine.id),
                 if is_paused { "Resume" } else { "Pause" },
@@ -1172,6 +1183,9 @@ pub fn settings_routines_body<S: 'static>(
             ));
         }
 
+        if let Some(setup) = super::routine_webhook::setup_panel(s, &routine.id, write, c) {
+            card = card.child(setup);
+        }
         if is_confirming_del {
             let rid_go = routine.id.clone();
             card = card.child(confirm_bar(

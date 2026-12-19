@@ -25,7 +25,7 @@ import { THEME_CSS_MAX } from "./shared/theme-css.ts";
 import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { routineRelayWake } from "./routine-relay-wake.ts";
-import { admitAuthenticatedRoutineWebhook, githubRoutineSecretKey, isGitHubRoutineEvent, rotateGitHubRoutineWebhook, rotateRoutineWebhook } from "./routine-events.ts";
+import { admitAuthenticatedRoutineWebhook, githubRoutineSecretKey, rotateGitHubRoutineWebhook, rotateRoutineWebhook } from "./routine-events.ts";
 import { readGitHubRoutineEvent } from "./github-routine-ingress.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
@@ -148,7 +148,7 @@ import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections, readPendingInputCollection } from "./pending-input.ts";
 import type { PendingInputRecord } from "./shared/pending-input.ts";
-import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
+import { RoutineScheduler, routineWebhookKind, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
@@ -2211,13 +2211,15 @@ const server = createServer(async (req, res) => {
         const routine = deviceControls && typeof input.id === "string"
           ? routines.list().find((item) => item.id === input.id)
           : undefined;
-        if (routine?.schedule.type !== "event")
+        const kind = routine && routineWebhookKind(routine);
+        if (!routine || !kind)
           return json(res, 403, { error: "Choose a webhook routine with full control access." });
-        if (routine.schedule.event === "webhook")
-          return json(res, 200, rotateRoutineWebhook(store, routine.id));
-        if (isGitHubRoutineEvent(routine.schedule.event) && routine.projectTarget)
-          return json(res, 200, rotateGitHubRoutineWebhook(store, routine.id));
-        return json(res, 403, { error: "Choose a webhook routine with full control access." });
+        if (input.expectedEvent !== undefined && input.expectedEvent !== kind)
+          return json(res, 409, { error: "The routine’s trigger changed. Open its setup again." });
+        res.setHeader("Cache-Control", "no-store");
+        return json(res, 200, kind === "webhook"
+          ? rotateRoutineWebhook(store, routine.id)
+          : rotateGitHubRoutineWebhook(store, routine.id));
       }
       if (url.pathname === "/api/linked-host-update-stage" || url.pathname === "/api/host-app-update-stage") {
         if (!deviceControls) return json(res, 403, { error: "Full control is required." });

@@ -11,7 +11,7 @@ Candidate: 2.30.2
 
 - Recurring time-based Main Tot routines can continue from a verified previous result finished within 15 minutes when their saved configuration and provider context haven’t changed.
 
-- Routines in desktop Settings show the trigger, next eligibility, last outcome, and whether a run continued. The status list no longer downloads full run histories.
+- Routines in desktop Settings show the trigger, next eligibility, last outcome, and whether a run continued. The status list no longer downloads full run histories. Eligible GitHub and webhook routines offer setup with explicit key replacement confirmation.
 
 - GitHub pull request links in chat show verified open, draft, closed, and merged states. Failed checks are called out separately, and multiple merge receipts keep the PR numbers visible.
 

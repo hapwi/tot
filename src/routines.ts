@@ -169,6 +169,13 @@ function routineScheduleSummary(schedule: RoutineSchedule) {
 const isWebhook = (routine: Routine) =>
   routine.schedule.type === "event" &&
   (routine.schedule.event === "webhook" || isGitHubRoutineEvent(routine.schedule.event));
+export function routineWebhookKind(routine: Routine) {
+  const schedule = routine.schedule;
+  if (schedule.type !== "event") return undefined;
+  return schedule.event === "webhook" || (isGitHubRoutineEvent(schedule.event) && routine.projectTarget)
+    ? schedule.event
+    : undefined;
+}
 type GitHubSchedule = Extract<RoutineSchedule, { type: "event" }> & { event: GitHubRoutineEventKind };
 const isGitHubWebhook = (schedule: RoutineSchedule): schedule is GitHubSchedule =>
   schedule.type === "event" && isGitHubRoutineEvent(schedule.event);
@@ -872,6 +879,7 @@ export class RoutineScheduler {
           nextRunAt: routine.nextRunAt,
           nextEventAt: limited ? new Date(nextLocalDay(routine.timeZone, now)).toISOString() : null,
           schedule: routineScheduleSummary(schedule),
+          webhookSetup: routineWebhookKind(routine),
           lastRunAt: typeof run?.finishedAt === "number" ? new Date(run.finishedAt).toISOString() :
             (run?.scheduledFor ?? routine.lastRunAt),
           lastRunStatus: unconfirmed ? "unconfirmed" : (run?.status ?? routine.lastRunStatus),
