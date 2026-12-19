@@ -1203,10 +1203,8 @@ const make = Effect.gen(function* () {
           const lines = message.context.totProjectHandoff.userEvidence;
           return typeof lines === "string" ? [lines] : lines ?? [];
         });
-        return workerUserEvidence(excerpts, requests, {
-          omitAttachmentCaption: verified.some(m => m.attachments?.length &&
-            (relayed || m.text.trim() === "Review these attachments.")),
-        });
+        const attachmentSource = selected?.attachments?.length ? (relayed ? "redirect" : "direct") : undefined;
+        return workerUserEvidence(excerpts, requests, attachmentSource);
       },
       catch: (error) => failure("invalid_request", errorMessage(error)),
     });

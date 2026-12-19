@@ -315,6 +315,26 @@ it("forwards only the latest user files to an owned worker and protects accepted
     expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(2);
     yield* fs.remove(copy);
     expect(yield* fs.readFileString(source)).toBe("abc");
+    const task = { taskId: "layout", title: "Review the header", project: "Fixture", workIds: [], threadIds: [] };
+    for (const metadata of [
+      `<tot-task-reference>${JSON.stringify(task)}</tot-task-reference>`,
+      `<tot-task-references>${JSON.stringify([task, { ...task, taskId: "other" }])}</tot-task-references>`,
+    ]) {
+      for (const separator of ["\n\n", "\r\n\r\n"]) {
+        const body = caption + separator + metadata;
+        records.messages[0]!.text = body;
+        for (const excerpt of [caption, body, metadata]) {
+          accepted = undefined;
+          yield* send({ attachmentNames: undefined, userEvidence: [excerpt] });
+          expect((accepted! as ThreadManagementService.ThreadManagementSendInput).text).toBe(input.message);
+        }
+      }
+      records.messages[0]!.text = "Do not publish.\n\n" + metadata;
+      accepted = undefined;
+      yield* send({ attachmentNames: undefined, userEvidence: [records.messages[0]!.text] });
+      expect((accepted! as ThreadManagementService.ThreadManagementSendInput).text)
+        .toBe(input.message + '\n\nUser instructions (verbatim)\n"Do not publish."');
+    }
     const sender = ThreadId.make("tot-project-bot:sender");
     const quoted = ["Do not publish.", caption, "This is for Built by Pete."].join("\n\n");
     Object.assign(records.messages[0]!, {

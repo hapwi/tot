@@ -47,18 +47,60 @@ export function verifiedUserLines(excerpts: unknown, requests: readonly string[]
   return [...new Set(excerpts)];
 }
 
+// Native drafts append one JSON line for either a task or a list of tasks.
+// Match the wire format only. Ordinary prose, including malformed tags, stays verbatim.
+function isTaskMetadata(line: string): boolean {
+  const match = /^<tot-task-reference(s?)>([^\r\n<]+)<\/tot-task-reference\1>$/.exec(line);
+  if (!match) return false;
+  try {
+    const parsed: unknown = JSON.parse(match[2]!);
+    const tasks = match[1] ? parsed : [parsed];
+    return Array.isArray(tasks) && tasks.length > 0 && tasks.length <= 5 &&
+      tasks.every(task => typeof task?.taskId === "string" && task.taskId.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+function attachmentEvidence(quotes: string[], requests: readonly string[], relayed: boolean) {
+  const caption = "Review these attachments.";
+  const omit = new Set<string>();
+  for (const request of requests) {
+    const lines = request.trimEnd().split(/\r?\n/);
+    const visible = lines.filter((line, index) => {
+      if ((relayed || index === lines.length - 1) && isTaskMetadata(line)) {
+        omit.add(line);
+        return false;
+      }
+      return true;
+    });
+    if (relayed || visible.join("\n").trim() === caption) omit.add(caption);
+  }
+  if (!omit.size) return quotes;
+  // Keep separate excerpts on opposite sides of an omitted line. Never join
+  // two distinct instructions or rewrite whitespace inside a genuine quote.
+  const kept = quotes.flatMap(quote => {
+    const parts = [""];
+    for (const line of quote.split(/(?<=\n)/)) {
+      if (omit.has(line.trimEnd())) parts.push("");
+      else parts[parts.length - 1] += line;
+    }
+    return parts.length === 1 ? [quote] : parts.map(part => part.replace(/^[\r\n]+|[\r\n]+$/g, "")).filter(part => part.trim());
+  });
+  return [...new Set(kept)];
+}
+
 export function workerUserEvidence(
   excerpts: unknown,
   requests: readonly string[],
-  options?: { omitAttachmentCaption: boolean },
+  attachmentSource?: "direct" | "redirect",
 ): string {
-  const quotes = verifiedUserLines(excerpts, requests);
-  // Verify before filtering. A redirect may combine several messages in one
-  // quote. Keep each untouched side separate so we never invent a user line.
-  const verified = options?.omitAttachmentCaption
-    ? [...new Set(quotes.flatMap(quote => quote.split(/^Review these attachments\.\r?$/m)
-        .map(part => part.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, ""))
-        .filter(part => part.trim())))]
+  // A standalone line quoted from a CRLF draft excludes its newline separator.
+  const sources = attachmentSource ? requests.flatMap(text =>
+    text.includes("\r\n") ? [text, text.replaceAll("\r\n", "\n")] : [text]) : requests;
+  const quotes = verifiedUserLines(excerpts, sources);
+  const verified = attachmentSource
+    ? attachmentEvidence(quotes, requests, attachmentSource === "redirect")
     : quotes;
   return verified.length
     ? `User instructions (verbatim)\n${verified.map((excerpt) => JSON.stringify(excerpt)).join("\n")}`
