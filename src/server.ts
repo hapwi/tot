@@ -593,7 +593,7 @@ const reviewQueue = new ReviewQueue({
   store,
   async list() {
     const page = await readRegisteredProjectPullRequests(chatProvider.rpc, { state: "all", limit: 30 }, undefined,
-      { maxBytes: Number.POSITIVE_INFINITY });
+      { maxBytes: Number.POSITIVE_INFINITY, includeObservation: true });
     return { entries: page.pullRequests, errors: page.errors };
   },
   detail: (ref) => ref.host === ORIGIN_HOST ? cursorReviews.detail(ref) :

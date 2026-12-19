@@ -5,7 +5,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- GitHub pull request links stand out in chat, with a distinct treatment when Tot has a verified merge receipt.
+- GitHub pull request links in chat show verified open, draft, closed, and merged states. Failed checks are called out separately, and multiple merge receipts keep the PR numbers visible.
 
 - Wide project chats use the full conversation pane by default. Open Project work from the Work button to see active and past workers.
 

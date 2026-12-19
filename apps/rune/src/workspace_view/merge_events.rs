@@ -1,14 +1,15 @@
 use super::{Colors, LABEL, META, State, glyph, icons, label, pull_request_links};
 use crate::transcript::Message;
-use rune::{Cursor, El, col};
+use rune::{Cursor, El};
 
 pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors, embedded: bool) -> El {
     let merged = pull_request_links::merged_tone(c);
-    col()
+    rune::row()
         .key(entry.to_owned())
         .w(column)
         .items_start()
-        .gap(4.)
+        .flex_wrap()
+        .gap(5.)
         .children(message.merged_pull_requests.iter().map(|pr| {
             let url = pr.url.clone();
             let reference = format!("{} #{}", pr.repository, pr.number);
@@ -41,18 +42,9 @@ pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors, embed
                 })
                 .child(glyph(&crate::hugeicons::GIT_MERGE, 14., merged).a11y_hidden())
                 .child(label("Merged", META, merged))
-                .child(
-                    label(&reference, LABEL, c.text)
-                        .max_lines(1)
-                        .min_w(0.)
-                        .shrink(),
-                )
-                .child(
-                    label(&pr.title, META, c.secondary)
-                        .max_lines(1)
-                        .min_w(0.)
-                        .shrink(),
-                )
+                .child(label(&pr.repository, LABEL, c.text).max_lines(1)
+                    .max_w((column - 184.).clamp(20., 230.)).min_w(0.).shrink())
+                .child(label(&format!("#{}", pr.number), LABEL, c.text).max_lines(1))
                 .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary).a11y_hidden())
         }))
 }
@@ -100,6 +92,11 @@ mod tests {
     const OTHER_REPO: &str = "https://github.com/example/notes/pull/1535";
     const GUIDE: &str = "https://example.com/guide";
     const CODE_ONLY: &str = "https://github.com/example/tot/pull/1536";
+    const MERGED_TWO: &str = "https://github.com/example/tot/pull/1537";
+    const OPEN: &str = "https://github.com/example/tot/pull/1550";
+    const DRAFT: &str = "https://github.com/example/tot/pull/1551";
+    const FAILED: &str = "https://github.com/example/tot/pull/1552";
+    const FOREIGN: &str = "https://github.com/example/notes/pull/1552";
 
     fn linked_fixture() -> State {
         let mut s = fixture();
@@ -107,6 +104,84 @@ mod tests {
         s.messages[4].text = format!("Next up: [review the résumé export]({OTHER_REPO}). See [the test guide]({GUIDE}).");
         s.messages[6].text = format!("The example URL stays as code: `{CODE_ONLY}`.");
         s
+    }
+
+    fn observed(url: &str, project: &str, repository: &str, number: u64, draft: bool, failing: bool) -> serde_json::Value {
+        json!({"projectId":project, "host":"github.com", "repository":repository, "number":number,
+            "url":url, "state":"open", "isDraft":draft, "observedAt":1_797_600_629_000u64, "checksFailing":failing})
+    }
+
+    fn status_fixture() -> State {
+        let mut s = linked_fixture();
+        s.catalog_loaded = true;
+        s.catalog.project_bots[0].project_id = Some("fixture-tot".into());
+        s.messages[2].merged_pull_requests.push(crate::transcript::MergedPullRequest {
+            repository: "example/tot".into(), number: 1537, title: "Keep notes sorted".into(), url: MERGED_TWO.into(),
+        });
+        s.messages[3].text = format!("Merged <{MERGED}> and <{MERGED_TWO}>.");
+        s.messages[4].text = format!("Review <{OPEN}>, draft <{DRAFT}>, and open <{FAILED}>.");
+        s.messages[5].text = format!("An external reference: <{FOREIGN}>.");
+        s.review.load_for_test(json!({"chatPullRequests":[
+            observed(OPEN, "fixture-tot", "example/tot", 1550, false, false),
+            observed(DRAFT, "fixture-tot", "example/tot", 1551, true, false),
+            observed(FAILED, "fixture-tot", "example/tot", 1552, false, true),
+            observed(FOREIGN, "fixture-notes", "example/notes", 1552, true, false),
+            observed(CODE_ONLY, "fixture-tot", "example/tot", 1536, false, true),
+        ]}), None);
+        s
+    }
+
+    #[test]
+    fn statuses_stay_scoped_and_expire_without_replacing_chat_links() {
+        let mut rt = Runtime::new(status_fixture(), view, (840., 790.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        let link = |rt: &Runtime<State>, url| rt.elements().into_iter()
+            .find(|e| e.role == "link" && e.key.as_deref() == Some(url));
+        let help = |rt: &Runtime<State>, url| link(rt, url).unwrap().help;
+        settle(&mut rt);
+        assert_eq!(help(&rt, OPEN).as_deref(), Some("Open pull request · example/tot #1550"));
+        assert_eq!(help(&rt, DRAFT).as_deref(), Some("Draft pull request · example/tot #1551"));
+        assert_eq!(help(&rt, FAILED).as_deref(), Some("Open pull request · example/tot #1552 · Checks failed"));
+        assert_eq!(help(&rt, FOREIGN).as_deref(), Some("Pull request · example/notes #1552"));
+        assert_eq!(help(&rt, MERGED_TWO).as_deref(), Some("Merged pull request · example/tot #1537"));
+        assert!(find(&rt, &format!("Draft/{DRAFT}")).is_some());
+        assert!(find(&rt, &format!("Checks failed/{FAILED}")).is_some());
+        assert!(find(&rt, &format!("Draft/{FOREIGN}")).is_none());
+        assert!(find(&rt, &format!("Checks failed/{CODE_ONLY}")).is_none());
+
+        for _ in 0..40 {
+            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+            rt.frame(0.);
+            if link(&rt, FAILED).is_some_and(|e| e.focused) { break; }
+        }
+        let before = link(&rt, FAILED).unwrap();
+        assert!(before.focused);
+        rt.update(|s, _| s.review.age_chat_prs_for_test());
+        settle(&mut rt);
+        let after = link(&rt, FAILED).unwrap();
+        assert!(after.focused);
+        assert_eq!(before.path, after.path);
+        assert_eq!(before.text, after.text);
+        assert_eq!(after.help.as_deref(), Some("Pull request · example/tot #1552"));
+        assert!(find(&rt, &format!("Checks failed/{FAILED}")).is_none());
+        assert_eq!(help(&rt, MERGED).as_deref(), Some("Merged pull request · example/tot #1535"));
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        settle(&mut rt);
+        assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(FAILED));
+    }
+
+    #[test]
+    fn multiple_verified_merge_chips_preserve_pr_numbers_in_a_narrow_chat() {
+        let mut rt = Runtime::new(status_fixture(), view, (390., 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        for (url, number) in [(MERGED, "#1535"), (MERGED_TWO, "#1537")] {
+            let key = format!("entry/merge/{url}");
+            let [x, _, width, _] = find(&rt, &key).unwrap();
+            assert!(x >= 0. && x + width <= 390.);
+            let head = rt.elements().iter().find(|el| el.key.as_deref() == Some(&key)).unwrap().path.clone();
+            assert!(rt.elements().iter().any(|el| el.path.starts_with(&head)
+                && el.text.as_deref() == Some(number) && !el.text_cut && el.visible[2] > 0.));
+        }
     }
 
     #[test]
@@ -275,7 +350,7 @@ mod tests {
             let spec = rune::AppSpec {
                 fonts: crate::APP_FONTS,
                 families: crate::APP_FAMILIES,
-                ..rune::AppSpec::new("Pull request references fixture", dims, linked_fixture, view)
+                ..rune::AppSpec::new("Pull request references fixture", dims, status_fixture, view)
             };
             let out = format!("{dir}/{name}.png");
             rune::App::new(spec)
