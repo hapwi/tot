@@ -101,18 +101,7 @@ pub(crate) fn attach_button(s: &State, c: &Colors) -> Option<El> {
         return None;
     }
     Some(
-        el().size(36., 44.)
-            .key("attach-files")
-            .center()
-            .radius(18.)
-            .hover_group()
-            .focus_ring(1., 0., c.focus)
-            .cursor(Cursor::Pointer)
-            .role("button")
-            .label("Attach photos or files")
-            .help("Attach photos or files")
-            .focusable(true)
-            .child(icon(&ATTACH, 16.).color(c.secondary).group_color(c.text))
+        super::composer_chrome::attach("attach-files", "Attach photos or files", c)
             .on_press_tx(|s: &mut State, tx| {
                 // Files land on the conversation the picker opened from, even if the user
                 // moves elsewhere while it is open.

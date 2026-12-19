@@ -298,6 +298,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             ]
         })).unwrap());
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
         settle(&mut rt);
         if embedded {
             press(&mut rt, "open-channels");
@@ -318,8 +319,19 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             assert!(x >= px && x + w <= px + pw && y >= py && y + h <= py + ph && h >= 48.);
         }
         assert!(find(&rt, "message").is_none());
+        assert!(find(&rt, "persona-earlier").is_none());
         assert!(find(&rt, "persona/persona-routine").is_none());
-        press(&mut rt, "persona-earlier");
+        assert!(find(&rt, "persona-history/editor").is_none());
+        assert!(find(&rt, "persona-history-activity/reviewer").is_some());
+        rt.pointer_move(px + pw - 6., py + ph - 6.);
+        settle(&mut rt);
+        let persona_fill = |rt: &Runtime<State>| rt.elements().iter().find(|e|
+            e.key.as_deref() == Some("open-personas")).map(|e| e.fill);
+        let directory_fill = persona_fill(&rt);
+        if size.0 > 1000. {
+            capture_surface(&mut rt, "Persona directory", size.0 as u32, size.1 as u32);
+        }
+        press(&mut rt, "persona-history/reviewer");
         settle(&mut rt);
         assert!(find(&rt, "persona-state/persona-routine").is_some());
         assert!(find(&rt, "persona/old-review").is_some());
@@ -329,12 +341,44 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
         assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-thread"));
         assert!(find(&rt, "message").is_some());
+        let back = find(&rt, "persona-back").unwrap();
+        let title = find(&rt, "conversation-title").unwrap();
+        assert!(!overlaps(back, title), "{size:?}: Back must not cover the title");
         if !embedded {
             let [_, y, _, h] = find(&rt, "conversation-header").unwrap();
-            for key in ["conversation-persona-mark", "conversation-title", "conversation-meta"] {
+            for key in ["persona-back", "conversation-persona-mark", "conversation-title", "conversation-meta"] {
                 let [_, child_y, _, child_h] = find(&rt, key).unwrap();
                 assert!((child_y + child_h / 2. - y - h / 2.).abs() <= 1., "{key} off center at {}", size.0);
             }
+        }
+        if size.0 > 1000. {
+            assert_eq!(persona_fill(&rt), directory_fill, "Personas stays selected in its chat");
+            capture_surface(&mut rt, "Persona ongoing chat", size.0 as u32, size.1 as u32);
+        }
+        rt.update(|s, _| s.editor = TextEdit::new("Keep this draft."));
+        press(&mut rt, "persona-back");
+        settle(&mut rt);
+        assert!(rt.state.show_personas && find(&rt, "persona-directory").is_some());
+        assert!(find(&rt, "message").is_none());
+        press(&mut rt, "persona/old-review");
+        settle(&mut rt);
+        assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "old-review"));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Earlier thread")));
+        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+        settle(&mut rt);
+        assert!(rt.state.show_personas);
+        press(&mut rt, "persona/reviewer");
+        settle(&mut rt);
+        assert_eq!(rt.state.editor.text, "Keep this draft.");
+        assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "persona-thread"));
+        press(&mut rt, "persona-back");
+        settle(&mut rt);
+        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Main);
+        assert!(!rt.state.show_personas);
+        if size.0 > 1000. {
+            assert_ne!(persona_fill(&rt), directory_fill, "an inactive Persona is not selected in Main");
         }
         if embedded {
             press(&mut rt, "open-channels");

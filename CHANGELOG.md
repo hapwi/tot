@@ -15,6 +15,8 @@ Candidate: 2.30.2
 
 - Opening a project no longer moves it up the sidebar. Sent and received messages determine recency within pinned and unpinned projects.
 
+- Personas stays selected while its chat is open, with a consistent Back button and earlier conversations tucked under each persona. Chats shares the standard conversation composer without losing mentions or attachments.
+
 - Tot ships all Hapstack skills for offline use and keeps them current separately. Type `catchup` or name a skill to load the local version without changing active work.
 
 - Project settings open in a focused view instead of expanding the list. Project removal keeps the surrounding settings visible and lets you copy the exact confirmation name.
