@@ -373,10 +373,46 @@ pub struct Installed {
     pub bin: PathBuf,
 }
 
+/// Set by Tot's Mac packager, never by the process launching the client.
+#[cfg(all(feature = "engine", target_os = "macos"))]
+pub const MAC_BROWSER_TEAM: Option<&str> = option_env!("TOT_MAC_BROWSER_TEAM");
+
+#[cfg(all(feature = "engine", target_os = "macos"))]
+fn bundled_engine(team: &str) -> Option<Installed> {
+    let exe = std::env::current_exe().ok()?;
+    let helpers = exe.parent()?.parent()?.join("Helpers");
+    let app = helpers.join("Tot Browser Engine.app");
+    let bin = app.join(ENGINE_BIN_REL);
+    if any_reparse_or_symlink(&[&helpers, &app, &app.join("Contents"), &app.join("Contents/MacOS")])
+        || !is_plain_file(&bin)
+    {
+        return None;
+    }
+    let mut rule = String::from(r#"=identifier "com.hapwi.tot.browser-engine""#);
+    if team != "adhoc" {
+        if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+            return None;
+        }
+        rule.push_str(&format!(
+            " and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+             and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\""
+        ));
+    }
+    // Called on the sidecar connection thread, never while painting a frame.
+    std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict", "-R", &rule])
+        .arg(app)
+        .status().ok()?.success().then_some(Installed { version: None, bin })
+}
+
 /// The engine to start: `OPENCODE_BROWSER_ENGINE_BIN` or `OPENCODE_BROWSER_ENGINE_APP` in debug
 /// builds, and otherwise the newest complete, trusted installed version this build accepts.
 #[cfg(feature = "engine")]
 pub fn installed() -> Option<Installed> {
+    #[cfg(target_os = "macos")]
+    if let Some(team) = MAC_BROWSER_TEAM {
+        return bundled_engine(team);
+    }
     if let Some(bin) = dev_override("OPENCODE_BROWSER_ENGINE_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(Installed { version: None, bin });
     }

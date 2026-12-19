@@ -24,6 +24,8 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { browserTeam, engineBundle, packageMacEngine } from "../apps/cef/package-mac.ts";
+import { withBuildDirectory } from "./build-cleanup.ts";
 import { writeRuneNotices } from "./rune-notices.ts";
 import { assertReleaseSource } from "./release-source.ts";
 
@@ -133,6 +135,7 @@ export function infoPlist(version: string, displayName = "Tot") {
     ["CFBundleVersion", version],
     ["LSApplicationCategoryType", "public.app-category.developer-tools"],
     ["LSMinimumSystemVersion", MAC_MINIMUM],
+    ["NSBluetoothAlwaysUsageDescription", "Connect to a nearby phone or tablet for passkey sign-in."],
     ["NSPrincipalClass", "NSApplication"],
     ["NSMicrophoneUsageDescription", "Dictate a message or talk with Tot in Live Voice."],
   ];
@@ -305,7 +308,7 @@ export async function buildRune({
       "--bin",
       "tot-rune",
     ],
-    { stdio: "inherit" },
+    { stdio: "inherit", env: { ...environment, ...(mac ? { TOT_MAC_BROWSER_TEAM: browserTeam(signing.identity) } : {}) } },
   );
 
   const label =
@@ -335,6 +338,12 @@ export async function buildRune({
   await chmod(executable, 0o755);
 
   if (bundle) {
+    await withBuildDirectory(out, ".browser-", async (scratch) => {
+      const engine = packageMacEngine(root, scratch, join(targetDir, "browser"), environment);
+      const helpers = join(bundle, "Contents/Helpers");
+      await mkdir(helpers, { recursive: true });
+      await rename(engine, join(helpers, engineBundle));
+    });
     const plistPath = join(bundle, "Contents/Info.plist");
     await writeFile(plistPath, infoPlist(version, displayName));
     await writeFile(join(bundle, "Contents/PkgInfo"), "APPL????");

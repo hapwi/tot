@@ -18,6 +18,10 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    pub(super) fn installed(&self, id: &str) -> bool {
+        self.snapshot.installed.iter().any(|ext| ext.id == id)
+    }
+
     pub(super) fn start(path: std::path::PathBuf, wake: rune::Waker) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, updates) = mpsc::channel();
@@ -121,19 +125,22 @@ impl Engine {
             }
             _ => {}
         }
-        // Some actions open their own onboarding page instead of a popup.
-        // Bind one same-extension response to the local click, never to an
-        // agent-visible page or an unsolicited background request.
+        // tabs.create needs a real tab. A toolbar popup has no extension
+        // tab identity and cannot follow a sign-in redirect off its origin.
+        let mut setup = None;
         let requests: Vec<_> = host.drain_extension_open_requests().collect();
         for request in requests {
             if request.active && host.extension_popup().is_none()
-                && ext.click.as_ref().is_some_and(|(tab, id, when)| {
-                    request.ext_id == *id && host.focused_tab_id() == Some(*tab)
-                        && when.elapsed() < Duration::from_secs(10)
-                        && request.url.starts_with(&format!("chrome-extension://{id}/"))
-                })
+                && let Some((tab, id, when)) = &ext.click
+                && request.ext_id == *id && host.focused_tab_id() == Some(*tab)
+                && when.elapsed() < Duration::from_secs(10)
+                && request.url.starts_with(&format!("chrome-extension://{id}/"))
+                && let Some(opener) = self.shown.get().filter(|t| !super::super::bot_input(*t))
+                && state.tabs.get(&opener).is_some_and(|t| t.native == *tab)
             {
-                host.answer_extension_popup(request);
+                let native = host.answer_extension_open_tab(request.request_id, &request.url, vec![]);
+                setup = Some((native, opener, request.url));
+                ext.click = None;
             } else {
                 host.cancel_extension_open_tab(request.request_id);
             }
@@ -172,6 +179,11 @@ impl Engine {
         if popup != ext.popup {
             ext.popup = popup;
             ext.dirty = true;
+        }
+        if let Some((native, opener, url)) = setup {
+            let id = super::super::next_tab_id();
+            self.register(state, id, native, url.clone());
+            self.out.post(Event::OpenTab { id, opener, url, disposition: super::super::Disposition::Extension });
         }
     }
 
@@ -317,9 +329,9 @@ mod tests {
 
     #[test]
     #[ignore = "runs 1Password onboarding in an isolated Chromium profile"]
-    fn ext_onboarding_popup() {
+    fn ext_onboarding_tab() {
         exercise_action(
-            "aeblfdkhhhdcdjpifhhbdiojplfjncoa",
+            crate::browser_extensions::ONE_PASSWORD,
             "https://chromewebstore.google.com/detail/1password/aeblfdkhhhdcdjpifhhbdiojplfjncoa",
             true,
         );
@@ -440,19 +452,27 @@ mod tests {
                 .any(|a| a.ext_id == extension && a.popup.is_none()));
         }
         assert!(engine.click_extension(id, extension));
-        until(&|s| {
-            s.host
-                .extension_popup()
-                .is_some_and(|p| p.ext_id == extension && p.about_tab == Some(s.tabs[&id].native))
-        });
-        assert!(
-            engine
-                .popup_view::<()>(1., [600., 480.], |_, _| None)
-                .is_some()
-        );
-        until(&|s| s.host.popup_has_frame());
-        engine.dismiss_popup();
-        assert!(engine.state.borrow().host.extension_popup().is_none());
+        if onboarding {
+            until(&|s| s.tabs.values().any(|t| t.id != id && s.host.tab(t.native)
+                .is_some_and(|p| !p.loading && p.url.starts_with(&format!("chrome-extension://{extension}/")))));
+            assert!(engine.state.borrow().host.extension_popup().is_none());
+            let setup_id = *engine.state.borrow().tabs.keys().find(|t| **t != id).unwrap();
+            engine.send(Cmd::Close { id: setup_id });
+        } else {
+            until(&|s| {
+                s.host
+                    .extension_popup()
+                    .is_some_and(|p| p.ext_id == extension && p.about_tab == Some(s.tabs[&id].native))
+            });
+            assert!(
+                engine
+                    .popup_view::<()>(1., [600., 480.], |_, _| None)
+                    .is_some()
+            );
+            until(&|s| s.host.popup_has_frame());
+            engine.dismiss_popup();
+            assert!(engine.state.borrow().host.extension_popup().is_none());
+        }
         command(Command::Enable(extension.into(), false));
         assert!(!engine.click_extension(id, extension));
         command(Command::Enable(extension.into(), true));

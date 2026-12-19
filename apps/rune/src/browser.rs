@@ -2,7 +2,7 @@
 //! (see `browser_engine`).
 
 use crate::appearance::ThemeColors;
-use crate::browser_engine::{AnnotationMode, Cmd, Engine, Event, Shortcut, TabId, ViewportCuts, allowed, next_tab_id};
+use crate::browser_engine::{AnnotationMode, Cmd, Disposition, Engine, Event, Shortcut, TabId, ViewportCuts, allowed, next_tab_id};
 #[cfg(target_os = "macos")]
 use crate::browser_engine::PageAppearance;
 use crate::icons;
@@ -20,7 +20,11 @@ mod extension_runtime;
 mod extensions;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
 mod prompts;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+mod context;
 mod library;
+#[cfg(all(test, feature = "chromium", any(target_os = "macos", target_os = "linux")))]
+mod integration;
 use controls::{Panel, Viewport};
 use library::{Library, Page};
 
@@ -174,6 +178,7 @@ pub(crate) struct Tab {
     artifact: Option<(String, String)>,
     opener: Option<TabId>,
     private_sign_in: bool,
+    extension_page: bool,
     // In-memory only. Never reconstruct a destination from an OAuth query or callback.
     last_site_origin: Option<String>,
     local_id: uuid::Uuid,
@@ -247,6 +252,10 @@ pub struct Browser {
     extension_ui: extensions::Ui,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     site_prompt: prompts::Ui,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    context_menu: Option<crate::browser_engine::chromium::menus::Menu>,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    copied_image: Option<rune::ClipboardImage>,
     float_window: Option<(TabId, rune::WindowHandle)>,
     copied: Option<String>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -278,6 +287,7 @@ pub struct Browser {
     favorite_name: TextEdit,
     find_text: TextEdit,
     find_query: String,
+    find_matches: Option<(u32, u32)>,
     viewport_drag: Option<(TabId, Viewport, f32)>,
     viewport_width: TextEdit,
     viewport_height: TextEdit,
@@ -379,6 +389,10 @@ impl Browser {
             extension_ui: Default::default(),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             site_prompt: Default::default(),
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            context_menu: None,
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            copied_image: None,
             float_window: None,
             copied: None,
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -408,6 +422,7 @@ impl Browser {
             favorite_name: TextEdit::new(""),
             find_text: TextEdit::new(""),
             find_query: String::new(),
+            find_matches: None,
             viewport_drag: None,
             viewport_width: TextEdit::new(""),
             viewport_height: TextEdit::new(""),
@@ -461,7 +476,7 @@ impl Browser {
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             cursor: Cursor::Default,
-            artifact: None, opener: None, private_sign_in: false, last_site_origin: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
+            artifact: None, opener: None, private_sign_in: false, extension_page: false, last_site_origin: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None, agent_disposable: false,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
         });
@@ -805,7 +820,7 @@ impl Browser {
     pub(crate) fn poll_native_events(&mut self, wake: Option<&rune::Waker>) -> (bool, bool) {
         let (events, full) = self.engine.as_ref().map(Engine::drain).unwrap_or_default();
         #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
-        let changed = self.poll_extensions() | self.poll_prompt();
+        let changed = self.poll_extensions() | self.poll_prompt() | self.poll_find() | self.poll_context();
         #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
         let changed = false;
         if full && let Some(wake) = wake {
@@ -882,7 +897,11 @@ impl Browser {
         }
         match event {
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            Event::CopyImage(image) => { self.copied_image = Some(image); true }
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::CopyText(text) => { self.copied = Some(text); true }
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            Event::StoreClick { id, url } => self.store_click(id, &url),
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             Event::ChromiumCursor { id, cursor } =>
                 find(&mut self.tabs, id).is_some_and(|tab| update(&mut tab.cursor, cursor)),
@@ -950,15 +969,22 @@ impl Browser {
                     changed && active == Some(id)
                 })
             }
-            Event::OpenTab { id, opener, url } => {
+            Event::OpenTab { id, opener, url, disposition } => {
                 let parent = self.tabs.iter().find(|tab| tab.id == opener);
-                let private = parent.is_none_or(|tab| tab.private_sign_in);
+                let extension_page = disposition == Disposition::Extension || parent.is_some_and(|t| t.extension_page);
+                let private = extension_page || parent.is_none_or(|tab| tab.private_sign_in);
                 let site = parent.and_then(|tab| tab.last_site_origin.clone());
                 self.opened.insert(id);
-                self.insert_tab(id, url);
-                self.tabs[self.active].opener = Some(opener);
-                self.tabs[self.active].last_site_origin = site;
-                self.tabs[self.active].private_sign_in = private;
+                if disposition == Disposition::Background && !self.tabs.is_empty() {
+                    self.add_tab(id, url);
+                } else {
+                    self.insert_tab(id, url);
+                }
+                let tab = self.tabs.last_mut().unwrap();
+                tab.opener = Some(opener);
+                tab.last_site_origin = site;
+                tab.private_sign_in = private;
+                tab.extension_page = extension_page;
                 true
             }
             Event::AddressSubmitted { id, input } => {
@@ -1124,6 +1150,8 @@ impl Browser {
     pub(crate) fn sync_auxiliary(&mut self,tx:&mut Tx) {
         if let Some(text)=self.copied.take(){tx.copy(text);}
         #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if let Some(image) = self.copied_image.take() { tx.copy_rich(rune::ClipboardContent::default().with_image(image)); }
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
         if crate::browser_engine::chromium_requested() {
             let target=self.tabs.iter().find(|t|t.floating).map(|t|t.id);
             if target==self.float_window.as_ref().map(|t|t.0){return;}
@@ -1152,8 +1180,19 @@ impl Browser {
     /// App `on_key` while the Work area is shown; true when the key was a browser shortcut.
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let m = key.mods;
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if key.key == Key::Escape && self.context_menu.is_some() {
+            self.cancel_context();
+            return true;
+        }
         if key.key == Key::Escape && self.panel.is_some() {
             self.dismiss_panel();
+            return true;
+        }
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if key.key == Key::Escape && self.cancel_site_prompt() { return true; }
+        if key.is_command('g') && self.panel == Some(Panel::Find) {
+            self.find(m.shift);
             return true;
         }
         if key.key == Key::Escape && tx.focused() == Some(ADDRESS_KEY) {
@@ -1675,7 +1714,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     }
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     if crate::browser_engine::chromium_requested() {
-        shell = shell.children(extensions::listing_bar(b, get, c)).children(prompts::bar(b, get, c));
+        shell = shell.children(prompts::bar(b, get, c));
     }
     if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport)) {
         shell = shell.child(controls::inline_panel(b, get, c));
@@ -1700,7 +1739,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     match b.panel {
         Some(Panel::Extensions) => return shell.child(layer.child(body).child(extensions::panel(b, get, c))),
-        None => return shell.child(layer.child(body).children(extension_runtime::popup(b, get, c))),
+        None => return shell.child(layer.child(body).children(extension_runtime::popup(b, get, c)).children(context::menu(b, get, c))),
         _ => {}
     }
     if b.panel == Some(Panel::Menu) {
@@ -1802,7 +1841,7 @@ mod tests {
         let first = next_tab_id();
         let second = next_tab_id();
         for id in [first, second] {
-            browser.apply(Event::OpenTab { id, opener, url: "https://example.com/popup".into() });
+            browser.apply(Event::OpenTab { id, opener, url: "https://example.com/popup".into(), disposition: crate::browser_engine::Disposition::Active });
             assert!(browser.opened.contains(&id));
         }
         browser.apply(Event::CloseTab { id: first });

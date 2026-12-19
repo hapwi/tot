@@ -98,10 +98,14 @@ enum Reply {
     Agent(TabId, Value),
     Capture(TabId, String, Option<u64>),
     Video(TabId),
+    StoreClick(TabId, String, Instant),
     Control,
+    #[cfg(test)]
+    Test(mpsc::Sender<Value>),
 }
 enum Work {
     Agent(TabId, Value),
+    AgentActive(TabId, bool),
     Save(u64, u64, Option<String>),
 }
 #[derive(Default, PartialEq)]
@@ -115,6 +119,7 @@ struct Page {
     error: Option<String>,
     idle_since: Option<Instant>,
     interacted: bool,
+    store_action: Option<&'static str>,
 }
 #[derive(Debug, PartialEq)]
 enum IdleAction {
@@ -136,6 +141,8 @@ fn idle_action(elapsed: Duration, frozen: bool, disposable: bool) -> Option<Idle
 mod extensions;
 #[path = "chromium/prompts.rs"]
 pub(crate) mod prompts;
+#[path = "chromium/menus.rs"]
+pub(crate) mod menus;
 
 struct State {
     extensions: extensions::Runtime,
@@ -160,6 +167,16 @@ pub(crate) struct Engine {
     frame_wake: std::cell::OnceCell<rune::Waker>,
 }
 fn browser_dirs() -> Option<rune::dirs::AppDirs> {
+    // Never open the previous publisher's encrypted profile with Tot's key,
+    // or share a signed build's browser state with a local ad-hoc build.
+    #[cfg(target_os = "macos")]
+    if let Some(team) = browser_pane::installer::MAC_BROWSER_TEAM {
+        let id = format!("com.hapwi.tot.browser.{team}");
+        return match crate::development_directory() {
+            Some(root) => Some(rune::dirs::AppDirs::rooted(root.join("chromium").join(team), &id)),
+            None => rune::dirs::AppDirs::new(&id),
+        };
+    }
     if let Some(root) = crate::development_directory() {
         Some(rune::dirs::AppDirs::rooted(root.join("chromium"), "tot.dev.browser"))
     } else {
@@ -181,6 +198,29 @@ fn prefetch_in(dirs: rune::dirs::AppDirs) {
 }
 
 impl Engine {
+    #[cfg(test)]
+    pub(crate) fn test_surface() -> super::Engine {
+        let root = crate::development_directory().expect("set TOT_RUNE_DEV_DIR to a new temporary directory");
+        let dirs = rune::dirs::AppDirs::rooted(root, "tot.smoke");
+        let (send, events) = mpsc::channel();
+        let chromium = Self::new(None, Outbox { send, wake: Arc::new(|| {}) }, dirs).unwrap();
+        super::Engine { events, imp: None, chromium: Some(chromium) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_extension(&self, spec: browser_pane::StartupExtensionSpec) {
+        let mut s = self.state.borrow_mut();
+        assert!(s.tabs.is_empty());
+        s.extensions.filters.push(spec);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn evaluate_test(&self, id: u64, script: &str) -> mpsc::Receiver<Value> {
+        let (send, results) = mpsc::channel();
+        self.script(id, script, Reply::Test(send));
+        results
+    }
+
     pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
         Self::new(Some(parent.clone()), out, browser_dirs().ok_or("No browser data directory")?)
     }
@@ -225,6 +265,26 @@ impl Engine {
     fn tab(&self, id: TabId) -> Option<Arc<Tab>> {
         self.state.borrow().tabs.get(&id).cloned()
     }
+    pub(crate) fn open_child(&self, opener: TabId, url: String, background: bool) {
+        if super::bot_input(opener) || !super::allowed(&url) { return; }
+        let Some(parent) = self.tab(opener) else { return };
+        let Some(private) = self.state.borrow().host.tab(parent.native).map(|p| p.context.is_isolated()) else { return };
+        let id = super::next_tab_id();
+        let background = background || self.shown.get() != Some(opener);
+        self.open(id, url.clone(), private, None);
+        if background && let Some(tab) = self.shown.get().and_then(|id| self.tab(id)) {
+            self.state.borrow_mut().host.focus_tab(tab.native);
+        }
+        let disposition = if background { super::Disposition::Background } else { super::Disposition::Active };
+        self.out.post(Event::OpenTab { id, opener, url, disposition });
+    }
+
+    pub(crate) fn find_matches(&self, id: TabId, query: &str) -> Option<(u32, u32)> {
+        let state = self.state.borrow();
+        let find = &state.host.tab(state.tabs.get(&id)?.native)?.find;
+        (find.query() == query).then(|| find.matches()).flatten()
+    }
+
     pub(super) fn open(&self, id: TabId, url: String, private: bool, html: Option<String>) {
         let mut s = self.state.borrow_mut();
         if s.tabs.contains_key(&id) {
@@ -261,6 +321,10 @@ impl Engine {
         {
             s.host.focus_tab(old);
         }
+        self.register(&mut s, id, native, url);
+    }
+
+    fn register(&self, s: &mut State, id: TabId, native: u64, url: String) {
         let guard: Arc<Mutex<Option<DeviceCommandGuard>>> = Arc::new(Mutex::new(None));
         let command_guard = guard.clone();
         let tx = self.tx.clone();
@@ -345,6 +409,10 @@ impl Engine {
             ev
         };
         let result = s.host.embed_key(tab.native, ev, down);
+        drop(s);
+        if !down && (ev.key == rune::Key::Enter || matches!(&ev.key, rune::Key::Text(t) if t == " ")) {
+            self.check_store_click(id);
+        }
         result == browser_pane::EmbedKeyOutcome::Handled
     }
     pub(super) fn input(&self, id: TabId, input: Input) {
@@ -360,13 +428,32 @@ impl Engine {
         let host = &mut state.host;
         match input {
             Input::Move { x, y, mods, leave } => host.embed_mouse_move(n, x, y, mods, leave),
-            Input::Button { x, y, button, up, clicks, mods } =>
-                host.embed_mouse_button(n, x, y, button, up, clicks, mods),
+            Input::Button { x, y, button, up, clicks, mods } => {
+                host.embed_mouse_button(n, x, y, button, up, clicks, mods);
+                if up && button == rune::PointerButton::Primary {
+                    drop(state);
+                    self.check_store_click(id);
+                }
+            }
             Input::Wheel { x, y, dx, dy, mods } => host.embed_wheel(n, x, y, dx, dy, mods),
             Input::Focus => host.focus_embed_tab(n),
             Input::Paste(text) => host.paste_host_clipboard(n, &text),
             Input::OfficeSelection => unreachable!(),
         }
+    }
+    // Only Rune's foreground input path can ask for this one bit. A page
+    // cannot choose the extension, open an action or approve a review.
+    fn check_store_click(&self, id: TabId) {
+        let url = {
+            let s = self.state.borrow();
+            let Some(page) = s.pages.get(&id) else { return };
+            if self.shown.get() != Some(id) || page.loading || page.store_action.is_none() { return; }
+            page.url.clone()
+        };
+        self.request(id, "Runtime.evaluate", json!({
+            "expression": "location.origin === 'https://chromewebstore.google.com' && window.__totStore?.takeClick()",
+            "awaitPromise": true, "returnByValue": true
+        }), Reply::StoreClick(id, url, Instant::now()));
     }
     fn visible(&self, id: TabId) -> bool {
         self.shown.get() == Some(id) || self.floating.get() == Some(id)
@@ -542,7 +629,7 @@ impl Engine {
                         s.pages.entry(id).or_default().interacted = true;
                     }
                 }
-                let (out, tab) = (self.out.clone(), self.tab(id));
+                let (out, tab, tx) = (self.out.clone(), self.tab(id), self.tx.clone());
                 self.runtime.spawn(async move {
                     let result = if let Some(tab) = tab {
                         let _lock = tab.action.lock().await;
@@ -554,6 +641,10 @@ impl Engine {
                         );
                         if ready && guard.live() && *tab.url.lock().unwrap() == url {
                             *tab.guard.lock().unwrap() = Some(guard);
+                            // Background Chromium pages suspend layout frames. Keep the
+                            // renderer running only for this serialized action, without
+                            // selecting the tab or taking keyboard focus from the user.
+                            let _ = tx.send(Work::AgentActive(id, true));
                             let result = tokio::time::timeout(
                                 Duration::from_secs(7),
                                 browse(tab.clone(), action, &url),
@@ -561,6 +652,7 @@ impl Engine {
                             .await
                             .ok()
                             .and_then(|value| value.ok());
+                            let _ = tx.send(Work::AgentActive(id, false));
                             *tab.guard.lock().unwrap() = None;
                             result
                         } else {
@@ -622,6 +714,8 @@ impl Engine {
                 if query.is_empty() {
                     h.stop_find(n, true)
                 } else {
+                    // CEF's find_next=false only highlights the set. Request a
+                    // selection on the first search as well so Next advances it.
                     h.find(n, &query, !backwards, false, true, true)
                 }
             }),
@@ -775,9 +869,19 @@ impl Engine {
                     });
                 }
             }
+            #[cfg(test)]
+            Reply::Test(send) => { let _ = send.send(result.unwrap()["result"]["value"].take()); }
             Reply::Control => {
                 if let Err(e) = result {
                     self.out.post(Event::Notice(e))
+                }
+            }
+            Reply::StoreClick(id, url, when) => {
+                if when.elapsed() < Duration::from_secs(1) && self.shown.get() == Some(id)
+                    && !super::bot_input(id) && result.is_ok_and(|v| v["result"]["value"] == true)
+                    && self.tab(id).is_some_and(|t| *t.url.lock().unwrap() == url)
+                {
+                    self.out.post(Event::StoreClick { id, url });
                 }
             }
             Reply::Video(id) => {
@@ -851,6 +955,11 @@ impl Engine {
                 wake();
             });
         }
+        for result in s.host.drain_copied_images() {
+            let image = result.ok().and_then(|png| STANDARD.decode(png).ok()).and_then(rune::ClipboardImage::from_png);
+            self.out.post(image.map(Event::CopyImage)
+                .unwrap_or_else(|| Event::Notice("Couldn’t copy this image.".into())));
+        }
         for text in s.host.drain_copied_texts() {
             self.out.post(Event::CopyText(text));
         }
@@ -920,6 +1029,7 @@ impl Engine {
             host,
             pages,
             artifacts,
+            extensions,
             ..
         } = &mut *s;
         let mut store_pages = Vec::new();
@@ -958,11 +1068,16 @@ impl Engine {
                 let _ = self.out.send.send(Event::ChromiumCursor { id, cursor });
             }
             let changed = old.url != page.url;
-            if (changed || old.loading && !page.loading)
-                && page.url.starts_with("https://chromewebstore.google.com/")
-                && !page.context.is_isolated()
-            {
-                store_pages.push(id);
+            if page.url.starts_with("https://chromewebstore.google.com/") && !page.context.is_isolated() {
+                let action = crate::browser_extensions::listing_id(&page.url).filter(|_| !agent).map(|ext| {
+                    if extensions.installed(&ext) { "Manage extension" } else { "Add to Tot" }
+                });
+                if changed || old.loading && !page.loading || old.store_action != action {
+                    store_pages.push((id, action));
+                }
+                old.store_action = action;
+            } else {
+                old.store_action = None;
             }
             // Chromium can report back navigation to its initial blank page.
             // Preserve real navigation history and any past personal ownership.
@@ -1024,7 +1139,7 @@ impl Engine {
                 && !super::bot_input(t.id)
                 && super::allowed(&p.url)
             {
-                popups.push((t.id, p.url));
+                popups.push((t.id, p.url, p.background));
             }
         }
         for (n, _) in host.drain_closed_tabs() {
@@ -1100,29 +1215,23 @@ impl Engine {
             (self.out.wake)();
         }
         drop(s);
-        for id in store_pages {
-            self.script(id, include_str!("chromium/store.js"), Reply::Control);
+        for (id, action) in store_pages {
+            let script = format!("({})({})", include_str!("chromium/store.js"), json!(action));
+            self.script(id, &script, Reply::Control);
         }
         for (reply, result) in replies {
             self.complete(reply, result);
         }
-        for (opener, url) in popups {
-            let private = self
-                .tab(opener)
-                .and_then(|t| {
-                    self.state
-                        .borrow()
-                        .host
-                        .tab(t.native)
-                        .map(|p| p.context.is_isolated())
-                })
-                .unwrap_or(true);
-            let id = super::next_tab_id();
-            self.open(id, url.clone(), private, None);
-            self.out.post(Event::OpenTab { id, opener, url });
+        for (opener, url, background) in popups {
+            self.open_child(opener, url, background);
         }
         for msg in work {
             match msg {
+                Work::AgentActive(id, active) => {
+                    if let Some(tab) = self.tab(id) {
+                        self.state.borrow_mut().host.set_tab_unthrottled(tab.native, active);
+                    }
+                }
                 Work::Save(tab, request, path) => self
                     .state
                     .borrow_mut()
@@ -1564,10 +1673,10 @@ fn cef_managed_smoke() {
     let question = e.prompt(id).unwrap();
     assert!(matches!(&question.request, prompts::Request::Dialog(d) if d.default_text == "initial"));
     super::set_bot_input(id, true);
-    assert!(!e.answer_prompt(&question, true, "agent".into()));
+    assert!(!e.answer_prompt(&question, true, "agent".into(), None));
     super::set_bot_input(id, false);
-    assert!(e.answer_prompt(&question, true, "answered".into()));
-    assert!(!e.answer_prompt(&question, true, "stale".into()));
+    assert!(e.answer_prompt(&question, true, "answered".into(), None));
+    assert!(!e.answer_prompt(&question, true, "stale".into(), None));
     until(5, &|| e.state.borrow().pages[&id].title == "answered");
     hide();
     assert!(advance_idle(125).is_frozen());

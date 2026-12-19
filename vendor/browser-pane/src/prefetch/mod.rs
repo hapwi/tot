@@ -154,6 +154,16 @@ impl Prefetch {
 
     /// Starts a job for `mode`, or when one runs and a page waits, joins it.
     pub(crate) fn start(self: &Arc<Self>, mode: Mode, shared: &Arc<Mutex<SharedEngine>>, waker: Option<Waker>) {
+        // The app updates its bundled engine as one unit. An urgent request here
+        // means the connection worker could not validate that engine.
+        #[cfg(target_os = "macos")]
+        if installer::MAC_BROWSER_TEAM.is_some() {
+            if mode == Mode::Urgent {
+                let fault = Fault::Untrusted(installer::Distrust::Unsigned { file: "Tot Browser Engine.app".into() });
+                set(shared, waker.as_ref(), EngineStatus::Failed(fault.into()));
+            }
+            return;
+        }
         if !source::configured() {
             if mode == Mode::Urgent {
                 set(shared, waker.as_ref(), EngineStatus::Failed(Fault::NotPublished.into()));

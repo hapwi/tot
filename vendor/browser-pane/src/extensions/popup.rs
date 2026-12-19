@@ -354,16 +354,6 @@ impl BrowserHost {
     }
 
     pub(super) fn open_requested_popup(&mut self, ext_id: String, url: String) -> bool {
-        self.open_popup(ext_id, url, None)
-    }
-
-    /// Answer a toolbar action that opens its own setup page in the same
-    /// isolated UI surface as a declared action popup.
-    pub fn answer_extension_popup(&mut self, request: super::ExtensionOpenRequest) {
-        self.open_popup(request.ext_id, request.url, Some(request.request_id));
-    }
-
-    fn open_popup(&mut self, ext_id: String, url: String, request_id: Option<u64>) -> bool {
         // Only allow opening a page of `ext_id`'s own `chrome-extension://<ext_id>/` origin.
         if !url.starts_with(&format!("chrome-extension://{ext_id}/")) {
             self.close_extension_popup();
@@ -378,7 +368,7 @@ impl BrowserHost {
         self.close_extension_popup_inner(false, false);
         let (tab_id, surface) = self.alloc_tab_surface(TabSurface::new());
         let scale = self.last_viewport.1.max(1.0);
-        let init_size = if request_id.is_some() { (600, 560) } else { (320, 420) };
+        let init_size = (320, 420);
         self.extensions.popup = PopupState::Open {
             ext_id,
             tab_id,
@@ -406,7 +396,7 @@ impl BrowserHost {
             agent_driven: false,
             allow_extension_pages: true,
             is_popup: true,
-            ext_open_request_id: request_id,
+            ext_open_request_id: None,
         });
         true
     }

@@ -4,7 +4,7 @@ use crate::browser_engine::{AnnotationMode, Cmd, SiteData, TabId, next_tab_id};
 use crate::browser_engine::PageAppearance;
 #[cfg(target_os = "linux")]
 use crate::browser_engine::passwords::{PasswordAction, https_origin};
-use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
+use rune::{Cursor, El, Icon, Key, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
 
 pub(super) const MORE: Icon = crate::hugeicons::MORE_HORIZONTAL;
 const STAR: Icon = crate::hugeicons::STAR;
@@ -106,7 +106,7 @@ impl Browser {
         self.send(Cmd::Password { id, page, action });
     }
     pub(super) fn current_page(&self) -> Option<Page> {
-        let tab = self.tab()?;
+        let tab = self.tab().filter(|t| t.shareable())?;
         Page::new(&tab.url, &tab.title)
     }
     pub(super) fn save_library(&mut self) {
@@ -122,6 +122,7 @@ impl Browser {
         if self.panel == Some(Panel::Find) {
             self.on_active(|id| Cmd::Find { id, query: String::new(), backwards: false });
             self.find_query.clear();
+            self.find_matches = None;
         }
         if self.panel == Some(Panel::Annotate) {
             if let Some(pending) = &mut self.annotation_pending {
@@ -166,9 +167,11 @@ impl Browser {
     }
     pub(super) fn open_find(&mut self, tx: &mut Tx) {
         if !self.tab().is_some_and(|t| !t.blank()) { return }
+        if !self.user_input(self.active) { return; }
+        if self.panel != Some(Panel::Find) { self.dismiss_panel(); }
         self.send(Cmd::FocusParent);
         self.panel = Some(Panel::Find);
-        tx.focus(FIND_KEY, true);
+        tx.focus_when_shown(FIND_KEY, true);
     }
     fn annotation_address(&self) -> Option<String> {
         let mut url = reqwest::Url::parse(&self.current_page()?.url).ok()?;
@@ -206,8 +209,17 @@ impl Browser {
         self.annotation_pending = Some(PendingAnnotation { request, tab: id, target, context, from_panel: self.panel == Some(Panel::Annotate) });
         self.send(Cmd::AttachAnnotation { id, url, request });
     }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    pub(super) fn poll_find(&mut self) -> bool {
+        if self.panel != Some(Panel::Find) { return false; }
+        let next = self.tab().and_then(|t| self.engine.as_ref()?.chromium.as_ref()?.find_matches(t.id, &self.find_query));
+        if self.find_matches == next { return false; }
+        self.find_matches = next;
+        true
+    }
     pub(super) fn find(&mut self, backwards: bool) {
-        if let Some(id) = self.tab().map(|t| t.id) {
+        if let Some(id) = self.tab().filter(|t| !t.bot_controlled()).map(|t| t.id) {
+            if self.find_query != self.find_text.text { self.find_matches = None; }
             self.find_query = self.find_text.text.clone();
             self.send(Cmd::Find { id, query: self.find_query.clone(), backwards });
         }
@@ -526,7 +538,21 @@ pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
     }
     bar(c).child(text_input(&b.find_text, FIELD).single_line().key(FIND_KEY).grow(1.).min_w(0.).color(c.text)
         .label("Find in page").placeholder("Find in page", c.muted).on_edit(move |s: &mut S| &mut get(s).find_text)
-        .on_submit(move |s: &mut S, _| get(s).find(false)))
+        .on_key_preview(move |s: &mut S, ev, tx| {
+            match ev.key {
+                Key::Enter => get(s).find(ev.mods.shift),
+                Key::Escape => {
+                    get(s).dismiss_panel();
+                    tx.focus("browser-viewport", false);
+                }
+                _ => return false,
+            }
+            true
+        }))
+        .children(b.find_matches.map(|(current, total)| {
+            let label = if total == 0 { "No matches".into() } else { format!("{current} of {total}") };
+            text(label).key("browser-find-matches").font(META).color(c.secondary).role("status").single_line()
+        }))
         .child(button("browser-find-prev", "Previous", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(true)))
         .child(button("browser-find-next", "Next", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(false)))
         .child(close)
@@ -560,6 +586,20 @@ pub(super) fn google_sign_in_help<S: 'static>(b: &Browser, get: fn(&mut S) -> &m
 }
 
 pub(super) fn private_sign_in_status<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let parent = b.tab().and_then(|t| t.opener)
+        .and_then(|id| b.tabs.iter().find(|t| t.id == id && t.private_sign_in));
+    if parent.is_some() || b.tab().is_some_and(|t| t.extension_page) {
+        let message = if b.tab().is_some_and(|t| t.url.starts_with("chrome-extension://")) {
+            "Extension setup · Agents can’t see this tab."
+        } else { "Private sign-in · Agents can’t see this tab." };
+        return bar(c).child(text(message)
+            .font(NOTE).color(c.secondary).grow(1.).min_w(0.).wrap().role("status"))
+            .child(button("browser-return-to-opener", if parent.is_some() { "Close and return" } else { "Close tab" }, true, c,
+                move |s: &mut S, _| {
+                    let b = get(s);
+                    b.close_tab(b.active);
+                }));
+    }
     let paused = b.tab().is_some_and(|tab| tab.binding.is_some());
     let google = b.sign_in_page().is_some_and(|(_, page)| google_accounts(&page));
     let message = if google { "Private tab. Agents can’t see this page." } else { "Sign in here. Agents can’t see this page." };
@@ -712,11 +752,11 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
             if let Some(page) = get(s).current_page() { tx.copy(page.url); }
             get(s).dismiss_panel();
         }))
-        .child(button("browser-home", "Start page", web, c, move |s: &mut S, _| {
+        .child(button("browser-home", "Start page", web || private, c, move |s: &mut S, _| {
             get(s).dismiss_panel();
             get(s).navigate(HOME);
         }))
-        .child(button("browser-menu-find", "Find in page", web, c,
+        .child(button("browser-menu-find", "Find in page", web || private, c,
             move |s: &mut S, tx| get(s).open_find(tx)));
     let preview = menu_group(c)
         .children(Viewport::ALL.into_iter().map(|size| {
@@ -916,7 +956,7 @@ mod tests {
         browser.begin_private_sign_in();
         let popup = next_tab_id();
         let rejected = "https://accounts.google.com/v3/signin/rejected?redirect_uri=https://evil.test&state=secret";
-        browser.apply(Event::OpenTab { id: popup, opener: id, url: rejected.into() });
+        browser.apply(Event::OpenTab { id: popup, opener: id, disposition: crate::browser_engine::Disposition::Active, url: rejected.into() });
         browser.apply(Event::Committed { id: popup });
         browser.apply(Event::Loading { id: popup, loading: false });
         let mut rt = Runtime::new(browser, surface, (430., 600.), Env::new(true, 1.));

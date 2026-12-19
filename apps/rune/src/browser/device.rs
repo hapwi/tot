@@ -152,6 +152,19 @@ impl Browser {
     pub fn poll_device_browser(&mut self, window_visible: bool) -> bool {
         let mut changed = false;
         let now = Instant::now();
+        // A Chromium dialog can suspend the renderer before an action replies.
+        // Revoke that action immediately so it cannot resume after takeover.
+        for i in (0..self.device.pending.len()).rev() {
+            let pending = &self.device.pending[i];
+            if let Some(index) = self.tabs.iter().position(|t| t.id == pending.id
+                && t.binding.as_ref().is_some_and(|b| b.key == pending.key && b.revision == pending.revision))
+                && let Some(required) = self.handoff_required(index)
+            {
+                self.tabs[index].binding.as_mut().unwrap().invalidate_observation();
+                let pending = self.device.pending.swap_remove(i);
+                reply(&pending.session, &pending.request_id, required);
+            }
+        }
         // Keep a completed read even when Chromium stalls on the optional PNG.
         while let Some(id) = self.device.pending.iter().find(|pending|
             pending.observation.is_some() && pending.deadline <= now + Duration::from_millis(400)
@@ -187,7 +200,7 @@ impl Browser {
         changed
     }
 
-    fn device_command(&mut self, session: &Session, message: &Value, window_visible: bool) -> bool {
+    pub(super) fn device_command(&mut self, session: &Session, message: &Value, window_visible: bool) -> bool {
         match message["type"].as_str() {
             Some("inventory") => {
                 for tab in &mut self.tabs {
@@ -416,6 +429,19 @@ impl Browser {
         [(f32::from(width) * scale).round() as i32, (f32::from(height) * scale).round() as i32]
     }
 
+    fn handoff_required(&self, index: usize) -> Option<Value> {
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        {
+            let tab = self.tabs.get(index).filter(|t| t.bot_controlled() && t.shareable())?;
+            let step = self.engine.as_ref()?.chromium.as_ref()?.human_step(tab.id)?;
+            let id = &tab.binding.as_ref()?.key.tab_id;
+            let message = format!("{} Pause and ask the user to take control of this tab. Wait for hand back, then take a fresh snapshot.", step.description());
+            return Some(json!({"status":"acted","data":{"tabId":id, "browserError":message}}));
+        }
+        #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
+        { let _ = index; None }
+    }
+
     fn device_action(&mut self, session: &Session, request: &str, message: &Value) {
         let Some(index) = local_id(&message["localTabId"]).and_then(|id| self.tabs.iter()
             .position(|t| t.local_id == id)) else {
@@ -446,6 +472,9 @@ impl Browser {
         }
         if op == "status" {
             return reply(session, request, json!({ "status": "acted", "data": self.device_status(index) }));
+        }
+        if let Some(required) = self.handoff_required(index) {
+            return reply(session, request, required);
         }
         if self.device.pending.iter().any(|p| p.id == tab.id) || self.device.pending.len() >= 16 {
             return reply(session, request, fail("busy"));
@@ -569,6 +598,9 @@ impl Browser {
             .is_some_and(|b| b.key == pending.key && b.revision == pending.revision)) else {
             return reply(&pending.session, &pending.request_id, fail("changed"));
         };
+        if let Some(required) = self.handoff_required(index) {
+            return reply(&pending.session, &pending.request_id, required);
+        }
         let Some(Value::Object(mut observed)) = observation else { return reply(&pending.session, &pending.request_id, fail("failed")); };
         if !observed.contains_key("browserError") && let Some(url) = pending.capture.take() {
             let tab = &self.tabs[index];
@@ -660,6 +692,10 @@ impl Browser {
         })
     }
     pub(super) fn finish_private_sign_in(&mut self) {
+        if self.tab().is_some_and(|t| t.extension_page) {
+            self.close_tab(self.active);
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.private_sign_in) else { return; };
         tab.private_sign_in = false;
         tab.human_at = Some(Instant::now());
@@ -862,7 +898,7 @@ mod tests {
         browser.new_tab("https://unrelated.example/");
         browser.select(0);
         let popup = next_tab_id();
-        browser.apply(Event::OpenTab { id: popup, opener: id, url: "https://provider.example/".into() });
+        browser.apply(Event::OpenTab { id: popup, opener: id, disposition: crate::browser_engine::Disposition::Active, url: "https://provider.example/".into() });
         assert_eq!(browser.tab().unwrap().id, popup);
         assert!(browser.tab().unwrap().private_sign_in);
         let (list, _) = browser.manage_device_tabs(&session, &json!({"operation":"list"}), true);

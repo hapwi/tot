@@ -32,6 +32,10 @@ impl Browser {
         };
         let stale_review = update.snapshot.review.is_some() && !update.busy
             && self.panel != Some(Panel::Extensions);
+        let installed = !update.busy && update.error.is_none() && update.snapshot.review.is_none()
+            && self.extension_runtime.snapshot.review.as_ref().is_some_and(|review| {
+                review.replaces.is_none() && update.snapshot.installed.iter().any(|ext| ext.id == review.id)
+            });
         self.extension_runtime = Client {
             snapshot: update.snapshot,
             actions: update.actions,
@@ -40,6 +44,8 @@ impl Browser {
         };
         if stale_review {
             self.extension_command(Command::Cancel);
+        } else if installed && self.panel == Some(Panel::Extensions) {
+            self.dismiss_panel();
         }
         true
     }

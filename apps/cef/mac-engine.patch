@@ -1,0 +1,301 @@
+--- a/scripts/package-release.sh
++++ b/scripts/package-release.sh
+@@ -232,6 +232,6 @@
+ <plist version="1.0"><dict>
+   <key>CFBundleName</key><string>opencode-browser-engine</string>
+-  <key>CFBundleDisplayName</key><string>OpenCode Browser Engine</string>
+-  <key>CFBundleIdentifier</key><string>co.anomaly.opencode.browser-engine</string>
++  <key>CFBundleDisplayName</key><string>Tot Browser Engine</string>
++  <key>CFBundleIdentifier</key><string>com.hapwi.tot.browser-engine</string>
+   <key>CFBundleExecutable</key><string>opencode-browser-engine</string>
+   <key>CFBundlePackageType</key><string>APPL</string>
+@@ -241,6 +241,7 @@
+   <key>LSUIElement</key><string>1</string>
+   <key>NSHighResolutionCapable</key><true/>
+-  <key>NSCameraUsageDescription</key><string>OpenCode lets websites you allow in the browser pane use your camera.</string>
+-  <key>NSMicrophoneUsageDescription</key><string>OpenCode uses your microphone for voice calls and lets websites you allow in the browser pane use it.</string>
++  <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to a nearby phone or tablet for passkey sign-in.</string>
++  <key>NSCameraUsageDescription</key><string>Tot lets websites you allow in the browser pane use your camera.</string>
++  <key>NSMicrophoneUsageDescription</key><string>Tot uses your microphone for voice calls and lets websites you allow in the browser pane use it.</string>
+   <key>LSEnvironment</key><dict>
+     <key>MallocNanoZone</key><string>0</string>
+@@ -267,5 +268,5 @@
+   <key>CFBundleName</key><string>$hname</string>
+   <key>CFBundleDisplayName</key><string>$hname</string>
+-  <key>CFBundleIdentifier</key><string>co.anomaly.opencode.browser-engine.$id_suffix</string>
++  <key>CFBundleIdentifier</key><string>com.hapwi.tot.browser-engine.$id_suffix</string>
+   <key>CFBundleExecutable</key><string>$hname</string>
+   <key>CFBundlePackageType</key><string>APPL</string>
+--- a/src/cef_runtime.rs
++++ b/src/cef_runtime.rs
+@@ -113,5 +113,11 @@
+             pump,
+         );
++        // The engine is nested inside Tot.app. CEF defaults to the outer bundle.
++        let executable = std::env::current_exe().expect("browser executable");
++        let bundle = executable.ancestors().nth(3).expect("engine bundle");
++        let framework = bundle.join("Contents/Frameworks/Chromium Embedded Framework.framework");
+         let settings = Settings {
++            main_bundle_path: CefString::from(bundle.to_string_lossy().as_ref()),
++            framework_dir_path: CefString::from(framework.to_string_lossy().as_ref()),
+             browser_subprocess_path,
+             windowless_rendering_enabled: 1,
+@@ -134,7 +140,7 @@
+             // own item under our Developer ID identity instead of colliding with `"Chromium Safe Storage"`.
+             #[cfg(target_os = "macos")]
+-            keychain_service_name: CefString::from("OpenCode Browser Safe Storage"),
++            keychain_service_name: CefString::from("Tot Browser Safe Storage"),
+             #[cfg(target_os = "macos")]
+-            keychain_account_name: CefString::from("OpenCode Browser"),
++            keychain_account_name: CefString::from("Tot Browser"),
+             ..Default::default()
+         };
+@@ -342,6 +348,6 @@
+             cmd.append_switch(Some(&"disable-popup-blocking".into()));
+             // Windows keeps real DPAPI cookie encryption (silent, logon-bound).
+-            // macOS uses real Keychain encryption under `"OpenCode Browser Safe Storage"` (CEF PR #4247)
+-            // on valid Developer ID builds from Anomaly's team whose keychain is unlocked
++            // macOS uses real Keychain encryption under `"Tot Browser Safe Storage"` (CEF PR #4247)
++            // on valid Developer ID builds from Tot's team whose keychain is unlocked
+             // (`mac_app::decide_cookie_key`), while keeping `--use-mock-keychain` for every other
+             // signature, `OPENCODE_BROWSER_MOCK_KEYCHAIN=1` runs and a locked or missing keychain,
+--- a/src/helper.rs
++++ b/src/helper.rs
+@@ -466,9 +466,8 @@
+ }
+
+-/// Native macOS/Linux WebAuthn fast-path refusal: CEF OSR has no WebAuthn UI dialog on these
+-/// platforms, so ordinary human tabs must refuse `publicKey` requests immediately with
++/// Linux WebAuthn fast-path refusal: CEF OSR has no WebAuthn UI dialog here, so ordinary human tabs must refuse `publicKey` requests immediately with
+ /// `NotAllowedError` and notify the browser process (`PasskeyRefused`) without arming CDP or
+-/// exposing any globals on `globalThis` (#2430). Windows human tabs keep native Windows Security.
+-#[cfg(not(windows))]
++/// exposing any globals on `globalThis` (#2430). Mac and Windows human tabs keep the native chooser.
++#[cfg(not(any(windows, target_os = "macos")))]
+ const PASSKEY_REFUSAL_JS: &str = r#"((report, refusal) => {
+   const global = globalThis
+@@ -579,5 +578,5 @@
+ })"#;
+
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_os = "macos")))]
+ wrap_v8_handler! {
+     struct PasskeyV8Handler;
+@@ -618,5 +617,5 @@
+ }
+
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_os = "macos")))]
+ fn install_passkey_refusal(
+     browser: Option<&Browser>,
+@@ -728,5 +727,5 @@
+             lockdown_extension_child_frame(browser.as_deref(), frame.as_deref(), context.as_deref());
+             install_notification_bridge(browser.as_deref(), frame.as_deref(), context.as_deref());
+-            #[cfg(not(windows))]
++            #[cfg(not(any(windows, target_os = "macos")))]
+             install_passkey_refusal(browser.as_deref(), frame.as_deref(), context.as_deref());
+         }
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -381,19 +381,4 @@
+     };
+
+-    // Full parallel hardware-accelerated SHA-256 tree verification runs concurrently with
+-    // `cef::initialize()` (~35-60 ms hidden completely behind CEF's ~135 ms init).
+-    if !candidates.is_empty() {
+-        let verify_tx = events.clone();
+-        let verify_stub_root = stub_root.clone();
+-        let _ = std::thread::Builder::new()
+-            .name("engine-ext-verify".into())
+-            .spawn(move || {
+-                let res = extensions::integrity::verify_candidates_parallel(
+-                    candidates,
+-                    verify_stub_root.as_deref(),
+-                );
+-                let _ = verify_tx.send(Event::ExtensionsVerified(res));
+-            });
+-    }
+     let previews = preview::PreviewRegistry::new();
+     let client_writer: Arc<Mutex<Option<(u64, Arc<UnixStream>)>>> = Arc::default();
+@@ -447,4 +432,20 @@
+         )
+     });
++    // CEF installs its macOS allocator at initialization. Starting the verifier
++    // earlier can trap when a worker frees a manifest during that transition.
++    // The existing startup stubs remain inert until verification succeeds.
++    if !candidates.is_empty() {
++        let verify_tx = events.clone();
++        let verify_stub_root = stub_root.clone();
++        let _ = std::thread::Builder::new()
++            .name("engine-ext-verify".into())
++            .spawn(move || {
++                let res = extensions::integrity::verify_candidates_parallel(
++                    candidates,
++                    verify_stub_root.as_deref(),
++                );
++                let _ = verify_tx.send(Event::ExtensionsVerified(res));
++            });
++    }
+     step("cef_initialized");
+     #[cfg(windows)]
+@@ -675,5 +676,6 @@
+         }
+         #[cfg(target_os = "macos")]
+-        let run_loop_hit_cap = mac_app::drain_run_loop(MAX_DRAIN);
++        // Always service both queues, even if the first hit its cap.
++        let run_loop_hit_cap = mac_app::drain_run_loop(MAX_DRAIN) | mac_app::drain_appkit(MAX_DRAIN);
+         manager.poll_frames();
+
+--- a/src/mac_app.rs
++++ b/src/mac_app.rs
+@@ -113,5 +113,5 @@
+ pub struct KeyDecision {
+     pub key: CookieKey,
+-    /// A valid Developer ID build from Anomaly's team (`is_developer_id_signed`).
++    /// A valid Developer ID build from Tot's team (`is_developer_id_signed`).
+     pub signed: bool,
+ }
+@@ -170,14 +170,16 @@
+ }
+
+-/// A Developer ID Application signature from Anomaly's team: Apple's Developer ID intermediate
+-/// (`1.2.840.113635.100.6.2.6`) and leaf (`1.2.840.113635.100.6.1.13`) marker extensions, and
+-/// team `5NZ4Q7NXJ4` (the shape `apps/desktop/update-requirement.txt` pins for the app), on the
+-/// engine's own bundle identifier (`scripts/package-release.sh`), so no other Anomaly binary
+-/// passes for it.
+-const DEVELOPER_ID_REQUIREMENT: &str = "anchor apple generic and identifier \"co.anomaly.opencode.browser-engine\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"5NZ4Q7NXJ4\"";
+-
+-/// Whether the running engine is a valid Developer ID build signed by Anomaly's team
++/// Only the bundled engine signed by the same Developer ID team as Tot
++/// can use Tot's browser Keychain item. The ad-hoc build has no such team.
++const DEVELOPER_ID_REQUIREMENT: &str = concat!(
++    r#"anchor apple generic and identifier "com.hapwi.tot.browser-engine" "#,
++    "and certificate 1[field.1.2.840.113635.100.6.2.6] exists ",
++    "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists ",
++    "and certificate leaf[subject.OU] = \"", env!("TOT_MAC_BROWSER_TEAM"), "\"",
++);
++
++/// Whether the running engine is a valid Developer ID build signed by Tot's team
+ /// (`SecCodeCheckValidity` against [`DEVELOPER_ID_REQUIREMENT`]). Only such a build opens the real
+-/// Keychain item `"OpenCode Browser Safe Storage"`, whose access list names that signature. Ad-hoc,
++/// Keychain item `"Tot Browser Safe Storage"`, whose access list names that signature. Ad-hoc,
+ /// "Apple Development", other-team or self-signed builds, and a signed build whose signature no
+ /// longer validates, would make macOS ask the person for their password (`SecurityAgent`) or
+@@ -245,2 +247,4 @@
+     true
+ }
++
++include!("mac_events.rs");
+--- a/src/passkeys.rs
++++ b/src/passkeys.rs
+@@ -2,11 +2,10 @@
+ //! plus shared internal CDP channel and execution-context tracking for per-tab security gates.
+ //!
+-//! CEF OSR draws no WebAuthn request UI:
+-//! - On macOS and Linux, Chromium's WebAuthn request would hang waiting for a missing UI dialog;
++//! - On Linux, Chromium's WebAuthn request would hang waiting for a missing UI dialog;
+ //!   every tab starts with `enforced = true`. The page-side fast-path refusal runs natively in
+ //!   CEF's renderer (`helper.rs`) so ordinary human tabs reject immediately with `NotAllowedError`
+ //!   and emit `PasskeyRefused` without arming CDP, while `WebAuthn.enable { enableUI: false }`
+ //!   enforces browser-process refusal whenever CDP/agent tools attach.
+-//! - On Windows, Chromium delegates WebAuthn to the system Windows Security dialog on human tabs
++//! - On macOS and Windows, Chromium handles native WebAuthn dialogs on human tabs
+ //!   (`native = true`, `enforced = false`), and permanently switches to `enforced = true` as soon
+ //!   as the tab becomes agent-driven (`OpenTab.agent_driven`, `SetAgentDriven(true)`, or agent CDP).
+@@ -357,5 +356,5 @@
+ impl TabPasskeyGate {
+     pub fn new(tab_id: u64, initially_enforced: bool) -> Self {
+-        let native = cfg!(windows);
++        let native = cfg!(any(windows, target_os = "macos"));
+         Self {
+             tab_id,
+@@ -375,5 +374,5 @@
+
+     pub fn attach_messages(&self, session_id: Option<&str>) -> Vec<String> {
+-        // On macOS/Linux (`!self.native`), `helper.rs` installs the fast-path refusal natively
++        // On Linux (`!self.native`), `helper.rs` installs the fast-path refusal natively
+         // in `on_context_created` so ordinary human tabs work without CDP and armed tabs avoid
+         // double-wrapping `CredentialsContainer`.
+--- a/src/extensions/mod.rs
++++ b/src/extensions/mod.rs
+@@ -146,4 +146,5 @@
+ #[derive(Clone, Debug)]
+ pub(super) struct ExtTab {
++    pub opened_by: Option<String>,
+     pub engine_tab_id: u64,
+     pub url: String,
+--- a/src/extensions/tabs.rs
++++ b/src/extensions/tabs.rs
+@@ -116,4 +116,5 @@
+         } else {
+             self.tabs.push(ExtTab {
++                opened_by: None,
+                 engine_tab_id, url: url.to_owned(), title: String::new(), loading: true,
+                 active: visible_active, agent_driven, width, height, muted: false, audible: false,
+@@ -327,4 +328,9 @@
+
+     pub fn finish_tab_create(&mut self, sid: &str, req_id: i64, ext_id: &str, engine_tab_id: u64) {
++        if let Some(t) = self.tabs.iter_mut().find(|t| t.engine_tab_id == engine_tab_id && !t.agent_driven)
++            && super::manifest::extension_id_from_url(&t.url) == Some(ext_id)
++        {
++            t.opened_by = Some(ext_id.to_owned());
++        }
+         if let (Some(ext), Some(tab)) = (
+             self.extensions.get(ext_id),
+--- a/src/extensions/rpc/actions.rs
++++ b/src/extensions/rpc/actions.rs
+@@ -17,4 +17,8 @@
+
+ const MAX_NAV_URL_BYTES: usize = 8192;
++
++mod setup {
++    include!("extension_setup.rs");
++}
+
+ impl ExtensionHost {
+@@ -58,4 +62,11 @@
+                     && extension_id_from_url(&self.tabs[idx].url) != Some(ext_id)
+                 {
++                    let tab = &self.tabs[idx];
++                    if tid_opt.is_some() && setup::completes_setup(
++                        tab.opened_by.as_deref(), ext_id, &tab.url, &url,
++                    ) {
++                        effects.push(ExtEffect::CloseTab { engine_tab_id });
++                        return Ok(self.tab_json(ext_id, tab, manifest, false));
++                    }
+                     return Err("Cannot navigate a web tab to an extension page; use chrome.tabs.create.".into());
+                 }
+@@ -469,2 +480,33 @@
+     Err(format!("This browser does not open {trimmed}."))
+ }
++
++#[test]
++fn sign_in_callback_respects_owner_and_agent_boundary() {
++    use crate::extensions::pipe::{reserve_unix_fds, CdpPipe};
++    let (events, _) = std::sync::mpsc::channel();
++    reserve_unix_fds();
++    let (pipe, rx, wake) = CdpPipe::create(events).expect("fresh test process");
++    let mut host = ExtensionHost::new(pipe, rx, wake, Default::default(), None, None);
++    let id = setup::ONE_PASSWORD;
++    let manifest = ExtensionManifest::from_verified_bytes(std::path::Path::new("."),
++        br#"{"manifest_version":3,"name":"Setup fixture","version":"1","permissions":["tabs"]}"#).unwrap();
++    let args = [json!(31), json!({"active":true, "url": format!("chrome-extension://{id}/app/app.html#/page/ready")})];
++    let mut effects = Vec::new();
++    let start = format!("chrome-extension://{id}/app/app.html#/page/welcome");
++    let login = "https://my.1password.com/signin?auth-only=1";
++    host.on_tab_opened(12, login, 900, 760, true, false);
++    host.ext_tab_ids.entry(id.into()).or_default().insert(12, 31);
++    assert!(host.rpc_tabs_update("s", id, 1, &manifest, &args, &mut effects).is_err());
++    assert!(effects.is_empty());
++    host.on_tab_closed(12);
++    host.on_tab_opened(13, &start, 900, 760, true, false);
++    host.ext_tab_ids.entry(id.into()).or_default().insert(13, 31);
++    host.finish_tab_create("s", 4, id, 13);
++    host.on_tab_url_changed(13, login);
++    host.rpc_tabs_update("s", id, 5, &manifest, &args, &mut effects).unwrap();
++    assert!(matches!(effects.as_slice(), [ExtEffect::CloseTab {engine_tab_id: 13}]));
++    effects.clear();
++    host.set_tab_agent_driven(13, true);
++    assert!(host.rpc_tabs_update("s", id, 6, &manifest, &args, &mut effects).is_err());
++    assert!(effects.is_empty());
++}

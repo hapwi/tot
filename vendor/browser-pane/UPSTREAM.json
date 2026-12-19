@@ -6,6 +6,7 @@
   "adaptations": [
     "Use Tot's Rune surface, input and render APIs",
     "Pin the engine index to the tested desktop release and scope profiles to Tot",
+    "Verify and exclusively use the matching nested engine in packaged Mac builds",
     "Allow a packaged declarative filter and per-tab page zoom",
     "Free the private extension pipe slots on exec when a launcher left them occupied"
   ]
