@@ -3,6 +3,10 @@
 ## Unreleased
 Candidate: 2.30.2
 
+### Added
+
+- The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
+
 ### Changed
 
 - Context reopens from memory for recent conversations, shows the token meter while details load, and keeps the previous report visible during refresh. The new layout puts token categories first and highlights the latest turn.

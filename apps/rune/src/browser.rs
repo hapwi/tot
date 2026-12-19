@@ -14,6 +14,10 @@ use std::time::Instant;
 mod controls;
 mod device;
 mod device_channel;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+mod extension_runtime;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+mod extensions;
 mod library;
 use controls::{Panel, Viewport};
 use library::{Library, Page};
@@ -235,6 +239,10 @@ pub struct Browser {
     start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    extension_runtime: extension_runtime::Client,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    extension_ui: extensions::Ui,
     float_window: Option<(TabId, rune::WindowHandle)>,
     copied: Option<String>,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -361,6 +369,10 @@ impl Browser {
             start_address: TextEdit::new(""),
             error: None,
             engine: None,
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            extension_runtime: Default::default(),
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+            extension_ui: Default::default(),
             float_window: None,
             copied: None,
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -670,6 +682,8 @@ impl Browser {
             #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
             {
                 self.chromium_pointer = None;
+                self.extension_runtime = Default::default();
+                self.extension_ui = Default::default();
             }
             self.opened.clear();
             self.shown.set(None);
@@ -709,6 +723,11 @@ impl Browser {
             }
         }
         if self.engine.is_none() {
+            return changed;
+        }
+        // Verify the profile before opening pages so the first navigation does not run twice.
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if self.engine.as_ref().and_then(|e| e.chromium.as_ref()).is_some_and(|e| e.starting_extensions()) {
             return changed;
         }
         for tab in &self.tabs {
@@ -765,6 +784,10 @@ impl Browser {
     }
 
     fn present_at_scale(&self, scale: f32) {
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if self.engine.as_ref().and_then(|e| e.chromium.as_ref()).is_some_and(|e| e.starting_extensions()) {
+            return;
+        }
         if self.engine.is_some() {
             let target = self.presentation_target_at_scale(self.route_visible, scale);
             if let Some(command) = self.presentation_change(target) {
@@ -775,10 +798,14 @@ impl Browser {
 
     pub(crate) fn poll_native_events(&mut self, wake: Option<&rune::Waker>) -> (bool, bool) {
         let (events, full) = self.engine.as_ref().map(Engine::drain).unwrap_or_default();
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        let changed = self.poll_extensions();
+        #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "chromium")))]
+        let changed = false;
         if full && let Some(wake) = wake {
             wake();
         }
-        (self.apply_events(events), full)
+        (changed | self.apply_events(events), full)
     }
 
     fn apply_events(&mut self, events: impl IntoIterator<Item = Event>) -> bool {
@@ -1542,7 +1569,10 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                 },
             ))
             .child(address(b, get, c, false))
-            .children(controls::page_actions(b, get, c))
+            .children((!controls::compact_toolbar(b)).then(|| controls::page_actions(b, get, c)).into_iter().flatten());
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        let toolbar = extensions::toolbar(toolbar, b, get, c);
+        let toolbar = toolbar
             .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu())
                 .has_popup(rune::HasPopup::Dialog).expanded(b.panel == Some(Panel::Menu)).controls("browser-menu"));
         if let Some((title, _)) = artifact {
@@ -1600,7 +1630,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             // inside the Work area's rounded 1pt border instead of painting over it.
             _ => col().w_full().grow(1.).min_h(0.).pl(1.).pr(1.).pb(1.).child(viewport),
         };
-        col().w_full().grow(1.).min_h(0.).on_layout(move |s: &mut S, rect| get(s).panel_rect = Some(rect)).child(body)
+        col().w_full().grow(1.).min_h(0.).child(body)
     };
 
     let mut shell = col().key("browser").w_full().h_full().min_h(0.).child(toolbar);
@@ -1626,7 +1656,14 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         shell = shell.child(controls::viewport_bar(active.unwrap().viewport, get, c));
     }
     // Keep the page at the same tree path when the menu opens and closes.
-    let layer = col().key("browser-page-layer").w_full().grow(1.).min_h(0.).instant_changes();
+    let layer = col().key("browser-page-layer").w_full().grow(1.).min_h(0.).instant_changes()
+        .on_layout(move |s: &mut S, rect| get(s).panel_rect = Some(rect));
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    match b.panel {
+        Some(Panel::Extensions) => return shell.child(layer.child(body).child(extensions::panel(b, get, c))),
+        None => return shell.child(layer.child(body).children(extension_runtime::popup(b, get, c))),
+        _ => {}
+    }
     if b.panel == Some(Panel::Menu) {
         // Keep the controls opposite floating Mini Chat when possible.
         let menu_left = b.rect.zip(b.occluder()).is_some_and(|([px, _, pw, _], [mx, _, mw, _])| mx + mw / 2. > px + pw / 2.);

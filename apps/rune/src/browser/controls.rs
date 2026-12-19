@@ -22,7 +22,11 @@ const WIDTH_KEY: &str = "browser-viewport-width";
 const HEIGHT_KEY: &str = "browser-viewport-height";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Panel { Menu, Favorite, Find, Viewport, Annotate }
+pub(super) enum Panel {
+    Menu, Favorite, Find, Viewport, Annotate,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    Extensions,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Viewport { Fit, Phone, Tablet, Desktop, Custom(u16, u16) }
@@ -111,6 +115,10 @@ impl Browser {
         }
     }
     pub(super) fn dismiss_panel(&mut self) {
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+        if self.panel == Some(Panel::Extensions) {
+            self.dismiss_extensions();
+        }
         if self.panel == Some(Panel::Find) {
             self.on_active(|id| Cmd::Find { id, query: String::new(), backwards: false });
             self.find_query.clear();
@@ -317,6 +325,11 @@ pub(super) fn favorite_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut B
         .on_press_tx(move |s: &mut S, tx| get(s).open_favorite(tx))
 }
 
+pub(super) fn compact_toolbar(b: &Browser) -> bool {
+    crate::browser_engine::chromium_requested()
+        && b.panel_rect.is_some_and(|r| r[2] < if b.device_control_label().is_some() { 520. } else { 420. })
+}
+
 pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> impl IntoIterator<Item = El> {
     b.current_page().map(|page| {
         let private = b.tab().is_some_and(|tab| tab.private_sign_in);
@@ -391,7 +404,7 @@ fn lifted(node: El, enabled: bool, c: &ThemeColors) -> El {
     if enabled { node.shadow(1., 2., c.shadow.alpha(shadow)).hover_fill(c.well_hover).focus_fill(c.well_hover) } else { node }
 }
 
-fn lifted_button<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+pub(super) fn lifted_button<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let node = row().key(key).h(28.).px(10.).items_center().justify_center().role("button").label(label)
         .child(text(label).font(FIELD).color(if enabled { c.text } else { c.muted.alpha(0.6) }).single_line());
     let node = lifted(node, enabled, c).disabled(!enabled);
@@ -405,7 +418,7 @@ fn lifted_icon<S: 'static>(key: &str, label: &str, glyph: &'static Icon, c: &The
 }
 
 /// The accent action of a sheet (Attach, Save).
-fn primary<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+pub(super) fn primary<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let node = row().key(key).h(28.).px(12.).items_center().justify_center().radius(8.).continuous_corners()
         .role("button").label(label).disabled(!enabled)
         .fill(if enabled { c.action } else { c.pill })
@@ -415,7 +428,7 @@ fn primary<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, a
 }
 
 /// An inset, editable single-line field.
-fn inset_field(input: El, c: &ThemeColors) -> El {
+pub(super) fn inset_field(input: El, c: &ThemeColors) -> El {
     crate::desktop_surfaces::ui::well_box(row().h(30.).px(10.).items_center().grow(1.).shrink().min_w(140.).child(input), c, 8.)
 }
 
@@ -690,6 +703,7 @@ pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: 
     let bypassed = site.as_ref().is_some_and(|site| b.library.allow_ads_on.binary_search(site).is_ok());
     let header = |title: &str| text(title).font(HEADING).color(c.secondary).px(3.);
     let page_actions = menu_group(c)
+        .children((web && compact_toolbar(b)).then(|| sheet_row().children(page_actions(b, get, c).into_iter().skip(1))))
         .children((web && !private).then(|| button("browser-private-sign-in", "Sign in privately",
             b.private_sign_in_target().is_some(), c, move |s: &mut S, _| get(s).begin_private_sign_in())))
         .child(button("browser-annotate", "Annotate page", web && !private && !floating && b.engine.is_some(), c,

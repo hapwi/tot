@@ -132,7 +132,11 @@ fn idle_action(elapsed: Duration, frozen: bool, disposable: bool) -> Option<Idle
     }
 }
 
+#[path = "chromium/extensions.rs"]
+mod extensions;
+
 struct State {
+    extensions: extensions::Runtime,
     host: BrowserHost,
     tabs: HashMap<TabId, Arc<Tab>>,
     pages: HashMap<TabId, Page>,
@@ -142,7 +146,7 @@ struct State {
     status: EngineStatus,
     last_idle_check: Instant,
 }
-pub(super) struct Engine {
+pub(crate) struct Engine {
     parent: Option<rune::WindowHandle>,
     out: Outbox,
     tx: Sender<Work>,
@@ -182,6 +186,7 @@ impl Engine {
         out: Outbox,
         dirs: rune::dirs::AppDirs,
     ) -> Result<Self, String> {
+        let extensions = extensions::Runtime::start(dirs.data().to_path_buf(), out.wake.clone());
         browser_pane::installer::set_home(dirs);
         let mut host = BrowserHost::new();
         host.set_waker(out.wake.clone());
@@ -201,6 +206,7 @@ impl Engine {
             floating: Cell::new(None),
             frame_wake: Default::default(),
             state: RefCell::new(State {
+                extensions,
                 host,
                 rx,
                 tabs: Default::default(),
@@ -485,6 +491,7 @@ impl Engine {
                     }
                 }
                 if self.shown.replace(id) != id {
+                    s.host.close_extension_popup_without_engine_focus();
                     self.visibility(&mut s);
                     if let Some(n) = n {
                         s.host.focus_tab(n);
@@ -699,9 +706,9 @@ impl Engine {
             vec![]
         };
         let mut s = self.state.borrow_mut();
-        if s.host.set_startup_extensions(filters, enabled) && !s.tabs.is_empty() {
-            s.host.restart_engine_for_extensions();
-        }
+        s.extensions.filters = filters;
+        let State { extensions, host, .. } = &mut *s;
+        extensions.sync(host);
     }
     fn script(&self, id: u64, expression: &str, reply: Reply) {
         self.request(
@@ -835,11 +842,7 @@ impl Engine {
                     .post(Event::Notice("Copied element selector".into()));
             }
         }
-        if s.host.drain_extension_integrity_failures().next().is_some() {
-            self.out.post(Event::Notice(
-                "Chromium could not verify its content filter.".into(),
-            ));
-        }
+        self.poll_extension_store(&mut s);
         let status = s.host.status();
         if status != s.status {
             match &status {
