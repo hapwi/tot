@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Aligned the desktop sidebar and composer controls along the bottom of the window.
+
 - Opening a project no longer moves it up the sidebar. Sent and received messages determine recency within pinned and unpinned projects.
 
 - Tot ships all Hapstack skills for offline use and keeps them current separately. Type `catchup` or name a skill to load the local version without changing active work.

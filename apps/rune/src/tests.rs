@@ -919,6 +919,26 @@ fn chord(c: char) -> KeyEvent {
 }
 
 #[test]
+fn desktop_sidebar_and_composer_controls_share_a_bottom_axis() {
+    for (width, height) in [(1080., 860.), (800., 630.)] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.surfaces.lead_model_data = Some(desktop_surfaces::LeadModelSnapshot::default());
+        let mut rt = Runtime::new(s, view, (width, height), Env::new(true, 1.));
+        settle(&mut rt);
+        let center_y = |key| {
+            let [_, y, _, h] = find(&rt, key).unwrap_or_else(|| panic!("missing {key} at {width}"));
+            y + h / 2.
+        };
+        let axis = center_y("settings");
+        for key in ["usage", "composer-model", "composer-stash"] {
+            let delta = (center_y(key) - axis).abs();
+            assert!(delta <= 1., "{key} is {delta}px off at {width}");
+        }
+        capture_surface(&mut rt, &format!("footer-alignment-{width}"), width as u32, height as u32);
+    }
+}
+
+#[test]
 fn tot_chat_row_opens_main_and_every_project_uses_its_own_mark() {
     let mut s = state("http://127.0.0.1:1", false);
     s.catalog.project_bots.push(
