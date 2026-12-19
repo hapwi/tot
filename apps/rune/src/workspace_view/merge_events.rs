@@ -14,7 +14,7 @@ pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors, embed
             let url = pr.url.clone();
             let reference = format!("{} #{}", pr.repository, pr.number);
             let description = format!(
-                "Merged pull request {reference}: {}. Open on GitHub",
+                "Merged pull request {reference}: {}",
                 pr.title
             );
             rune::row()
@@ -167,7 +167,8 @@ mod tests {
         assert_eq!(help(&rt, MERGED).as_deref(), Some("Merged pull request · example/tot #1535"));
         rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
         settle(&mut rt);
-        assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(FAILED));
+        assert_eq!(rt.state.work_area_state.take_open_url(), None);
+        assert!(rt.state.work_area_state.active_tab().unwrap().title().starts_with("#1552 "));
     }
 
     #[test]
@@ -247,7 +248,9 @@ mod tests {
     #[test]
     fn merged_pr_thread_event_preserves_order_and_separates_other_runs() {
         for (width, height) in [(1040., 760.), (390., 760.)] {
-            let mut rt = Runtime::new(fixture(), view, (width, height), Env::new(true, 1.));
+            let mut s = fixture();
+            s.catalog.project_bots[0].project_id = Some("fixture-tot".into());
+            let mut rt = Runtime::new(s, view, (width, height), Env::new(true, 1.));
             rt.on_key = Some(on_key);
             settle(&mut rt);
             let bounds = |key| find(&rt, key).unwrap();
@@ -313,6 +316,8 @@ mod tests {
                 rt.frame(0.);
             }
             assert!(rt.state.work_area);
+            assert_eq!(rt.state.work_area_state.take_open_url(), None);
+            assert!(rt.state.work_area_state.active_tab().unwrap().title().starts_with("#1535 "));
         }
     }
 
