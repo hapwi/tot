@@ -185,8 +185,10 @@ it("reuses exact user evidence and selected files for the same worker after its 
     ...baseThread({ threadId: childThreadId, title: "Worker", instanceId: parentInstanceId, model: "gpt-5.4" }),
     lineage: { parentThreadId: botId, relationshipToParent: "subagent", rootThreadId: botId },
     latestRunId: childRunId,
+    forkedFrom: { type: "node", nodeId: taskId },
   };
-  const activeRun = { ...makeRun({ id: wakeRunId, ordinal: 2, status: "running" }), userMessageId: wakeId };
+  const firstWake = { ...makeRun({ id: wakeRunId, ordinal: 2, status: "running" }), userMessageId: wakeId };
+  let activeRun = firstWake;
   const wake = {
     id: wakeId, runId: wakeRunId, createdBy: "agent", creationSource: "server", role: "user",
     text: "Worker completed its checks.",
@@ -197,6 +199,10 @@ it("reuses exact user evidence and selected files for the same worker after its 
   const user = { id: MessageId.make("message:original"), runId: activeRunId, role: "user",
     createdBy: "user", text: evidence, attachments: [file] };
   const task = { id: taskId, threadId: botId, runId: activeRunId, origin: "app_owned", childThreadId, status: "completed" };
+  const secondTask = { ...task, id: NodeId.make("node:correction"), runId: wakeRunId };
+  const previousChild = { ...makeRun({ id: RunId.make("run:first-child"), ordinal: 1, status: "completed" }),
+    delegatedTaskId: undefined as NodeId | undefined };
+  const originalRun = { ...makeRun({ id: activeRunId, ordinal: 1, status: "completed" }), userMessageId: user.id };
   let currentTask = taskId;
   let currentInput: Array<typeof wake | typeof user> = [wake];
   const sent: ThreadManagementService.ThreadManagementSendInput[] = [];
@@ -208,12 +214,14 @@ it("reuses exact user evidence and selected files for the same worker after its 
       getThreadShell: (id) => Effect.succeed((id === botId ? bot : { ...worker, id }) as unknown as OrchestrationV2ThreadShell),
       getThreadRecords: (id, fields, filter) => Effect.succeed((id !== botId ? {
         thread: worker,
-        runs: [{ ...makeRun({ id: childRunId, ordinal: 1, status: "completed" }), delegatedTaskId: currentTask }],
+        runs: [previousChild, { ...makeRun({ id: childRunId, ordinal: 2, status: "completed" }), delegatedTaskId: currentTask }]
+          .filter(run => !filter?.runIds || filter.runIds.includes(run.id)),
       } : (fields as readonly string[]).includes("messages") ? {
         thread: bot,
+        runs: [originalRun, firstWake, activeRun].filter(run => filter?.runIds?.includes(run.id)),
         messages: [...currentInput, user].filter((message) => filter?.messageRunIds?.includes(message.runId)),
       } : (fields as readonly string[]).includes("subagents") ? {
-        thread: bot, subagents: [task].filter((item) => filter?.subagentIds?.includes(item.id)),
+        thread: bot, subagents: [task, secondTask].filter((item) => filter?.subagentIds?.includes(item.id)),
       } : { thread: bot, runs: [activeRun] }) as unknown as OrchestrationV2ThreadProjection),
       hasReceipt: () => Effect.succeed(false),
       sendToThread: (input) => {
@@ -263,6 +271,33 @@ it("reuses exact user evidence and selected files for the same worker after its 
     expect((yield* invalid(followup)).code).toBe("invalid_request");
     expect(sent).toHaveLength(3);
     expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(3);
+
+    // A correction has its own task ID and wakes the bot a second time.
+    const second = { ...wake, id: MessageId.make("message:second-wake"), runId: RunId.make("run:second-wake"),
+      delegatedCompletion: { parentRunId: wakeRunId, generation: 1, taskIds: [secondTask.id] } };
+    activeRun = { ...firstWake, id: second.runId, ordinal: 3, userMessageId: second.id };
+    currentInput = [second, wake];
+    currentTask = secondTask.id;
+    expect((yield* service.sendToThread(scope, { ...followup, userEvidence: [evidence] })).delivery).toBe("queued");
+    expect(sent[3]!.text).toContain(evidence);
+    const copied = resolveAttachmentPath({ attachmentsDir, attachment: sent[3]!.attachments[0]! })!;
+    expect(yield* fs.readFileString(copied)).toBe("abc");
+    task.childThreadId = ThreadId.make("thread:unrelated");
+    expect((yield* invalid(followup)).code).toBe("invalid_request");
+    task.childThreadId = childThreadId;
+    previousChild.delegatedTaskId = NodeId.make("node:unrelated");
+    expect((yield* invalid(input)).code).toBe("invalid_request");
+    previousChild.delegatedTaskId = undefined;
+    wake.delegatedCompletion.parentRunId = second.runId;
+    task.runId = second.runId;
+    expect((yield* invalid(followup)).code).toBe("invalid_request");
+    wake.delegatedCompletion.parentRunId = activeRunId;
+    task.runId = activeRunId;
+    currentInput.push({ ...user, id: MessageId.make("message:newer-hold"), runId: wakeRunId, text: "Hold.", attachments: [] });
+    expect((yield* invalid(followup)).code).toBe("invalid_request");
+    expect((yield* invalid(input)).code).toBe("invalid_request");
+    expect(sent).toHaveLength(4);
+    expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(4);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 

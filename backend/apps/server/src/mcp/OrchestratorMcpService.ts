@@ -1129,10 +1129,10 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     runId: RunId,
     input: Pick<OrchestratorMcpDelegateTaskInput, "workerInputId" | "workerAssignmentSender" | "userEvidence" | "attachmentNames">,
-    continuation?: { inputMessageId: MessageId | null; worker: OrchestrationV2ThreadShell },
+    worker?: OrchestrationV2ThreadShell,
   ) {
-    const readInputs = (id: RunId) => threadManagement.getThreadRecords(threadId, ["messages", "turnItems"], {
-      messageRunIds: [id], messageRoles: ["user"], turnItemRunIds: [id], turnItemTypes: ["user_message"],
+    const readInputs = (id: RunId) => threadManagement.getThreadRecords(threadId, ["runs", "messages", "turnItems"], {
+      runIds: [id], messageRunIds: [id], messageRoles: ["user"], turnItemRunIds: [id], turnItemTypes: ["user_message"],
     }).pipe(Effect.mapError(threadManagementFailure));
     // A live steer shares the original run. Match the accepted input order used
     // by projectBotBinding, never a union of permissions across that run.
@@ -1146,28 +1146,46 @@ const make = Effect.gen(function* () {
         .sort((a, b) => b.ordinal - a.ordinal)[0];
       return latest?.type === "user_message" ? users.find(m => m.id === latest.messageId) : users.at(-1);
     };
-    const records = yield* readInputs(runId);
+    let records = yield* readInputs(runId);
     let selected = latestUser(records);
-    // A completion carries no user files or permissions. Recover the source
-    // for the same assignment before resolving either files or quotes.
-    if (!selected && continuation) {
-      const wake = records.messages.find((message) => message.id === continuation.inputMessageId &&
-        message.createdBy === "agent" && message.creationSource === "server");
-      const completion = wake?.delegatedCompletion;
-      const { worker } = continuation;
-      if (completion && completion.parentRunId !== runId && worker.latestRunId !== null) {
+    // Each correction gets a new task ID. Follow only server completion inputs
+    // for this worker, moving strictly backwards in both run histories.
+    if (!selected && worker?.latestRunId) {
+      let current = records.runs.find(run => run.id === runId);
+      let before: number | undefined;
+      let history: readonly OrchestrationV2Run[] | undefined;
+      while (!selected && current?.userMessageId) {
+        const { id, userMessageId } = current;
+        const wake = records.messages.find(message => message.id === userMessageId &&
+          message.runId === id && message.createdBy === "agent" && message.creationSource === "server");
+        const completion = wake?.delegatedCompletion;
+        if (!completion || completion.parentRunId === current.id) break;
         const { subagents } = yield* loadTasks(threadId, completion.taskIds);
-        const task = subagents.find((item) => completion.taskIds.includes(item.id) &&
+        const owners = new Set(subagents.filter(item => completion.taskIds.includes(item.id) &&
           item.origin === "app_owned" && item.threadId === threadId &&
           item.runId === completion.parentRunId && item.childThreadId === worker.id &&
-          item.completionDelivery?.state !== "disposed");
-        if (task) {
-          const { runs } = yield* threadManagement.getThreadRecords(worker.id, ["runs"], {
-            runIds: [worker.latestRunId],
-          }).pipe(Effect.mapError(threadManagementFailure));
-          if (runs.some((run) => run.id === worker.latestRunId && run.delegatedTaskId === task.id))
-            selected = latestUser(yield* readInputs(completion.parentRunId));
-        }
+          item.completionDelivery?.state !== "disposed").map(item => item.id));
+        if (!owners.size) break;
+        // Keep a single completion lookup bounded. Read older runs only if
+        // the parent itself turns out to be another completion.
+        const runs = history ?? (yield* threadManagement.getThreadRecords(worker.id, ["runs"],
+          before === undefined ? { runIds: [worker.latestRunId] } : {},
+        ).pipe(Effect.mapError(threadManagementFailure))).runs;
+        if (before !== undefined) history = runs;
+        const owner = runs.findLast(run => {
+          if (before === undefined ? run.id !== worker.latestRunId : run.ordinal >= before) return false;
+          // Initial runs can carry the assignment only on the thread fork.
+          const taskId = run.delegatedTaskId ??
+            (run.ordinal === 1 && worker.forkedFrom?.type === "node" ? worker.forkedFrom.nodeId : undefined);
+          return taskId !== undefined && owners.has(taskId);
+        });
+        if (!owner) break;
+        before = owner.ordinal;
+        records = yield* readInputs(completion.parentRunId);
+        const parent = records.runs.find(run => run.id === completion.parentRunId);
+        if (!parent || parent.ordinal >= current.ordinal) break;
+        current = parent;
+        selected = latestUser(records);
       }
     }
     if (input.workerInputId && input.workerInputId !== selected?.id)
@@ -3119,10 +3137,7 @@ const make = Effect.gen(function* () {
           if (!projectFollowup || !run)
             return yield* failure("invalid_request", "User evidence can accompany a project bot's follow-up to its own worker.");
           if (!(yield* threadManagement.hasReceipt(commandId)))
-            ({ evidence, attachments } = yield* projectWorkerInputs(parent.thread.id, run.id, input, {
-              inputMessageId: run.userMessageId,
-              worker: target.thread,
-            }));
+            ({ evidence, attachments } = yield* projectWorkerInputs(parent.thread.id, run.id, input, target.thread));
         }
         const report = workerTaskId === undefined ? undefined : projectWorkerMessage(input);
         if ((report?.update === "note" || report?.update === "progress") && workerTaskId !== undefined && parent) {
