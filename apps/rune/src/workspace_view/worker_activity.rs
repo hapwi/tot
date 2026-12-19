@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn worker_progress_and_header_actions_share_a_readable_keyboard_path() {
-        for (width, embedded) in [(320., true), (360., true), (390., false), (1270., false), (1420., false)] {
+        for (width, embedded) in [(320., true), (360., true), (390., false), (850., false), (1270., false), (1420., false)] {
             let mut s = fixture(embedded);
             s.sidebar = width == 1270.;
             let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
@@ -483,7 +483,7 @@ mod tests {
             let [dx, dy, dw, dh] = find(&rt, "worker-header-delete").unwrap();
             assert!((sy - dy).abs() < 1. && (sh - dh).abs() < 1.);
             assert!(sx + sw <= dx && dx + dw < width);
-            let [tx, ty, tw, _] = find(&rt, "conversation-title").unwrap();
+            let [tx, _, tw, _] = find(&rt, "conversation-title").unwrap();
             let [_, my, _, mh] = find(&rt, "conversation-meta").unwrap();
             let [ax, _, aw, _] = find(&rt, "worker-header-actions").unwrap();
             let [px, _, pw, _] = find(&rt, "conversation-pane").unwrap();
@@ -505,12 +505,9 @@ mod tests {
                     "{width}: compact actions should align under the title, title x {tx}, actions x {ax}"
                 );
             } else {
-                let center = (ty + my + mh) / 2.;
-                assert!(
-                    (sy + sh / 2. - center).abs() <= 2.,
-                    "{width}: action center {} differs from title and metadata center {center}",
-                    sy + sh / 2.
-                );
+                let [wx, wy, ww, wh] = find(&rt, "open-team").unwrap();
+                assert!(wx + ww <= ax, "{width}: Workers should precede Stop and Delete");
+                assert!((sy + sh / 2. - (wy + wh / 2.)).abs() <= 1., "{width}: header controls should align");
             }
             let [x, y, w, _] = find(&rt, GROUP).unwrap();
             assert!(x >= 0. && x + w <= width);
@@ -565,6 +562,11 @@ mod tests {
                 1
             );
             assert!(find(&rt, "stop-turn").is_none());
+            if width >= 425. {
+                let [wx, _, ww, _] = find(&rt, "open-team").unwrap();
+                let [dx, _, _, _] = find(&rt, "worker-header-delete").unwrap();
+                assert!(wx + ww <= dx, "{width}: Workers should stay left of Delete after completion");
+            }
 
             let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(GROUP)).unwrap();
             { let l = group.label.unwrap(); assert!(l.ends_with("Ran 16 commands · 1 search · 1 failed"), "{l}"); }
