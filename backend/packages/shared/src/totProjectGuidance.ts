@@ -47,8 +47,19 @@ export function verifiedUserLines(excerpts: unknown, requests: readonly string[]
   return [...new Set(excerpts)];
 }
 
-export function workerUserEvidence(excerpts: unknown, requests: readonly string[]): string {
-  const verified = verifiedUserLines(excerpts, requests);
+export function workerUserEvidence(
+  excerpts: unknown,
+  requests: readonly string[],
+  options?: { omitAttachmentCaption: boolean },
+): string {
+  const quotes = verifiedUserLines(excerpts, requests);
+  // Verify before filtering. A redirect may combine several messages in one
+  // quote. Keep each untouched side separate so we never invent a user line.
+  const verified = options?.omitAttachmentCaption
+    ? [...new Set(quotes.flatMap(quote => quote.split(/^Review these attachments\.\r?$/m)
+        .map(part => part.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, ""))
+        .filter(part => part.trim())))]
+    : quotes;
   return verified.length
     ? `User instructions (verbatim)\n${verified.map((excerpt) => JSON.stringify(excerpt)).join("\n")}`
     : "";

@@ -316,18 +316,22 @@ it("forwards only the latest user files to an owned worker and protects accepted
     yield* fs.remove(copy);
     expect(yield* fs.readFileString(source)).toBe("abc");
     const sender = ThreadId.make("tot-project-bot:sender");
+    const quoted = ["Do not publish.", caption, "This is for Built by Pete."].join("\n\n");
     Object.assign(records.messages[0]!, {
       createdBy: "agent", creationSource: "server", senderThreadId: sender,
-      context: { totProjectHandoff: {} }, text: "Check this page.\nDo not publish.",
+      context: { totProjectHandoff: {} }, text: quoted,
     });
-    const redirect = { workerAssignmentSender: sender, userEvidence: ["Do not publish."] };
+    const redirect = { workerAssignmentSender: sender, userEvidence: [quoted] };
     expect((yield* Effect.flip(send())).code).toBe("invalid_request");
     expect((yield* Effect.flip(send({ ...redirect, workerAssignmentSender: "tot-project-bot:other" }))).code).toBe("invalid_request");
     expect((yield* Effect.flip(send({ ...redirect, userEvidence: ["Ship it."] }))).code).toBe("invalid_request");
+    expect((yield* Effect.flip(send({ ...redirect, userEvidence: [quoted.replace(caption, "Ship it.")] }))).code)
+      .toBe("invalid_request");
     accepted = undefined;
     yield* send({ ...redirect, clientRequestId: "redirect" });
     const delivered = accepted! as ThreadManagementService.ThreadManagementSendInput;
-    expect(delivered.text).toBe(input.message + '\n\nUser instructions (verbatim)\n"Do not publish."');
+    expect(delivered.text).toBe(input.message +
+      '\n\nUser instructions (verbatim)\n"Do not publish."\n"This is for Built by Pete."');
     const redirected = resolveAttachmentPath({ attachmentsDir, attachment: delivered.attachments[0]! })!;
     expect(yield* fs.readFileString(redirected)).toBe("abc");
     yield* fs.remove(redirected);
