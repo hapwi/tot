@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Wide project chats use the full conversation pane by default. Open Project work from the Work button to see active and past workers.
+
 - The desktop sidebar sits directly on the window background while the conversation stays inset.
 
 - Aligned the desktop sidebar and composer controls along the bottom of the window.

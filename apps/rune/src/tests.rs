@@ -1478,10 +1478,9 @@ fn sidebar_dock_stays_in_the_corner_when_project_chats_resize() {
             rt.set_viewport((width, 760.), 1.);
             settle(&mut rt);
             let toggle = find(&rt, "sidebar-toggle").unwrap();
-            let split = width >= 1000.;
-            assert_eq!(find(&rt, "project-team").is_some(), split, "width {width}");
+            assert!(find(&rt, "project-team").is_none(), "Work stays closed while resizing to {width}");
             assert_eq!(toggle, start, "fixed when resizing to {width}");
-            let header_key = if worker && !split { "open-project" } else { "conversation-heading" };
+            let header_key = if worker { "open-project" } else { "conversation-heading" };
             let header = find(&rt, header_key).unwrap();
             assert!(!overlaps(toggle, header), "width {width}: the dock must leave the header clickable");
             if (980.0..1000.0).contains(&width) {
@@ -1492,8 +1491,8 @@ fn sidebar_dock_stays_in_the_corner_when_project_chats_resize() {
 }
 
 #[test]
-fn sidebar_toggle_stays_above_the_project_team_and_conversation() {
-    // Project and team panels move below one fixed title-bar button.
+fn sidebar_toggle_stays_above_the_project_conversation() {
+    // The project conversation moves below one fixed title-bar button.
     for (size, reduced) in [((1440., 884.), false), ((1180., 760.), false), ((1020., 640.), false), ((1180., 760.), true)] {
         let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, size, Env::new(true, 1.));
         rt.on_key = Some(on_key);
@@ -1517,10 +1516,9 @@ fn sidebar_toggle_stays_above_the_project_team_and_conversation() {
             assert_eq!(toggles.len(), 1, "{size:?} {at}: exactly one sidebar toggle");
             let (toggle, alpha) = rt.presented("sidebar-toggle").unwrap();
             assert_eq!(alpha, 1., "{size:?} {at}: the toggle never fades");
-            let team = find(rt, "project-team").unwrap();
+            assert!(find(rt, "project-team").is_none(), "{size:?} {at}: Work is not open");
             let pane = find(rt, "conversation-pane").unwrap();
             assert!(!overlaps(toggle, pane), "{size:?} {at}: {toggle:?} stays out of the conversation {pane:?}");
-            assert!(toggle[1] + toggle[3] <= team[1], "{size:?} {at}: {toggle:?} stays before the team's title {team:?}");
             toggle
         };
         for close in [true, false] {
@@ -1533,8 +1531,6 @@ fn sidebar_toggle_stays_above_the_project_team_and_conversation() {
             assert_eq!(rt.state.rail_hidden, close);
             let toggle = check(&rt, "settled");
             if close {
-                let team = find(&rt, "project-team").unwrap();
-                assert!(toggle[1] + toggle[3] <= team[1]);
                 assert_eq!(toggle, tot_chat, "{size:?}: the same corner as Tot chat");
             } else {
                 assert_eq!(toggle, open);

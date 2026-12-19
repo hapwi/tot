@@ -1,5 +1,5 @@
-//! Team opens a dismissible project roster in the conversation's place at every layout,
-//! beside the Work area too, without closing the Work area.
+//! Project work opens over roomy conversations or replaces compact chats,
+//! including beside the Work area without closing it.
 
 use super::super::{Page, on_key, view};
 use crate::tests::{find, press, settle, state};
@@ -53,6 +53,55 @@ fn team_opens_beside_the_split_work_area_and_closes_without_closing_it() {
     settle(&mut rt);
     assert!(matches!(rt.state.page, Page::Worker { .. }), "selecting a worker opens it");
     assert!(rt.state.work_area && !rt.state.show_team);
+}
+
+#[test]
+fn wide_project_work_does_not_reflow_chat_and_returns_keyboard_focus() {
+    for size in [(1000., 480.), (1600., 1000.)] {
+        let mut s = team_inset_fixture();
+        s.editor = crate::TextEdit::new("An unsent project message");
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+        let chat = find(&rt, "conversation-pane").unwrap();
+        let composer = find(&rt, "composer").unwrap();
+        assert!(find(&rt, "project-team").is_none());
+        let trigger = rt.elements().into_iter()
+            .find(|el| el.key.as_deref() == Some("open-team")).unwrap();
+        assert_eq!(trigger.label.as_deref(), Some("Show project work, 2 running"));
+        rt.update(|_, tx| tx.focus("open-team", true));
+        rt.frame(0.);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        settle(&mut rt);
+        let [x, y, w, h] = find(&rt, "project-team").unwrap();
+        let [cx, cy, cw, ch] = chat;
+        assert!(x >= cx && x + w <= cx + cw && y >= cy && y + h <= cy + ch,
+            "picker {x} {y} {w} {h} should stay in {chat:?} at {size:?}");
+        assert_eq!(find(&rt, "conversation-pane"), Some(chat));
+        assert_eq!(find(&rt, "composer"), Some(composer));
+        assert_eq!(focused(&rt).as_deref(), Some("close-team"));
+        assert!(find(&rt, "team/build").is_some());
+        assert!(find(&rt, "team-chat").is_none(), "do not repeat the idle project");
+        rt.key(escape());
+        settle(&mut rt);
+        assert!(find(&rt, "project-team").is_none());
+        assert_eq!(focused(&rt).as_deref(), Some("open-team"));
+        assert_eq!(rt.state.editor.text, "An unsent project message");
+
+        press(&mut rt, "open-team");
+        settle(&mut rt);
+        rt.pointer_down(cx + 4., cy + 4.);
+        rt.pointer_up(cx + 4., cy + 4.);
+        settle(&mut rt);
+        assert!(!rt.state.show_team, "outside press dismisses the picker");
+        press(&mut rt, "open-team");
+        settle(&mut rt);
+        press(&mut rt, "team/build");
+        settle(&mut rt);
+        assert!(matches!(&rt.state.page, Page::Worker { thread, .. } if thread == "build"));
+        assert!(find(&rt, "project-team").is_none());
+        assert!(find(&rt, "open-project").is_some());
+    }
 }
 
 #[test]
@@ -1032,9 +1081,8 @@ fn team_running_cards_keep_neutral_surfaces_and_distinct_interaction_states() {
         rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
         rt.frame(0.);
         assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "build".into() });
-        if size.0 < 1000. {
-            rt.update(|s, _| s.show_team = true);
-        }
+        settle(&mut rt);
+        press(&mut rt, "open-team");
         settle(&mut rt);
         assert_eq!(card(&rt).fill, colors.active);
         assert_ne!(card(&rt).fill, idle.fill);
@@ -1045,12 +1093,13 @@ fn team_running_cards_keep_neutral_surfaces_and_distinct_interaction_states() {
 fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() {
     for size in [(390., 740.), (1400., 860.)] {
         let mut s = team_inset_fixture();
-        s.show_team = size.0 < 1000.;
         s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
             thread_id: "saved".into(), title: "Verify earlier layout".into(),
             ..Default::default()
         }]);
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "open-team");
         settle(&mut rt);
         let expanded = |rt: &Runtime<super::State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some("team-settled-toggle")).unwrap().expanded;
@@ -1284,6 +1333,7 @@ fn team_inset_native_snapshots() {
     let Ok(dir) = std::env::var("TOT_TEAM_SNAP_DIR") else { return };
     for (layout, dims, size, theme) in [
         ("desktop", (1540., 800.), "1540x800", "dark"),
+        ("wide-project", (1600., 1000.), "1600x1000", "dark"),
         ("narrow", (390., 740.), "390x740", "light"),
         ("narrow-dark", (390., 740.), "390x740", "dark"),
     ] {
