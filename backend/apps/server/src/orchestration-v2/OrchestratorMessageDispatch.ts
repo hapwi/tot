@@ -51,7 +51,6 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import type { OrchestratorRunControl } from "./OrchestratorRunControl.ts";
 import {
-  StartupSteerPending,
   WORKSPACE_PREPARATION_INPUT,
   appendContextHandoffId,
   commandThreadId,
@@ -74,7 +73,6 @@ import {
   visibleDeltaRunOrdinals,
   wakeWorkStartedAt,
   withQueueHold,
-  type StartupSteer,
 } from "./OrchestratorModel.ts";
 import {
   OrchestratorCommandRejectedError,
@@ -92,7 +90,6 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
     contextHandoffService,
     emit,
     enforceCommandPolicy,
-    eventSink,
     getProjectionWithPendingEvents,
     idAllocator,
     mapDispatchError,
@@ -894,7 +891,6 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-    startupSteer?: StartupSteer,
   ) =>
     Effect.gen(function* () {
       // Command dispatch reads only active, latest, handoff-anchor, and explicitly named runs plus
@@ -912,12 +908,6 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         ].flatMap((runId) => (runId === undefined ? [] : [runId])),
         keepMessageId: command.messageId,
       };
-      const startupCursor =
-        startupSteer === "observe"
-          ? yield* eventSink
-              .latestSequence({ threadId: command.threadId })
-              .pipe(mapDispatchError(command))
-          : undefined;
       let projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
       // A late tool call, automatic resume or direct chat send must not resurrect a settled worker.
       if (projection.thread.settledAt != null || projection.thread.settledOverride === "settled") {
@@ -1314,8 +1304,8 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
           command.notification === undefined &&
           command.delegatedCompletion === undefined &&
           command.manualContinuationOfRunId === undefined);
-      const queuedUserInput = followsQueueOrder
-        ? projection.runs.find(
+      const queuedUserInputs = followsQueueOrder
+        ? projection.runs.filter(
             (run) =>
               run.status === "queued" &&
               (run.queueHeld === true ||
@@ -1326,7 +1316,8 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
                     message.delegatedCompletion === undefined,
                 )),
           )
-        : undefined;
+        : [];
+      const queuedUserInput = queuedUserInputs[0];
       const activeTarget = projection.runs.findLast(isBlockingRun);
       const stoppedTarget =
         activeTarget !== undefined &&
@@ -1334,64 +1325,7 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         (yield* stopReachedRun(command, command.threadId, activeTarget.id))
           ? activeTarget
           : undefined;
-      if (
-        startupCursor !== undefined &&
-        queuedUserInput === undefined &&
-        !isNativeMaintenanceCommand(command) &&
-        !isGoalCommand(command)
-      ) {
-        const target = projection.runs.findLast(isBlockingRun);
-        if (
-          target?.activeAttemptId != null &&
-          target.rootNodeId !== null &&
-          (target.status === "starting" || target.status === "running") &&
-          !projection.providerTurns.some(
-            (turn) =>
-              turn.runAttemptId === target.activeAttemptId &&
-              turn.nodeId === target.rootNodeId &&
-              turn.status !== "pending",
-          ) &&
-          !(yield* stopReachedRun(command, command.threadId, target.id))
-        ) {
-          const origin = projection.messages.find((message) => message.id === target.userMessageId);
-          if (origin === undefined || !isNativeMaintenanceCommand(origin)) {
-            const supportsSteering = yield* providerAdapters.get(target.providerInstanceId).pipe(
-              Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.map(
-                ({ turns }) => turns.supportsActiveSteering && !turns.activeSteeringInterruptsTools,
-              ),
-              Effect.orElseSucceed(() => false),
-            );
-            if (supportsSteering)
-              return yield* new StartupSteerPending({
-                runId: target.id,
-                attemptId: target.activeAttemptId,
-                rootNodeId: target.rootNodeId,
-                afterSequence: startupCursor,
-              });
-          }
-        }
-      }
-      const startupTarget =
-        startupSteer === undefined || startupSteer === "observe"
-          ? undefined
-          : projection.runs.find((run) => run.id === startupSteer.runId);
-      const stoppedStartupTarget =
-        startupTarget !== undefined &&
-        (yield* stopReachedRun(command, command.threadId, startupTarget.id))
-          ? startupTarget
-          : undefined;
-      if (
-        stoppedStartupTarget !== undefined ||
-        stoppedTarget !== undefined ||
-        (startupSteer !== undefined &&
-          startupSteer !== "observe" &&
-          dispatchMode.type === "steer_active" &&
-          (dispatchMode.targetRunId !== startupSteer.runId ||
-            startupTarget?.activeAttemptId !== startupSteer.attemptId))
-      ) {
-        dispatchMode = { type: "queue_after_active" };
-      }
+      if (stoppedTarget !== undefined) dispatchMode = { type: "queue_after_active" };
       let steerAfterCompaction: TurnItemId | undefined;
       if (dispatchMode.type === "steer_active") {
         const targetRunId = dispatchMode.targetRunId;
@@ -1647,7 +1581,7 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
           ? latestRun
           : undefined;
       const queueBehindRun =
-        activeRun ?? worktreeMissingRun ?? queuedUserInput ?? stoppedStartupTarget ?? stoppedTarget;
+        activeRun ?? worktreeMissingRun ?? queuedUserInput ?? stoppedTarget;
       const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
       const shouldQueue =
         queueBehindRun !== undefined &&
@@ -1701,6 +1635,44 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         const queuedCapabilities =
           selectedProviderSession?.capabilities ??
           (yield* queuedAdapter.getCapabilities().pipe(mapDispatchError(command)));
+        // Some adapters learn whether steering is available only when the
+        // session opens. A saved intent never authorizes an unsafe delivery:
+        // dispatchSteerIntoRun checks the live session again at promotion.
+        const turns = selectedProviderSession?.capabilities.turns;
+        const automaticFollowup =
+          command.deliveryIntent === "auto" &&
+          (command.createdBy === "user" || projectWorkerFollowup || command.creationSource === "mcp") &&
+          command.notification === undefined &&
+          command.delegatedCompletion === undefined &&
+          command.scheduledTaskId === undefined &&
+          command.manualContinuationOfRunId === undefined &&
+          command.sourcePlanRef === undefined &&
+          command.context?.totProjectHandoff === undefined &&
+          !isNativeMaintenanceCommand(command) &&
+          !isGoalCommand(command);
+        const steerWhenReady =
+          automaticFollowup &&
+          stoppedTarget === undefined &&
+          activeRun?.activeAttemptId != null &&
+          activeRun.status !== "waiting" &&
+          (command.dispatchMode.type !== "steer_active" ||
+            command.dispatchMode.targetRunId === activeRun.id) &&
+          modelSelectionsEqual(activeRun.modelSelection, modelSelection) &&
+          !queuedCapabilities.turns.activeSteeringInterruptsTools &&
+          turns?.supportsActiveSteering !== false &&
+          !projection.messages.some((message) =>
+            message.id === activeRun.userMessageId && isNativeMaintenanceCommand(message),
+          ) &&
+          queuedUserInputs.every((run) =>
+            !run.queueHeld && run.steerWhenReady?.attemptId === activeRun.activeAttemptId,
+          ) &&
+          (queuedUserInput !== undefined || !projection.providerTurns.some((turn) =>
+            turn.runAttemptId === activeRun.activeAttemptId &&
+            turn.nodeId === activeRun.rootNodeId && turn.status !== "pending",
+          )) &&
+          !(yield* hasPendingSteeringDecision(command, projection, activeRun.id))
+            ? { runId: activeRun.id, attemptId: activeRun.activeAttemptId }
+            : undefined;
         yield* enforceCommandPolicy(command)(
           commandPolicy.ensureQueuedMessages({
             commandId: command.commandId,
@@ -1770,8 +1742,8 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
           activeAttemptId: attemptId,
           status: "queued",
           ...(steerAfterCompaction === undefined ? {} : { steerAfterCompaction }),
+          ...(steerWhenReady === undefined ? {} : { steerWhenReady }),
           ...(worktreeMissingRun !== undefined ||
-          stoppedStartupTarget !== undefined ||
           stoppedTarget !== undefined ||
           projection.runs.some(
             (candidate) => candidate.status === "queued" && candidate.queueHeld === true,
@@ -3686,7 +3658,7 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
     if (original === undefined) return;
     if (original.result === null) {
       // Until the original task settles, it owns steers even without a run-level task ID.
-      if (!startsAttempt || (!projectBotFollowup && recoverySource === undefined)) return;
+      if (!startsAttempt || run.steerWhenReady || (!projectBotFollowup && recoverySource === undefined)) return;
     }
     // An automatic retry belongs to the assignment that failed, even if the
     // lead has handled an unrelated request while waiting for the reset.
@@ -3826,7 +3798,11 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
             "runtimeRequests",
             "subagents",
           ],
-          { turnItemTypes: [], messageRoles: ["user"] },
+          {
+            turnItemTypes: [],
+            messageRoles: ["user"],
+            sinceLastCompaction: { keepRunIds: [command.queuedRunId, command.targetRunId] },
+          },
         )
         .pipe(
           Effect.mapError(() => new OrchestratorProjectionError({ threadId: command.threadId })),
@@ -3912,6 +3888,7 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         occurredAt: now,
         payload: {
           ...queuedRun,
+          promotedToRunId: targetRun.id,
           status: "cancelled",
           queuePosition: null,
           completedAt: now,

@@ -647,11 +647,12 @@ it.effect.each([
   }),
 );
 
-it.effect("waitForThread reads the run again only when the run updates", () =>
+it.effect.each(["direct", "promoted"] as const)("waitForThread watches only the %s input's reply", (delivery) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:wait-event");
     const threadId = ThreadId.make("thread:thread-management:wait-event");
     const runId = RunId.make("run:thread-management:wait-event");
+    const queuedId = RunId.make("run:thread-management:queued");
     const subscribed = yield* Deferred.make<void>();
     const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
     let status: OrchestrationV2Run["status"] = "running";
@@ -676,7 +677,12 @@ it.effect("waitForThread reads the run again only when the run updates", () =>
               reads += 1;
               return {
                 thread: { id: threadId, projectId, deletedAt: null },
-                runs: [{ id: runId, status }],
+                runs: [
+                  { id: runId, status },
+                  ...(delivery === "promoted"
+                    ? [{ id: queuedId, status: "cancelled", promotedToRunId: runId }]
+                    : []),
+                ],
               } as unknown as OrchestrationV2ThreadProjection;
             }),
         }),
@@ -688,7 +694,10 @@ it.effect("waitForThread reads the run again only when the run updates", () =>
       Effect.provide(layerTest),
     );
     const fiber = yield* service
-      .waitForThread({ projectId, threadId, runId, timeoutMs: 60 * 60 * 1_000 })
+      .waitForThread({
+        projectId, threadId, runId: delivery === "promoted" ? queuedId : runId,
+        timeoutMs: 60 * 60 * 1_000,
+      })
       .pipe(Effect.forkChild);
     yield* Deferred.await(subscribed);
     status = "completed";

@@ -19,7 +19,6 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -208,7 +207,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-  const directIntake = yield* KeyedLock.make<ThreadId>();
 
   const orchestratorEvents = createOrchestratorEvents({
     checkpointService,
@@ -230,7 +228,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runtimePolicy,
     threadForkService,
     threadDispatch,
-    directIntake,
   });
   const orchestratorQueue = createOrchestratorQueue(orchestratorEvents);
   const delegatedCompletion = createOrchestratorDelegatedCompletion(orchestratorQueue);
@@ -243,6 +240,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitsRestartContinuation,
     delegatedTaskResultPending,
     dispatchWithReceipt,
+    dispatchWithReceiptEffect,
     handleTerminalRun,
     recoverDelegatedTask,
     recoverDelegatedTasks,
@@ -261,6 +259,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.filter(
         (stored) =>
           stored.event.type === "run.updated" &&
+          !stored.event.payload.promotedToRunId &&
           !String(stored.commandId).startsWith("command:runtime-reconcile:") &&
           (stored.event.payload.status === "completed" ||
             stored.event.payload.status === "interrupted" ||
@@ -269,6 +268,58 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             stored.event.payload.status === "rolled_back"),
       ),
       Stream.runForEach(handleTerminalRun),
+      Effect.forkDetach,
+    );
+
+  // Adapted from T3 Code's deferred steering (MIT, see backend/LICENSE).
+  // A running turn can race the original submission. Read and promote under
+  // the same thread lock so the committed queue is observed in input order.
+  yield* eventSink
+    .stream({ afterSequence: terminalEventsAfterSequence, eventType: "provider-turn.updated" })
+    .pipe(
+      Stream.filter(({ event }) =>
+        event.type === "provider-turn.updated" && event.payload.status === "running" &&
+        event.payload.runAttemptId !== null,
+      ),
+      Stream.changesWith((a, b) =>
+        a.event.type === "provider-turn.updated" && b.event.type === "provider-turn.updated" &&
+        a.event.payload.id === b.event.payload.id &&
+        a.event.payload.runAttemptId === b.event.payload.runAttemptId,
+      ),
+      Stream.runForEach(({ event, sequence }) =>
+        threadDispatch.withLock(event.threadId, Effect.gen(function* () {
+          if (event.type !== "provider-turn.updated") return;
+          const { threadId, payload: turn } = event;
+          const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+            runStatuses: ["queued", "running"],
+          });
+          const target = runs.find((run) =>
+            run.status === "running" && run.activeAttemptId === turn.runAttemptId &&
+            run.rootNodeId === turn.nodeId,
+          );
+          if (!target) return;
+          const pending = runs
+            .filter((run) =>
+              run.status === "queued" && run.steerWhenReady?.runId === target.id &&
+              run.steerWhenReady.attemptId === turn.runAttemptId,
+            )
+            .sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+          for (const run of pending) {
+            yield* dispatchWithReceiptEffect({
+              type: "queued-message.promote-to-steer",
+              commandId: CommandId.make(`command:deferred-steer:${run.id}:${turn.runAttemptId}`),
+              threadId,
+              queuedRunId: run.id,
+              targetRunId: target.id,
+              expectedMessageId: run.userMessageId,
+            });
+          }
+        })).pipe(
+          Effect.catchCause(() =>
+            Effect.logDebug("Startup follow-up left to normal queue delivery", { sequence }),
+          ),
+        ),
+      ),
       Effect.forkDetach,
     );
 
@@ -290,7 +341,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Wait for any dispatch that observed the running compaction to commit.
           const { runs } = yield* threadDispatch.withLock(
             threadId,
-            projectionStore.getThreadRecords(threadId, ["runs"]),
+            projectionStore.getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] }),
           );
           const queue = runs
             .filter((run) => run.status === "queued")

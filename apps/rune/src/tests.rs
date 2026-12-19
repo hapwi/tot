@@ -2538,7 +2538,7 @@ fn ordered_composer_sends_before_the_previous_ack(persona_thread: Option<&'stati
         assert_composer_bot_status(&rt, Some("Tot is working"));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 worker running")));
     } else {
-        assert!(find(&rt, "working-indicator").is_none(), "persona delivery is unchanged");
+        assert!(find(&rt, "working-indicator").is_some(), "persona startup shows activity immediately");
     }
     let send = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
     if let Some([mic_x, _, mic_w, _]) = find(&rt, "dictation-button") {
@@ -3789,7 +3789,7 @@ fn remote_chat_event_loads_open_history_without_waiting_for_catalog_or_poll() {
             let _ = blocked.recv();
             Ok(catalog())
         }, None);
-        s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), Arc::new(|| {}));
+        s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), Arc::new(|| {}), true);
         let mut rt = Runtime::new(s, view, (1120., 740.), Env::new(true, 1.));
         rt.poll = Some(poll);
         rt.frame(0.);
@@ -6525,6 +6525,8 @@ fn project_send_paints_one_clean_bubble_before_ack_and_through_queueing() {
     pump(&mut rt, "held project POST", |_| fixture.lock().unwrap().sends.len() == 1);
     settle(&mut rt);
     capture(&mut rt, "pending");
+    assert!(find(&rt, "working-indicator").is_some());
+    assert!(find(&rt, "composer-send-status").is_none());
     assert_eq!(first_height, find(&rt, &key).unwrap()[3], "send enters at full height");
     assert!(rt.state.editor.focused, "composer lost focus on send");
     assert_eq!(status(&rt, "Sending…"), 0, "no text below the sending bubble");

@@ -472,17 +472,21 @@ export function isTerminalRunStatus(
 export function latestRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs">,
 ): OrchestrationV2Run | undefined {
-  return projection.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+  return projection.runs
+    .filter((run) => !run.promotedToRunId)
+    .toSorted((left, right) => right.ordinal - left.ordinal)[0];
 }
 
-function latestRestartContinuation(
+function deliveryRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
   run: OrchestrationV2Run,
 ): OrchestrationV2Run {
   const continuations = new Map([...runs].reverse().map(candidate => [candidate.restartContinuationOfRunId, candidate]));
   let current = run;
   for (let hops = 0; hops < runs.length; hops++) {
-    const next = continuations.get(current.id);
+    const next = current.promotedToRunId
+      ? runs.find((candidate) => candidate.id === current.promotedToRunId)
+      : continuations.get(current.id);
     if (next === undefined) break;
     current = next;
   }
@@ -768,7 +772,12 @@ const make = Effect.gen(function* () {
 
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = (input) =>
     Effect.gen(function* () {
-      const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+      // Verify project membership for every send. Only an explicit steer or
+      // restart needs a target lookup before the locked dispatch.
+      const target = yield* getProjectThreadRecords(
+        input,
+        input.mode === "steer" || input.mode === "restart" ? ["runs", "providerTurns"] : [],
+      );
       if (target.thread.archivedAt !== null) {
         return yield* new ThreadManagementThreadArchivedError({
           threadId: input.threadId,
@@ -831,6 +840,7 @@ const make = Effect.gen(function* () {
       const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
         messageIds: [input.messageId],
         turnItemTypes: ["user_message"],
+        sinceLastCompaction: { keepRunIds: [], keepMessageId: input.messageId },
       });
       const message = projection.messages.find((candidate) => candidate.id === input.messageId);
       const run =
@@ -896,8 +906,9 @@ const make = Effect.gen(function* () {
       if (selectedRun === undefined) {
         return { threadId: input.threadId, run: null, timedOut: false };
       }
-      // A restart cuts a run and continues it as a new run. Follow that chain,
-      // so a cut run is not the answer while its continuation is pending.
+      // Both promotion and restart can change the run that owns the reply.
+      // Keep watching the accepted message through either transition.
+      let watchedRunId = selectedRun.id;
       const outcome = (runs: ReadonlyArray<OrchestrationV2Run>) =>
         Effect.gen(function* () {
           const current = runs.find((candidate) => candidate.id === selectedRun.id);
@@ -907,7 +918,8 @@ const make = Effect.gen(function* () {
               runId: selectedRun.id,
             });
           }
-          const run = latestRestartContinuation(runs, current);
+          const run = deliveryRun(runs, current);
+          watchedRunId = run.id;
           const pending =
             isTerminalRunStatus(run.status) &&
             (yield* orchestrator.restartContinuationPending(run));
@@ -937,7 +949,7 @@ const make = Effect.gen(function* () {
           Stream.filter(
             (stored) =>
               stored.event.type !== "run.updated" ||
-              stored.event.payload.id === selectedRun.id ||
+              stored.event.payload.id === watchedRunId ||
               stored.event.payload.restartContinuationOfRunId !== undefined,
           ),
         ),

@@ -123,6 +123,9 @@ Candidate: 2.30.2
 
 ### Improved
 
+- Long chats start replies faster. Tot skips older messages it doesn’t need and keeps an open chat’s resumable provider session warm for up to eight minutes.
+- Follow-ups sent while a reply starts join that reply as soon as the provider can accept them safely. If steering would interrupt a tool, Tot keeps the message for the next turn. Main, project and persona chats show activity as soon as you send.
+
 - Tot loads its app connection and Office tool clients on first use rather than at host startup.
 
 - Tot loads the Cursor SDK only when a Cursor operation needs it.

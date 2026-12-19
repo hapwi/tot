@@ -17,6 +17,26 @@ import { StateProjector } from "../src/state-feed.ts";
 import { Store } from "../src/store.ts";
 import { readThreadWindow } from "../src/thread-window.ts";
 
+test("visible main windows share one presence stream and release it when hidden", () => {
+  const signals: AbortSignal[] = [];
+  const feed = new ThreadUpdates({
+    request: (method, payload, options) => {
+      assert.equal(method, "orchestration.subscribeThread");
+      assert.equal((payload as {viewer?: string}).viewer, "presence");
+      signals.push(options!.signal!);
+      return new Promise<never>(() => {});
+    },
+  });
+  feed.setMainView("main");
+  feed.setMainView("main");
+  assert.equal(signals.length, 1);
+  feed.setMainView("replacement");
+  assert.equal(signals[0]?.aborted, true);
+  assert.equal(signals[1]?.aborted, false);
+  feed.setMainView(null);
+  assert.equal(signals[1]?.aborted, true);
+});
+
 test("thread updates wake idle readers immediately and coalesce the rest of a burst", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const frames: string[] = [];
@@ -32,7 +52,8 @@ test("thread updates wake idle readers immediately and coalesce the rest of a bu
   });
   let emit!: (frame: ChatThreadEvent) => void;
   const feed = new ThreadUpdates({
-    request: (_method, _payload, options) => {
+    request: (_method, payload, options) => {
+      assert.equal((payload as {viewer?: string}).viewer, "visible");
       emit = options?.onItem as typeof emit;
       return new Promise<never>((_, reject) => {
         options?.signal?.addEventListener("abort", () => reject(options.signal?.reason));

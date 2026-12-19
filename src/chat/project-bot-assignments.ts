@@ -127,6 +127,9 @@ function verifyEvidence(
   const exact = { environmentId: session.environmentId, threadId };
   const messages = projection.messages.filter((message) => message.role === "user" && message.threadId === threadId);
   const userItems = projection.turnItems.filter((item) => isUserMessageItem(item));
+  const steersInRun = userItems.filter((item) =>
+    item.runId === runId && item.threadId === threadId &&
+    (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"));
   const current = projection.runs.find((run) => run.id === runId && run.threadId === threadId);
   const origins: EvidenceOrigin[] = [];
   const verified: string[] = [];
@@ -220,8 +223,7 @@ function verifyEvidence(
   }
   if (!quotes && anchor === current && !startInstruction(anchorTurn.text, target.id, projects) &&
       !assignmentContext(anchorTurn.text, target) && !routesElsewhere(anchorTurn.text, target, projects)) {
-    const sameRunStart = userItems.filter((item) => item.runId === runId && item.threadId === threadId &&
-      item.inputIntent === "steer").toSorted((a, b) => b.ordinal - a.ordinal)
+    const sameRunStart = steersInRun.toSorted((a, b) => b.ordinal - a.ordinal)
       .map((item) => messages.find((message) => message.id === item.messageId && message.runId === runId))
       .find((message) => {
         if (message?.creationSource !== "server" || message.createdBy !== "user" || kindOf(message.id) !== "user")
@@ -246,8 +248,7 @@ function verifyEvidence(
     // no-redirection/no-stop checks as a coordinator-reply continuation.
     const latest = messages.find((message) => message.id === currentMessageId && message.runId === runId);
     if (quotes && latest && evidence(latest).text !== quotes.at(-1)) {
-      const steers = userItems.filter((item) => item.runId === runId && item.threadId === threadId &&
-        item.inputIntent === "steer" && messages.some((message) => message.id === item.messageId &&
+      const steers = steersInRun.filter((item) => messages.some((message) => message.id === item.messageId &&
           message.runId === runId && message.creationSource === "server" &&
           kindOf(message.id) === "user" && message.text.trim() === quotes.at(-1)));
       if (steers.length !== 1) throw missing();

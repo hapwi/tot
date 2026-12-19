@@ -31,7 +31,6 @@ import {
   ThreadLinkedPullRequest,
   ThreadId,
 } from "@t3tools/contracts";
-import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
@@ -182,26 +181,8 @@ export function isBlockingRun(run: OrchestrationV2Run): boolean {
   );
 }
 
-export class StartupSteerPending extends Data.TaggedError("StartupSteerPending")<{
-  readonly runId: RunId;
-  readonly attemptId: NonNullable<OrchestrationV2Run["activeAttemptId"]>;
-  readonly rootNodeId: NonNullable<OrchestrationV2Run["rootNodeId"]>;
-  readonly afterSequence: number;
-}> {}
-
-export type StartupSteer = "observe" | StartupSteerPending;
-
-export function isDirectTotSend(command: OrchestrationV2ServerCommand) {
-  return (
-    command.type === "message.dispatch" &&
-    (command.threadId.startsWith("tot-project-bot:") || command.threadId.startsWith("tot-chat:")) &&
-    command.createdBy === "user" &&
-    command.deliveryIntent === "auto"
-  );
-}
-
 export function withQueueHold(run: OrchestrationV2Run, queueHeld: boolean): OrchestrationV2Run {
-  const { restartQueueHold: _, ...rest } = run;
+  const { restartQueueHold: _, steerWhenReady: _pending, ...rest } = run;
   return { ...rest, queueHeld };
 }
 

@@ -923,6 +923,31 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           this.notify(["connection"]);
         });
     }
+    this.dispatchPendingInputs(session);
+    if (this.synchronized && session.activeInputId) this.personaTot.recoverActive(session);
+    if (
+      session.nativeChildGate ||
+      automationPaused(this.store, session) ||
+      !this.synchronized ||
+      session.activeInputId ||
+      this.dispatches.size ||
+      session.state !== "idle" ||
+      this.blockingPending().length
+    )
+      return;
+    const work = this.store
+      .all("work", "status='sending' ORDER BY created_at,rowid")
+      .find(
+        (work) =>
+          this.owns(work) &&
+          this.store.get(`chat-intake:${work.id}`)?.delivery === "start" &&
+          !this.store.get(`provider-input:${work.id}`) &&
+          !this.store.get(`stop:${work.id}`),
+      );
+    if (work) void this.dispatch(work).catch(() => {});
+    else if (!this.recoverRequests()) this.personaTot.deliverNext();
+  }
+  private dispatchPendingInputs(session: ChatProviderSession) {
     if (
       this.synchronized &&
       !automationPaused(this.store, session) &&
@@ -978,28 +1003,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
       }
     }
-    if (this.synchronized && session.activeInputId) this.personaTot.recoverActive(session);
-    if (
-      session.nativeChildGate ||
-      automationPaused(this.store, session) ||
-      !this.synchronized ||
-      session.activeInputId ||
-      this.dispatches.size ||
-      session.state !== "idle" ||
-      this.blockingPending().length
-    )
-      return;
-    const work = this.store
-      .all("work", "status='sending' ORDER BY created_at,rowid")
-      .find(
-        (work) =>
-          this.owns(work) &&
-          this.store.get(`chat-intake:${work.id}`)?.delivery === "start" &&
-          !this.store.get(`provider-input:${work.id}`) &&
-          !this.store.get(`stop:${work.id}`),
-      );
-    if (work) void this.dispatch(work).catch(() => {});
-    else if (!this.recoverRequests()) this.personaTot.deliverNext();
   }
   // One durable check per overlapped user turn, never a self-rearming background loop.
   recoverRequests() {
@@ -1975,6 +1978,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       }
       this.store.set(`chat-cursor:${session.id}`, sequence);
     });
+    // A follow-up can arrive before the first dispatch has a run ID. Drain
+    // saved input after committing that receipt, without waiting for recovery.
+    if (session.state === "sending" && item.kind === "event" &&
+        (item.event.type === "run.created" || item.event.type === "run.updated")) {
+      const current = this.session();
+      if (current?.id === session.id && current.epoch === session.epoch &&
+          current.state === "running" && current.activeRunId && !this.closed)
+        this.dispatchPendingInputs(current);
+    }
     // Store changes already invalidate their affected views. Cursor-only events must not
     // rebuild all saved work, instructions, questions and agent state on every stream item.
   }
@@ -2102,16 +2114,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // A user's stop arrives as its own interrupt request (receiveActivity) or through stop().
     // A run that ends interrupted without one was cut off, by a restart, an update or a provider
     // failure: it is unfinished, not stopped, and must not pause Tot's automation.
-    if (run.status === "cancelled" && !updateCut) this.store.set(`stopped-run:${run.id}`, true);
+    const promoted = run.status === "cancelled" && run.promotedToRunId;
+    if (run.status === "cancelled" && !updateCut && !promoted) this.store.set(`stopped-run:${run.id}`, true);
     this.store.set(`chat-run:${session.id}:${run.id}`, {
       id: run.id,
       userMessageId: run.userMessageId,
       status: run.status,
       ordinal: run.ordinal,
       ...(run.queueHeld ? { queueHeld: true } : {}),
+      ...(run.status === "queued" && run.steerWhenReady ? { steerWhenReady: run.steerWhenReady } : {}),
+      ...(promoted ? { promotedToRunId: promoted } : {}),
       delegatedCompletion: run.delegatedCompletion,
     });
-    if (!work) return;
+    // Only the queue placeholder was retired. The matching message update
+    // below binds the original request to the turn that accepted it.
+    if (!work || promoted) return;
     const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
     let input = inputId ? this.store.get(`provider-input:${inputId}`) : null;
     if (
@@ -2744,9 +2761,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         )
       )
         return;
-      if (input?.delivery !== "steer" || !message.runId || !workId) return;
+      if (!input || !message.runId || !workId) return;
+      const previous = input.runId && input.runId !== message.runId
+        ? this.store.get(`chat-run:${session.id}:${input.runId}`) : null;
+      const promoted = previous?.promotedToRunId === message.runId &&
+        previous.userMessageId === message.id && input.kind === "user" &&
+        input.sessionId === session.id && input.workId === workId && input.messageId === message.id;
+      if (input.delivery !== "steer" && !promoted) return;
+      const run = this.store.get(`chat-run:${session.id}:${message.runId}`);
       const work = this.work(workId),
-        run = this.store.get(`chat-run:${session.id}:${message.runId}`),
         reference = input.nativeClient
           ? taskReference(this.store, message.text)
           : { text: message.text, taskId: null },
@@ -2760,10 +2783,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             reference.taskId !== (this.store.get(`message-task:${workId}`)?.taskId ?? null))
       )
         throw new Error("The steering acknowledgement changed message or run identity.");
-      if (input.runId && input.runId !== message.runId) {
+      if (input.runId && input.runId !== message.runId && !promoted) {
         // A promoted steer's message update can precede its run.created event. Only the
         // run event can establish its new identity; keep the old binding until then.
-        const previous = this.store.get(`chat-run:${session.id}:${input.runId}`);
         if (
           input.nativeClient &&
           previous?.status === "completed" &&
@@ -2771,9 +2793,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ) return;
         throw new Error("The steering acknowledgement changed message or run identity.");
       }
+      // The queued run event already established the pending receipt.
+      if (run?.status === "queued" && run.userMessageId === message.id) return;
       const status = run?.status ?? "running";
       this.store.set(`provider-input:${workId}`, {
         ...input,
+        ...(promoted ? { delivery: "steer", targetRunId: message.runId } : {}),
         nativeMessageSha256,
         runId: message.runId,
         phase: terminalRunStatuses.has(status) ? "terminal" : "accepted",
@@ -4020,8 +4045,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       (!run || (run.status !== "waiting" && !run.queueHeld && !terminalRunStatuses.has(run.status)));
     if (!working) return { id, working };
     // A proposed steer target is not this message's run until native intake binds it.
+    const target = run?.steerWhenReady && run.steerWhenReady.runId === session.activeRunId
+      ? this.store.get(`chat-run:${session.id}:${session.activeRunId}`) : null;
+    const awaitingSteer = target?.status === "starting" || target?.status === "preparing" ||
+      (this.synchronized && !input && intake?.delivery === "pending" &&
+        session.state === "sending" && !this.store.get(`chat-draft-context:${id}`)?.totVoice);
     const phase = run?.status === "running" ? "working"
-      : run?.status === "starting" || run?.status === "preparing" ? "starting"
+      : awaitingSteer || run?.status === "starting" || run?.status === "preparing" ? "starting"
       : run?.status === "queued" || (intake?.delivery === "pending" && (!input || input.delivery === "queue")) ? "queued"
       : "received";
     return { id, working, phase };

@@ -34,11 +34,29 @@ type Subscription = {
 // history view can supply content. Reconnect starts with a replacement history window.
 export class ThreadUpdates {
   private subscriptions = new Map<string, Subscription>();
+  private mainView?: { threadId: string; abort: AbortController };
   private compactReaders = new Set<Reader>();
   private rpc: Pick<T3ChatClient, "request">;
 
   constructor(rpc: Pick<T3ChatClient, "request">) {
     this.rpc = rpc;
+  }
+
+  // Main's coordinator stays subscribed in the background. Share a separate
+  // presence signal across visible clients without opening a second transcript.
+  setMainView(threadId: string | null) {
+    if (this.mainView?.threadId === threadId) return;
+    this.mainView?.abort.abort();
+    this.mainView = undefined;
+    if (!threadId) return;
+    const view = { threadId, abort: new AbortController() };
+    this.mainView = view;
+    void this.rpc.request("orchestration.subscribeThread", {
+      threadId, viewer: "presence", changesOnly: true, acceptMinimalSnapshot: true,
+    }, { signal: view.abort.signal, onItem: () => {} }).catch(() => {}).finally(() => {
+      // The next host heartbeat restores presence after a backend reconnect.
+      if (this.mainView === view) this.mainView = undefined;
+    });
   }
 
   open(environmentId: string, threadId: string, reader: Reader) {
@@ -104,6 +122,7 @@ export class ThreadUpdates {
   }
 
   close() {
+    this.setMainView(null);
     for (const [key, current] of this.subscriptions) this.closeSubscription(key, current);
   }
 
@@ -205,6 +224,7 @@ export class ThreadUpdates {
           acceptCompactTurnItems: true,
           acceptMinimalSnapshot: true,
           changesOnly: true,
+          viewer: "visible",
         },
         {
           signal: current.abort.signal,

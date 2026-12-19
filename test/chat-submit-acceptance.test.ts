@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
+import { nativeMessage, nativeRun } from "./fixtures/native-projection.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 
 function fixture(t: test.TestContext) {
@@ -98,31 +99,36 @@ test("Main Tot reports the exact send phase while an unrelated turn is running",
 
 test("host accepts startup follow-ups and dispatches them as steering when the run is ready", async (t) => {
   const { store, chat, session } = fixture(t);
-  store.set("chat-session:session", { ...session, state: "sending", activeInputId: "first" });
+  t.mock.method(chat, "dispatch", async () => {});
+  const first = "first-startup-message-001";
+  await chat.submit("Start the request", first);
+  store.set("chat-session:session", { ...session, state: "sending", activeInputId: first });
   const id = "startup-steering-message-001";
   await chat.submit("Use the corrected target", id);
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "pending");
-  assert.equal(chat.trackedSend(id)?.phase, "queued");
-  store.set("provider-input:first", {
-    id: "first",
-    workId: "first",
+  assert.equal(chat.trackedSend(id)?.phase, "starting");
+  store.set(`provider-input:${first}`, {
+    id: first,
+    workId: first,
+    messageId: first,
     sessionId: "session",
     backend: "tot-t3",
     kind: "user",
     phase: "accepted",
     createdAt: "2026-10-22",
   });
-  store.set("chat-session:session", {
-    ...session,
-    state: "running",
-    activeInputId: "first",
-    activeRunId: "run",
-  });
-  chat.catalogSubscription = true;
-  chat.subscription = true;
-  chat.budgeting = Promise.resolve();
+  store.set(`chat-message-work:${session.id}:${first}`, first);
+  store.set(`chat-message-input:${session.id}:${first}`, first);
   const steering = t.mock.method(chat, "sendSteering", async () => {});
-  T3ChatCoordinator.prototype.recover.call(chat);
+  const run = nativeRun("run", session.threadId, "starting", { userMessageId: first });
+  const receipt = {
+    kind: "event", sequence: 1, event: {
+      type: "run.created", id: "created", threadId: session.threadId,
+      runId: run.id, payload: run, occurredAt: run.requestedAt,
+    },
+  } as const;
+  chat.receive(receipt);
+  chat.receive(receipt);
   assert.equal(steering.mock.callCount(), 1);
   assert.equal(steering.mock.calls[0]!.arguments[1], "run");
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "steer");
@@ -191,6 +197,42 @@ test("running steering returns the saved receipt before provider acknowledgement
   assert.equal((await chat.submit("Steer now", id)).id, id);
   assert.equal(steering.mock.callCount(), 1);
   finish();
+});
+
+test("startup promotion keeps one live request across the receipt and snapshot replay", async (t) => {
+  const { store, chat, session } = fixture(t);
+  const first = nativeRun("active", session.threadId, "starting", { userMessageId: "first" });
+  store.set("provider-input:first", {
+    id: "first", workId: "first", sessionId: session.id, backend: "tot-t3",
+    kind: "user", phase: "accepted", runId: first.id, createdAt: session.createdAt,
+  });
+  chat.saveSession({ ...session, state: "running", activeInputId: "first", activeRunId: first.id });
+  chat.receiveRun(first);
+  t.mock.method(chat, "command", async () => ({ sequence: 3 }));
+  const id = "startup-steering-receipt-001";
+  const text = "Keep the first target";
+  await chat.submit(text, id);
+  const queued = nativeRun("pending", session.threadId, "queued", {
+    ordinal: 2, userMessageId: id, startedAt: null,
+    steerWhenReady: { runId: first.id, attemptId: "attempt" },
+  });
+  chat.receiveRun(queued);
+  chat.receiveMessage(nativeMessage(id, { runId: queued.id, text }));
+  assert.equal(chat.trackedSend(id)?.phase, "starting");
+  assert.equal(chat.requireSession().activeRunId, first.id);
+  assert.throws(() => chat.receiveMessage(nativeMessage(id, { runId: "other", text })), /identity/);
+  chat.receiveRun({ ...first, status: "running" });
+  for (let i = 0; i < 2; i++) {
+    chat.receiveRun({ ...queued, status: "cancelled", promotedToRunId: first.id });
+    assert.throws(() => chat.receiveMessage(nativeMessage(id, { runId: first.id, text: "changed" })), /identity/);
+    chat.receiveMessage(nativeMessage(id, { runId: first.id, text }));
+    assert.equal(chat.trackedSend(id)?.phase, "working");
+    assert.equal(chat.requireSession().activeInputId, id);
+    assert.equal(store.get(`work-source:${id}`)?.runId, first.id);
+    assert.equal(store.get(`provider-input:${id}`)?.runId, first.id);
+    assert.ok(!store.get(`stopped-run:${queued.id}`));
+  }
+  assert.equal(store.all("messages", "id=?", id).length, 1);
 });
 
 test("startup follow-ups retain a stop on the turn they followed", async (t) => {

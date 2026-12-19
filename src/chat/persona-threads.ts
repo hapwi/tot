@@ -15,7 +15,7 @@ import { ownedShellProjectActivity, rememberProjectActivity } from "../project-r
 import type { Persona } from "../act-as.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import type { ChatCommand, ChatMessage, ChatProjection } from "./contracts.ts";
+import { awaitingStartupSteer, type ChatCommand, type ChatMessage, type ChatProjection } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
@@ -125,12 +125,19 @@ type Run = {
   id: string;
   status: string;
   userMessageId?: string | null;
+  promotedToRunId?: string | null;
   startedAt?: string | null;
   completedAt?: string | null;
   restartContinuationOfRunId?: string | null;
 };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
+function replyRun(runs: Run[], messageId: string, observedId?: string | null) {
+  const primary = runs.find((run) => run.userMessageId === messageId);
+  if (primary && !primary.promotedToRunId) return primary;
+  // Compacted windows may retain the promotion receipt without the message.
+  return runs.find((run) => run.id === (primary?.promotedToRunId ?? observedId));
+}
 
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
@@ -1439,8 +1446,7 @@ export class PersonaThreads {
     const messageRunId = projection.messages.find(
       (message) => message.id === messageId && message.role === "user",
     )?.runId;
-    const run = runs.find((item) => item.userMessageId === messageId) ??
-      runs.find((item) => item.id === messageRunId);
+    const run = replyRun(runs, messageId, messageRunId);
     if (!run || !terminalRunStatuses.has(run.status)) return { state: "working" };
     const outcome = projectBotOutcomeRun(projection, run.id);
     if (!outcome) return { state: "working" };
@@ -1953,10 +1959,11 @@ export class PersonaThreads {
           const previewProject = projectBot ? projection.thread.projectId : undefined;
           if (projectBot) {
             const workingRun = projection.runs.findLast((run) => run.status === "running");
-            const starting = projection.runs.some((run) => run.status === "starting" || run.status === "preparing");
+            const starting = projection.runs.findLast((run) => run.status === "starting" || run.status === "preparing");
             const waiting = projection.runs.some(waitingForDelegation);
             const state = workingRun ? "working" : starting ? "starting" : waiting ? "waiting" : "idle";
-            const queued = projection.runs.some((run) => run.status === "queued");
+            const queued = projection.runs.some((run) =>
+              run.status === "queued" && !awaitingStartupSteer(run, starting));
             const startedAt = workingRun?.startedAt ?? null;
             const previous = this.projectBotPhases.get(pending.threadId);
             const activeRunId = workingRun?.id ?? projection.runs.findLast(r => r.status === "waiting")?.id ?? null;
@@ -1970,9 +1977,7 @@ export class PersonaThreads {
           const messageRunId = projection.messages?.find(
             (message) => message.id === pending.messageId && message.role === "user",
           )?.runId;
-          let run =
-            runs.find((item) => item.userMessageId === pending.messageId) ??
-            runs.find((item) => item.id === (messageRunId ?? pending.runId));
+          let run = replyRun(runs, pending.messageId, messageRunId ?? pending.runId);
           if (!run) continue;
           if (pending.awaitingAcceptance) {
             this.main.store.transaction(() => this.confirm(id, pending));

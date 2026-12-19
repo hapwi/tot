@@ -1236,6 +1236,8 @@ type ChatRecord83 = {
     | "rolled_back";
   queuePosition?: (number | null) | null;
   queueHeld?: boolean | null;
+  steerWhenReady?: { [key: string]: unknown; runId: string; attemptId: string } | null;
+  promotedToRunId?: string | null;
   requestedAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -3800,6 +3802,7 @@ type ChatRecord233 = {
   acceptCompactTurnItems?: boolean;
   acceptMinimalSnapshot?: boolean;
   changesOnly?: boolean;
+  viewer?: "visible" | "presence";
 };
 type ChatRecord234 = {
   [key: string]: unknown;

@@ -30,13 +30,9 @@ export interface OrchestratorV2DispatchResult {
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
 }
 import {
-  StartupSteerPending,
   commandThreadId,
   delegatedTaskTerminalStatus,
-  isBlockingRun,
-  isDirectTotSend,
   withQueueHold,
-  type StartupSteer,
 } from "./OrchestratorModel.ts";
 import {
   OrchestratorCommandIdConflictError,
@@ -54,7 +50,6 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
     appOwnedSubagentParentThreadId,
     childAwaitsRestartContinuation,
     commandReceipts,
-    directIntake,
     dispatchBackgroundWorkSettle,
     dispatchCheckpointRollback,
     dispatchCheckpointRollbackFail,
@@ -215,7 +210,6 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
 
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: OrchestrationV2ServerCommand,
-    startupSteer?: StartupSteer,
   ): Effect.fn.Return<
     {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -225,7 +219,7 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
         readonly reason: string;
       };
     },
-    OrchestratorV2Error | StartupSteerPending
+    OrchestratorV2Error
   > {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
@@ -380,7 +374,7 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
             threadId: command.threadId,
           });
         }
-        yield* dispatchMessage(command, events, effects, startupSteer);
+        yield* dispatchMessage(command, events, effects);
         yield* recordSubagentFollowup(command, events, thread).pipe(mapDispatchError(command));
         break;
       }
@@ -585,8 +579,7 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
 
   const dispatchWithReceiptEffect = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
     command: OrchestrationV2ServerCommand,
-    startupSteer?: StartupSteer,
-  ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error | StartupSteerPending> {
+  ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
       "orchestration_v2.command_type": command.type,
@@ -676,7 +669,7 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
       if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
     }
 
-    const plan = yield* dispatchOnce(command, startupSteer).pipe(
+    const plan = yield* dispatchOnce(command).pipe(
       Effect.flatMap((planned) =>
         planned.events.length > 0 ||
         command.type === "tot.fact.record" ||
@@ -696,8 +689,7 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
         Effect.gen(function* () {
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
-            cause._tag === "OrchestratorProjectRecoveryDeferredError" ||
-            cause._tag === "StartupSteerPending"
+            cause._tag === "OrchestratorProjectRecoveryDeferredError"
           )
             return yield* cause;
           const rejectedAt = yield* DateTime.now;
@@ -829,69 +821,11 @@ export function createOrchestratorDispatch(deps: OrchestratorThreadCommands) {
               Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
             )
           : undefined;
-      const attempt = (startupSteer?: StartupSteer) => {
-        const dispatch = threadDispatch.withLock(
-          threadId,
-          dispatchWithReceiptEffect(command, startupSteer),
-        );
-        // Follow-up intake and Stop serialize on the parent before taking the child lock.
-        return parentThreadId === undefined
-          ? dispatch
-          : threadDispatch.withLock(parentThreadId, dispatch);
-      };
-      const commit = (startupSteer?: StartupSteerPending) =>
-        attempt(startupSteer).pipe(Effect.catchTag("StartupSteerPending", Effect.die));
-      if (
-        command.type === "message.dispatch" &&
-        isDirectTotSend(command) &&
-        command.context?.totProjectHandoff === undefined &&
-        command.context?.totVoice !== true &&
-        command.manualContinuationOfRunId === undefined &&
-        command.sourcePlanRef === undefined
-      ) {
-        // The host has retained the input. Let a just-starting native turn take it
-        // without holding the lock that Stop and other thread mutations need.
-        return yield* directIntake.withLock(
-          threadId,
-          attempt("observe").pipe(
-            Effect.catchTag("StartupSteerPending", (pending) =>
-              eventSink.stream({ threadId, afterSequence: pending.afterSequence }).pipe(
-                Stream.filter(
-                  ({ event }) =>
-                    (event.type === "provider-turn.updated" &&
-                      event.payload.runAttemptId === pending.attemptId &&
-                      event.payload.nodeId === pending.rootNodeId &&
-                      event.payload.status !== "pending") ||
-                    (event.type === "run.updated" &&
-                      event.payload.id === pending.runId &&
-                      !isBlockingRun(event.payload)) ||
-                    (event.type === "turn-item.updated" &&
-                      event.payload.type === "run_interrupt_request" &&
-                      event.payload.runId === pending.runId),
-                ),
-                Stream.take(1),
-                Stream.runDrain,
-                Effect.timeoutOption("2 seconds"),
-                Effect.tap((boundary) =>
-                  Effect.annotateCurrentSpan({ boundaryObserved: Option.isSome(boundary) }),
-                ),
-                Effect.withSpan("orchestrationV2.dispatch.awaitSteeringBoundary", {
-                  attributes: { threadId, runId: pending.runId },
-                }),
-                Effect.catch((cause) =>
-                  Effect.logWarning("Could not wait for native steering readiness", {
-                    threadId,
-                    runId: pending.runId,
-                    cause,
-                  }),
-                ),
-                Effect.andThen(commit(pending)),
-              ),
-            ),
-          ),
-        );
-      }
-      return yield* commit();
+      const dispatch = threadDispatch.withLock(threadId, dispatchWithReceiptEffect(command));
+      // Follow-up intake and Stop serialize on the parent before taking the child lock.
+      return yield* (parentThreadId === undefined
+        ? dispatch
+        : threadDispatch.withLock(parentThreadId, dispatch));
     });
 
   const handleTerminalRun = (stored: OrchestrationV2StoredEvent) =>

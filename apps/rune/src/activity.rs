@@ -220,9 +220,8 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
             .map(|w| w.thread_id.as_str()).collect::<std::collections::HashSet<_>>().len())
     };
     use crate::host::SendPhase;
-    // Project messages have their own receipts. Do not wait for the running
-    // catalog update or borrow an unrelated Main conversation's send state.
-    let phase = if matches!(page, Page::Project(_)) {
+    // Use this conversation's receipt immediately, before the catalog catches up.
+    let phase = if matches!(page, Page::Project(_) | Page::Persona { .. }) {
         s.send_started.get(page).and_then(|send| match send.receipt_phase {
             Some(SendPhase::Unconfirmed) => Some(SendPhase::Unconfirmed),
             _ if !s.thread_starting() => None,
@@ -236,8 +235,7 @@ pub(crate) fn composer_activity(s: &crate::State) -> ComposerActivity {
     let reply = match phase {
         phase @ Some(SendPhase::Queued | SendPhase::Unconfirmed) => phase,
         _ if working || phase == Some(SendPhase::Working) => Some(SendPhase::Working),
-        Some(SendPhase::Starting) if matches!(page, Page::Project(_)) => Some(SendPhase::Starting),
-        Some(SendPhase::Starting) => Some(SendPhase::Working),
+        Some(SendPhase::Starting) => Some(SendPhase::Starting),
         Some(SendPhase::Sending | SendPhase::Received) if s.main_send_optimistically_working() =>
             Some(SendPhase::Working),
         _ => None,
