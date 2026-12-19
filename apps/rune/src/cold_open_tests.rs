@@ -1145,7 +1145,7 @@ fn chat_updates_sse_recovers_from_silent_hang_using_read_timeout() {
     });
     let mut host = Host::new(host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
     host.set_sse_fixture_read_timeout(Duration::from_millis(200));
-    let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {})).unwrap();
+    let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {}), true).unwrap();
     let start = Instant::now();
     while !updates.take(host::chat_updates::MAIN) {
         assert!(start.elapsed() < Duration::from_secs(3), "initial ready frame never arrived");
@@ -1187,7 +1187,7 @@ fn main_chat_stream_carries_live_reply_text_without_a_refetch() {
         thread::sleep(Duration::from_secs(2));
     });
     let host = Host::new(host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
-    let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {})).unwrap();
+    let updates = host::chat_updates::ChatUpdates::start(host, Arc::new(|| {}), true).unwrap();
     assert!(asked_live.recv_timeout(Duration::from_secs(3)).unwrap(), "the main stream asks for live frames");
     let mut live = crate::live_replies::LiveReplies::default();
     let mut messages: Vec<crate::transcript::Message> = vec![serde_json::from_value(

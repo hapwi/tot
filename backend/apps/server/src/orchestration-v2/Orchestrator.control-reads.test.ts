@@ -1025,13 +1025,37 @@ it.effect.each(process.env.TOT_QUEUE_PROMOTION_TIMING === "compare"
       FROM orchestration_v2_projection_messages CROSS JOIN history
       WHERE message_id = 'finished-input'
     `;
+    // A bounded message read alone is insufficient. Dispatch also reads the
+    // corresponding timeline items, including any active compaction.
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+         type, status, ordinal, updated_at, payload_json)
+      SELECT m.message_id, m.thread_id, m.run_id, i.node_id, i.provider_thread_id, i.provider_turn_id,
+        i.type, i.status, 9000 + m.rowid, i.updated_at,
+        json_set(i.payload_json, '$.id', m.message_id, '$.messageId', m.message_id,
+          '$.runId', m.run_id, '$.ordinal', 9000 + m.rowid, '$.text', json_extract(m.payload_json, '$.text'))
+      FROM orchestration_v2_projection_messages m
+      JOIN orchestration_v2_projection_turn_items i ON i.run_id = ${previous!.id}
+      WHERE m.run_id = 'obsolete-run' AND i.type = 'user_message'
+    `;
+    const receipt = yield* projections.getThreadRecords(threadId, ["messages", "turnItems"], {
+      messageIds: [first!.userMessageId],
+      turnItemTypes: ["user_message"],
+      sinceLastCompaction: { keepRunIds: [], keepMessageId: first!.userMessageId },
+    });
+    assert.deepEqual(receipt.messages.map((message) => message.runId), [first!.id]);
+    assert.isTrue(receipt.turnItems.some((item) => item.runId === previous!.id));
+    assert.isFalse(receipt.turnItems.some((item) => item.id.startsWith("obsolete-")));
     const read = projections.getThreadRecords;
     let obsoleteInputs = 0;
+    let obsoleteItems = 0;
     const reads = vi.spyOn(projections, "getThreadRecords").mockImplementation((id, fields, filter) => {
       const options = filter && { ...filter };
       if (mode === "legacy" && options) delete options.sinceLastCompaction;
       return read(id, fields, options).pipe(Effect.tap((records) => Effect.sync(() => {
         obsoleteInputs += records.messages.filter((row) => row.id.startsWith("obsolete-")).length;
+        obsoleteItems += records.turnItems.filter((row) => row.id.startsWith("obsolete-")).length;
       })));
     });
     const started = performance.now();
@@ -1052,6 +1076,7 @@ it.effect.each(process.env.TOT_QUEUE_PROMOTION_TIMING === "compare"
     if (process.env.TOT_QUEUE_PROMOTION_TIMING)
       process.stdout.write(`Queue promotion ${mode}: ${promotionMs.toFixed(1)} ms; obsolete inputs hydrated: ${obsoleteInputs}/${rows}\n`);
     assert.equal(obsoleteInputs, mode === "legacy" ? rows : 0);
+    assert.equal(obsoleteItems, mode === "legacy" ? rows : 0);
   }).pipe(Effect.provide(layerTest)),
 );
 

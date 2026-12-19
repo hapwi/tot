@@ -4017,34 +4017,30 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
             Page::Project(id) => s.catalog.project_bots.iter().find(|bot| bot.id == *id),
             _ => None,
         };
-        let phrase = match (reply, project) {
-            ("Working", Some(bot)) => {
-                let step = if bot.working {
-                    bot.step.as_deref().unwrap_or("Project lead working…")
-                } else {
-                    "Waiting for first reply…"
-                };
-                match bot.started_at.as_deref().filter(|_| bot.working).and_then(elapsed_since) {
-                    Some(elapsed) => format!("{step} · {elapsed}"),
-                    None => step.to_owned(),
-                }
+        let phrase = if working {
+            let (step, since) = match project {
+                Some(bot) if bot.working => (bot.step.as_deref(), bot.started_at.as_deref()),
+                Some(_) => (None, None),
+                None => (
+                    session.and_then(|session| session.step.as_deref()),
+                    session.and_then(|session| session.step_started_at.as_deref()),
+                ),
+            };
+            let phrase = match step {
+                None | Some("Working on it…" | "Thinking…" | "Waiting for first reply…" | "Project lead working…") =>
+                    whimsy(since),
+                Some(step) => step.to_owned(),
+            };
+            match project.and_then(|_| since).and_then(elapsed_since) {
+                Some(elapsed) => format!("{phrase} · {elapsed}"),
+                None => phrase,
             }
-            ("Working", None) => {
-                let step = session.and_then(|session| session.step.clone());
-                let since = session.and_then(|session| session.step_started_at.as_deref());
-                match step.as_deref() {
-                    None | Some("Working on it…" | "Thinking…") => whimsy(since),
-                    Some(step) => step.to_owned(),
-                }
-            }
-            ("Starting", Some(bot)) if bot.starting => "Starting project lead…".into(),
-            ("Starting", Some(_)) => "Sending request…".into(),
-            ("Starting", _) => "Starting…".into(),
-            (other, _) => other.to_owned(),
+        } else {
+            reply.to_owned()
         };
         // A steady label, so assistive tech is not re-announced on every step change.
-        let status = if reply == "Working" { format!("{title} is working") } else { phrase.clone() };
-        let key = if reply == "Working" { "working-indicator" } else { "composer-send-status" };
+        let status = if working { format!("{title} is working") } else { phrase.clone() };
+        let key = if working { "working-indicator" } else { "composer-send-status" };
         let mut bot = row().key("composer-bot-activity").gap(7.).items_center().shrink().min_w(0.)
             .role("status").label(status);
         if working {

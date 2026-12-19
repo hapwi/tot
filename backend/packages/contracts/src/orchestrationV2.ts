@@ -531,6 +531,10 @@ export const OrchestrationV2Run = Schema.Struct({
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
   steerAfterCompaction: Schema.optional(TurnItemId),
+  // Startup follow-ups may join only the attempt observed on submission.
+  steerWhenReady: Schema.optional(Schema.Struct({ runId: RunId, attemptId: RunAttemptId })),
+  // The queued placeholder was consumed by this turn, not stopped by the user.
+  promotedToRunId: Schema.optional(RunId),
   restartQueueHold: Schema.optional(
     Schema.Struct({
       sourceRunId: RunId,
@@ -3357,6 +3361,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   acceptMinimalSnapshot: Schema.optionalKey(Schema.Boolean),
   /** Wake a host-owned history reader without sending it transcript payloads. */
   changesOnly: Schema.optionalKey(Schema.Boolean),
+  /** Main already receives the coordinator's stream, so only its view lifetime is needed. */
+  viewer: Schema.optionalKey(Schema.Literals(["visible", "presence"])),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 

@@ -1831,6 +1831,8 @@ test("steered persona inputs settle with their shared run", async (t) => {
   f.projection.messages.push({ id: first.messageId, role: "user", runId: "active" });
   const followup = await f.threads.send("reviewer", "Focus on the login bug", "followup");
   assert.equal(followup.threadId, first.threadId);
+  const placeholder = { id: "startup", status: "cancelled", userMessageId: followup.messageId!, promotedToRunId: "active" };
+  f.projection.runs.push(placeholder);
   f.projection.messages.push({ id: followup.messageId, role: "user", runId: "active" });
   const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
   await check();

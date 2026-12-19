@@ -111,6 +111,7 @@ function layerExecutorFor(input: {
         closeInstance: () => Effect.void,
         release: () => record("release"),
         detach: () => record("detach"),
+        viewThread: () => Effect.void,
         subscribePromptSuggestion: () => Stream.empty,
       }),
     ),

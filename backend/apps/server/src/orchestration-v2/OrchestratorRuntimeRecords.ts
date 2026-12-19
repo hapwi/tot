@@ -531,6 +531,7 @@ export function createOrchestratorRuntimeRecords(deps: OrchestratorMessageDispat
       .getThreadRecords(command.threadId, ["messages", "runs", "turnItems"], {
         messageIds: [command.messageId],
         turnItemTypes: ["user_message"],
+        sinceLastCompaction: { keepRunIds: [], keepMessageId: command.messageId },
       })
       .pipe(mapDispatchError(command));
     const item = projection.turnItems.find(

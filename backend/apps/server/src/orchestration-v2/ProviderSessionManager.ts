@@ -58,6 +58,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const RESUMABLE_IDLE_MS = 2 * 60 * 1000;
+const VIEWED_IDLE_MS = 8 * 60 * 1000;
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
@@ -189,6 +190,8 @@ export interface ProviderSessionManagerV2Shape {
     /** Explicit checkout closeout may release the runtime once no attachment or turn uses it. */
     readonly releaseIfUnused?: boolean;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
+  /** Only foreground client views count. Coordination streams are always connected. */
+  readonly viewThread: (threadId: ThreadId) => Effect.Effect<void, never, Scope.Scope>;
   /** The thread's latest predicted next prompt, then each replacement. */
   readonly subscribePromptSuggestion: (
     threadId: ThreadId,
@@ -425,6 +428,28 @@ export const layerWithOptions = (
       const idleDelay = (entry: { runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime }) =>
         Duration.millis(Math.max(1, options.idleTimeoutMs ??
           (entry.runtime.canResumeAfterRestart ? RESUMABLE_IDLE_MS : DEFAULT_IDLE_TIMEOUT_MS)));
+      // Adapted from T3 Code's scoped thread viewers (MIT). Count windows and
+      // devices separately. A view never opens a runtime or resets its idle clock.
+      const viewers = new Map<ThreadId, number>();
+      const waitForIdle = (entry: LiveSessionEntry, threadId?: ThreadId) =>
+        Effect.gen(function* () {
+          if (options.idleTimeoutMs !== undefined || !entry.runtime.canResumeAfterRestart)
+            return yield* Effect.sleep(idleDelay(entry));
+          const deadline = (yield* Clock.currentTimeMillis) + VIEWED_IDLE_MS;
+          let delay = RESUMABLE_IDLE_MS;
+          while (true) {
+            yield* Effect.sleep(Duration.millis(delay));
+            const remaining = deadline - (yield* Clock.currentTimeMillis);
+            if (remaining <= 0 || viewers.size === 0) return;
+            const live = (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId));
+            if (live?.runtime !== entry.runtime) return;
+            const viewed = threadId === undefined
+              ? Array.from(live.loadedProviderThreadKeyByThread.keys()).some((id) => viewers.has(id))
+              : viewers.has(threadId) && live.loadedProviderThreadKeyByThread.has(threadId);
+            if (!viewed) return;
+            delay = Math.min(RESUMABLE_IDLE_MS, remaining);
+          }
+        });
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
@@ -1261,7 +1286,7 @@ export const layerWithOptions = (
 
           yield* cancelIdleFiber(entry.idleFiber);
           const generation = entry.idleGeneration + 1;
-          const idleFiber = yield* Effect.sleep(idleDelay(entry)).pipe(
+          const idleFiber = yield* waitForIdle(entry).pipe(
             Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
             Effect.forkIn(layerScope),
           );
@@ -1625,7 +1650,7 @@ export const layerWithOptions = (
           if (tracked === undefined) return;
           const [threadId, pending] = tracked;
           const generation = pending.generation + 1;
-          const fiber = yield* Effect.sleep(idleDelay(entry)).pipe(
+          const fiber = yield* waitForIdle(entry, threadId).pipe(
             Effect.andThen(unloadIdleThread({ providerSessionId, threadId, generation })),
             Effect.forkIn(layerScope),
           );
@@ -2146,6 +2171,14 @@ export const layerWithOptions = (
 
       return ProviderSessionManagerV2.of({
         shutdown,
+        viewThread: (threadId) => Effect.acquireRelease(
+          Effect.sync(() => { viewers.set(threadId, (viewers.get(threadId) ?? 0) + 1); }),
+          () => Effect.sync(() => {
+            const count = (viewers.get(threadId) ?? 1) - 1;
+            if (count > 0) viewers.set(threadId, count);
+            else viewers.delete(threadId);
+          }),
+        ),
         open: (input) =>
           sessionOpen.withLock(
             input.providerSessionId,

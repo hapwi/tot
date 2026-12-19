@@ -2747,9 +2747,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let follow_chat = s.window_actions.visible && s.phone_host.as_ref().is_none_or(|host| (host.visible)())
         && s.catalog.ordered_chat_delivery;
+    let main_visible = s.page == Page::Main && workspace_view::conversation_shown(s);
     if follow_chat {
-        if s.chat_updates.is_none() && let Some(wake) = &s.wake {
-            s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), wake.clone());
+        if s.chat_updates.as_ref().is_none_or(|updates| updates.live_main != main_visible)
+            && let Some(wake) = &s.wake {
+            s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), wake.clone(), main_visible);
         }
     } else {
         s.chat_updates = None;
@@ -2775,7 +2777,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.thread_updates = Some((target, updates));
         }
     }
-    let main_visible = s.page == Page::Main && workspace_view::conversation_shown(s);
     let scoped_history_live = s.history_loaded && s.scoped_history_live();
     if let Some(updates) = &s.chat_updates {
         if !main_visible {

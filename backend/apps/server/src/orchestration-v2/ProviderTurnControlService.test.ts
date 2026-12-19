@@ -283,6 +283,7 @@ it.effect(
           closeInstance: () => Effect.void,
           release: () => Effect.void,
           detach: () => Effect.void,
+          viewThread: () => Effect.void,
           subscribePromptSuggestion: () => Stream.empty,
         }),
       );

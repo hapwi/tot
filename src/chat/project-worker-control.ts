@@ -14,7 +14,7 @@ import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { projectRecoveryOwner, recoveryRunIds } from "./project-limit-recovery.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import { coordinatorEvent, latestExecutedRun, nativeModelSelection, rootProviderFailure, missingWorktreePath, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
+import { awaitingStartupSteer, coordinatorEvent, latestExecutedRun, nativeModelSelection, rootProviderFailure, missingWorktreePath, type ChatMessage, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
 import { projectDecisionRunId } from "./project-reset-authority.ts";
@@ -166,7 +166,7 @@ export async function projectWorkerQuestions(
   if (chat.session()?.id !== session.id || chat.session()?.epoch !== session.epoch ||
       rpc.runtime().environmentId !== environmentId || projection.thread.id !== threadId)
     return null;
-  const run = projection.runs.findLast((candidate) => candidate.status !== "queued");
+  const run = projection.runs.findLast((candidate) => candidate.status !== "queued" && !candidate.promotedToRunId);
   const owner = run && workerOwner(chat, environmentId, projection.thread, run.id, undefined, false, projection.runs);
   if (!run || !owner || owner.route !== "child" || owner.stopped ||
       store.get(`stopped-run:${run.id}`) || continuationGate(store, owner.originId) ||
@@ -267,7 +267,7 @@ export async function controlProjectWorker(
   const activeRun = runs.findLast((item) => item.status !== "queued" && !terminalRunStatuses.has(item.status));
   const exactRead = action === "read" && typeof requestedRunId === "string";
   const latest = activeRun ??
-    runs.findLast((item) => item.status !== "queued" && !(item.status === "cancelled" && item.queueHeld)) ??
+    runs.findLast((item) => item.status !== "queued" && !item.promotedToRunId && !(item.status === "cancelled" && item.queueHeld)) ??
     runs.at(-1);
   const run = exactRead ? runs.find((item) => item.id === requestedRunId) : latest;
   const runId = requestedRunId;
@@ -314,7 +314,7 @@ export async function controlProjectWorker(
     return undefined;
   };
   const queue = runs
-    .filter((item) => item.status === "queued")
+    .filter((item) => item.status === "queued" && !awaitingStartupSteer(item, activeRun))
     .sort((left, right) => (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal))
     .map((item) => {
       const message = projection.messages.find((candidate) => candidate.id === item.userMessageId);
@@ -776,7 +776,7 @@ export async function controlProjectWorker(
     const latest = await rpc.request("orchestration.getThreadProjection", { threadId });
     const pause = store.get(`stopped-run:${runId}`);
     current();
-    if (latest.thread.id !== threadId || latest.runs.findLast((item) => item.status !== "queued")?.id !== runId ||
+    if (latest.thread.id !== threadId || latest.runs.findLast((item) => item.status !== "queued" && !item.promotedToRunId)?.id !== runId ||
         workerOwner(chat, environmentId, latest.thread, runId, botThreadId, false, latest.runs)?.stopped !== false ||
         typeof pause !== "object" || pause?.stopMode !== "pause" || pause.effortChangeId !== commandKey ||
         latest.runtimeRequests.some((request) => request.status === "pending"))

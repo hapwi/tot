@@ -1347,15 +1347,20 @@ export const makeProjectionStoreSql: Effect.Effect<
             ? [filter.turnItemRunId]
             : [];
 
+      // Dispatch needs compactions for the active run, not a scan of every
+      // message and compaction in the thread. Keep historical failed errors.
+      const includeCompactions = filter?.turnItemTypes?.includes("compaction");
+      const includeErrors = filter?.turnItemTypes?.includes("error");
       const narrowCommandTurnItems =
         window === undefined &&
         recentRunIds !== null &&
         turnItemRunIds === undefined &&
         filter?.turnItemStatuses === undefined &&
         filter?.turnItemTypes !== undefined &&
-        filter.turnItemTypes.length === 2 &&
         filter.turnItemTypes.includes("user_message") &&
-        filter.turnItemTypes.includes("error");
+        filter.turnItemTypes.every((type) =>
+          type === "user_message" || type === "compaction" || type === "error",
+        );
 
       const controlTurnItemTypes = new Set<OrchestrationV2TurnItem["type"]>([
         "user_input_request",
@@ -1377,15 +1382,18 @@ export const makeProjectionStoreSql: Effect.Effect<
           : narrowCommandTurnItems
             ? yield* sql<PayloadRow>`
               SELECT payload_json FROM (
-                SELECT payload_json, ordinal, turn_item_id
-                FROM orchestration_v2_projection_turn_items
-                  INDEXED BY orchestration_v2_projection_turn_items_failed_error_idx
-                WHERE thread_id = ${threadId} AND type = 'error' AND status = 'failed'
-                UNION ALL
+                ${includeErrors ? sql`
+                  SELECT payload_json, ordinal, turn_item_id
+                  FROM orchestration_v2_projection_turn_items
+                    INDEXED BY orchestration_v2_projection_turn_items_failed_error_idx
+                  WHERE thread_id = ${threadId} AND type = 'error' AND status = 'failed'
+                  UNION ALL
+                ` : sql``}
                 SELECT payload_json, ordinal, turn_item_id
                 FROM orchestration_v2_projection_turn_items
                   INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
-                WHERE thread_id = ${threadId} AND type = 'user_message'
+                WHERE thread_id = ${threadId}
+                  AND ${includeCompactions ? sql`type IN ('user_message', 'compaction')` : sql`type = 'user_message'`}
                   AND run_id IN (SELECT value FROM json_each(${recentRunIds}))
               )
               ORDER BY ordinal ASC, turn_item_id ASC

@@ -2161,7 +2161,10 @@ const layerWsRpc = (
         [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
           Stream.unwrap(
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(subscribeOrchestrationV2Thread(input)),
+              Effect.andThen(input.viewer ? providerSessionManager.viewThread(input.threadId) : Effect.void),
+              Effect.andThen(input.viewer === "presence"
+                ? Effect.succeed(Stream.never)
+                : subscribeOrchestrationV2Thread(input)),
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>

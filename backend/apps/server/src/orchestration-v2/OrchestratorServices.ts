@@ -1,7 +1,5 @@
-import type { ThreadId } from "@t3tools/contracts";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
-import type * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as EffectOutbox from "./EffectOutbox.ts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProjectStore from "./ProjectStore.ts";
@@ -43,5 +41,4 @@ export interface OrchestratorServices {
   readonly runtimePolicy: RuntimePolicyV2["Service"];
   readonly threadForkService: ThreadForkServiceV2["Service"];
   readonly threadDispatch: ThreadCommandExecutor.ThreadCommandExecutor["Service"];
-  readonly directIntake: KeyedLock.KeyedLock<ThreadId>;
 }

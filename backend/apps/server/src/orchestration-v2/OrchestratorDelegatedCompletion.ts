@@ -647,12 +647,17 @@ export function createOrchestratorDelegatedCompletion(deps: OrchestratorQueue) {
         return;
       }
       const taskRuns = childControls.runs.filter((run) => run.delegatedTaskId === options.taskId);
-      const childRun =
+      const accepted =
         taskRuns.length === 0
           ? options.taskId === forkedFrom.nodeId
             ? options.resultRun
             : undefined
           : taskRuns.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+      // A parked follow-up can be consumed by the original worker turn.
+      // Its retired queue entry carries no result or cancellation of its own.
+      const childRun = accepted?.promotedToRunId
+        ? childControls.runs.find((run) => run.id === accepted.promotedToRunId)
+        : accepted;
       if (childRun === undefined) return;
       const outcome = runOutcome(childRun);
       const terminalStatus = delegatedTaskTerminalStatus(outcome);

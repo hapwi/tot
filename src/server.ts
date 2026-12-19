@@ -523,6 +523,12 @@ nativeProvider.actAs = chatProvider.actAs = actAs;
 const personaThreads = new PersonaThreads(chatProvider, actAs);
 const threadUpdateRpc = new T3ChatClient(store);
 const threadUpdates = new ThreadUpdates(threadUpdateRpc);
+let closing = false;
+function syncMainView() {
+  if (closing) return;
+  threadUpdates.setMainView(liveChatUpdateClients.size && chatProvider.active()
+    ? chatProvider.session()?.threadId ?? null : null);
+}
 const recentPage = sharedRead<Awaited<ReturnType<typeof readThreadWindow>> | false | null>();
 chatProvider.projectWorkFeed = personaThreads.projectWork;
 actAs.delivery = personaThreads;
@@ -4275,10 +4281,13 @@ const server = createServer(async (req, res) => {
         pairing.stream(access.device, res);
         chatUpdateClients.add(res);
         const live = url.searchParams.get("live") === "1";
-        if (live) liveChatUpdateClients.add(res);
+        if (live) {
+          liveChatUpdateClients.add(res);
+          syncMainView();
+        }
         res.once("close", () => {
           chatUpdateClients.delete(res);
-          liveChatUpdateClients.delete(res);
+          if (liveChatUpdateClients.delete(res)) syncMainView();
         });
         writeEvent(res, "data: ready\n\n");
         if (live && chatProvider.active()) writeEvent(res, threadFrame(chatProvider.live.snapshot()));
@@ -4550,12 +4559,14 @@ const publishTerminals = () => {
 const stopTerminals = chatProvider.terminals.watch(publishTerminals);
 const stopUserMessages = streamUserMessages(projector, userMessageClients, () => sendChatUpdate("main"));
 const stopThread = chatProvider.live.subscribe((frame) => {
+  if (frame.type === "snapshot") syncMainView();
   if (!chatProvider.active()) return;
   const text = threadFrame(frame);
   for (const response of clients) if (!nativeClients.has(response)) writeEvent(response, text);
   for (const response of liveChatUpdateClients) writeEvent(response, text);
 });
 const heartbeat = setInterval(() => {
+  syncMainView();
   threadUpdates.heartbeat();
   for (const response of chatUpdateClients) writeEvent(response, ": heartbeat\n\n");
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
@@ -4669,7 +4680,6 @@ const pullRequestRefresh = setInterval(async () => {
     refreshingPullRequests = false;
   }
 }, 60000);
-let closing = false;
 function close() {
   if (closing) return;
   closing = true;

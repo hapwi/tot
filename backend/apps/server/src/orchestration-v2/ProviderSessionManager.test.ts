@@ -2717,8 +2717,12 @@ it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP cre
   }),
 );
 
-for (const canResumeAfterRestart of [true, false]) {
-  it.effect(`ProviderSessionManagerV2 idle release after ${canResumeAfterRestart ? 2 : 30} minutes`, () =>
+for (const { canResumeAfterRestart, viewed, minutes } of [
+  { canResumeAfterRestart: true, viewed: false, minutes: 2 },
+  { canResumeAfterRestart: true, viewed: true, minutes: 8 },
+  { canResumeAfterRestart: false, viewed: true, minutes: 30 },
+]) {
+  it.effect(`ProviderSessionManagerV2 idle release after ${minutes} minutes`, () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const effect = Effect.gen(function* () {
@@ -2742,14 +2746,20 @@ for (const canResumeAfterRestart of [true, false]) {
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
-        yield* manager.open({
+        const runtime = yield* manager.open({
           threadId,
           providerSessionId,
           modelSelection,
           runtimePolicy,
         });
-
-        yield* TestClock.adjust(canResumeAfterRestart ? "119 seconds" : "1799 seconds");
+        yield* runtime.resumeThread({
+          providerThread: makeProviderThread({ idAllocator, threadId, providerSessionId, now }),
+          threadId, modelSelection, runtimePolicy,
+        });
+        if (viewed) yield* manager.viewThread(threadId);
+        // Closing another window must neither clear the current view nor leak a pin.
+        yield* Effect.scoped(manager.viewThread(threadId));
+        yield* TestClock.adjust(minutes * 60_000 - 1_000);
         assert.equal((yield* Ref.get(state)).closeCount, 0);
         yield* TestClock.adjust("1 second");
         yield* Effect.yieldNow;
@@ -2764,7 +2774,7 @@ for (const canResumeAfterRestart of [true, false]) {
         assert.equal(projection.providerSessions.at(-1)?.status, "stopped");
       });
 
-      yield* effect.pipe(Effect.provide(layerTest({ state, canResumeAfterRestart })));
+      yield* effect.pipe(Effect.scoped, Effect.provide(layerTest({ state, canResumeAfterRestart })));
     }),
   );
 }
@@ -4689,7 +4699,10 @@ function runIdleThreadUnloadScenario(
     readonly endTurn: (threadId: ThreadId, ordinal: number) => Effect.Effect<void>;
     readonly resume: (threadId: ThreadId) => Effect.Effect<void>;
   }) => Effect.Effect<void, ProviderSessionManager.ProviderSessionManagerV2Error>,
-  options: { readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean> } = {},
+  options: {
+    readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
+    readonly resumable?: boolean;
+  } = {},
 ) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -4802,7 +4815,7 @@ function runIdleThreadUnloadScenario(
       Effect.provide(
         layerTest({
           state,
-          idleTimeoutMs: 1000,
+          ...(options.resumable ? { canResumeAfterRestart: true } : { idleTimeoutMs: 1000 }),
           ...(options.hasPendingBackgroundWorkForThread === undefined
             ? {}
             : { hasPendingBackgroundWorkForThread: options.hasPendingBackgroundWorkForThread }),
@@ -4811,6 +4824,28 @@ function runIdleThreadUnloadScenario(
     );
   });
 }
+
+it.effect(
+  "ProviderSessionManagerV2 retains a viewed shared-runtime thread until the view closes",
+  () =>
+    runIdleThreadUnloadScenario(
+      "viewed-idle",
+      ({ state, manager, threadA, startTurn, endTurn }) =>
+        Effect.gen(function* () {
+          yield* startTurn(threadA, 1);
+          yield* endTurn(threadA, 1);
+          yield* Effect.scoped(Effect.gen(function* () {
+            yield* manager.viewThread(threadA);
+            yield* TestClock.adjust("5 minutes");
+            assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, []);
+          }));
+          yield* TestClock.adjust("1 minute");
+          assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [`native-${threadA}`]);
+          assert.equal((yield* Ref.get(state)).closeCount, 0);
+        }),
+      { resumable: true },
+    ),
+);
 
 it.effect(
   "ProviderSessionManagerV2 unloads a shared-runtime thread left idle, and reloads it on its next turn",

@@ -32,6 +32,13 @@ export function coordinatorTurnItem(value: ChatTurnItem): KnownItem<ChatTurnItem
     ? (value as KnownItem<ChatTurnItem>)
     : null;
 }
+/** A saved follow-up waiting on this exact startup is still part of the current reply. */
+export function awaitingStartupSteer(run: ChatRun, target: ChatRun | undefined) {
+  return run.status === "queued" && !run.queueHeld && target !== undefined &&
+    (target.status === "preparing" || target.status === "starting") &&
+    run.steerWhenReady?.runId === target.id && run.steerWhenReady.attemptId === target.activeAttemptId;
+}
+
 // The full projection carries run history. The latestRunId shortcut is only on thread shells.
 export function latestExecutedRun(runs: ChatRun[]) {
   let latest: ChatRun | undefined;
