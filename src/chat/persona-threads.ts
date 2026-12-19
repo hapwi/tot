@@ -19,7 +19,7 @@ import type { ChatCommand, ChatMessage, ChatProjection } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
-import { routineProviderInput } from "./routine-trigger-facts.ts";
+import { routineConfiguredPrompt, routineProviderInput } from "./routine-trigger-facts.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { ProjectWorkFeed } from "./project-work-feed.ts";
@@ -663,6 +663,31 @@ export class PersonaThreads {
       else this.liveProjectWorkers?.delete(threadId);
     }
     this.actAs.changed();
+  }
+
+  /** Attribute history from exact delivery receipts, even for jobs sent before this UI existed. */
+  routineMessages(personaId: string, threadId: string, messageIds: string[]) {
+    const result = new Map<string, {
+      runId: string; routineId: string; title: string; scheduledFor: string; task: string;
+    }>();
+    const candidates = messageIds.filter(id => id.startsWith("persona:"));
+    if (!candidates.length) return result;
+    const rows = this.main.store.statement(`
+      SELECT json_extract(s.value,'$.messageId') AS messageId, r.value
+      FROM settings s JOIN tot_routine_runs r ON r.id = substr(s.key, length('act-as-delivered:routine:') + 1)
+      WHERE s.key GLOB 'act-as-delivered:routine:*'
+        AND json_extract(s.value,'$.threadId') = ?
+        AND json_extract(s.value,'$.messageId') IN (SELECT value FROM json_each(?))
+    `).all(threadId, JSON.stringify(candidates));
+    for (const row of rows) {
+      const run = JSON.parse(String(row.value)) as RoutineRun;
+      if (run.actAs !== personaId || row.messageId !== personaMessageId(personaId, `routine:${run.id}`)) continue;
+      result.set(row.messageId, {
+        runId: run.id, routineId: run.routineId, title: run.title, scheduledFor: run.scheduledFor,
+        task: routineConfiguredPrompt(run),
+      });
+    }
+    return result;
   }
 
   /** Persona-bound routines run in the persona's thread; their status follows its reply. */

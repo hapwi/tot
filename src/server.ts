@@ -4037,6 +4037,10 @@ const server = createServer(async (req, res) => {
                   client.catalog()?.projects.some((project) => project.id === source.projectId)) return bot;
             },
           };
+          const scheduled = threadOwner && !threadOwner.projectBot
+            ? personaThreads.routineMessages(threadOwner.id, threadId, data.items.flatMap(item =>
+                item.type === "user_message" && item.messageId ? [item.messageId] : []))
+            : undefined;
           const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
           let answeredInputs: PendingInputRecord[] | undefined;
           const presentItem = (item: typeof data.items[number]) => {
@@ -4047,6 +4051,8 @@ const server = createServer(async (req, res) => {
                 ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
                 : undefined;
             const senderIdentity = threadSender(item, senderScope);
+            const scheduledRoutine = item.type === "user_message" && item.messageId
+              ? scheduled?.get(item.messageId) : undefined;
             const { senderThreadId: _senderId, senderThreadTitle: _senderTitle, ...visible } = item;
             const previews = item.type === "user_message" && item.attachments?.length && clientRequestId
               ? photoPreviewIds(store, clientRequestId)
@@ -4064,6 +4070,7 @@ const server = createServer(async (req, res) => {
               ? questionAnswerPairs(item.text, answered.questions, attempt.answers) : undefined;
             return {
               ...visible,
+              ...(scheduledRoutine ? { scheduledRoutine } : {}),
               ...(questionAnswers ? { questionAnswers } : {}),
               ...(item.attachments?.length ? {
                 photos: item.attachments.map((file) => ({

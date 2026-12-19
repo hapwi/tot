@@ -727,14 +727,12 @@ pub fn settings_memory_body<S: 'static>(
                 tx.focus("memory-search", tx.by_keys());
             })));
     }
-    if let Some(page_data) = &s.memory_data
-        && !page_data.scopes.is_empty()
-    {
+    if !s.memory_scopes.is_empty() {
         let mut scopes = row().w_full().flex_wrap().gap(6.).items_center().child(secondary_button(
             "memory-scope-all".into(), "All topics", s.memory_scope.is_empty(), false, c,
             move |root: &mut S| write(root).set_memory_scope(String::new()),
         ));
-        for scope in page_data.scopes.iter().take(6) {
+        for scope in s.memory_scopes.iter().take(6) {
             let id = scope.id.clone();
             scopes = scopes.child(secondary_button(
                 format!("memory-scope-{}", scope.id), &scope.title, s.memory_scope == scope.id, false, c,
@@ -751,8 +749,11 @@ pub fn settings_memory_body<S: 'static>(
             MemoryViewTab::Review => ("Needs review", "Suggested changes and memories Tot wants you to check."),
             MemoryViewTab::History => ("Memory history", "Past notes and memories you’ve archived."),
         };
-        let total = page_data.total;
-        let count = if total == 1 { "1 memory".to_owned() } else { format!("{total} memories") };
+        let count = match page_data.total {
+            Some(1) => "1 memory".to_owned(),
+            Some(total) => format!("{total} memories"),
+            None => format!("{} shown", page_data.entries.len()),
+        };
         body = body.child(row().w_full().flex_wrap().gap(8.).items_center()
             .child(section_header(title, detail, c))
             .child(badge_pill(&count, c.pill, c.secondary)));
@@ -952,41 +953,28 @@ pub fn settings_memory_body<S: 'static>(
             }
             body = body.child(list);
 
-            // Pagination controls if needed.
-            let page_size = page_data.page_size.max(1);
-            let total_pages = page_data.total.div_ceil(page_size);
-            if total_pages > 1 {
-                let page_idx = s.memory_page;
-                body = body.child(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .gap(8.)
-                        .items_center()
-                        .child(txt(
-                            &format!("Page {} of {total_pages} ({} total)", page_idx + 1, page_data.total),
-                            META,
-                            c.muted,
-                        ))
-                        .child(el().grow(1.))
-                        .child(secondary_button(
-                            "memory-page-prev".into(),
-                            "Previous",
-                            false,
-                            busy || page_idx == 0,
-                            c,
-                            move |root: &mut S| write(root).step_memory_page(-1),
-                        ))
-                        .child(secondary_button(
-                            "memory-page-next".into(),
-                            "Next",
-                            false,
-                            busy || page_idx + 1 >= total_pages,
-                            c,
-                            move |root: &mut S| write(root).step_memory_page(1),
-                        )),
-                );
-            }
+        }
+        // Older hosts only supply a continuation flag, including for pages emptied by redaction.
+        let page = s.memory_page;
+        let pages = page_data.total.filter(|_| page_data.page_size > 0)
+            .map(|total| total.div_ceil(page_data.page_size));
+        let more = pages.map_or(page_data.more, |pages| page + 1 < pages);
+        if page > 0 || more {
+            let caption = match pages {
+                Some(n) => format!("Page {} of {n}", page + 1),
+                None => format!("Page {}", page + 1),
+            };
+            body = body.child(row().w_full().flex_wrap().gap(8.).items_center()
+                .child(txt(&caption, META, c.muted))
+                .child(el().grow(1.))
+                .child(secondary_button(
+                    "memory-page-prev".into(), "Previous", false, busy || page == 0, c,
+                    move |root: &mut S| write(root).step_memory_page(-1),
+                ))
+                .child(secondary_button(
+                    "memory-page-next".into(), "Next", false, busy || !more, c,
+                    move |root: &mut S| write(root).step_memory_page(1),
+                )));
         }
     } else if busy {
         body = body.child(txt("Loading memories…", BODY, c.secondary));

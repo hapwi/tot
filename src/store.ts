@@ -5,7 +5,7 @@ import type { Tables } from "./shared/records.ts";
 import type { Settings, WorkerRecord } from "./shared/settings.ts";
 import { mergeRetained, supersededRuns } from "./accepted-runs.ts";
 import type { JsonValue } from "./shared/json.ts";
-import { migratePersonalMemory } from "./personal-memory.ts";
+import { migratePersonalMemory, safeMemoryText } from "./personal-memory.ts";
 
 type Change = [table: string, key: string | undefined];
 type ChangeListener = (...change: Change) => void;
@@ -82,12 +82,10 @@ export class Store {
     this.listeners = new Set();
     this.pendingChanges = null;
     this.directory = directory;
-    if (readOnly) {
-      this.db = new DatabaseSync(join(directory, "tot.sqlite"), { readOnly: true });
-      return;
-    }
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(join(directory, "tot.sqlite"));
+    if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(join(directory, "tot.sqlite"), { readOnly });
+    this.db.function("safe_memory_text", { deterministic: true }, (text) => Number(safeMemoryText(text)));
+    if (readOnly) return;
     chmodSync(join(directory, "tot.sqlite"), 0o600);
     // WAL with NORMAL avoids synchronous main-thread fsync() on every commit, matching the backend.
     this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;

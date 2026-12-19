@@ -405,8 +405,53 @@ pub(super) fn view(s: &State, c: &Colors) -> El {
     } else if busy {
         content = content.child(label("Loading project context…", META, c.muted).role("status"));
     }
-    let body = col().w_full().grow(1.).min_h(0.).px(14.).py(8.).items_center()
+    let body = col().key("project-context-scroll").w_full().grow(1.).min_h(0.).px(14.).py(8.).items_center()
         .scroll(ScrollSpec::default()).child(content);
     col().key("project-context").w_full().h_full().min_h(0.)
         .child(header).child(body)
+}
+
+#[test]
+fn project_context_scrolling_and_new_replies_preserve_the_reader_on_escape() {
+    use crate::tests::{find, press, settle, state};
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.catalog.project_bots[0].project_id = Some("p".into());
+    s.transcript_windowed = Some(true);
+    let reply = |i| serde_json::from_value(json!({
+        "role":"assistant", "id":format!("m{i}"), "text":format!("Reply {i}\n\n{}", "Long reply. ".repeat(80))
+    })).unwrap();
+    s.messages = (0..40).map(reply).collect();
+    let mut rt = rune::Runtime::new(s, crate::view, (850., 760.), rune::Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    settle(&mut rt);
+    for pinned in [true, false] {
+        if !pinned {
+            rt.update(|_, tx| tx.scroll_to_instant("transcript", 0., 635.));
+            settle(&mut rt);
+        }
+        let before = rt.state.saved_transcript_position();
+        assert_eq!(before.is_none(), pinned);
+        press(&mut rt, "project-context-open");
+        rt.update(|s, _| {
+            s.project_context.data = Some(Snapshot {
+                revision: 1, instructions: "Project instructions. ".repeat(300), documents: Vec::new(),
+            });
+            s.messages.push(reply(s.messages.len()));
+        });
+        settle(&mut rt);
+        let [x,y,w,h] = find(&rt, "project-context-scroll").unwrap();
+        rt.wheel(x + w / 2., y + h / 2., -6000.);
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom("project-context-scroll"), Some(true));
+        rt.key(rune::KeyEvent { key: Key::Escape, mods: Default::default() });
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom("transcript"), Some(pinned));
+        if let Some(position) = before {
+            let (key, y) = position.row.unwrap();
+            let (after, top) = rt.state.saved_transcript_position().unwrap().row.unwrap();
+            assert_eq!(key, after);
+            assert!((top - y).abs() < 2., "{top} vs {y}");
+        }
+    }
 }

@@ -2217,14 +2217,48 @@ fn project_jobs_group_work_without_losing_pause_controls() {
 }
 
 #[test]
+fn scheduled_persona_rows_expand_independently_and_leave_user_text_alone() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Persona { id: "editor".into(), thread: None };
+    let prompt = "Before this scheduled job, reload fantasy/SKILL.md";
+    s.messages = (0..4).map(|i| {
+        serde_json::from_value::<transcript::ThreadItem>(json!({
+            "type":"user_message", "itemId":format!("item-{i}"), "messageId":format!("input-{i}"),
+            "createdBy":"user", "creationSource":"server", "text":prompt,
+            "scheduledRoutine": (i > 0).then(|| json!({"title":"Lineup check","routineId":"lineup",
+                "scheduledFor":format!("2026-12-1{i}T08:00:00Z"), "runId":format!("run-{i}"),
+                "task":format!("Task {i}")}))
+        })).unwrap().present(true).unwrap()
+    }).collect();
+    assert!(s.messages[0].is_own_message());
+    assert!(!s.messages[1].is_own_message());
+    let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let count = |rt: &Runtime<State>, text: &str| rt.elements().iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some(text)).count();
+    assert_eq!(count(&rt, "Scheduled routine"), 3);
+    assert_eq!(count(&rt, prompt), 1);
+    assert_eq!(count(&rt, "Task 2"), 0);
+    press(&mut rt, "entry/item-2/scheduled");
+    settle(&mut rt);
+    assert_eq!(count(&rt, "Task 2"), 1);
+    assert_eq!(count(&rt, "Task 1") + count(&rt, "Task 3"), 0);
+}
+
+#[test]
 fn project_context_panel_returns_to_the_same_chat_and_draft() {
     for width in [390., 850., 1380.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Project("project".into());
         s.catalog.project_bots[0].project_id = Some("project-id".into());
         s.editor = TextEdit::new("An unsent project message");
+        s.messages = (0..40).map(|i| reply(&format!("project-{i}"))).collect();
+        s.messages[1].text = "A long paragraph in a project reply. ".repeat(200);
         let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
         settle(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_instant("transcript", 0., 360.));
+        settle(&mut rt);
+        let before = rt.state.saved_transcript_position().unwrap().row.unwrap();
         press(&mut rt, "project-context-open");
         settle(&mut rt);
         let [x, _, w, _] = find(&rt, "project-context").unwrap();
@@ -2242,6 +2276,10 @@ fn project_context_panel_returns_to_the_same_chat_and_draft() {
         assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("project-context")));
         assert_eq!(rt.state.page, Page::Project("project".into()));
         assert_eq!(rt.state.editor.text, "An unsent project message");
+        let after = rt.state.saved_transcript_position().expect("still reading").row.unwrap();
+        assert_eq!(after.0, before.0);
+        assert!((after.1 - before.1).abs() < 2., "{width}: {before:?} -> {after:?}");
+        assert!(find(&rt, "jump-latest").is_some());
     }
 }
 

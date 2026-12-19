@@ -935,11 +935,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) 
             if s.group_chat.details { tx.focus_when_shown("group-details-close", tx.by_keys()); }
         });
     header = header
-        .child(col().grow(1.).min_w(0.).gap(1.)
-            .child(label(&room.name, LABEL, c.text).max_lines(1))
-            .children(if room.goal.is_empty() {
-                room.project.as_ref().map(|p| label(&format!("About {}", p.name), META, c.muted).max_lines(1))
-            } else { Some(label(&room.goal, META, c.muted).max_lines(1).help(room.goal.clone())) }))
+        .child(label(&room.name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1).help(room.name.clone()))
         .child(if panel.details { selected_fill(details, c) } else { details });
 
     // Keyed by room: opening another chat lands its messages at once instead of growing them in.
@@ -1498,8 +1494,10 @@ mod tests {
         super::show_for_test(&mut s, "g1", json!([]));
         let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
         settle(&mut rt);
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Check hosting")));
         press(&mut rt, "group-details");
         settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Check hosting")));
         press(&mut rt, "group-edit-goal");
         settle(&mut rt);
         assert_eq!(rt.state.group_chat.goal.as_ref().unwrap().text, "Check hosting");
@@ -1526,10 +1524,13 @@ mod tests {
     fn back_from_group_details_restores_the_chat_and_its_draft() {
         for width in [1440., 700., 390.] {
             let mut s = room_state();
+            s.catalog.groups[0].name = "Long conversation name ".repeat(3);
+            s.catalog.groups[0].project = Some(serde_json::from_value(json!({"id":"project","name":"Field Notes"})).unwrap());
             super::show_for_test(&mut s, "g1", json!([]));
             s.group_chat.draft = TextEdit::new("Keep this draft.");
             let mut rt = Runtime::new(s, view, (width, 720.), Env::new(true, 1.));
             settle(&mut rt);
+            assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("About Field Notes")));
             press(&mut rt, "group-details");
             settle(&mut rt);
             let [x, y, w, h] = find(&rt, "group-details-close").unwrap();

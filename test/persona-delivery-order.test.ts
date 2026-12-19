@@ -1856,6 +1856,25 @@ test("steered persona inputs settle with their shared run", async (t) => {
   assert.equal(f.replies.size, 1, "one shared run posts one persona answer");
 });
 
+test("scheduled persona history requires the exact occurrence, persona and thread receipt", async t => {
+  const f = fixture(t);
+  const { RoutineScheduler } = await import("../src/routines.ts");
+  new RoutineScheduler(f.store, f.threads.routineRunner());
+  const run = { id: "occurrence", routineId: "daily", title: "Daily check", actAs: "reviewer",
+    scheduledFor: "2026-12-18T11:00:00Z", prompt: "Review the lineup" };
+  f.store.statement("INSERT INTO tot_routine_runs VALUES (?,?,?,?)")
+    .run(run.id, run.routineId, run.scheduledFor, JSON.stringify(run));
+  const sent = await f.threads.send("reviewer", run.prompt, "routine:occurrence", undefined, [], { jobKey: run.routineId });
+  assert.ok(sent.messageId && sent.threadId);
+  const ids = [sent.messageId, "persona:unrelated"];
+  const jobs = f.threads.routineMessages("reviewer", sent.threadId, ids);
+  assert.deepEqual([...jobs], [[sent.messageId, {
+    runId: run.id, routineId: run.routineId, title: run.title, scheduledFor: run.scheduledFor, task: run.prompt,
+  }]]);
+  assert.equal(f.threads.routineMessages("reviewer", "other-thread", ids).size, 0);
+  assert.equal(f.threads.routineMessages("other-persona", sent.threadId, ids).size, 0);
+});
+
 test("scheduled persona jobs retain independent queueing rather than steering the active occurrence", async (t) => {
   const f = fixture(t);
   f.projection.runs.push({ id: "previous", userMessageId: "previous-input", status: "running" });

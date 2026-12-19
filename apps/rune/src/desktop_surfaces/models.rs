@@ -499,9 +499,12 @@ pub struct MemoryPageResponse {
     #[serde(default)]
     pub scopes: Vec<MemoryScopeOption>,
     #[serde(default)]
-    pub total: usize,
+    pub total: Option<usize>,
+    pub page: Option<usize>,
     #[serde(default)]
     pub page_size: usize,
+    #[serde(default)]
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

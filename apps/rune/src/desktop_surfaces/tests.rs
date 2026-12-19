@@ -193,7 +193,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
                 "GET",
                 "/api/memory/facts?view=current&scope=&q=&page=0",
                 None,
-                r#"{"entries":[{"id":"m1","scope":"global","category":"preference","status":"active","value":"Prefer concise summaries"}],"scopes":[{"id":"global","title":"About you"}],"total":1,"page":0,"pageSize":20}"#,
+                r#"{"entries":[{"id":"m1","scope":"global","category":"preference","status":"active","value":"Prefer concise summaries"}],"scopes":[{"id":"global","title":"About you"}],"more":false}"#,
             ),
             (
                 "GET",
@@ -317,6 +317,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
 
     let mem = client.fetch_memory(MemoryViewTab::Current, "", "", 0).unwrap();
     assert_eq!(mem.entries.len(), 1);
+    assert_eq!(mem.total, None);
     let proj = client.fetch_projects().unwrap();
     assert_eq!(proj.projects.len(), 1);
     let personas = client.fetch_personas().unwrap();
@@ -581,13 +582,11 @@ fn populated_settings() -> DesktopSurfacesState {
             value: "Use Rust for Rune.".into(),
             ..MemoryEntry::default()
         }],
-        scopes: vec![MemoryScopeOption {
-            id: "global".into(),
-            title: "About you".into(),
-        }],
-        total: 1,
-        page_size: 20,
+        total: Some(1),
+        page_size: 24,
+        ..Default::default()
     });
+    surfaces.memory_scopes = vec![MemoryScopeOption { id: "global".into(), title: "About you".into() }];
     surfaces.projects_data = Some(ProjectsSnapshot {
         error: None,
         projects: vec![ProjectEntry {
@@ -3624,6 +3623,80 @@ fn personal_dialog_settle(rt: &mut Runtime<HarnessState>, done: impl Fn(&Desktop
 }
 
 #[test]
+fn memory_counts_follow_loaded_filters_refresh_and_legacy_pagination() {
+    let (origin, server) = spawn_disposable_http(|_, path, _| {
+        let scopes = serde_json::json!([{"id":"empty","title":"Empty"}]);
+        let entries = serde_json::json!([{"id":"a","value":"First note"},{"id":"b","value":"Second note"}]);
+        let data = if path.contains("scope=empty") || path.contains("view=review") {
+            serde_json::json!({"entries":[],"scopes":scopes,"total":0,"pageSize":24,"more":false})
+        } else if path.contains("view=history") {
+            serde_json::json!({"entries":entries,"scopes":scopes,"more":path.contains("page=0")})
+        } else {
+            serde_json::json!({"entries":entries,"scopes":scopes,"total":2,"pageSize":24,"more":false})
+        };
+        (200, data.to_string())
+    });
+    let mut s = populated_settings();
+    s.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    s.settings_tab = SettingsTab::Memory;
+    let mut rt = personal_dialog_rt(s, 1100.);
+    let shows = |rt: &Runtime<HarnessState>, text: &str| rt.elements().iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(text));
+    for (key, count, populated) in [
+        ("memory-refresh", "2 memories", true), ("memory-scope-empty", "0 memories", false),
+        ("memory-scope-all", "2 memories", true), ("memory-view-review", "0 memories", false),
+        ("memory-view-history", "2 shown", true), ("memory-page-next", "2 shown", true),
+        ("memory-page-prev", "2 shown", true), ("memory-view-current", "2 memories", true),
+    ] {
+        personal_dialog_click(&mut rt, key);
+        if key != "memory-refresh" { assert!(rt.state.surfaces.memory_data.is_none()); }
+        personal_dialog_settle(&mut rt, |s| s.memory_data.as_ref()
+            .is_some_and(|data| data.entries.first().is_none_or(|entry| entry.value == "First note")));
+        assert!(shows(&rt, count), "{key} missing {count}");
+        assert_eq!(shows(&rt, "First note"), populated);
+        if key == "memory-page-next" { assert!(shows(&rt, "Page 2")); }
+    }
+    reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn memory_search_ignores_superseded_results_and_keeps_cards_on_failed_refresh() {
+    let (started, waiting) = std::sync::mpsc::channel();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let (origin, server) = spawn_disposable_http_with_concurrency(true, move |_, path, _| {
+        if path.contains("q=old") {
+            started.send(()).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            return (200, r#"{"entries":[],"total":0,"pageSize":24}"#.into());
+        }
+        if path.contains("q=new") && requests.fetch_add(1, Ordering::SeqCst) == 0 {
+            return (200, r#"{"entries":[{"id":"n","value":"New note"}],"total":1,"pageSize":24}"#.into());
+        }
+        (503, "{}".into())
+    });
+    let mut s = populated_settings();
+    s.client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    s.settings_tab = SettingsTab::Memory;
+    s.memory_search = TextEdit::new("old");
+    s.apply_memory_search();
+    waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+    s.memory_search = TextEdit::new("new");
+    s.apply_memory_search();
+    let mut rt = personal_dialog_rt(s, 1100.);
+    personal_dialog_settle(&mut rt, |s| s.memory_data.is_some());
+    personal_dialog_click(&mut rt, "memory-refresh");
+    personal_dialog_settle(&mut rt, |s| s.settings_read_errors.contains_key(&SettingsTab::Memory));
+    reqwest::blocking::get(format!("{origin}/__shutdown")).unwrap();
+    server.join().unwrap();
+    rt.update(|s, _| { s.surfaces.poll(0.); });
+    rt.frame(1. / 60.);
+    for text in ["New note", "1 memory"] {
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(text)));
+    }
+}
+
+#[test]
 fn personal_dialog_memory_retries_a_rejected_edit_and_protects_forget() {
     let posts = Arc::new(AtomicUsize::new(0));
     let writes = posts.clone();
@@ -3771,7 +3844,8 @@ fn routine_settings_explain_triggers_eligibility_and_safe_outcomes() {
                   "lastRunAt": past, "lastRunStatus": "failed",
                   "lastError": "private-provider-error-fixture" },
                 { "id": "reset", "title": "Check provider usage", "enabled": true,
-                  "schedule": { "type": "provider_reset" }, "lastRunStatus": "never" },
+                  "schedule": { "type": "provider_reset" }, "lastRunStatus": "failed",
+                  "lastRunErrorCode": "reset_usage", "lastRunAt": past },
                 { "id": "webhook", "title": "Report incoming events", "enabled": false,
                   "schedule": { "type": "event", "event": "webhook" }, "lastRunStatus": "cancelled" },
             ],
@@ -3794,7 +3868,7 @@ fn routine_settings_explain_triggers_eligibility_and_safe_outcomes() {
             "Automatic · GitHub push", "Daily limit · New events eligible in ",
             "Next file check: in ", "Hasn’t run yet", "Check that the watched project is available.",
             "Automatic · GitHub issue", "On the next matching event", "Last run failed",
-            "The host reported an error.", "Waiting for a reset estimate",
+            "The host reported an error.", "Waiting for a reset estimate", "Couldn’t verify a new Claude window.",
             "Automatic · Webhook", "Last run cancelled",
         ] {
             assert!(elements.iter().any(|el| el.text.as_deref().is_some_and(|s| s.starts_with(prefix))),

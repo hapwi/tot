@@ -3032,7 +3032,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.away_from_latest = !at;
             changed
         });
-    if mini && s.transcript_opening.is_none() && let Some(position) = s.saved_transcript_position() {
+    // A temporary pane can unmount the transcript without switching conversations.
+    // Capture before Rune reports the new viewport's initial bottom-pinned offset.
+    if s.transcript_opening.is_none() && let Some(position) = s.saved_transcript_position() {
         transcript = transcript.on_mount(move |s: &mut State, tx| s.restore_transcript(Some(&position), tx));
     }
 
@@ -3210,6 +3212,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if !message.merged_pull_requests.is_empty() {
             transcript = transcript.child(merge_events::row(message, &entry, column, &c, s.embedded));
             merge_run = message.thread_run().filter(|_| message.merge_starts_run);
+            previous_speaker = None;
+            previous_project_reply = None;
+            rendered_entries += 1;
+            continue;
+        }
+        if let Some(job) = &message.scheduled_routine {
+            transcript = transcript.child(scheduled_row(s, &entry, job, column, &c));
             previous_speaker = None;
             previous_project_reply = None;
             rendered_entries += 1;
@@ -3793,11 +3802,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
         return finish(root, Some(float));
     }
-    let body = if context_open {
+    // Keep the transcript's parent stable when toggling the side inspector.
+    let body = if wide_project && matches!(s.page, Page::Project(_)) {
         row().key("project-inspector-layout").grow(1.).min_w(0.).h_full()
             .child(body)
-            .child(project_context::view(s, &c).w(inspector_width)
-                .border_sides([0., 0., 0., 1.], c.edge_soft))
+            .children(context_open.then(|| project_context::view(s, &c).w(inspector_width)
+                .border_sides([0., 0., 0., 1.], c.edge_soft)))
     } else { body };
     let team_popup = (team_open && wide_project).then(|| project.zip(roster.as_ref()))
         .flatten().map(|(p, roster)| {
@@ -4063,6 +4073,29 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
         _ => card = card.role("status").label(workers),
     }
     Some(line.child(card))
+}
+
+fn scheduled_row(s: &State, entry: &str, job: &crate::transcript::ScheduledRoutine, width: f32, c: &Colors) -> El {
+    let ident = format!("routine/{}/{}", job.routine_id, job.run_id);
+    let open = s.expanded_messages.contains(&ident);
+    let stamp = job.scheduled_for.get(..16).filter(|_| job.scheduled_for.ends_with('Z'))
+        .map(|value| format!("{} UTC", value.replace('T', " ")))
+        .unwrap_or_else(|| job.scheduled_for.clone());
+    let toggle = row().key(format!("{entry}/scheduled")).w_full().min_h(30.).gap(7.).px(6.)
+        .items_center().radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .role("button").label(format!("Scheduled routine · {} · {stamp}", job.title))
+        .expanded(open).focusable(true).press_on_return()
+        .child(glyph(&crate::hugeicons::CALENDAR_CLOCK, 15., c.secondary).a11y_hidden())
+        .child(label("Scheduled routine", META, c.secondary))
+        .child(label(&job.title, LABEL, c.text).min_w(0.).grow(1.).max_lines(1).help(job.title.clone()))
+        .children((width >= 500.).then(|| label(&stamp, META, c.muted)))
+        .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
+        .on_press(move |s: &mut State| {
+            if !s.expanded_messages.remove(&ident) { s.expanded_messages.insert(ident.clone()); }
+        });
+    col().key(entry.to_owned()).w(width).gap(5.).child(toggle)
+        .children((width < 500.).then(|| label(&stamp, META, c.secondary)))
+        .children(open.then(|| label(&job.task, NAV_ITEM, c.text).w_full().wrap_anywhere().selectable(true)))
 }
 
 fn sent_row(s: &State, node: El) -> El {

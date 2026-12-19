@@ -10,6 +10,7 @@ pub struct Message {
     pub role: String,
     pub text: String,
     pub(crate) question_answers: Option<Vec<QuestionAnswer>>,
+    pub(crate) scheduled_routine: Option<ScheduledRoutine>,
     pub queue_status: Option<QueueStatus>,
     pub(crate) delivery: Option<MessageDelivery>,
     #[serde(skip)]
@@ -40,6 +41,16 @@ pub struct Message {
     pub photos: Vec<Attachment>,
     #[serde(default)]
     pub(crate) attachment_run_pending: bool,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScheduledRoutine {
+    pub run_id: String,
+    pub routine_id: String,
+    pub title: String,
+    pub scheduled_for: String,
+    pub task: String,
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -295,6 +306,7 @@ pub struct ThreadItem {
     attachment_run_pending: bool,
     text: Option<String>,
     question_answers: Option<Vec<QuestionAnswer>>,
+    scheduled_routine: Option<ScheduledRoutine>,
     created_by: Option<String>,
     creation_source: Option<String>,
     sender_thread_id: Option<String>,
@@ -364,6 +376,7 @@ impl ThreadItem {
             role: role.into(),
             text: if worker_activity.is_some() { String::new() } else { text.into() },
             question_answers: self.question_answers,
+            scheduled_routine: self.scheduled_routine.filter(|_| role == "user"),
             worker_activity,
             queue_status: self.queue_status,
             delivery: None,
@@ -507,7 +520,7 @@ impl Message {
     }
 
     pub(crate) fn is_own_message(&self) -> bool {
-        self.role == "user" && !self.is_handoff()
+        self.role == "user" && self.scheduled_routine.is_none() && !self.is_handoff()
     }
 
     fn sender_label(&self) -> Option<&str> {
@@ -585,6 +598,7 @@ impl Message {
                     .or_else(|| self.sender_label())
                     .unwrap_or("Unknown agent")
             }
+            "user" if self.scheduled_routine.is_some() => "Scheduled routine",
             "user" => {
                 if let Some((visible, _)) = self.execution_note() {
                     body = visible;

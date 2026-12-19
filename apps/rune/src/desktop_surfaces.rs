@@ -156,6 +156,7 @@ pub struct DesktopSurfacesState {
     pub(crate) memory_query_applied: String,
     pub(crate) memory_page: usize,
     pub(crate) memory_data: Option<MemoryPageResponse>,
+    memory_scopes: Vec<MemoryScopeOption>,
     pub(crate) memory_editing_id: Option<String>,
     pub(crate) memory_edit_draft: TextEdit,
     pub(crate) memory_confirm_forget_id: Option<String>,
@@ -419,6 +420,7 @@ impl DesktopSurfacesState {
             memory_query_applied: String::new(),
             memory_page: 0,
             memory_data: None,
+            memory_scopes: Vec::new(),
             memory_editing_id: None,
             memory_edit_draft: TextEdit::new(""),
             memory_confirm_forget_id: None,
@@ -925,7 +927,9 @@ impl DesktopSurfacesState {
 
         if let Some(result) = self.memory_load.take() {
             match result {
-                Ok(data) => {
+                Ok(mut data) => {
+                    self.memory_page = data.page.unwrap_or(self.memory_page);
+                    self.memory_scopes = std::mem::take(&mut data.scopes);
                     self.memory_data = Some(data);
                     self.set_settings_read_error(SettingsTab::Memory, None);
                 }
@@ -2126,36 +2130,42 @@ impl DesktopSurfacesState {
     // Memory actions
     // -----------------------------------------------------------------------
 
-    pub(crate) fn set_memory_view(&mut self, view: MemoryViewTab) {
-        self.memory_view = view;
-        self.memory_page = 0;
+    // Keep the topic controls available while a different result set loads. A refresh of
+    // the same page keeps its cards and badge together until their replacement arrives.
+    fn change_memory_page(&mut self, page: usize) {
+        self.memory_page = page;
+        self.memory_data = None;
         self.memory_editing_id = None;
         self.memory_confirm_forget_id = None;
+    }
+
+    pub(crate) fn set_memory_view(&mut self, view: MemoryViewTab) {
+        self.memory_view = view;
+        self.change_memory_page(0);
         self.request_memory_load();
     }
 
     /// Selects Settings › Memory filtered to one project, ready to open.
     pub(crate) fn select_project_memory(&mut self, scope: String) {
         self.memory_scope = scope;
-        self.memory_page = 0;
+        self.change_memory_page(0);
         self.select_settings_tab(SettingsTab::Memory);
     }
 
     pub(crate) fn set_memory_scope(&mut self, scope: String) {
         self.memory_scope = scope;
-        self.memory_page = 0;
+        self.change_memory_page(0);
         self.request_memory_load();
     }
 
     pub(crate) fn apply_memory_search(&mut self) {
         self.memory_query_applied = self.memory_search.text.trim().to_owned();
-        self.memory_page = 0;
+        self.change_memory_page(0);
         self.request_memory_load();
     }
 
     pub(crate) fn step_memory_page(&mut self, delta: isize) {
-        let next = self.memory_page.saturating_add_signed(delta);
-        self.memory_page = next;
+        self.change_memory_page(self.memory_page.saturating_add_signed(delta));
         self.request_memory_load();
     }
 
