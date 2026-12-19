@@ -89,6 +89,12 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Main can send a clearly named or selected project the original request without retyping it. Follow-ups can find a finished worker with an open PR. Ask Main or the project bot which worker handled a request, where its PR stands, or why its checkout was kept.
+
+- A PR keeps its links to separate requests across concurrent refreshes, repeat links and task changes. Reading someone else's PR does not claim it.
+
+- Verified, delivered worktrees can retire after a squash merge even when the primary checkout is behind. Temporary holds no longer create permanent cleanup prompts. An unrelated repository using the same branch name no longer blocks cleanup.
+
 - Site dialogs and permission requests appear inside the browser. When Tot needs your answer, take control of that tab and hand it back when you’re done. Agent clicks recheck targets after scrolling and when embedded frames change.
 
 - Add extensions from their Chrome Web Store listing, review permissions in Tot and open new toolbar actions right after installation. The compact Extensions menu stays still when its contents fit.

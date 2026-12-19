@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rememberNativePullRequests } from "../src/chat/result-cards.ts";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import type { WorkRow } from "../src/shared/records.ts";
@@ -207,4 +208,39 @@ test("native conflict snapshots survive unavailable GitHub reads and unknown rec
   forgetPullRequestCheck(store, request.id);
   await syncPullRequests(store, t3, request, options);
   assert.equal(store.get("pull-request-cards", [])[0].mergeState, "CLEAN");
+});
+
+test("a slow forge refresh keeps concurrent links on this PR and an unrelated PR", async t => {
+  const { store, t3 } = fixture(t);
+  const pr = (number: number) => ({ host: "github.com", repository: "owner/repo", number,
+    url: "https://github.com/owner/repo/pull/" + number });
+  t.mock.method(t3, "call", async () => ({ pullRequests: [pr(12)] }));
+  await syncPullRequests(store, t3, work("first", "worker-1"), {
+    readGithub: async () => {
+      rememberNativePullRequests(store, t3, "second", "worker-2",
+        { structuredContent: { pullRequests: [pr(12), pr(13)] } });
+      return { url: pr(12).url, state: "MERGED" };
+    },
+  });
+  const cards = store.get("pull-request-cards", []);
+  assert.equal(cards.length, 2);
+  const shared = cards.find(card => card.number === 12)!;
+  assert.equal(shared.state, "merged");
+  assert.deepEqual(shared.associations?.map(row => row.workId).sort(), ["first", "second"]);
+  assert.equal(cards.find(card => card.number === 13)?.workId, "second");
+});
+
+test("an in-flight PR refresh cannot restore a shared link removed during the read", async t => {
+  const { store, t3 } = fixture(t);
+  const pr = { host: "github.com", repository: "org/repo", number: 14, url: "https://github.com/org/repo/pull/14" };
+  store.set("work-source:first", { backend: "tot-t3", threadId: "shared", environmentId: "tot-env" } as never);
+  store.set("task-pr-links", [{ prId: "github.com/org/repo#14", taskId: "first", url: pr.url, linkedAt: "2026-10-20" }]);
+  await syncPullRequests(store, t3, work("first", "shared"), {
+    readTotThread: async () => [pr] as never,
+    readGithub: async () => {
+      store.set("task-pr-links", []);
+      return { url: pr.url, state: "OPEN" };
+    },
+  });
+  assert.deepEqual(store.get("pull-request-cards", []), []);
 });

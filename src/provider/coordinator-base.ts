@@ -7,6 +7,7 @@ import { controlMember } from "../chat/control-scope.ts";
 import { personaTotReplyTarget } from "../chat/persona-tot-messages.ts";
 import { uiThemeCommand } from "../ui-theme.ts";
 import { usageSummary } from "../run-usage.ts";
+import { safeMemoryText } from "../personal-memory.ts";
 import { specialistCommand } from "../specialists.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
 import {
@@ -434,6 +435,19 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         personaTotReplyTarget(this.store, work.id, rawArgs);
         return this.actAs.command(rawArgs, continuation.sourceWorkId, continuation.id);
       }
+      // A unique project can receive the actual user input. Never turn a model-written brief,
+      // inferred topic or background event into authority.
+      let send = rawArgs;
+      if (rawArgs.action === "send" && rawArgs.evidence === undefined && input.kind === "user" &&
+          work.request.length <= 4000 && safeMemoryText(work.request) && !work.request.includes("<tot-")) {
+        const match = this.actAs.route(this.store, work.request, {
+          projectId: this.store.get(`chat-selected-project:${work.id}`) ?? undefined,
+        });
+        const bot = match.recipient;
+        if (bot?.role === "Project bot" && ("matchedBy" in match && match.matchedBy === "project") &&
+            (rawArgs.id === undefined || rawArgs.id === bot.id || rawArgs.id === `project:${bot.projectId}`))
+          send = { ...rawArgs, id: bot.id, evidence: work.request };
+      }
       if (!["list", "get", "read"].includes(String(rawArgs.action))) {
         if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
           throw new Error("This background turn cannot authorize an Act As change.");
@@ -444,7 +458,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         if (rawArgs.action === "save" &&
             [binding.sourceWorkId ?? work.id, ...sameRun.map((item) => item.id)].some((id) => this.store.get(`stop:${id}`)))
           throw new Error("This request was stopped, so the persona was not saved.");
-        const evidence = typeof rawArgs.evidence === "string" ? rawArgs.evidence.trim() : "";
+        const evidence = typeof send.evidence === "string" ? send.evidence.trim() : "";
         if (rawArgs.action !== "save" && (!evidence || !work.request.includes(evidence)))
           throw new Error(
             `Act As did not run the action because evidence ${evidence ? "does not match the current user message" : "is missing"}. If the current user message authorizes this action, retry with a contiguous quote from that message in the evidence field. Keep the other fields the same.`,
@@ -453,14 +467,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         await authority.verify();
         authority.assertCurrent();
       }
-      if (rawArgs.action === "send" && rawArgs.id === undefined) {
+      if (rawArgs.action === "send" && send.id === undefined) {
         const suggested = route();
         if (!suggested.recipient) return suggested;
         return this.actAs.command(
           { ...rawArgs, id: suggested.recipient.id }, binding.sourceWorkId ?? work.id, undefined, true,
         );
       }
-      return this.actAs.command(rawArgs, binding.sourceWorkId ?? work.id);
+      return this.actAs.command(send, binding.sourceWorkId ?? work.id);
     }
     if (rawName === "tot_routine") {
       if (!this.routines) throw new Error("Tot routines are unavailable on this host.");

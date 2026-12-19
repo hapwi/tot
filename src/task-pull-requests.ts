@@ -112,17 +112,13 @@ export async function taskPullRequest(
         "pull-request-cards",
         store.get("pull-request-cards", []).flatMap((card) => {
           if (card.id !== prId) return [card];
-          const remaining = links.filter((link) => link.prId === prId).map((link) => link.taskId);
-          const associations = (card.associations ?? []).filter((link) => link.workId !== taskId);
-          return remaining.length
-            ? [
-                {
-                  ...card,
-                  workId: card.workId === taskId ? remaining[0] : card.workId,
-                  associations,
-                },
-              ]
-            : [];
+          const associations = (card.associations ?? []).filter(link => link.workId !== taskId);
+          const fallback = associations[0]?.workId ?? links.find(link => link.prId === prId)?.taskId;
+          const workId = card.workId === taskId ? fallback : card.workId;
+          if (!workId) return [];
+          const primary = associations.find(link => link.workId === workId);
+          return [{ ...card, workId, associations,
+            linkedThreadId: primary?.threadId, linkedEnvironmentId: primary?.environmentId }];
         }),
       );
     });

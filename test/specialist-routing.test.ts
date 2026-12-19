@@ -255,3 +255,24 @@ Cache for five minutes without redeploying BBP.
   assert.match(conflict.message, /references github.com\/other\/project,/);
   assert.equal(sent.length, 1);
 });
+
+test("Main distinguishes independent named asks from a longer project name and a PR URL", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-route-projects-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const actAs = new ActAs(directory, store);
+  store.set("connection", { owner: "tot", environmentId: "local" } as never);
+  store.set("chat-t3-runtime", { environmentId: "local" } as never);
+  store.set("discovery", { projects: [
+    { id: "web", title: "Calendar", repositoryIdentity: { canonicalKey: "github.com/acme/calendar" } },
+    { id: "phone", title: "Calendar Mobile", repositoryIdentity: { canonicalKey: "github.com/acme/mobile" } },
+    { id: "fork", title: "Fork", repositoryIdentity: { canonicalKey: "github.com/team/calendar" } },
+  ] } as never);
+  const route = (request: string) => actAs.route(store, request);
+  assert.equal(route("Fix Calendar Mobile").recipient?.projectId, "phone");
+  assert.equal(route("Review https://github.com/team/calendar/pull/42").recipient?.projectId, "fork");
+  assert.equal(route("Fix Calendar Mobile and check https://github.com/team/calendar/pull/42").recipient, undefined);
+  assert.equal(route("Review https://github.com/stranger/calendar/pull/42").recipient, undefined);
+  assert.equal(route("Handle Calendar and Calendar Mobile separately.").recipient, undefined);
+  assert.equal(route("Update Calendar.").recipient, undefined);
+});

@@ -148,27 +148,43 @@ const windows = (words: string[], size: number) =>
   Array.from({ length: Math.max(0, words.length - size + 1) }, (_, index) =>
     words.slice(index, index + size),
   );
-/** Word count of the longest exact name the request uses for this project; 0 when none. */
-function exactName(words: string[], project: ProjectNames) {
-  // Compare whole words in both directions. "Built by Pete" can be the
-  // registered folder "builtbypete", just as "my-app" can be written "myapp".
-  let longest = 0;
-  for (const name of projectNames(project)) {
-    const identity = name.join("");
-    for (let start = 0; start < words.length; start++) {
-      if (!identity.startsWith(words[start]!)) continue;
-      let phrase = "";
-      for (let i = start; i < words.length; i++) {
-        phrase += words[i]!;
-        if (!identity.startsWith(phrase)) break;
-        if (phrase === identity && (identity.length >= 5 || i - start + 1 === name.length))
-          longest = Math.max(longest, name.length, i - start + 1);
+/** Resolve each mention independently. A longer alias only shadows the words it covers. */
+function namedProjects<T extends ProjectNames>(text: string, projects: readonly T[]) {
+  const feeds = new Set([...text.matchAll(/https?:\/\/(?:api\.github\.com\/repos|github\.com)\/([\w.-]+\/[\w.-]+)\/releases\/latest\b/gi)]
+    .map(match => "github.com/" + match[1]!.toLowerCase()));
+  const urls = repositoryUrls(text).filter(url => !feeds.has(url));
+  // Match a forge URL by its full identity. A repository basename alone can name a fork.
+  const prose = tokens(text.replace(/(?:https?:\/\/)?(?:api\.github\.com\/repos|github\.com)\/[^\s)]+/gi, " "));
+  const spans: { project: T; start: number; end: number }[] = [];
+  for (const project of projects) {
+    if (project.repository && feeds.has(project.repository.toLowerCase())) continue;
+    for (const name of projectNames(project)) {
+      const identity = name.join("");
+      for (let start = 0; start < prose.length; start++) {
+        if (!identity.startsWith(prose[start]!)) continue;
+        let phrase = "";
+        for (let end = start; end < prose.length; end++) {
+          phrase += prose[end]!;
+          if (!identity.startsWith(phrase)) break;
+          if (phrase === identity && (identity.length >= 5 || end - start + 1 === name.length))
+            spans.push({ project, start, end });
+        }
       }
     }
   }
-  return longest;
+  const ids = new Set<string>();
+  let through = -1, from = -1;
+  for (const span of spans.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (span.end > through) {
+      through = span.end;
+      from = span.start;
+      ids.add(span.project.id);
+    } else if (span.end === through && span.start === from) ids.add(span.project.id);
+  }
+  const named = projects.filter(project => ids.has(project.id) ||
+    (project.repository && urls.includes(project.repository.toLowerCase())));
+  return { named, urls, unknown: urls.find(url => !projects.some(project => project.repository?.toLowerCase() === url)) };
 }
-const namesExactly = (words: string[], project: ProjectNames) => exactName(words, project) > 0;
 
 /** A question names one recipient and confers no implementation authority. */
 export function explicitlyAskedProject(request: string, projects: readonly ProjectNames[]) {
@@ -277,14 +293,12 @@ export function projectHandoffConflict(
 ): string | null {
   const plain = request.split(/\n\n<tot-act-as>/, 1)[0]!;
   const words = tokens(plain);
-  if (namesExactly(words, project)) return null;
+  const { named, urls } = namedProjects(plain, projects);
+  if (named.some(candidate => candidate.id === project.id)) return null;
   const label = [project.name, project.repository].filter(Boolean).join(", ");
-  const urls = repositoryUrls(plain);
   if (project.repository && urls.length && !urls.includes(project.repository.toLowerCase()))
     return `This request references ${urls.join(", ")}, not ${label}. No handoff was sent. ${lookupGuidance(urls[0]!)}`;
-  const other = projects.find(
-    (candidate) => candidate.id !== project.id && !candidate.selfSource && exactName(words, candidate) >= 2,
-  );
+  const other = named.find(candidate => !candidate.selfSource);
   if (other)
     return `This request names ${other.name}, not ${label}. No handoff was sent. Send it to the exactly named project instead.`;
   const near = nearName(words, project);
@@ -336,11 +350,18 @@ export function routeSpecialists(
     folder: _folder,
     ...entry
   }: RoutingEntry) => entry;
-  const explicit = (entry: RoutingEntry | undefined) => ({
-    status: entry ? ("explicit" as const) : ("fallback" as const),
-    recipient: entry ? candidate(entry) : undefined,
-    alternatives: [],
-  });
+  const explicit = (entry: RoutingEntry | undefined) => {
+    const projects = entries.filter(item => item.role === "Project bot");
+    const mentions = entry?.projectId && !selection.id ? namedProjects(request.slice(0, 4000), projects) : null;
+    // Selection is a destination, not permission to forward other projects' instructions.
+    const single = mentions && !mentions.unknown && mentions.named.every(project => project.id === entry?.id);
+    return {
+      status: entry ? ("explicit" as const) : ("fallback" as const),
+      recipient: entry ? candidate(entry) : undefined,
+      ...(single ? { matchedBy: "project" as const } : {}),
+      alternatives: [],
+    };
+  };
   if (selection.id) return explicit(entries.find((entry) => entry.id === selection.id));
   const plain = request.split(/\n\n<tot-act-as>/, 1)[0]!.slice(0, 4000);
   const invocation = personaInvocation(plain, entries);
@@ -366,20 +387,10 @@ export function routeSpecialists(
   const projects = entries.filter(
     (entry) => entry.role === "Project bot" && !entry.selfSource && entry.projectId,
   );
-  // A release endpoint is a data source. Prefer project names in the prose
-  // over owner/repo words introduced solely by links to that feed.
-  const feeds = new Set([...plain.matchAll(/https?:\/\/(?:api\.github\.com\/repos|github\.com)\/([\w.-]+\/[\w.-]+)\/releases\/latest\b/gi)]
-    .map(match => match[1]!.toLowerCase()));
-  const requestWords = tokens(feeds.size ? plain.replace(
-    /https?:\/\/(?:api\.github\.com\/repos|github\.com)\/([\w.-]+\/[\w.-]+)(?:\/releases\/latest)?\/?(?=[\s)?#]|$)/gi,
-    (url, repo: string) => feeds.has(repo.toLowerCase()) ? " " : url,
-  ) : plain);
-  const lengths = projects.map((entry) => exactName(requestWords, entry));
-  const longest = Math.max(0, ...lengths);
-  // "yogi tot checker" also contains "tot checker"; the longer exact name is the one meant.
-  const named = longest ? projects.filter((_, index) => lengths[index] === longest) : [];
+  const { named, unknown } = namedProjects(plain, projects);
+  if (unknown) return { ...explicit(undefined), alternatives: named.map(candidate), lookup: lookupGuidance(unknown) };
   if (named.length === 1)
-    return { status: "matched" as const, recipient: candidate(named[0]!), alternatives: [] };
+    return { status: "matched" as const, matchedBy: "project" as const, recipient: candidate(named[0]!), alternatives: [] };
   const near = projects.flatMap((entry) => {
     const phrase = named.length ? undefined : nearName(tokens(plain), entry);
     return phrase ? [{ entry, phrase }] : [];

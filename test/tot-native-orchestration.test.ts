@@ -2666,12 +2666,14 @@ test("a project bot delegates in its project and keeps authority when the native
     capabilities: { totManagedWorktreeProvenance: true },
   }));
   let workerRunning = true;
+  let workerId = "prior-thread";
+  let workerSettled = false;
   let sharedCheckoutBusy = false;
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: [{ id: "project", workspaceRoot: root }],
     threads: [
       {
-        id: "prior-thread",
+        id: workerId,
         projectId: "project",
         worktreePath: workerPath,
         branch: "calendar-worker",
@@ -2679,6 +2681,7 @@ test("a project bot delegates in its project and keeps authority when the native
         lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
         status: workerRunning ? "running" : "completed",
         activeRunId: workerRunning ? "layout-running" : null,
+        settledAt: workerSettled ? "2026-10-31" : null,
         latestRunId: "layout-running",
       },
       {
@@ -2697,6 +2700,11 @@ test("a project bot delegates in its project and keeps authority when the native
     ],
     archivedThreads: [],
   }));
+  const historyArgs = { action: "delivery", projectId: "project", requestId: "prior-calendar-request" };
+  const leadHistory = (await f.invoke("tot_project_board", historyArgs, claims)).result;
+  const mainHistory = (await f.invoke("tot_project_board", historyArgs)).result;
+  assert.equal(leadHistory.structuredContent?.workers?.[0]?.threadId, "prior-thread", JSON.stringify(leadHistory));
+  assert.deepEqual(mainHistory.structuredContent ?? JSON.parse(mainHistory.content[0].text), leadHistory.structuredContent);
   const inventory = await f.invoke("tot_project_workers", {}, claims);
   const shipSkill = await f.invoke("tot_skills", { action: "read", id: "hapstack:ship" }, claims);
   assert.equal(shipSkill.result.structuredContent?.id, "hapstack:ship");
@@ -2710,6 +2718,15 @@ test("a project bot delegates in its project and keeps authority when the native
     }],
   }]);
   assert.equal((await f.invoke("t3_thread_wait", { threadId: "prior-thread" }, claims)).result.isError, true);
+  // Use a separate completed owner for the closeout cases. Its checkout is retired
+  // before the later steering cases return to the still-live original assignment.
+  const liveTask = project.subagents[0]!;
+  workerId = "cleanup-thread";
+  project.subagents[0] = { ...liveTask, id: "cleanup-task", childThreadId: workerId };
+  bindActingFor(f.store, {
+    environmentId: "native", projectId: "project", threadId: workerId, originId: "prior-calendar-request",
+    route: "child", taskId: "cleanup-task", dispatch: "project-bot-delegate:cleanup-task",
+  });
   workerRunning = false;
   let cleaned: unknown;
   t.mock.method(T3ChatClient.prototype, "request", async (method: string, input: { worktree: unknown }) => {
@@ -2717,7 +2734,7 @@ test("a project bot delegates in its project and keeps authority when the native
     cleaned = input.worktree;
     return { entries: [{ path: workerPath, outcome: "removed", reason: "Integrated." }] };
   });
-  const offered = await f.invoke("tot_worktree_cleanup", { threadId: "prior-thread" }, claims);
+  const offered = await f.invoke("tot_worktree_cleanup", { threadId: workerId }, claims);
   assert.equal(offered.result.structuredContent?.status, "pending", JSON.stringify(offered.result));
   assert.equal(cleaned, undefined);
   const cleanup = f.chat.nativeMcp.worktreeCleanup;
@@ -2729,7 +2746,7 @@ test("a project bot delegates in its project and keeps authority when the native
     projectId: "project", path: workerPath, branch: "calendar-worker",
     expectedHead: git("rev-parse", "HEAD").toString().trim(),
     deliveredCommit: git("rev-parse", "HEAD").toString().trim(),
-    threadIds: ["prior-thread"], projectBotCleanup: { parentThreadId: threadId },
+    threadIds: [workerId], projectBotCleanup: { parentThreadId: threadId },
   });
   assert.equal(cleanup.cards("session")[0]?.status, "removed");
   execFileSync("git", [
@@ -2738,11 +2755,32 @@ test("a project bot delegates in its project and keeps authority when the native
   ]);
   git("merge", "--ff-only", "calendar-worker");
   project.subagents.push({ ...project.subagents[0]!, childThreadId: "other-worker" });
-  const automatic = await f.invoke("tot_worktree_cleanup", { threadId: "prior-thread", auto: true }, claims);
+  const automatic = await f.invoke("tot_worktree_cleanup", { threadId: workerId, auto: true }, claims);
   project.subagents.pop();
   assert.equal(automatic.result.structuredContent?.status, "removed", JSON.stringify(automatic.result));
   assert.equal((cleaned as { expectedHead: string }).expectedHead, git("rev-parse", "HEAD").toString().trim());
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_project_create"));
+  // The next user request sees a different run family. Only automatic, settled, recorded
+  // closeout remains available. The previous request can still veto removal.
+  project.subagents[0]!.runId = "earlier-owner";
+  const retryCloseout = () => f.invoke("tot_worktree_cleanup", { threadId: workerId }, claims);
+  assert.match((await retryCloseout()).result.content[0].text, /has not settled/);
+  execFileSync("git", [
+    "-C", workerPath, "-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+    "commit", "--allow-empty", "-qm", "Rechecked result",
+  ]);
+  git("merge", "--ff-only", "calendar-worker");
+  workerSettled = true;
+  f.store.set("stop:prior-calendar-request", true);
+  assert.equal((await retryCloseout()).result.isError, true);
+  f.store.delete("stop:prior-calendar-request");
+  assert.equal((await retryCloseout()).result.structuredContent?.status, "removed");
+  assert.equal(cleanup.cards("session").length, 1, "only the explicit decision had a card");
+  assert.ok(f.store.get("merged-worker-closeout:native:cleanup-thread"));
+  assert.equal(f.store.get("merged-worker-closeout:native:prior-thread"), null);
+  project.subagents[0] = liveTask;
+  workerId = "prior-thread";
+  workerSettled = false;
   const prs = [
     "https://github.com/example/calendar/pull/1",
     "https://github.com/example/calendar/pull/2",
@@ -9136,4 +9174,55 @@ test("generated Main attachment waits for its exact run without changing recorde
   } finally {
     stop();
   }
+});
+
+test("Main routes a verified named project ask without making the model retype evidence", async t => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", { projects: [
+    { id: "calendar", title: "Calendar", workspaceRoot: join(f.directory, "calendar") },
+    { id: "other", title: "Calendar Mobile", workspaceRoot: join(f.directory, "calendar-mobile") },
+  ] });
+  const delivered = t.mock.fn<NonNullable<typeof actAs.delivery>["send"]>(async () => ({
+    delivered: true, threadId: "tot-project-bot:calendar",
+  }));
+  actAs.delivery = { send: delivered, read: async () => ({}), working: () => false };
+  const setRequest = (request: string) =>
+    f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request });
+  const request = "Fix the timezone picker in Calendar. Keep it local and do not merge.";
+  setRequest(request);
+  const send = { action: "send", message: "Fix the timezone picker." };
+  const response = await f.invoke("tot_act_as", send);
+  assert.notEqual(response.result.isError, true, response.result.content[0]?.text);
+  assert.equal(delivered.mock.calls[0]?.arguments[0], actAs.recipient("project:calendar").id);
+  assert.equal(delivered.mock.calls[0]?.arguments[3], "input");
+  assert.equal(delivered.mock.calls[0]?.arguments[5]?.workerBriefEvidence, request);
+  await f.invoke("tot_act_as", { ...send, evidence: "Please publish this everywhere." });
+  await f.invoke("tot_act_as", { ...send, id: "project:other" });
+  setRequest("Check Calendar and Calendar Mobile separately.");
+  await f.invoke("tot_act_as", send);
+  f.store.set("chat-selected-project:input", "calendar");
+  await f.invoke("tot_act_as", send);
+  setRequest("Investigate Calendar. token=example-sensitive-value");
+  await f.invoke("tot_act_as", send);
+  assert.equal(delivered.mock.callCount(), 1, "no implicit handoff of sensitive or multi-project input");
+  setRequest("Fix the timezone picker.");
+  await f.invoke("tot_act_as", send);
+  assert.equal(delivered.mock.calls[1]?.arguments[0], actAs.recipient("project:calendar").id);
+  setRequest("okay do it");
+  const approval = await f.invoke("tot_act_as", { action: "send", id: "project:calendar",
+    message: "Proceed with the reviewed cleanup. Recheck the three clean worktrees and five merged branches." });
+  assert.notEqual(approval.result.isError, true, JSON.stringify(approval.result));
+  assert.equal(delivered.mock.calls[2]?.arguments[0], actAs.recipient("project:calendar").id);
+  assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerControlEvidence, "okay do it");
+  assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerBriefEvidence, "okay do it");
+  f.store.delete("chat-selected-project:input");
+  setRequest("Add a regression check in Calendar Mobile.");
+  await f.invoke("tot_act_as", send);
+  assert.equal(delivered.mock.calls[3]?.arguments[0], actAs.recipient("project:other").id);
+  f.store.set("stop:input", true);
+  await f.invoke("tot_act_as", send);
+  assert.equal(delivered.mock.callCount(), 4);
 });

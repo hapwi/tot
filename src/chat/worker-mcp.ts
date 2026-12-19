@@ -1456,7 +1456,9 @@ export class WorkerMcp {
               },
             )
           : await worker.rpc("tools/call", { name, arguments: args });
-      if (name === "list_thread_pull_requests")
+      if (name === "list_thread_pull_requests" && environmentId && threadId &&
+          store.get(`workers:${sourceWorkId}`, []).some(owner =>
+            owner.threadId === threadId && owner.environmentId === environmentId))
         rememberNativePullRequests(store, worker, sourceWorkId, threadId, result);
       if (launch || send) {
         const rawAcceptance: unknown =

@@ -18,11 +18,14 @@ import { errorMessage, isRecord } from "./shared/json.ts";
 
 type Target = import("./shared/managed-worktree-cleanup.ts").ManagedWorktreeCleanup;
 type Pending = { environmentId: string; target: Target };
+type Checkout = Pick<Target, "projectId" | "branch" | "path" | "threadIds"> & Partial<Target>;
 type Receipt = {
   outcome: "removed" | "kept" | "failed";
   reason: string;
   checkedAt: number;
   localRemoved?: boolean;
+  bytesFreed?: number;
+  waitingForOwner?: boolean;
   localReason?: string;
   ownedRemoteRepository?: string;
   /** Consecutive checks that kept the checkout for the same reason. */
@@ -229,11 +232,20 @@ export class MergedWorktreeCleanup {
         ]);
       let receipt: Receipt;
       try {
-        const entry = previous?.localRemoved
+        // A direct project or Main cleanup can finish before the next sweep. Recover
+        // only an exact receipt for the vanished checkout, never one for a reused path.
+        const direct = !fresh && target.threadIds.length === 1
+          ? store.get<Receipt & { target?: Target }>(
+              `managed-closeout-worker-status:${environmentId}:${target.threadIds[0]}`)
+          : null;
+        const local = previous?.localRemoved ? previous :
+          direct?.localRemoved && JSON.stringify(direct.target) === JSON.stringify(target) ? direct : null;
+        const entry = local
           ? {
               outcome: "removed" as const,
-              reason: previous.localReason ?? "Delivered checkout closed out.",
-              ownedRemoteRepository: previous.ownedRemoteRepository,
+              reason: local.localReason ?? "Delivered checkout closed out.",
+              ownedRemoteRepository: local.ownedRemoteRepository,
+              bytes: local.bytesFreed,
             }
           : (await cleanupManagedWorktree(store, target)).entries.find(
               (entry) => entry.path === target.path,
@@ -243,18 +255,10 @@ export class MergedWorktreeCleanup {
           reason: entry?.reason ?? "No exact cleanup result was returned.",
           checkedAt: Date.now(),
           localRemoved: entry?.outcome === "removed",
+          ...(entry?.outcome === "removed" && entry.bytes != null ? { bytesFreed: entry.bytes } : {}),
           ownedRemoteRepository: entry?.ownedRemoteRepository,
         };
         if (receipt.localRemoved) receipt.localReason = receipt.reason;
-        // Older hosts also report partial success when a later branch check fails.
-        if (receipt.localRemoved || /^worktree removed;/i.test(receipt.reason)) {
-          // A slow or interrupted remote delete must never make the retired worker reusable.
-          for (const id of target.threadIds)
-            store.set(`merged-worker-closeout:${environmentId}:${id}`, {
-              target,
-              checkedAt: receipt.checkedAt,
-            });
-        }
         if (receipt.localRemoved && !receipt.ownedRemoteRepository) {
           receipt.reason += " Remote refs left untouched because their ownership was not verified.";
         }
@@ -360,56 +364,50 @@ export class MergedWorktreeCleanup {
         !project?.workspaceRoot
       )
         continue;
-      // A project bot integrates and settles its child before we can free that child's checkout.
-      if (
-        thread.lineage?.parentThreadId?.startsWith("tot-project-bot:") &&
-        !thread.settledAt &&
-        thread.settledOverride !== "settled"
-      )
-        continue;
       const path = resolve(thread.worktreePath);
       if (visited.has(path)) continue;
       visited.add(path);
       const owners = byCheckout.get(path)!;
-      const pendingReview = "A linked pull request or stack is open or awaiting verification.";
+      const checkout = {
+        projectId: thread.projectId, branch: thread.branch, path,
+        threadIds: owners.map(owner => owner.id),
+      };
+      const key = `managed-closeout-status:${environmentId}:${path}`;
+      const last = store.get<Receipt & { target?: Checkout }>(key);
+      const status = last?.target?.projectId === checkout.projectId &&
+        last.target.branch === checkout.branch &&
+        last.target.threadIds.length === owners.length &&
+        owners.every(owner => last.target!.threadIds.includes(owner.id)) ? last : null;
+      const retain = (reason: string, waitingForOwner = true) => {
+        if (waitingForOwner && status?.waitingForOwner && status.reason === reason) return;
+        const receipt = { outcome: "kept", reason, checkedAt: Date.now(), waitingForOwner, target: checkout };
+        store.set(key, receipt);
+        for (const id of checkout.threadIds)
+          store.set(`managed-closeout-worker-status:${environmentId}:${id}`, receipt);
+      };
+      // Wait for every owner of a shared checkout, even when only one was an accepted worker.
       if (owners.some(workerReviewPending)) {
-        const key = `managed-closeout-status:${environmentId}:${path}`;
-        if (store.get<Receipt>(key)?.reason !== pendingReview)
-          store.set(key, { outcome: "kept", reason: pendingReview, checkedAt: Date.now() });
+        retain("A linked pull request or stack is open or awaiting verification.");
         continue;
       }
-      if (
-        owners.some(
-          (thread) =>
-            thread.status !== "completed" ||
-            thread.settledOverride === "active" ||
-            thread.pinnedAt ||
-            thread.activeRunId ||
-            thread.pendingRuntimeRequest ||
-            thread.pendingBackgroundTasks?.length,
-        )
-      ) {
-        const reason = "Owner is active or has pending work.";
-        // Rewriting an unchanged status every pass would invalidate every task read for nothing.
-        if (
-          store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`)?.reason !== reason
-        )
-          store.set(`managed-closeout-status:${environmentId}:${path}`, {
-            outcome: "kept",
-            reason,
-            checkedAt: Date.now(),
-          });
+      if (owners.some(owner => owner.pinnedAt)) {
+        retain("The worktree is pinned.");
         continue;
       }
-      // A checkout checked recently waits out its backoff before Git is asked again: inspection
-      // fetches the delivery remote, and every inactive checkout was otherwise fetched each minute.
-      const status = store.get<Receipt & { target?: Target }>(
-        `managed-closeout-status:${environmentId}:${path}`,
-      );
+      if (owners.some(owner => owner.status !== "completed" || owner.settledOverride === "active" ||
+          owner.activeRunId || owner.pendingRuntimeRequest || owner.pendingBackgroundTasks?.length)) {
+        retain("Owner is active or has pending work.");
+        continue;
+      }
+      if (owners.some(owner => owner.lineage?.parentThreadId?.startsWith("tot-project-bot:") &&
+          !owner.settledAt && owner.settledOverride !== "settled")) {
+        retain("Waiting for the project bot to settle this worker.");
+        continue;
+      }
+      // A cleared review, pin or owner hold can be retried immediately. Slow Git and forge
+      // refusals still use bounded backoff, scoped to this exact checkout and its owners.
       if (
-        status &&
-        status.reason !== pendingReview &&
-        status.reason !== "Owner is active or has pending work." &&
+        status && !status.waitingForOwner &&
         (status.outcome === "removed" ||
           (Date.now() - status.checkedAt < recheckAfterMs(status) &&
             !(
@@ -426,25 +424,18 @@ export class MergedWorktreeCleanup {
       ).catch(() => null);
       if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) {
         const retained = pending.find(
-          (item) => item.target.path === path && item.target.branch === thread.branch,
+          (item) => item.target.path === path && item.target.branch === thread.branch &&
+            item.target.projectId === thread.projectId && item.target.threadIds.length === owners.length &&
+            owners.every(owner => item.target.threadIds.includes(owner.id)),
         );
         if (retained) await attempt(retained.target);
-        else
-          store.set(`managed-closeout-status:${environmentId}:${path}`, {
-            outcome: "kept",
-            reason: "Checkout or default branch inspection unavailable.",
-            checkedAt: Date.now(),
-          });
+        else retain("Checkout or default branch inspection unavailable.", false);
         continue;
       }
-      const target = {
-        projectId: thread.projectId,
-        path,
-        branch: thread.branch,
-        ...commits,
-        threadIds: owners.map((thread) => thread.id),
-      };
-      await attempt(target, true);
+      await attempt({
+        projectId: checkout.projectId, path, branch: checkout.branch,
+        expectedHead: commits.expectedHead, deliveredCommit: commits.deliveredCommit, threadIds: checkout.threadIds,
+      }, true);
     }
   }
 }

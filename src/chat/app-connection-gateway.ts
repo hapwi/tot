@@ -3,6 +3,7 @@ import { workspace as officeWorkspace } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
 import { allowsOpeningPullRequest, createPullRequestTool, readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { GitHubPullRequests } from "../github-pull-requests.ts";
+import { rememberWorkerPullRequests } from "./result-cards.ts";
 import { projectIdentity } from "./specialist-routing.ts";
 import { safeMemoryText } from "../personal-memory.ts";
 import { projectBoard, projectBoardTool } from "./project-board.ts";
@@ -404,6 +405,12 @@ export async function appConnectionGateway(
               await verify();
               const link = await native.rpc("tools/call", { name: "link_pull_request", arguments: { url: receipt.url } });
               linked = !link.isError;
+              if (linked && owner)
+                rememberWorkerPullRequests(chat.store, { ...scope, threadId: thread.id, workId: owner.originId }, [{
+                  host: "github.com", repository, number: receipt.number, url: receipt.url,
+                  headBranch: receipt.branch, baseBranch: receipt.base, headCommit: receipt.headSha, state: "open",
+                  ...(receipt.created ? { title, isDraft: Boolean(draft) } : {}),
+                }]);
             } catch { /* Preserve the actual PR receipt if the thread can't be linked. */ }
           }
           value = { ...receipt, linked, ...(!linked ? { next: "Use the existing PR URL. Do not recreate it." } : {}) };
@@ -624,7 +631,38 @@ export async function appConnectionGateway(
           }
           if (aliases.has(name)) params = projectThreadCall(name, args, identity.environmentId);
         }
+        // Observe only links made on the caller's own accepted run. Other threads can be
+        // linked explicitly, but that doesn't make them this request's work.
+        const ownLink = (name === "link_pull_request" || name === "link_pull_requests") &&
+          (args.threadId === undefined || args.threadId === identity.threadId);
+        const session = ownLink ? await currentSession().catch(() => null) : null;
+        const run = session?.projection.runs.findLast(row => row.providerThreadId === session.source.id &&
+          ["preparing", "starting", "running", "waiting"].includes(row.status));
         result = await native.rpc("tools/call", params);
+        if (session && run && !result.isError) {
+          try {
+            const { thread } = session.projection;
+            const owner = await chat.nativeMcp.projectRequestOrigin(session.projection, identity.environmentId, run.id);
+            if (owner && !owner.stopped && thread.projectId && owner.projectId === thread.projectId) {
+              const receipt = result.structuredContent ?? JSON.parse(result.content?.[0]?.text ?? "null");
+              const scope = { environmentId: identity.environmentId, threadId: thread.id,
+                workId: owner.originId, projectId: thread.projectId };
+              if (name === "link_pull_request") rememberWorkerPullRequests(chat.store, scope, [receipt]);
+              else if (isRecord(receipt) && Array.isArray(receipt.linked) && Array.isArray(receipt.alreadyLinked)) {
+                // The batch receipt groups numbers by repository. Read canonical URLs from
+                // the native thread, excluding invalid targets and unrelated existing links.
+                const groups = [...receipt.linked, ...receipt.alreadyLinked].filter(isRecord);
+                const latest = await currentSession();
+                const links = latest.projection.thread.pullRequests?.filter(pr =>
+                  pr.source !== "stack-dismissed" && groups.some(group => group.host === pr.host &&
+                    group.repository === pr.repository && Array.isArray(group.numbers) && group.numbers.includes(pr.number)));
+                rememberWorkerPullRequests(chat.store, scope, (links ?? []).map(pr => ({
+                  host: pr.host, repository: pr.repository, number: pr.number, url: pr.url,
+                })));
+              }
+            }
+          } catch { /* A card lookup cannot undo a successful native link. */ }
+        }
       }
     } else
       return reply(200, {

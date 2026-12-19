@@ -123,7 +123,7 @@ export const actAsTools = [
         evidence: {
           type: "string",
           description:
-            "Required for send and delete; optional for save. Copy a short contiguous verbatim excerpt of the current user message authorizing this action. For project sends put any exact approval, target, audience or limit the recipient needs in userEvidence. An instructions-only save can still cite the original pending request if a follow-up arrives in the same live turn. Honor later corrections and cancellations.",
+            "Omit for a single clearly named or selected project send. Tot carries the verified request. For other sends and deletes, quote a short contiguous excerpt of the current user message. Optional for save. For project sends put any exact approval, target, audience or limit the recipient needs in userEvidence. An instructions-only save can still cite the original pending request if a follow-up arrives in the same live turn. Honor later corrections and cancellations.",
         },
         userEvidence: {
           type: "array", items: { ...string, minLength: 1, maxLength: 1000 }, maxItems: 4,

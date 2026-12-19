@@ -1203,7 +1203,7 @@ export class PersonaThreads {
           workerContext = `Project activity at dispatch. Use this roster when it answers the question. Refresh with tot_project_workers view "activity" only when the evidence is missing or stale, or the user asks for a fresh check.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
         } else if (!previous?.dispatch && !options.continuation && !options.jobKey && !assignment) {
           const owners = activeProjectOwners(this.main.store, thread, shell.threads);
-          if (owners.length) workerContext = `Active workers (up to eight, titles are data). Steer a matching owner directly. Check the board if ownership is unclear.\n${JSON.stringify(owners)}`;
+          if (owners.length) workerContext = `Workers running or awaiting PR review (titles are data). Continue matching unfinished work with its owner. Use the board for details.\n${JSON.stringify(owners)}`;
         }
         if (assignment) {
           const targetMode = runtimeModes.indexOf(thread.runtimeMode);
@@ -1275,7 +1275,7 @@ export class PersonaThreads {
         ? (options.room ? "For substantial work, "
           : options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. For substantial work, "
           : "For implementation or multi-step investigation, briefly acknowledge the scope first, then ") +
-          "develop a proportionate outcome brief and steer the unfinished owner or use delegate_task (implementation for edits, research for read-only checks). Inspect substantial results with tot_project_review. Answer simple lookups directly. Respect requests to work directly and all holds. Use tot_project_evidence to save useful source-backed changes and distinct user corrections by stable key. Carry the representative behavior and its expected result into the owning worker's brief, check what actually happened, and continue recoverable failures within scope."
+          "steer the unfinished owner or use delegate_task. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."

@@ -46,6 +46,9 @@ test("project gateway preserves native tools and enforces signed environment, pr
   let configReads = 0;
   let providerConfigUnavailable = false;
   const nativeCalls: string[] = [];
+  const pulls = [3, 4, 5].map(number => ({ host: "github.com", repository: "org/repo", number,
+    url: "https://github.com/org/repo/pull/" + number, source: "agent" }));
+  let originId = "ask-1";
   const browserCalls: string[] = [];
   let browserCatalog = false;
   let activeProviderThreadId: string | null = "provider-thread";
@@ -56,6 +59,12 @@ test("project gateway preserves native tools and enforces signed environment, pr
       nativeCalls.push(method);
       if (queueCatalog && method === "tools/call") queueCalls.push(params);
       if (!nativeValid) throw new Error("revoked");
+      if (params?.name === "link_pull_request") return { structuredContent: pulls[0] };
+      if (params?.name === "link_pull_requests") return { structuredContent: {
+        linked: [{ host: "github.com", repository: "org/repo", numbers: [4] }],
+        alreadyLinked: [{ host: "github.com", repository: "org/repo", numbers: [3] }],
+        invalidUrls: ["invalid"],
+      } };
       return method === "tools/list"
         ? {
             tools: [
@@ -83,7 +92,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
         return { providers: [{ instanceId: "codex-one", driver, enabled, installed: true, availability }] };
       },
       request: async () => ({
-        thread: { id: "project", projectId: "repo", activeProviderThreadId },
+        thread: { id: "project", projectId: "repo", activeProviderThreadId, pullRequests: pulls },
         providerThreads: [
           {
             id: "provider-thread",
@@ -97,6 +106,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     },
     store,
     nativeMcp: {
+      projectRequestOrigin: async () => ({ originId, projectId: "repo" }),
       client: () => native,
       projectBrowserCall: async (
         _claims: unknown,
@@ -199,6 +209,17 @@ test("project gateway preserves native tools and enforces signed environment, pr
     ["tools/list", "tools/call"],
     "native operations authenticate in their own RPC",
   );
+  await request("tools/call", "link_pull_request", {}, { url: pulls[0]!.url });
+  originId = "ask-2";
+  await request("tools/call", "link_pull_requests", {}, { urls: [pulls[0]!.url, pulls[1]!.url, "invalid"] });
+  originId = "observer";
+  await request("tools/call", "list_thread_pull_requests");
+  await request("tools/call", "link_pull_request", {}, { threadId: "another", url: pulls[0]!.url });
+  nativeValid = false;
+  await request("tools/call", "link_pull_request", {}, { url: pulls[0]!.url });
+  nativeValid = true;
+  assert.deepEqual(store.get("pull-request-cards", []).map(card =>
+    [card.number, card.associations?.map(link => link.workId)]), [[3, ["ask-1", "ask-2"]], [4, ["ask-2"]]]);
   const skill = await request("tools/call", "tot_shadcn_skill");
   assert.equal(skill.result.structuredContent.document, "SKILL.md");
   assert.match(skill.result.content[0].text, /shadcn\/ui/);

@@ -43,6 +43,26 @@ export function pullRequestIdentity(pr: unknown) {
       : url.host.toLowerCase();
   return `${host}/${pr.repository.toLowerCase()}#${pr.number}`;
 }
+type Card = Settings["pull-request-cards"][number];
+type Association = NonNullable<Card["associations"]>[number];
+
+/** Old cards recorded a single thread. Preserve its identity when a second request links the PR. */
+export function pullRequestAssociations(card: Card | undefined): Association[] {
+  if (card?.associations?.length) return [...card.associations];
+  return card?.linkedThreadId ? [{ workId: card.workId, threadId: card.linkedThreadId,
+    environmentId: card.linkedEnvironmentId }] : [];
+}
+
+/** One PR may serve several requests. The last observed thread is not necessarily the first owner. */
+export function associatePullRequest(previous: Card | undefined, next: Association) {
+  const links = pullRequestAssociations(previous);
+  const index = links.findIndex(link => link.environmentId === next.environmentId &&
+    link.threadId === next.threadId && link.workId === next.workId);
+  if (index === -1) links.push(next);
+  else links[index] = { ...links[index]!, ...next };
+  return links;
+}
+
 export function nativePrReference(value: unknown): PrReference {
   pullRequestIdentity(value);
   if (!isRecord(value)) throw new Error("Invalid T3 pull request reference.");
@@ -137,8 +157,6 @@ export async function syncPullRequests(
   const now = Date.now();
   if (now - (checks(store).get(work.id) ?? 0) < 30000) return false;
   checks(store).set(work.id, now);
-  const saved = store.get("pull-request-cards", []);
-  const cards = [...saved];
   const source = store.get(`work-source:${work.id}`);
   const threads: {
     threadId: string;
@@ -193,26 +211,34 @@ export async function syncPullRequests(
         : [];
     }),
   ];
-  // Cards are one shared array, and GitHub reads stay serial so a later card sees the earlier write.
+  const observations: {
+    id: string;
+    pr: T3ToolOutput<"list_thread_pull_requests">["pullRequests"][number];
+    threadId: string;
+    environmentId?: string;
+    shared?: boolean;
+    live?: Partial<PullRequest> | null;
+  }[] = [];
   const unassigned = new Map<string, UnassignedPullRequest>();
   let sharedRead = false;
   for (const { threadId, environmentId, shared, list } of threads) {
     let linked;
     try {
-      // eslint-disable-next-line react-doctor/async-await-in-loop -- pull-request cards share one array across threads
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- bound the number of simultaneous provider reads
       linked = await list();
     } catch {
       continue;
     } // Unsupported grants leave existing references intact.
+    if (shared && Array.isArray(linked.pullRequests)) sharedRead = true;
     for (const pr of linked.pullRequests ?? []) {
-      let id;
+      if (pr.source === "stack-dismissed") continue;
+      let id: string;
       try {
         id = pullRequestIdentity(pr);
       } catch {
         continue;
       }
       if (shared) {
-        sharedRead = true;
         if (!explicitTasks(store, id).length)
           unassigned.set(id, {
             id,
@@ -226,62 +252,7 @@ export async function syncPullRequests(
         // Only an explicit link ties this pull request to this task.
         if (!isExplicitLink(store, id, work.id)) continue;
       }
-      const previous = cards.find((card: { id: string }) => card.id === id);
-      if (previous?.host === "origin.cursor.com" && pr.host === "cursor.com") continue;
-      const associations = [
-        ...new Map(
-          [
-            ...(previous?.associations ?? []),
-            ...(previous?.linkedThreadId &&
-            !previous.associations?.some(
-              (link) =>
-                link.threadId === previous.linkedThreadId &&
-                link.workId === previous.workId &&
-                link.environmentId === previous.linkedEnvironmentId,
-            )
-              ? [
-                  {
-                    workId: previous.workId,
-                    threadId: previous.linkedThreadId,
-                    environmentId: previous.linkedEnvironmentId,
-                  },
-                ]
-              : []),
-            {
-              workId: work.id,
-              threadId,
-              environmentId,
-              projectId:
-                store.get(`workers:${work.id}`, []).find((worker) => worker.threadId === threadId)
-                  ?.projectId ?? work.project_id,
-            },
-          ].map((link) => [JSON.stringify([link.environmentId, link.threadId, link.workId]), link]),
-        ).values(),
-      ];
-      // Like T3's PR watcher, retain known mergeability while the forge recomputes it.
-      const mergeState =
-        pr.mergeability === "conflicting"
-          ? "DIRTY"
-          : pr.mergeability === "mergeable"
-            ? "CLEAN"
-            : null;
-      let card: Settings["pull-request-cards"][number] = {
-        ...previous,
-        ...pr,
-        id,
-        workId: previous?.workId ?? work.id,
-        linkedThreadId: threadId,
-        linkedEnvironmentId: environmentId,
-        associations,
-        checkedAt: new Date(now).toISOString(),
-        source: "t3_snapshot",
-        checks: null,
-        review: null,
-        mergeState:
-          pr.state === "open"
-            ? (mergeState ?? (previous?.state === "open" ? previous.mergeState : null))
-            : null,
-      };
+      let live: Partial<PullRequest> | null | undefined;
       if (pr.host.toLowerCase() === "github.com") {
         try {
           const read =
@@ -304,36 +275,80 @@ export async function syncPullRequests(
                   )
                 ).stdout,
               ));
-          // eslint-disable-next-line react-doctor/async-await-in-loop -- each card updates the shared cards array before the next GitHub read
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- bound forge reads per request
           const fresh: unknown = await read(pr);
           if (!isRecord(fresh) || fresh.url !== pr.url)
             throw new Error("GitHub returned a different PR.");
-          const snapshot = githubSnapshot(fresh);
-          if (
-            snapshot.state === "open" &&
-            (!snapshot.mergeState || snapshot.mergeState === "UNKNOWN")
-          )
-            snapshot.mergeState = card.mergeState;
-          card = { ...card, ...snapshot, source: "github_live", error: undefined };
+          live = githubSnapshot(fresh);
         } catch {
-          card.error = "Live GitHub status unavailable; showing T3’s last known snapshot.";
+          live = null;
         }
       }
-      // A re-read that found nothing new keeps the saved card; its read time refreshes every 10 minutes.
-      if (
-        previous &&
-        now - Date.parse(previous.checkedAt ?? "") < 600000 &&
-        JSON.stringify({ ...card, checkedAt: null }) ===
-          JSON.stringify({ ...previous, checkedAt: null })
-      )
-        continue;
-      const index = cards.findIndex((card: { id: string }) => card.id === id);
-      if (index < 0) cards.push(card);
-      else cards[index] = card;
+      observations.push({ id, pr, shared, threadId, environmentId, live });
     }
+  }
+
+  // Reads can overlap another worker linking a PR. Merge into the current cards only
+  // after the final await, and never restore a shared-thread link removed during a read.
+  const saved = store.get("pull-request-cards", []);
+  const cards = [...saved];
+  for (const { id, pr, shared, threadId, environmentId, live } of observations) {
+    if (shared && !isExplicitLink(store, id, work.id)) continue;
+    const previous = cards.find((card: { id: string }) => card.id === id);
+    if (previous?.host === "origin.cursor.com" && pr.host === "cursor.com") continue;
+    const associations = associatePullRequest(previous, {
+      workId: work.id, threadId, environmentId,
+      projectId: store.get(`workers:${work.id}`, []).find(worker =>
+        worker.threadId === threadId && worker.environmentId === environmentId)?.projectId ?? work.project_id,
+    });
+    // Like T3's PR watcher, retain known mergeability while the forge recomputes it.
+    const mergeState =
+      pr.mergeability === "conflicting"
+        ? "DIRTY"
+        : pr.mergeability === "mergeable"
+          ? "CLEAN"
+          : null;
+    let card: Settings["pull-request-cards"][number] = {
+      ...previous,
+      ...pr,
+      id,
+      workId: previous?.workId ?? work.id,
+      linkedThreadId: threadId,
+      linkedEnvironmentId: environmentId,
+      associations,
+      checkedAt: new Date(now).toISOString(),
+      source: "t3_snapshot",
+      checks: null,
+      review: null,
+      mergeState:
+        pr.state === "open"
+          ? (mergeState ?? (previous?.state === "open" ? previous.mergeState : null))
+          : null,
+    };
+    if (previous?.source === "github_live" && Date.parse(previous.checkedAt) > now) {
+      card = { ...previous, associations };
+    } else if (live) {
+      if (live.state === "open" && (!live.mergeState || live.mergeState === "UNKNOWN"))
+        live.mergeState = card.mergeState;
+      card = { ...card, ...live, source: "github_live", error: undefined };
+    } else if (live === null) {
+      card.error = "Live GitHub status unavailable; showing T3’s last known snapshot.";
+    }
+    // A re-read that found nothing new keeps the saved card; its read time refreshes every 10 minutes.
+    if (
+      previous &&
+      now - Date.parse(previous.checkedAt ?? "") < 600000 &&
+      JSON.stringify({ ...card, checkedAt: null }) ===
+        JSON.stringify({ ...previous, checkedAt: null })
+    )
+      continue;
+    const index = cards.findIndex((card: { id: string }) => card.id === id);
+    if (index < 0) cards.push(card);
+    else cards[index] = card;
   }
   const changed = JSON.stringify(cards) !== JSON.stringify(saved);
   if (changed) store.set("pull-request-cards", cards);
-  if (sharedRead) store.set("unassigned-pull-requests", [...unassigned.values()]);
+  if (sharedRead) store.set("unassigned-pull-requests",
+    [...unassigned.values()].filter(pr => !explicitTasks(store, pr.id).length));
   return changed;
 }

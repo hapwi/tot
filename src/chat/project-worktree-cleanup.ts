@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 import type { Store } from "../store.ts";
 import type { ManagedWorktreeCleanup } from "../shared/managed-worktree-cleanup.ts";
 import { cleanupManagedWorktree } from "../managed-worktree-cleanup.ts";
+import { defaultBranchTip } from "../merged-worktree-cleanup.ts";
+import { workerReviewPending } from "../worker-pull-requests.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import type { T3ChatClient } from "./t3-client.ts";
 
@@ -57,7 +59,7 @@ export class ProjectWorktreeCleanup {
   attach(sessionId: string, parentThreadId: string, runIds: Set<string>, messageId: string) {
     for (const offer of this.offers(sessionId)) {
       if (
-        !offer.messageId &&
+        offer.status === "pending" && !offer.messageId &&
         offer.target.projectBotCleanup?.parentThreadId === parentThreadId &&
         runIds.has(offer.runId)
       )
@@ -77,7 +79,8 @@ export class ProjectWorktreeCleanup {
       parentThreadId: string;
       threadId: string;
       integrationThreadId?: string;
-      auto: boolean;
+      auto?: boolean;
+      previousRequest?: boolean;
     },
     assertCurrent: () => void,
   ) {
@@ -106,6 +109,10 @@ export class ProjectWorktreeCleanup {
       throw new Error(
         "Choose your finished worker and the project checkout that received its work.",
       );
+    const settled = worker.settledOverride !== "active" &&
+      Boolean(worker.settledAt || worker.settledOverride === "settled");
+    if (input.previousRequest && !settled)
+      throw new Error("The owning request has not settled this worker yet.");
     const path = resolve(worker.worktreePath);
     const cwd = integration?.worktreePath ?? project.workspaceRoot;
     if (resolve(cwd) === path)
@@ -117,25 +124,32 @@ export class ProjectWorktreeCleanup {
       owners.some(
         (thread) =>
           thread.pinnedAt ||
+          thread.settledOverride === "active" ||
+          thread.status !== "completed" ||
           thread.activeRunId ||
           thread.pendingRuntimeRequest ||
           thread.pendingBackgroundTasks?.length,
       )
     )
       throw new Error("This worktree is pinned or still in use.");
-    const [expectedHead, deliveredCommit, { stdout: changes }] = await Promise.all([
+    if (owners.some(workerReviewPending))
+      throw new Error("A linked pull request or stack is open or awaiting verification.");
+    const [expectedHead, localHead, { stdout: changes }] = await Promise.all([
       head(path),
       head(cwd),
       git(path, ["status", "--porcelain", "--untracked-files=all"]),
     ]);
     if (changes) throw new Error("This worktree still contains local changes.");
-    try {
-      await git(cwd, ["merge-base", "--is-ancestor", expectedHead, deliveredCommit]);
-    } catch {
-      throw new Error(
-        "Keep this worktree until its commit is included in the integration checkout.",
-      );
-    }
+    // A squash merge does not preserve ancestry and a user's primary checkout can be behind.
+    // The native host independently proves exact delivery and rechecks the live branch on removal.
+    const merged = !integration && worker.pullRequests?.some(pr =>
+      pr.source !== "stack-dismissed" && pr.snapshot?.state === "merged" &&
+      pr.snapshot.headBranch === worker.branch);
+    const integrated = await git(cwd, ["merge-base", "--is-ancestor", expectedHead, localHead])
+      .then(() => true, () => false);
+    if (!integrated && !merged)
+      throw new Error("Keep this worktree until its commit is included in the integration checkout.");
+    const deliveredCommit = integrated ? localHead : await defaultBranchTip(project.workspaceRoot);
     assertCurrent();
     const { sessionId, environmentId, originId, runId } = input;
     const id = createHash("sha256")
@@ -143,7 +157,7 @@ export class ProjectWorktreeCleanup {
       .digest("hex");
     const previous = this.store.get<Offer>(`project-worktree-cleanup:${id}`);
     if (previous) return { status: previous.status, reason: previous.reason };
-    const offer = this.save({
+    const offer: Offer = {
       id,
       sessionId,
       environmentId,
@@ -163,11 +177,14 @@ export class ProjectWorktreeCleanup {
         ],
         projectBotCleanup: { parentThreadId, integrationThreadId },
       },
-    });
-    if (input.auto && owners.length === 1) {
-      const result = await this.answer(id, sessionId, true, assertCurrent);
-      return { status: result.status, reason: result.reason };
+    };
+    // An automatic attempt is not a user decision. A temporary refusal must be retryable
+    // without creating a pending card that blocks the host's delivery sweep.
+    if (input.auto ?? (merged || settled)) {
+      if (owners.length !== 1) return { status: "deferred" as const, reason: "Another worker shares this checkout." };
+      return this.apply(offer, true, assertCurrent, true);
     }
+    this.save(offer);
     return { status: offer.status };
   }
 
@@ -175,6 +192,11 @@ export class ProjectWorktreeCleanup {
     const offer = this.store.get<Offer>(`project-worktree-cleanup:${id}`);
     if (!offer || offer.sessionId !== sessionId)
       throw new Error("This worktree cleanup card is unavailable.");
+    return this.apply(offer, remove, assertAccess, false);
+  }
+
+  private async apply(offer: Offer, remove: boolean, assertAccess: () => void, automatic: boolean) {
+    const { id } = offer;
     if (offer.status !== "pending") return { status: offer.status, reason: offer.reason };
     if (this.answering.has(id)) throw new Error("This worktree decision is already being applied.");
     this.answering.add(id);
@@ -202,8 +224,9 @@ export class ProjectWorktreeCleanup {
         this.save({ ...offer, status: "kept", reason: undefined });
         return { status: "kept" as const };
       }
+      const retained = automatic ? "deferred" as const : "pending" as const;
       const gate = continuationGate(this.store, offer.originId);
-      if (gate) return { status: "pending" as const, reason: gate };
+      if (gate) return { status: retained, reason: gate };
       const report = await cleanupManagedWorktree(this.store, offer.target);
       const entry = report.entries.find((entry) => entry.path === offer.target.path);
       if (entry?.outcome === "removed") {
@@ -211,8 +234,8 @@ export class ProjectWorktreeCleanup {
         return { status: "removed" as const };
       }
       const reason = entry?.reason ?? "Tot could not confirm removal.";
-      this.save({ ...offer, reason });
-      return { status: "pending" as const, reason };
+      if (!automatic) this.save({ ...offer, reason });
+      return { status: retained, reason };
     } finally {
       this.answering.delete(id);
     }

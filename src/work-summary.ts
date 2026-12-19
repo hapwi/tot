@@ -1,3 +1,4 @@
+import { requestOwners } from "./acting-for.ts";
 import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import type { TaskIssue } from "./task-issues.ts";
 import { controlMembers } from "./chat/control-scope.ts";
@@ -928,14 +929,11 @@ function buildWorkSummary(
       // Linked only by T3's own registration: the PR's owning request or its registered thread.
       pullRequests: cards
         .filter((card) =>
-          [
-            { workId: card.workId, threadId: card.linkedThreadId },
-            ...(card.associations ?? []),
-          ].some(
-            (link) =>
-              associatedIds.has(link.workId) ||
-              associatedThreads.some((worker) => worker.threadId === link.threadId),
-          ),
+          card.associations?.length
+            ? card.associations.some(link => associatedIds.has(link.workId))
+            : associatedIds.has(card.workId) || associatedThreads.some(worker =>
+                worker.threadId === card.linkedThreadId &&
+                (!card.linkedEnvironmentId || card.linkedEnvironmentId === worker.environmentId)),
         )
         .map((card) => ({
           id: card.id,
@@ -1096,16 +1094,21 @@ function buildWorkSummary(
   }
   for (const item of items) {
     const statuses = (item.workIds ?? [])
-      .flatMap((id) => [...store.get(`workers:${id}`, []), ...store.get(`accepted-runs:${id}`, [])])
+      .flatMap((id) => [
+        ...store.get(`workers:${id}`, []), ...store.get(`accepted-runs:${id}`, []),
+        ...requestOwners(store, id).filter(owner => owner.route === "child" &&
+          owner.dispatch.startsWith("project-bot-delegate:")),
+      ])
       .flatMap((worker) => {
-        const receipt = store.get<{ outcome: string; reason: string }>(
+        const receipt = store.get<{ outcome: string; reason: string; target?: { projectId: string } }>(
           `managed-closeout-worker-status:${worker.environmentId}:${worker.threadId}`,
         );
-        return receipt && receipt.outcome !== "removed" ? [receipt] : [];
+        return receipt && receipt.outcome !== "removed" &&
+          (!receipt.target || receipt.target.projectId === worker.projectId) ? [receipt] : [];
       });
     if (statuses.length && item.state === "done")
       Object.assign(item, {
-        label: "Merged; cleanup pending",
+        label: item.label === "Merged" ? "Merged; cleanup pending" : "Cleanup pending",
         reason: statuses[0]!.reason,
         remaining: [...new Set(statuses.map((status) => status.reason))].map((title) => ({
           title,
