@@ -22,6 +22,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Desktop pull requests now use underlined tabs, show avatars inside discussion cards, and group consecutive commits in Summary with the same details as the Commits tab.
+
 - On iPhone, the drawer finishes closing before opening the next screen. Live worker chats keep a smaller set of messages on screen and preserve your place while you read earlier replies.
 
 - Large files, diffs, project lists and search results now render rows near the viewport. Refreshing the same file or diff keeps its contents on screen while the host responds.

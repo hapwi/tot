@@ -90,7 +90,7 @@ impl PullAvatars {
                             | TimelineEntry::Review { author, .. } => {
                                 person_source(author.as_ref(), true)
                             }
-                            _ => None,
+                            TimelineEntry::Commit { author, .. } => author.as_deref().and_then(login_source),
                         }),
                     ),
                     PullRequestTab::Commits => sources.extend(
