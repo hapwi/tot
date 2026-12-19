@@ -1,11 +1,37 @@
 //! Native requests stay on the local side of the managed browser boundary.
 use super::*;
-use browser_pane::{PageDialog, PermissionDecision, PermissionPrompt};
+use browser_pane::{AuthChallenge, BlockedGuardReason, PageDialog, PermissionDecision, PermissionPrompt};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Request {
     Dialog(PageDialog),
     Permission(PermissionPrompt),
+    Auth(AuthChallenge),
+    Popup { url: String, count: u32 },
+    Blocked(Step),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Step {
+    SignIn,
+    File,
+    Passkey,
+    Permission,
+    Dialog,
+}
+
+impl Step {
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::SignIn => "This site requires sign-in. Reload under your control to sign in.",
+            Self::File => "This site needs a file. Choose it under your control.",
+            Self::Passkey => {
+                "This site requested a passkey. Choose another sign-in method or use your default browser."
+            }
+            Self::Permission => "This site needs a permission decision.",
+            Self::Dialog => "This site needs an answer.",
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -21,15 +47,50 @@ impl Engine {
         let prompts = &state.host.tab(state.tabs.get(&tab)?.native)?.prompts;
         let (request, armed) = if let Some(dialog) = prompts.dialog.open() {
             (Request::Dialog(dialog.clone()), prompts.dialog.armed())
+        } else if let Some(auth) = prompts.auth.active() {
+            (Request::Auth(auth.challenge.clone()), prompts.auth.armed())
+        } else if let Some(permission) = prompts.permission.active() {
+            (
+                Request::Permission(permission.request.clone()),
+                prompts.permission.armed(),
+            )
+        } else if let Some(reason) = prompts.blocked_guard.reason() {
+            let step = match reason {
+                BlockedGuardReason::Passkey { .. } => Step::Passkey,
+                BlockedGuardReason::InheritedPermission { .. } => Step::Permission,
+                BlockedGuardReason::Action if prompts.agent_auth_required.is_some() => Step::SignIn,
+                BlockedGuardReason::Action => Step::File,
+            };
+            (Request::Blocked(step), prompts.blocked_guard_armed())
         } else {
-            (Request::Permission(prompts.permission.active()?.request.clone()), prompts.permission.armed())
+            let (url, count, armed) = prompts.popup.blocked()?;
+            (Request::Popup { url: url.into(), count }, armed)
         };
         Some(Prompt { tab, request, armed })
     }
 
-    pub(crate) fn answer_prompt(&self, prompt: &Prompt, accept: bool, text: String) -> bool {
+    // No prompt text, password, URL or page-specific metadata crosses this boundary.
+    pub(crate) fn human_step(&self, tab: TabId) -> Option<Step> {
+        match self.prompt(tab)?.request {
+            Request::Auth(_) => Some(Step::SignIn),
+            Request::Permission(_) => Some(Step::Permission),
+            Request::Dialog(_) => Some(Step::Dialog),
+            Request::Blocked(step) => Some(step),
+            Request::Popup { .. } => None,
+        }
+    }
+
+    pub(crate) fn answer_prompt(
+        &self,
+        prompt: &Prompt,
+        accept: bool,
+        text: String,
+        password: Option<String>,
+    ) -> bool {
         let tab = prompt.tab;
-        if !prompt.armed || self.shown.get() != Some(tab) || super::super::bot_input(tab)
+        if !prompt.armed
+            || self.shown.get() != Some(tab)
+            || super::super::bot_input(tab)
             || self.prompt(tab).as_ref() != Some(prompt)
         {
             return false;
@@ -38,10 +99,70 @@ impl Engine {
         let native = state.tabs[&tab].native;
         match &prompt.request {
             Request::Dialog(d) => state.host.answer_dialog(native, d.id, accept, text, false),
+            Request::Auth(challenge) => {
+                let credentials = if accept {
+                    if !browser_pane::prompts::trustworthy_origin(&challenge.origin) {
+                        return false;
+                    }
+                    let Some(password) = password else { return false };
+                    Some((text, password))
+                } else {
+                    None
+                };
+                state.host.answer_auth(native, challenge.id, credentials)
+            }
+            Request::Popup { url, .. } => {
+                if !accept {
+                    return state.host.dismiss_blocked_popup(native);
+                }
+                if popup_origin(url).is_none() {
+                    return false;
+                }
+                let Some(destination) = state.host.take_blocked_popup_url(native) else {
+                    return false;
+                };
+                drop(state);
+                self.open_child(tab, destination, false);
+                true
+            }
+            Request::Blocked(_) => {
+                state.host.dismiss_blocked_guard_notice(native);
+                true
+            }
             Request::Permission(p) => {
-                let decision = if accept { PermissionDecision::AllowOnce } else { PermissionDecision::BlockOnce };
+                let decision = if accept {
+                    PermissionDecision::AllowOnce
+                } else {
+                    PermissionDecision::BlockOnce
+                };
                 state.host.answer_permission(native, p.id, decision)
             }
         }
+    }
+}
+
+/// Show only a parsed destination origin, never a callback parameter or token.
+pub(crate) fn popup_origin(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+
+#[test]
+fn popup_destination_only_displays_safe_origins() {
+    assert_eq!(
+        popup_origin("https://login.example:8443/callback?code=secret#data").as_deref(),
+        Some("https://login.example:8443")
+    );
+    for url in [
+        "javascript:alert()",
+        "https://user:pass@example.org",
+        "file:///tmp/test",
+        "chrome-extension://app/",
+    ] {
+        assert!(popup_origin(url).is_none());
     }
 }

@@ -1096,7 +1096,7 @@ mod tests {
         assert!(out.contains("Updates `a` from 1 to 2"), "{out}");
         assert!(out.contains("See the notes & more."), "{out}");
     }
-    use super::super::super::{on_key, view};
+    use super::super::super::{Page, on_key, view};
     use crate::tests::{find, press, settle, state};
     use rune::{Env, Key, KeyEvent, Runtime};
     use serde_json::json;

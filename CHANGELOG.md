@@ -99,7 +99,11 @@ Candidate: 2.30.2
 
 - Site dialogs and permission requests appear inside the browser. When Tot needs your answer, take control of that tab and hand it back when you’re done. Agent clicks recheck targets after scrolling and when embedded frames change.
 
-- Add extensions from their Chrome Web Store listing, review permissions in Tot and open new toolbar actions right after installation. The compact Extensions menu stays still when its contents fit.
+- Choose **Add to Tot** beside an extension’s Chrome Web Store listing title. Review permissions and feature limits before installing. Extensions such as 1Password open setup in a private tab so you can follow sign-in redirects. Expand an installed extension to see its site access, check for updates or remove it. The menu fits its contents.
+
+- On Mac, the passkey chooser now responds to mouse and keyboard input. When 1Password finishes first-time setup, Tot closes its sign-in tab and returns to your page. Tot includes its own browser engine and starts a fresh browser profile. Sign in again and reinstall the extensions you want to use. Your previous browser data stays intact.
+
+- Right-click a page for link, image and editing actions. Find in page shows the current match and total. Tot can click in a background tab without switching you away from your work.
 
 - After you approve a reviewed list of worktrees and branches, Tot rechecks the targets and proceeds without asking you to authorize a full project reset.
 

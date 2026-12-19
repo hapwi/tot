@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const ONE_PASSWORD: &str = "aeblfdkhhhdcdjpifhhbdiojplfjncoa";
+
 const CHROME_STORE_VERSION: &str = "158.0.0.0";
 const MAX_EXTENSIONS: usize = 64;
 const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
@@ -112,6 +114,12 @@ impl Index {
         }
         Ok(())
     }
+}
+
+/// Only the committed store URL can select a listing. Do not take an ID
+/// from the web page, a redirect parameter or a DOM event.
+pub(crate) fn listing_id(url: &str) -> Option<String> {
+    url.starts_with("https://chromewebstore.google.com/detail/").then(|| chrome_id(url).ok()).flatten()
 }
 
 fn chrome_id(input: &str) -> Result<String, String> {

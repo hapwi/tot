@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { browserTeam } from "../apps/cef/package-mac.ts";
 import {
   MAC_MINIMUM,
   SHELL,
@@ -152,6 +153,13 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
       await staged.promise;
       return fakeBinary;
     },
+    buildMacEngine: async (_root, scratch, _cache, environment) => {
+      assert.equal(browserTeam(environment.TOT_MAC_SIGN_IDENTITY), "ABCDE12345");
+      const app = join(scratch, "engine.app");
+      await mkdir(join(app, "Contents/MacOS"), { recursive: true });
+      await cp(fakeBinary, join(app, "Contents/MacOS/opencode-browser-engine"));
+      return app;
+    },
     stageHost: async (r, out) => {
       staged.resolve();
       await stubHostStage("darwin", "arm64", r, out);
@@ -162,6 +170,8 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
     },
     hostSourceDigest: () => "d".repeat(64),
     signMacBundle: async ({ bundle, identity, notary, entitlements, hostEntitlements }) => {
+      const engine = join(bundle, "Contents/Helpers/Tot Browser Engine.app/Contents/MacOS/opencode-browser-engine");
+      assert.deepEqual(await readFile(engine), await readFile(fakeBinary));
       assert.match(await readFile(entitlements, "utf8"), /<key>com.apple.security.device.audio-input<\/key>\s*<true\/>/);
       assert.doesNotMatch(await readFile(hostEntitlements, "utf8"), /com.apple.security.device.audio-input/);
       order.push("sign");
@@ -211,6 +221,7 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
     .filter(Boolean);
   assert.doesNotThrow(() => verifyArchiveEntries(entries));
   assert.doesNotThrow(() => assertNoElectronEntries(entries, "mac zip"));
+  assert.ok(entries.includes("Tot.app/Contents/Helpers/Tot Browser Engine.app/Contents/MacOS/opencode-browser-engine"));
 
   const unpacked = await mkdtemp(join(tmpdir(), "tot-mac-tree-"));
   t.after(() => rm(unpacked, { recursive: true, force: true }));
@@ -219,6 +230,7 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
 
   const plist = await readFile(join(unpacked, "Tot.app/Contents/Info.plist"), "utf8");
   assert.equal(plist, macInfoPlist(VERSION, "Tot"));
+  assert.match(plist, /<key>NSBluetoothAlwaysUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
   assert.match(plist, /<key>CFBundleIdentifier<\/key>\s*<string>com\.hapwi\.tot<\/string>/);
   assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
   assert.match(

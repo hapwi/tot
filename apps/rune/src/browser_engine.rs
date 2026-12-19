@@ -186,10 +186,23 @@ pub(crate) enum Shortcut {
     PreviousTab,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Disposition {
+    Active,
+    Background,
+    /// A verified extension's own page. Keep this tab out of agent inventory,
+    /// history and screenshots for its entire lifetime, including redirects.
+    Extension,
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Event {
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     CopyText(String),
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    StoreClick { id: TabId, url: String },
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
+    CopyImage(rune::ClipboardImage),
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
     ChromiumPointer { id: TabId, point: Option<[f32; 2]> },
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "chromium"))]
@@ -200,7 +213,7 @@ pub(crate) enum Event {
     Committed { id: TabId },
     Visited { id: TabId },
     History { id: TabId, back: bool, forward: bool },
-    OpenTab { id: TabId, opener: TabId, url: String },
+    OpenTab { id: TabId, opener: TabId, url: String, disposition: Disposition },
     AddressSubmitted { id: TabId, input: String },
     CloseTab { id: TabId },
     Floated { id: TabId, active: bool },
@@ -954,7 +967,7 @@ mod imp {
                     bind_view(id, &webview, &out);
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
-                    out.post(Event::OpenTab { id, opener, url });
+                    out.post(Event::OpenTab { id, opener, url, disposition: crate::browser_engine::Disposition::Active });
                     wry::NewWindowResponse::Create { webview }
                 }
                 Err(error) => {
@@ -1714,7 +1727,7 @@ mod imp {
                     super::mac_popup::observe_close(&webview, id, &out);
                     configure_filter(&blocking, &out, &webview, |_| {});
                     pending.borrow_mut().insert(id, view);
-                    out.post(Event::OpenTab { id, opener, url });
+                    out.post(Event::OpenTab { id, opener, url, disposition: crate::browser_engine::Disposition::Active });
                     wry::NewWindowResponse::Create { webview }
                 }
                 Ok(Err(error)) => {

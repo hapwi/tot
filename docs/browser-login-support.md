@@ -2,6 +2,8 @@
 
 ## Current Rune desktop
 
+Mac packages include Tot’s browser engine. On first use, sign in again and reinstall any extensions you need. The previous browser profile stays on this Mac. Tot keeps the new profile separate because the browser’s signing identity and Keychain item have changed.
+
 Open the site in the Work area. On a loaded HTTPS page, choose **More browser controls → Sign in privately** before entering credentials. If Tot controls the tab, take control first. The same tab stays open and uses its existing local browser profile. Tot drops the tab from agent inventory, rejects new claims and stops returning pending observations. Site popups stay inside Tot and inherit the restriction. Close any sign-in popups, then choose **Done** or **Hand back to Tot** only once sensitive information is off the page. Other tabs on this desktop can reuse the site's session when the site permits it.
 
 Private sign-in is not an incognito profile. It keeps automation and Tot's screenshot attachments away from the sign-in page. Enter an authenticator app, text message, or recovery code directly if the site offers one. When a verification popup closes, Tot returns you to the tab that opened it if that tab is still open. Private mode alone does not save credentials. Browser sessions on other devices stay separate.
@@ -12,7 +14,8 @@ If a passkey, security key, or another method cannot run in Tot, choose **Open i
 
 | Work browser | Autofill | Passkeys and hardware keys |
 | --- | --- | --- |
-| macOS and Linux, Chromium (default) | Use your default browser for password manager autofill. | Use your default browser for passkeys. Tot does not provide a system passkey provider integration. |
+| Mac package, Chromium (default) | Compatible extensions can show suggestions inside a page. Unlock the extension separately. | A new tab you control can show Chromium’s phone, tablet or USB security key options. macOS may ask for Bluetooth access when you choose a nearby device. |
+| Linux, Chromium (default) | Compatible extensions can show suggestions inside a page. | Use another sign-in method or your default browser for passkeys. |
 | macOS, WKWebView | No general Apple Passwords or third-party vault integration in this build. | A macOS 27.3 fixture exposed the WebAuthn API. Arbitrary-site passkeys and security keys still require Apple's browser authorization for the Rune bundle. No entitled build or authenticator was tested. |
 | Linux, WebKitGTK | Save and fill one password per HTTPS origin in an embedded Work tab with an available desktop keyring. No import or vault integration. | A loopback fixture on WebKitGTK 2.54.3 returned no `PublicKeyCredential` or `navigator.credentials` in a secure context. Chromium exposed both APIs on the same fixture. No authenticator was connected or tested. |
 
@@ -22,13 +25,17 @@ The sign-in choices shown by a site are not capability detection. For example, a
 
 ### Chrome Web Store extensions
 
-In the Chromium Work area, open **Extensions** (the puzzle piece) beside the address bar. Choose **Chrome Web Store**, open a listing and select **Add to Tot** above the page. Review the publisher’s requested site access, permissions and any compatibility warnings before installing. The store page cannot grant access on your behalf.
+In the Chromium Work area, open **Extensions** (the puzzle piece) beside the address bar. Choose **Manage extensions → Chrome Web Store**, open a listing and select **Add to Tot** beside the title. Review the requested site access. Expand **Permissions and compatibility** to see the full list and any limits. The store page cannot grant access on your behalf.
 
-The extension manager is local to this desktop browser profile. New actions are pinned beside the address bar when space allows. Open an action there or from **Extensions**. Unpinning hides the shortcut and leaves the extension enabled. Save work in open tabs before installing, updating, disabling or removing extensions because the embedded browser may reload those pages. To update, review the current store package again. Tot verifies packages before activation and checks enabled files at startup.
+The extension manager is local to this desktop browser profile. New actions are pinned beside the address bar when space allows. Open an action there or from **Extensions**. Unpinning hides the shortcut and leaves the extension enabled. Save work in open tabs before installing, updating, disabling or removing extensions because the embedded browser may reload those pages. To update or remove an extension, expand its row in **Manage extensions**. **Check for update** opens a review of the latest store package. Tot verifies packages before activation and checks enabled files at startup.
 
-Only compatible Manifest V3 extensions can run. A toolbar click can open the extension’s own setup page in a popup. Native messaging and unrestricted extension-initiated tabs are unavailable. A password manager may require features that this browser does not provide. Private sign-in prevents Tot automation and screenshots. It is not a guarantee against access by a third-party extension you authorize. Review permissions carefully and disable extensions you don’t trust before signing in.
+Only compatible Manifest V3 extensions can run. Clicking a toolbar action can open a popup or the extension’s own setup tab. Setup stays private through redirects. You can close the tab to return at any time. A site that depends on a live `window.opener` connection to a popup may need a different sign-in method.
 
-### Save and fill a password on Linux
+For 1Password, click its pinned icon and sign in through the extension. In the Mac package, Tot closes the private setup tab when 1Password requests its first-account completion page. Its in-page suggestions require an unlocked extension and a saved login matching the site. [1Password Universal Autofill](https://support.1password.com/mac-universal-autofill/) is a separate Mac desktop feature. Tot does not provide native messaging for desktop app unlock or access to the system passkey vault. An extension with site access may read the pages you visit, including private sign-in tabs.
+
+Tabs that have been under agent control refuse passkey requests even after you take control. To use a passkey on Mac, open the site in a new tab yourself and choose **Sign in privately**. If you cancel the native prompt, you can choose another method on the page.
+
+### Save and fill a password on Linux with WebKitGTK
 
 In an embedded Work tab, open the HTTPS sign-in page and choose **Sign in privately**. Enter your username and password, then choose **More browser controls → Save password from this form** before you submit. Saving replaces the previous password for the same origin. The form needs one visible password field and a recognized username or email field, with a same-origin POST. Iframes, split sign-in flows, and new-password forms are not supported.
 
@@ -38,10 +45,10 @@ Tot uses the local Secret Service through `secret-tool`. If either is unavailabl
 
 To rerun the Linux form fixture, build the Rune library tests with `cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib --no-run`. Pass the test binary path printed by Cargo to `test/fixtures/rune-password-autofill.sh`. The fixture uses headless Sway, an ephemeral WebKit view, and a separate Secret Service session. It does not use the installed Tot profile.
 
-### What remains for passkeys and security keys
+### Passkeys and security keys in WebKit compatibility builds
 
 - **macOS.** Keep WKWebView and let WebKit handle WebAuthn. Once Apple's managed browser entitlement is approved, sign a development build with a matching profile. Use Apple's browser access manager to request and check user authorization. In the existing Work tab, verify an isolated relying party against platform passkeys and a USB security key, including registration, sign-in, and cancellation. Test password-provider support separately. Tot's old Electron bridge is not necessary for WKWebView and does not establish Rune support. [Apple browser passkey guide](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers), [browser credential entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential), [native password credential scope](https://developer.apple.com/documentation/authenticationservices/credentialdatamanager/save%28password%3Afor%3Atitle%3A%29).
-- **Linux.** Retest WebKitGTK when its [WebAuthn tracking issue](https://bugs.webkit.org/show_bug.cgi?id=205350) delivers support. For an earlier route on native Wayland, prototype a Qt WebEngine view rendered into the existing Rune panel. Qt exposes browser-process account selection, PIN, and cancellation through `webAuthUxRequested`. Test whether its offscreen Qt Quick renderer can host the WebEngine view with usable input and no separate window. CEF is another candidate, but its windowless mode uses Alloy style, so Chrome's authenticator UI and password manager cannot be assumed. [Qt WebAuth UX API](https://doc.qt.io/qt-6/qwebenginewebauthuxrequest.html), [Qt offscreen rendering](https://doc.qt.io/qt-6/qquickrendercontrol.html), [CEF browser styles](https://github.com/chromiumembedded/cef/blob/master/docs/architecture.md).
+- **Linux.** Retest WebKitGTK when its [WebAuthn tracking issue](https://bugs.webkit.org/show_bug.cgi?id=205350) delivers support. For an earlier route on native Wayland, prototype a Qt WebEngine view rendered into the existing Rune panel. Qt exposes browser-process account selection, PIN, and cancellation through `webAuthUxRequested`. Test whether its offscreen Qt Quick renderer can host the WebEngine view with usable input and no separate window. [Qt WebAuth UX API](https://doc.qt.io/qt-6/qwebenginewebauthuxrequest.html), [Qt offscreen rendering](https://doc.qt.io/qt-6/qquickrendercontrol.html).
 - **Linux prototype checks.** Keep a Tot-only profile. Test local registration and assertion with a virtual authenticator first, then a spare USB security key and any supported platform provider. Verify PIN and account prompts stay in the Work area and cancel on navigation or tab close. Native Wayland, virtual authenticators, physical keys, and vault integrations are separate acceptance checks.
 - **Do not emulate WebAuthn in page JavaScript.** A USB transport library does not provide browser origin, relying party, frame, or user-presence checks. Tot needs a browser implementation that can enforce those rules. The legacy Electron desktop has a different app shell and profile. Opening it or a system browser does not satisfy the Work area requirement.
 

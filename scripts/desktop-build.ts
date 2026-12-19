@@ -6,6 +6,7 @@ import { assertReleaseSource } from "./release-source.ts";
 import { assertSnapshotConfig, mainSequence, snapshotIdentity, snapshotPreview } from "./snapshot-identity.ts";
 import { stageHostBundle } from "./host-bundle.ts";
 import { signMacHostBinaries } from "./mac-runtime-signing.ts";
+import { browserTeam, engineBundle, packageMacEngine } from "../apps/cef/package-mac.ts";
 import {
   chmod,
   cp,
@@ -66,6 +67,7 @@ export function macInfoPlist(version: string, displayName = "Tot") {
     ["CFBundleVersion", version],
     ["LSApplicationCategoryType", "public.app-category.developer-tools"],
     ["LSMinimumSystemVersion", MAC_MINIMUM],
+    ["NSBluetoothAlwaysUsageDescription", "Connect to a nearby phone or tablet for passkey sign-in."],
     ["NSCameraUsageDescription", "Tot uses the camera to scan a pairing QR code from your Tot host."],
     ["NSMicrophoneUsageDescription", "Talk with Tot in Live Voice."],
     ["NSPrincipalClass", "NSApplication"],
@@ -144,6 +146,7 @@ export type PackageDesktopOptions = {
   hostArch?: string;
   git?: (...args: string[]) => string;
   buildRuneBinary?: (args: { root: string; target: Target; rustTarget: string }) => Promise<string>;
+  buildMacEngine?: (...args: Parameters<typeof packageMacEngine>) => string | Promise<string>;
   stageHost?: (root: string, output: string) => Promise<void>;
   writeNotices?: (root: string, rustTarget: string, resources: string) => Promise<void>;
   hostSourceDigest?: () => string;
@@ -181,7 +184,8 @@ async function defaultSignMacBundle({
   artifacts: string;
 }) {
   if (!identity) {
-    execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], {
+    // The embedded browser and its helpers already have their own entitlements.
+    execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", bundle], {
       stdio: "inherit",
     });
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
@@ -250,6 +254,7 @@ export async function packageDesktop({
   hostArch = process.arch,
   git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim(),
   buildRuneBinary,
+  buildMacEngine = packageMacEngine,
   stageHost = stageHostBundle,
   writeNotices = writeRuneNotices,
   hostSourceDigest = () => sourceIdentity().sourceDigest,
@@ -370,11 +375,8 @@ export async function packageDesktop({
     if (snapshot) assertSnapshotConfig(environment);
     const latestPreview = snapshot ? snapshotPreview(version, totRelease?.nextStable) : undefined;
     const previewMetadata = latestPreview ? { latestPreview } : {};
-    const compile = async (scratch: string) => {
+    const compile = async (runeBuild: string) => {
       if (buildRuneBinary) return buildRuneBinary({ root, target, rustTarget: rust });
-      const temporary = release && platform === "darwin" && environment.TOT_RELEASE_SCRATCH_CARGO === "1";
-      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ??
-        (temporary ? join(scratch, "cargo") : join(root, "out/rune")));
       await new Promise<void>((resolve, reject) => {
         const child = spawn(
           "cargo",
@@ -396,6 +398,7 @@ export async function packageDesktop({
             stdio: "inherit",
             env: {
               ...environment,
+              ...(platform === "darwin" ? { TOT_MAC_BROWSER_TEAM: browserTeam(macIdentity) } : {}),
               TOT_DESKTOP_BUILD_IDENTITY: JSON.stringify({
                 channel: buildIdentity?.channel ?? "local",
                 sourceCommit,
@@ -425,15 +428,26 @@ export async function packageDesktop({
         ? join(resources, "app/host")
         : join(directory, "resources/app/host");
 
-    // Keep the previous package intact until both independent outputs are ready.
+    // Keep the previous package intact until all components are ready.
     await withBuildDirectory(out, ".stage-", async (scratch) => {
+      const temporary = release && platform === "darwin" && environment.TOT_RELEASE_SCRATCH_CARGO === "1";
+      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ??
+        (temporary ? join(scratch, "cargo") : join(root, "out/rune")));
       const staged = join(scratch, "host");
-      const binary = await joinBuilds(compile(scratch), stageHost(root, staged));
+      const binary = await joinBuilds(compile(runeBuild), stageHost(root, staged));
+      const engine = platform === "darwin"
+        ? await buildMacEngine(root, scratch, join(runeBuild, "browser"), environment)
+        : undefined;
       await rm(directory, { recursive: true, force: true });
       await mkdir(join(hostDirectory, ".."), { recursive: true });
       await rename(staged, hostDirectory);
       await mkdir(join(executable, ".."), { recursive: true });
       await cp(binary, executable);
+      if (engine) {
+        const helpers = join(bundle, "Contents/Helpers");
+        await mkdir(helpers, { recursive: true });
+        await rename(engine, join(helpers, engineBundle));
+      }
     });
     await mkdir(resources, { recursive: true });
     await chmod(executable, 0o755);
