@@ -21,7 +21,7 @@ export const projectDelegateDescription =
 export const workerReferences = {
   attachmentNames: {
     type: "array", items: string, minItems: 1, maxItems: 100,
-    description: "Forward only needed user attachments from the latest user message by exact file name or attachment ID. Use this instead of copying local paths.",
+    description: "Select needed attachments by exact name or ID from the latest user message. After a worker completion, you can send that same worker files from its verified request. Omit local attachment paths.",
   },
   projectDocuments: {
     type: "array", items: string, minItems: 1, maxItems: 12,

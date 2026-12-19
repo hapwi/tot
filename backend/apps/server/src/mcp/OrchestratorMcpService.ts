@@ -1148,23 +1148,9 @@ const make = Effect.gen(function* () {
     };
     const records = yield* readInputs(runId);
     let selected = latestUser(records);
-    // Resolve only stored files from the active user input, never paths or
-    // attachment metadata supplied by the model or a previous completion.
-    const attachments: ChatAttachment[] = [];
-    if (input.attachmentNames) {
-      const files = selected?.attachments ?? [];
-      for (const name of new Set(input.attachmentNames)) {
-        const matches = files.filter(file => file.name === name || file.id === name);
-        if (matches.length !== 1) return yield* failure("invalid_request",
-          "Choose a unique attachment name or ID from this request.");
-        const { id, type, name: fileName, mimeType, sizeBytes } = matches[0]!;
-        if (!attachments.some(file => file.id === id))
-          attachments.push({ id, type, name: fileName, mimeType, sizeBytes });
-      }
-      const error = getProviderAttachmentLimitError(attachments);
-      if (error) return yield* failure("invalid_request", error);
-    }
-    if (!selected && continuation && input.userEvidence) {
+    // A completion carries no user files or permissions. Recover the source
+    // for the same assignment before resolving either files or quotes.
+    if (!selected && continuation) {
       const wake = records.messages.find((message) => message.id === continuation.inputMessageId &&
         message.createdBy === "agent" && message.creationSource === "server");
       const completion = wake?.delegatedCompletion;
@@ -1192,6 +1178,22 @@ const make = Effect.gen(function* () {
         !input.workerAssignmentSender || input.workerAssignmentSender !== selected?.senderThreadId ||
         input.workerAssignmentSender === threadId))
       return yield* failure("invalid_request", "This project assignment has no matching delivery receipt.");
+    // Resolve only stored files from the active user input, never paths or
+    // attachment metadata supplied by the model or a previous completion.
+    const attachments: ChatAttachment[] = [];
+    if (input.attachmentNames) {
+      const files = selected?.attachments ?? [];
+      for (const name of new Set(input.attachmentNames)) {
+        const matches = files.filter(file => file.name === name || file.id === name);
+        if (matches.length !== 1) return yield* failure("invalid_request",
+          "Choose a unique attachment name or ID from this request.");
+        const { id, type, name: fileName, mimeType, sizeBytes } = matches[0]!;
+        if (!attachments.some(file => file.id === id))
+          attachments.push({ id, type, name: fileName, mimeType, sizeBytes });
+      }
+      const error = getProviderAttachmentLimitError(attachments);
+      if (error) return yield* failure("invalid_request", error);
+    }
     if (!input.userEvidence) return { evidence: "", attachments };
     const verified = selected ? [selected] : [];
     const excerpts = input.userEvidence;

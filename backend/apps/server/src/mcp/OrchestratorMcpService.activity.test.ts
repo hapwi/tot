@@ -175,7 +175,7 @@ it("queues a worker message with its exact assignment on the project bot", async
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("reuses exact user evidence for the same worker after its completion wakes the project bot", async () => {
+it("reuses exact user evidence and selected files for the same worker after its completion wakes the project bot", async () => {
   const botId = ThreadId.make("tot-project-bot:completion-evidence");
   const wakeRunId = RunId.make("run:bot-wake");
   const wakeId = MessageId.make("message:bot-wake");
@@ -192,12 +192,18 @@ it("reuses exact user evidence for the same worker after its completion wakes th
     text: "Worker completed its checks.",
     delegatedCompletion: { parentRunId: activeRunId, generation: 1, taskIds: [taskId] },
   };
-  const user = { runId: activeRunId, role: "user", createdBy: "user", text: evidence };
+  const file = { id: ChatAttachmentId.make(createAttachmentId(botId)!), name: "omitted.png",
+    mimeType: "image/png", type: "image" as const, sizeBytes: 3 };
+  const user = { id: MessageId.make("message:original"), runId: activeRunId, role: "user",
+    createdBy: "user", text: evidence, attachments: [file] };
   const task = { id: taskId, threadId: botId, runId: activeRunId, origin: "app_owned", childThreadId, status: "completed" };
   let currentTask = taskId;
   let currentInput: Array<typeof wake | typeof user> = [wake];
   const sent: ThreadManagementService.ThreadManagementSendInput[] = [];
-  const layer = layerOrchestratorService.pipe(Layer.provide(Layer.mergeAll(
+  const storage = ServerConfig.layerTest(process.cwd(), { prefix: "tot-worker-wake-" }).pipe(
+    Layer.provideMerge(NodeServices.layer), Layer.provideMerge(ServerSettings.layerTest()));
+  const layer = layerOrchestratorService.pipe(Layer.provideMerge(Layer.mergeAll(
+    storage,
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (id) => Effect.succeed((id === botId ? bot : { ...worker, id }) as unknown as OrchestrationV2ThreadShell),
       getThreadRecords: (id, fields, filter) => Effect.succeed((id !== botId ? {
@@ -212,10 +218,9 @@ it("reuses exact user evidence for the same worker after its completion wakes th
       hasReceipt: () => Effect.succeed(false),
       sendToThread: (input) => {
         sent.push(input);
-        return Effect.succeed({ run: { id: childRunId, status: "queued" }, delivery: "queued" } as unknown as ThreadManagementService.ThreadManagementSendResult);
+        return Effect.succeed({ message: input, run: { id: childRunId, status: "queued" }, delivery: "queued" } as unknown as ThreadManagementService.ThreadManagementSendResult);
       },
     }),
-    ServerSettings.layerTest(),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
     Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
     Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -230,15 +235,34 @@ it("reuses exact user evidence for the same worker after its completion wakes th
     const result = yield* service.sendToThread(scope, input);
     expect(result).toMatchObject({ threadId: childThreadId, delivery: "queued" });
     expect(sent[0]?.text).toBe(`Complete the authorized merge.\n\nUser instructions (verbatim)\n${JSON.stringify(evidence)}`);
-    const invalid = (args: typeof input) => service.sendToThread(scope, args).pipe(Effect.flip);
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const source = resolveAttachmentPath({ attachmentsDir, attachment: file })!;
+    yield* fs.writeFileString(source, "abc");
+    const followup = { threadId: childThreadId, workerInputId: user.id, message: "Check the omitted screenshot.",
+      attachmentNames: [file.name], mode: "queue" as const };
+    for (const request of [followup, { ...followup, userEvidence: [evidence] }]) {
+      expect((yield* service.sendToThread(scope, request)).delivery).toBe("queued");
+      const copy = sent.at(-1)!.attachments[0]!;
+      expect(copy.id).not.toBe(file.id);
+      expect(yield* fs.readFileString(resolveAttachmentPath({ attachmentsDir, attachment: copy })!)).toBe("abc");
+    }
+    expect(sent[1]!.text).toBe(followup.message);
+    expect(sent[2]!.text).toContain(evidence);
+    const invalid = (args: Parameters<typeof service.sendToThread>[1]) => service.sendToThread(scope, args).pipe(Effect.flip);
+    expect((yield* invalid({ ...followup, threadId: ThreadId.make("thread:other-worker") })).code).toBe("invalid_request");
+    expect((yield* invalid({ ...followup, workerInputId: wakeId })).code).toBe("invalid_request");
     expect((yield* invalid({ ...input, userEvidence: ["Merge PR #42"] })).code).toBe("invalid_request");
     expect((yield* invalid({ ...input, threadId: ThreadId.make("thread:other-worker") })).code).toBe("invalid_request");
     currentTask = NodeId.make("node:new-assignment");
     expect((yield* invalid(input)).code).toBe("invalid_request");
+    expect((yield* invalid(followup)).code).toBe("invalid_request");
     currentTask = taskId;
-    currentInput = [wake, { ...user, runId: wakeRunId, text: "Hold the merge." }];
+    currentInput = [wake, { ...user, id: MessageId.make("message:hold"), runId: wakeRunId, text: "Hold the merge.", attachments: [] }];
     expect((yield* invalid(input)).code).toBe("invalid_request");
-    expect(sent).toHaveLength(1);
+    expect((yield* invalid(followup)).code).toBe("invalid_request");
+    expect(sent).toHaveLength(3);
+    expect(yield* fs.readDirectory(attachmentsDir)).toHaveLength(3);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
