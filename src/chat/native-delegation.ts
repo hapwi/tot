@@ -33,8 +33,8 @@ export function delegateRequestId(owner: string, args: Record<string, unknown>) 
 
 type Verify = () => void | Promise<void>;
 
-// Only use this for native operations with an exact, stable request key.
-async function replayInterrupted(send: () => Promise<McpResult>, verify: Verify) {
+// Only for native operations with a stable request key or an idempotent target.
+export async function replayInterrupted(send: () => Promise<McpResult>, verify: Verify) {
   try {
     return await send();
   } catch (error) {
@@ -44,7 +44,7 @@ async function replayInterrupted(send: () => Promise<McpResult>, verify: Verify)
   }
 }
 
-function nativeReceipt(result: McpResult) {
+export function nativeReceipt(result: McpResult) {
   let receipt: unknown = result.structuredContent;
   if (receipt === undefined) {
     const text = result.content?.find((item) => item.type === "text")?.text;

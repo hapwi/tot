@@ -12,6 +12,7 @@ import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { effectiveWorkflow, readPinnedWorkflow } from "../src/hapstack-context.ts";
 import { HapstackUpdates } from "../src/hapstack-updates.ts";
+import { GitHubPullRequests } from "../src/github-pull-requests.ts";
 import { rememberFact } from "../src/personal-memory.ts";
 import { associateRequest } from "../src/request-owner.ts";
 import { ActAs } from "../src/act-as.ts";
@@ -3056,6 +3057,11 @@ function completedPart(botId: string, id: string, childThreadId: string): ChatSu
 test("signed project discovery finds exact models and refuses unsupported delegation locations", async t => {
   const f = signedWorkerFixture(t);
   f.catalog.listFail = true;
+  const listing = await f.invoke(undefined, {}, { threadId: f.botId, runtimeProviderSessionId: "bot-session" });
+  const delegate = listing.result.tools.find((tool: { name: string }) => tool.name === "delegate_task");
+  assert.equal(delegate.inputSchema.properties.forIntegration.type, "boolean");
+  assert.equal(delegate.inputSchema.properties.integrationTaskIds.maxItems, 8);
+  assert.equal(delegate.inputSchema.properties.workerInputId, undefined);
   const client = f.chat.nativeMcp.client({});
   const queries: unknown[] = [];
   t.mock.method(f.chat.nativeMcp, "client", () => ({
@@ -3130,11 +3136,11 @@ test("signed worker gateway keeps reports idempotent and a component cannot open
   const worker = nativeProjection({
     thread: nativeThread(threadId, {
       activeProviderThreadId: "provider-thread", runtimeMode: "full-access",
+      workerDelivery: { kind: "integration-input" },
       lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
     }),
-    messages: [nativeMessage("start", { threadId, runId: "part-run", createdBy: "agent", creationSource: "mcp",
-      senderThreadId: f.botId, context: { version: 1, records: [], totWorkerDelivery: { kind: "integration-input" } } })],
-    runs: [nativeRun("part-run", threadId, "running", { providerThreadId: "provider-thread", userMessageId: "start" })],
+    // The initial task is already outside the bounded transcript.
+    runs: [nativeRun("part-run", threadId, "running", { ordinal: 4, providerThreadId: "provider-thread" })],
     providerThreads: f.parent.providerThreads,
   });
   f.projections.set(threadId, worker);
@@ -3174,6 +3180,71 @@ test("signed worker gateway keeps reports idempotent and a component cannot open
   f.store.set("stop:input", true);
   assert.match((await send()).result.content[0].text, /stopped/);
   assert.equal(reports.length, 3);
+});
+
+test("a signed worker gateway carries the pinned integration to the PR and links its exact request", async t => {
+  const f = signedWorkerFixture(t);
+  const projects = [{ id: "project", title: "Fixture", workspaceRoot: f.directory,
+    repositoryIdentity: { canonicalKey: "github.com/example/combined" } }];
+  f.store.set("discovery", { projects });
+  f.store.put("work", { ...f.chat.work("input")!, request: "Combine the header and layout in one PR." });
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => projects);
+  const threadId = "thread:delegated-task:combined";
+  const base = "1".repeat(40), headSha = "4".repeat(40);
+  const inputs = [{ taskId: "header", sha: "2".repeat(40) }, { taskId: "layout", sha: "3".repeat(40) }];
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      activeProviderThreadId: "provider-thread", runtimeMode: "full-access", branch: "combined",
+      worktreePath: join(f.directory, "combined"), workerDelivery: { kind: "integration", base, inputs },
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+    }),
+    runs: [nativeRun("combined-run", threadId, "running", { ordinal: 3, providerThreadId: "provider-thread" })],
+    providerThreads: f.parent.providerThreads,
+  });
+  f.projections.set(threadId, worker);
+  const owner = (originId: string) => bindActingFor(f.store, { environmentId: "native", threadId, projectId: "project",
+    originId, route: "child", dispatch: "project-bot-delegate:combined", taskId: "combined" });
+  owner("input");
+  const url = "https://github.com/example/combined/pull/8";
+  const client = f.chat.nativeMcp.client({});
+  let links = 0;
+  t.mock.method(f.chat.nativeMcp, "client", () => ({
+    rpc: async (...params: Parameters<typeof client.rpc>) => {
+      const result = await client.rpc(...params);
+      if (params[0] !== "tools/call" || !isRecord(params[1]) || params[1].name !== "link_pull_request") return result;
+      if (++links === 2) throw new InterruptedRpc("Link response lost");
+      return { structuredContent: { host: "github.com", repository: "example/combined",
+        number: links === 1 ? 7 : 8, url, alreadyLinked: true } };
+    },
+  }) as typeof client);
+  let changed = true;
+  t.mock.method(GitHubPullRequests.prototype, "openWorkerPullRequest",
+    async (input: Parameters<GitHubPullRequests["openWorkerPullRequest"]>[0], guard: () => Promise<void>) => {
+      assert.equal(input.assignedBranch, "combined");
+      assert.deepEqual(input.integrationCommits, [base, ...inputs.map(part => part.sha)]);
+      if (changed) owner("other");
+      await guard();
+      return { url, number: 8, created: true, branch: "combined", base: "main", headSha };
+    });
+  const open = () => f.invoke("tot_pr_create", {
+    title: "Header and layout", body: "Checked both parts.", headSha, integrationCommits: [],
+  }, { threadId, kind: "project-apps" });
+  assert.equal((await open()).result.isError, true);
+  assert.equal(f.nativeCalls.filter(call => call.name === "link_pull_request").length, 0);
+  changed = false;
+  owner("input");
+  const missing = (await open()).result.structuredContent;
+  assert.equal(missing.linked, false);
+  assert.equal(missing.url, url);
+  assert.match(missing.next, /Do not recreate/);
+  assert.deepEqual(f.store.get("pull-request-cards", []), []);
+  const result = (await open()).result;
+  assert.equal(result.structuredContent?.linked, true, JSON.stringify(result));
+  assert.deepEqual(f.nativeCalls.filter(call => call.name === "link_pull_request").map(call => call.arguments),
+    [{ url }, { url }, { url }]);
+  const [card] = f.store.get("pull-request-cards", []);
+  assert.equal(card?.linkedThreadId, threadId);
+  assert.deepEqual(card?.associations?.map(link => link.workId), ["input"]);
 });
 
 test("a signed worker gateway recovers an unacknowledged follow-up from the exact task", async t => {

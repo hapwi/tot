@@ -97,6 +97,8 @@ test("private children sharing Tot's workspace receive an execution role rather 
     assert.match(value, /put the substantive findings, evidence, and limitations in this chat/);
   }
   const projectBot = text("tot-project-bot:example", "/projects/example");
+  assert.match(projectBot, /Launch independent parts of one Git change in parallel with forIntegration:true/);
+  assert.match(projectBot, /integrationTaskIds to one worker for conflict resolution, checks and a combined PR/);
   assert.match(projectBot, chatVoice);
   assert.match(projectBot, /put the substantive findings, evidence, and limitations in this chat/);
   const persona = text("tot-persona:example", workspace);
@@ -135,6 +137,8 @@ test("private children sharing Tot's workspace receive an execution role rather 
   process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4321/chat/mcp";
   try {
     const worker = text("thread:delegated-task:child", "/projects/example");
+    assert.match(worker, /Combined PR inputs stay local/);
+    assert.match(worker, /Merging into the default branch needs the user's explicit approval/);
     assert.match(worker, /Use your Tot browser tab for requested browser work/);
     assert.match(worker, /Check status before opening, keep the exact tab and use fresh accessibility refs/);
     assert.match(worker, /Attach requested views with tot_browser_screenshot and confirm delivery/);

@@ -40,16 +40,13 @@ export const createPullRequestTool: McpTool = {
   },
 };
 
-/** The first delegated input survives follow-ups, provider changes and restarts.
+/** The native thread keeps its delivery even when the opening message is paged out.
  * Later messages and agent-authored PR text cannot replace the required commits. */
 export function projectWorkerDelivery(projection: ChatProjection) {
   const parent = projection.thread.lineage?.parentThreadId;
-  if (!parent?.startsWith("tot-project-bot:")) return;
-  const initial = projection.runs.find(run => run.ordinal === 1);
-  const input = projection.messages.find(message => message.id === initial?.userMessageId);
-  const delivery = input?.context?.totWorkerDelivery;
+  const delivery = projection.thread.workerDelivery;
   if (delivery === undefined) return;
-  if (input?.createdBy !== "agent" || input.creationSource !== "mcp" || input.senderThreadId !== parent ||
+  if (!parent?.startsWith("tot-project-bot:") || projection.thread.lineage.relationshipToParent !== "subagent" ||
       !isRecord(delivery)) throw new Error("The original worker delivery could not be verified.");
   if (delivery.kind === "integration-input") return { kind: "integration-input" } as const;
   if (delivery.kind !== "integration" || !Array.isArray(delivery.inputs) ||

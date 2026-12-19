@@ -1,4 +1,4 @@
-import { OrchestrationMessageContext, OrchestrationMessageContextInput, TotWorkerDelivery } from "./composerContext.ts";
+import { OrchestrationMessageContext, OrchestrationMessageContextInput } from "./composerContext.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
@@ -353,7 +353,21 @@ export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
 );
 export type OrchestrationV2LimitRecoveryUpdate = typeof OrchestrationV2LimitRecoveryUpdate.Type;
 
+// Bound once by native delegation. A retry, continuation or provider change must
+// use the original inputs, even if the component branches have since advanced.
+const WorkerCommit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+export const TotWorkerDelivery = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("integration-input") }),
+  Schema.Struct({
+    kind: Schema.Literal("integration"),
+    base: WorkerCommit,
+    inputs: Schema.Array(Schema.Struct({ taskId: NodeId, sha: WorkerCommit }))
+      .check(Schema.isMinLength(2), Schema.isMaxLength(8)),
+  }),
+]);
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  workerDelivery: Schema.optionalKey(TotWorkerDelivery),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,

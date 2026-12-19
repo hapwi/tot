@@ -58,7 +58,7 @@ import { McpSchema, McpServer } from "effect/ai";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- These fixtures synchronously mutate real Git checkouts between tool calls.
 import { execFileSync } from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- These fixtures synchronously mutate real Git checkouts between tool calls.
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -101,11 +101,11 @@ import { delegatedTaskRun, hasPendingChildRuns, projectWorkerBase } from "./Orch
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const fixtureGit = Layer.mock(GitVcsDriver.GitVcsDriver)({
-    statusDetailsLocal: (cwd) => Effect.sync(() => ({
+    statusDetailsLocal: (cwd) => Effect.sync(() => (existsSync(`${cwd}/.git`) ? {
       isRepo: true,
       hasOriginRemote: execFileSync("git", ["remote"], { cwd, encoding: "utf8" }).split("\n").includes("origin"),
       hasWorkingTreeChanges: Boolean(execFileSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" }).trim()),
-    }) as GitVcsDriver.GitStatusDetails),
+    } : { isRepo: false }) as GitVcsDriver.GitStatusDetails),
     execute: ({ cwd, args }) => Effect.try({
       try: () => ({ stdout: execFileSync("git", [...args], { cwd, encoding: "utf8", stdio: "pipe" }),
         stderr: "", exitCode: ChildProcessSpawner.ExitCode(0), stdoutTruncated: false, stderrTruncated: false }),
@@ -594,11 +594,13 @@ describe("orchestrator MCP toolkit", () => {
     })).pipe(Effect.provide(fixtureGit)),
   );
 
-  const exerciseToolkit = (scenario: "brief" | "parallel" | "full") =>
+  const exerciseToolkit = (scenario: "brief" | "parallel" | "folder" | "full") =>
       Effect.scoped(
         Effect.gen(function* () {
           const workerBriefOnly = scenario !== "full";
-          const cwd = yield* checkpointWorkspace("orchestrator-mcp-toolkit");
+          const cwd = yield* scenario === "folder"
+            ? FileSystem.FileSystem.pipe(Effect.flatMap(fs => fs.makeTempDirectoryScoped()), Effect.provide(NodeServices.layer))
+            : checkpointWorkspace("orchestrator-mcp-toolkit");
           const worktrees = scenario === "parallel" ? yield* checkpointWorkspace("worktree-paths") : null;
           const parentThreadId = ThreadId.make(workerBriefOnly ? "tot-project-bot:fixture" : "thread:mcp-orchestrator-parent");
           const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
@@ -886,6 +888,17 @@ describe("orchestrator MCP toolkit", () => {
             const invoke = (name: string, args: Record<string, unknown>) =>
               invokeAs(invocation, name, args);
 
+            if (scenario === "folder") {
+              for (const options of [{ isolation: "worktree" }, { forIntegration: true }]) {
+                const refused = yield* invoke("delegate_task", {
+                  task: "Implement this part.", role: "implementation", workerInputId: parentRun!.userMessageId,
+                  ...options,
+                });
+                expect(declaredFailure(refused).message).toContain("No shared worker was started");
+              }
+              expect((yield* orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(0);
+              return;
+            }
             if (worktrees) {
               const git = (path: string, ...args: string[]) =>
                 execFileSync("git", args, { cwd: path, encoding: "utf8", stdio: "pipe" }).trim();
@@ -909,7 +922,7 @@ describe("orchestrator MCP toolkit", () => {
                   const receipt = yield* decodeDelegateTaskResult(started.structuredContent).pipe(Effect.orDie);
                   const live = yield* waitForProjection(orchestrator, receipt.childThreadId,
                     child => child.providerTurns.some(turn => turn.status === "running"));
-                  expect(live.messages[0]?.context?.totWorkerDelivery).toEqual({ kind: "integration-input" });
+                  expect(live.thread.workerDelivery).toEqual({ kind: "integration-input" });
                   expect(live.runs[0]?.providerInstanceId).toBe(providerInstanceId);
                   const path = live.thread.worktreePath!;
                   expect(git(path, "rev-parse", "HEAD")).toBe(base);
@@ -956,7 +969,7 @@ describe("orchestrator MCP toolkit", () => {
               expect(declaredFailure(attempts.find(result => result.isError)!).message).toContain(owner.childThreadId);
               const integration = yield* waitForProjection(orchestrator, owner.childThreadId,
                 child => child.providerTurns.some(turn => turn.status === "running"));
-              expect(integration.messages[0]?.context?.totWorkerDelivery).toEqual({
+              expect(integration.thread.workerDelivery).toEqual({
                 kind: "integration", base, inputs: attempts[0] === integrated ? inputs : inputs.toReversed(),
               });
               const checkout = integration.thread.worktreePath!;
@@ -4454,6 +4467,7 @@ describe("orchestrator MCP toolkit", () => {
 
   it.live("delivers a concise project assignment and a changes-only steer to a simulated provider", () => exerciseToolkit("brief"));
   it.live("isolates parallel project writers and hands their exact commits to one integration owner", () => exerciseToolkit("parallel"));
+  it.live("refuses explicit isolation in a non-Git folder without starting a shared writer", () => exerciseToolkit("folder"));
   it.live("delegates cross-provider tasks, polls and cancels children, and creates ordinary threads", () => exerciseToolkit("full"));
 
   it.live("reports running and queued child follow-ups from a Codex replay transcript", () =>

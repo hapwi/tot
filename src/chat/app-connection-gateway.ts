@@ -35,7 +35,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
 import { isRecord } from "../shared/json.ts";
 import { consultationToolAllowed, isPersonaConsultationThread, personaCollaborationTool } from "./persona-collaboration.ts";
 import { workerQaWaitTool } from "./project-worker-wait.ts";
-import { checkDelegateTarget, confirmedDelegate, confirmedThreadSend, delegateRequestId, nativeTimeout } from "./native-delegation.ts";
+import { checkDelegateTarget, confirmedDelegate, confirmedThreadSend, delegateRequestId, nativeReceipt, nativeTimeout, replayInterrupted } from "./native-delegation.ts";
 
 export const supportsAppConnections = (driver: string) =>
   [
@@ -412,8 +412,15 @@ export async function appConnectionGateway(
           if (!receipt.warning) {
             try {
               await verify();
-              const link = await native.rpc("tools/call", { name: "link_pull_request", arguments: { url: receipt.url } });
-              linked = !link.isError;
+              // Linking the same URL is idempotent. A lost response must never
+              // trigger another PR creation or attach a different request's card.
+              const link = await replayInterrupted(() => native.rpc("tools/call", {
+                name: "link_pull_request", arguments: { url: receipt.url },
+              }), verify);
+              const target = nativeReceipt(link);
+              linked = !link.isError && target?.host === "github.com" && target.number === receipt.number &&
+                typeof target.repository === "string" && target.repository.toLowerCase() === repository.toLowerCase() &&
+                target.url === receipt.url;
               if (linked && owner)
                 rememberWorkerPullRequests(chat.store, { ...scope, threadId: thread.id, workId: owner.originId }, [{
                   host: "github.com", repository, number: receipt.number, url: receipt.url,
@@ -422,7 +429,9 @@ export async function appConnectionGateway(
                 }]);
             } catch { /* Preserve the actual PR receipt if the thread can't be linked. */ }
           }
-          value = { ...receipt, linked, ...(!linked ? { next: "Use the existing PR URL. Do not recreate it." } : {}) };
+          value = { ...receipt, linked, ...(!linked ? {
+            next: "The PR link is unconfirmed. Check this thread and use link_pull_request with the existing URL if needed. Do not recreate it.",
+          } : {}) };
         }
         result = { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
       } else if (name === projectBoardTool.name) {
@@ -684,7 +693,7 @@ export async function appConnectionGateway(
             const { thread } = session.projection;
             const owner = await chat.nativeMcp.projectRequestOrigin(session.projection, identity.environmentId, run.id);
             if (owner && !owner.stopped && thread.projectId && owner.projectId === thread.projectId) {
-              const receipt = result.structuredContent ?? JSON.parse(result.content?.[0]?.text ?? "null");
+              const receipt = nativeReceipt(result);
               const scope = { environmentId: identity.environmentId, threadId: thread.id,
                 workId: owner.originId, projectId: thread.projectId };
               if (name === "link_pull_request") rememberWorkerPullRequests(chat.store, scope, [receipt]);

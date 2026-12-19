@@ -3431,6 +3431,7 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.workerDelivery ? { workerDelivery: command.workerDelivery } : {}),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {
@@ -3553,14 +3554,9 @@ export function createOrchestratorMessageDispatch(deps: OrchestratorRunControl) 
         messageId: childMessageId,
         text: command.task,
         attachments: command.attachments ?? [],
-        ...(command.workerReference || command.workerDelivery ? {
-          context: {
-            version: 1 as const, records: [],
-            ...(command.workerReference ? { totWorkerReference: command.workerReference } : {}),
-            ...(command.workerDelivery ? { totWorkerDelivery: command.workerDelivery } : {}),
-          },
+        ...(command.workerReference ? {
+          context: { version: 1 as const, records: [], totWorkerReference: command.workerReference },
         } : {}),
-        modelSelection: command.modelSelection,
         dispatchMode:
           command.workspaceStrategy === undefined
             ? { type: "start_immediately" }
