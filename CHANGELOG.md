@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Context reopens from memory for recent conversations, shows the token meter while details load, and keeps the previous report visible during refresh. The new layout puts token categories first and highlights the latest turn.
+
 - Tot, project bots and workers can use personal and project skills alongside built-in skills and the active provider’s installed skills, including Codex app skills.
 
 - In split view, Agent terminals and Project changes sit above the conversation beside the Work area.

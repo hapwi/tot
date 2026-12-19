@@ -2509,7 +2509,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.work_area && matches!(s.work_area_state.active_tab().map(|t| &t.kind), Some(work_area::WorkTabKind::Context(_))) {
         let target = s.target();
         let last = s.messages.last();
-        changed |= s.work_area_state.poll_context(target, last.and_then(|m| m.id.as_deref()), last.is_some_and(|m| m.streaming));
+        changed |= s.work_area_state.poll_context(
+            target, last.and_then(|m| m.id.as_deref()), last.is_some_and(|m| m.streaming),
+            s.context_meter.reading,
+        );
     }
     if s.work_area_state.take_close_request() {
         s.close_work_area();

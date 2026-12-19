@@ -14,7 +14,7 @@ use std::{
     net::TcpListener,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -31,6 +31,7 @@ const TINY_PNG: &[u8] = &[
 
 struct MockWorkbenchServer {
     endpoint: String,
+    context_reads: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -46,6 +47,8 @@ impl MockWorkbenchServer {
         let addr = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
+        let context_reads = Arc::new(AtomicUsize::new(0));
+        let reads = context_reads.clone();
 
         let handle = thread::spawn(move || {
             while !stop_flag.load(Ordering::Relaxed) {
@@ -78,6 +81,9 @@ impl MockWorkbenchServer {
                         let mut parts = request_line.split_whitespace();
                         let method = parts.next().unwrap_or("GET");
                         let target = parts.next().unwrap_or("/");
+                        if target.contains("view=context") {
+                            reads.fetch_add(1, Ordering::Relaxed);
+                        }
                         let (status, content_type, body): (&str, &str, Vec<u8>) =
                             route_mock(method, target, simulator_supported, native_simulator, &input, request_guard);
                         let header = format!(
@@ -98,6 +104,7 @@ impl MockWorkbenchServer {
 
         Self {
             endpoint: format!("http://{addr}/"),
+            context_reads,
             stop,
             handle: Some(handle),
         }
@@ -117,6 +124,9 @@ fn route_mock(method: &str, target: &str, simulator_supported: bool, native_simu
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let json_ok = |val: serde_json::Value| ("200 OK", "application/json", val.to_string().into_bytes());
     match (method, path) {
+        ("GET", "/api/messages" | "/api/agent") if query.contains("view=context") =>
+            json_ok(json!({"used": if path == "/api/messages" { 70 } else { 34 },
+                           "limit":100, "turns":[], "categories":[]})),
         ("GET", "/api/terminals") if query == "threadId=delegated-worker&terminalId=worker-preview" =>
             json_ok(json!({"status":"running","exitCode":null,"output":"Worker server listening"})),
         ("GET", "/api/terminals") if query.is_empty() => json_ok(json!({
@@ -383,6 +393,50 @@ fn make_state(endpoint: &str) -> WorkAreaState {
     )
     .unwrap();
     WorkAreaState::new(client, host)
+}
+
+#[test]
+fn context_reuses_reports_and_inflight_reads_by_conversation() {
+    use crate::History;
+    let server = MockWorkbenchServer::start(false);
+    let mut wa = make_state(&server.endpoint);
+    let read = |wa: &mut WorkAreaState, target: History, last: &str| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            wa.poll_context(target.clone(), Some(last), false, None);
+            let tab = wa.context_mut().unwrap();
+            assert!(tab.error.is_none(), "{:?}", tab.error);
+            if !tab.loading() && let Some(report) = &tab.report {
+                return report.used;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wa.open_context();
+    wa.poll_context(History::Main, Some("a"), false, Some((70, 100)));
+    assert_eq!(wa.context_mut().unwrap().meter, Some((70, 100)));
+    wa.close_tab(0);
+    wa.open_context();
+    assert_eq!(read(&mut wa, History::Main, "a"), Some(70));
+    wa.open_context();
+    assert!(!wa.poll_context(History::Main, Some("a"), false, None));
+    wa.close_tab(0);
+    wa.open_context();
+    assert_eq!(read(&mut wa, History::Main, "a"), Some(70));
+    assert_eq!(server.context_reads.load(Ordering::Relaxed), 1);
+    let other = History::Thread("other".into());
+    wa.poll_context(other.clone(), Some("a"), false, None);
+    assert!(wa.context_mut().unwrap().report.is_none());
+    assert_eq!(read(&mut wa, other, "a"), Some(34));
+    assert_eq!(read(&mut wa, History::Main, "a"), Some(70));
+    assert_eq!(server.context_reads.load(Ordering::Relaxed), 2);
+    wa.poll_context(History::Main, Some("b"), true, None);
+    assert!(!wa.context_mut().unwrap().loading());
+    assert_eq!(read(&mut wa, History::Main, "b"), Some(70));
+    wa.context_mut().unwrap().refresh = true;
+    assert_eq!(read(&mut wa, History::Main, "b"), Some(70));
+    assert_eq!(server.context_reads.load(Ordering::Relaxed), 4);
 }
 
 #[test]

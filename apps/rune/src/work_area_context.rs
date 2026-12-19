@@ -1,4 +1,4 @@
-//! One on-demand report, scoped to the conversation currently beside the Work area.
+//! On-demand context reports. Cache only summaries and in-flight reads, never transcripts.
 use crate::{
     History,
     work_area::{WorkAreaState, WorkTab, WorkTabKind},
@@ -54,6 +54,8 @@ pub struct ContextTab {
     last: Option<String>,
     job: Latest<Result<Report, String>>,
     pub report: Option<Report>,
+    pub meter: Option<(u64, u64)>,
+    after_stream: bool,
     pub error: Option<String>,
     pub metric: Metric,
     pub raw: bool,
@@ -77,7 +79,7 @@ impl WorkAreaState {
                 self.tabs.len() - 1
             });
         self.active = Some(index);
-        if let Some(tab) = self.context_mut() {
+        if let Some(tab) = self.context_mut() && tab.error.is_some() {
             tab.refresh = true;
         }
     }
@@ -88,37 +90,65 @@ impl WorkAreaState {
             _ => None,
         }
     }
+
+    pub(crate) fn remember_context(&mut self, mut tab: Box<ContextTab>) {
+        if !matches!(tab.scope, None | Some(History::Empty | History::Unavailable)) {
+            // Keep the receiver too. Closing and reopening during a read must not start a second one.
+            tab.raw = false;
+            tab.refresh |= tab.error.is_some();
+            self.recent_context.push_front(tab);
+            self.recent_context.truncate(6);
+        }
+    }
+
     pub(crate) fn poll_context(
         &mut self,
         target: History,
         last: Option<&str>,
         streaming: bool,
+        meter: Option<(u64, u64)>,
     ) -> bool {
         let host = self.record_host().clone();
         let wake = self.waker().cloned();
-        let Some(tab) = self.context_mut() else {
+        let Some(WorkTabKind::Context(current)) = self.active_tab_mut().map(|t| &mut t.kind) else {
             return false;
         };
-        // Drop the old receiver as well as the report on a chat switch.
-        if tab.scope.as_ref() != Some(&target) {
-            *tab = ContextTab {
+        let switched = current.scope.as_ref() != Some(&target);
+        if switched {
+            let previous = std::mem::take(current);
+            let restored = self.recent_context.iter().position(|t| t.scope.as_ref() == Some(&target))
+                .and_then(|index| self.recent_context.remove(index));
+            self.remember_context(previous);
+            let tab = self.context_mut().unwrap();
+            *tab = restored.map(|t| *t).unwrap_or_else(|| ContextTab {
                 scope: Some(target.clone()),
                 refresh: true,
                 ..Default::default()
-            };
+            });
         }
-        if tab.refresh || (!streaming && tab.last.as_deref() != last && !tab.job.is_pending()) {
-            tab.refresh = false;
-            tab.last = if streaming {
-                None
-            } else {
-                last.map(str::to_owned)
-            };
-            tab.error = None;
-            if matches!(target, History::Empty | History::Unavailable) {
+        let tab = self.context_mut().unwrap();
+        let mut changed = switched || tab.meter != meter;
+        tab.meter = meter;
+        if matches!(target, History::Empty | History::Unavailable) {
+            if switched {
                 tab.error = Some("Choose a conversation to see its context.".into());
-                return true;
             }
+            return changed;
+        }
+        if let Some(result) = tab.job.take() {
+            match result {
+                Ok(report) => tab.report = Some(report),
+                Err(e) => tab.error = Some(e),
+            }
+            changed = true;
+        }
+        tab.after_stream |= streaming;
+        let new_turn = !streaming && (tab.after_stream || tab.last.as_deref() != last);
+        if (tab.refresh || new_turn) && !tab.job.is_pending() {
+            tab.refresh = false;
+            tab.after_stream = streaming;
+            tab.last = last.map(str::to_owned);
+            tab.error = None;
             if let Some(w) = wake {
                 tab.job.set_waker(w);
             }
@@ -130,19 +160,15 @@ impl WorkAreaState {
                 History::WorkerReference(id, env) => host.context_usage(Some(&id), env.as_deref()),
                 _ => unreachable!(),
             });
-            return true;
+            changed = true;
         }
-        if let Some(result) = tab.job.take() {
-            match result {
-                Ok(report) => tab.report = Some(report),
-                Err(e) => {
-                    tab.report = None;
-                    tab.error = Some(e);
-                }
-            }
-            return true;
-        }
-        false
+        changed
+    }
+}
+
+impl ContextTab {
+    pub fn loading(&self) -> bool {
+        self.job.is_pending()
     }
 }
 
