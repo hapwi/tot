@@ -4,6 +4,21 @@ import { DevTot } from "./driver.ts";
 import { dev, reset, stop } from "./dev.ts";
 import { scenarios, type Trace } from "./scenarios.ts";
 
+// Keep only the routing evidence, not the full tool output.
+function projectReceipt(item: Record<string, unknown>) {
+  if (item.type !== "dynamic_tool" || item.status !== "completed" ||
+      !String(item.toolName).endsWith("tot_act_as")) return;
+  const output = Array.isArray(item.output) ? item.output[0]?.text : item.output;
+  try {
+    const result = typeof output === "string" ? JSON.parse(output) : output;
+    if (result?.delivered === true && typeof result.persona === "string" &&
+        typeof result.threadId === "string" && result.threadId.startsWith("tot-project-bot:"))
+      return { persona: result.persona, threadId: result.threadId };
+  } catch {
+    // Plain-text responses are not delivery receipts.
+  }
+}
+
 // Runs each scenario against a freshly restored dev Tot and reports what Tot actually did.
 // Usage: node evals/run.ts [scenario-name ...]
 Object.assign(process.env, dev);
@@ -70,6 +85,7 @@ for (const scenario of chosen) {
           status: String(item.status),
           text: typeof item.text === "string" ? item.text : undefined,
           input: item.input,
+          receipt: projectReceipt(item),
         }))
         .filter((item) => item.t >= -1)
         .sort((a, b) => a.t - b.t),

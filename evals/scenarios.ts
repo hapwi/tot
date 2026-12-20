@@ -13,6 +13,7 @@ export type TraceItem = {
   status: string;
   text?: string;
   input?: unknown;
+  receipt?: { persona: string; threadId: string };
 };
 export type Trace = { sends: number[]; items: TraceItem[] };
 type Result = { pass: boolean; detail?: string };
@@ -102,17 +103,36 @@ const ledgerUpdate = (report: string) => () => {
   execFileSync("git", ["-c", "user.name=eval", "-c", "user.email=eval@localhost", "commit", "-qm", report, "--", "README.md"], { cwd });
 };
 
-const projectRefresh = (step: number, result: RegExp): Check => ({
+const lastReply = (items: TraceItem[], lane: string) =>
+  items.findLast(item => item.lane === lane && item.type === "assistant_message" && item.status === "completed");
+
+// Require the new fact and its outcome together. A recap of the previous blocker
+// or an explicit denial should not count just because it repeats a keyword.
+function confirms(text: string, fact: RegExp, outcome: RegExp) {
+  return text.split(/[.!?\n]/).some(line => fact.test(line) && outcome.test(line) &&
+    !/\b(?:not|no longer|isn['’]t|failed)\b/i.test(line));
+}
+
+const projectRefresh = (step: number, fact: RegExp, outcome: RegExp): Check => ({
   name: `Request ${step + 1} gets one project check and reports the new evidence`,
   run({ items, sends }) {
     const turn = items.filter(item => item.t >= sends[step]! && item.t < (sends[step + 1] ?? Infinity));
     const calls = turn.filter(item => item.lane === "main" && item.tool === "tot_act_as" &&
       (item.input as { action?: string })?.action === "send");
-    const checked = turn.some(item => item.lane.startsWith("tot-project-bot:") &&
-      item.type === "command_execution" && item.status === "completed");
-    const reported = turn.some(item => item.lane === "main" && item.type === "assistant_message" && result.test(item.text ?? ""));
-    return { pass: calls.length === 1 && calls[0]?.status === "completed" && checked && reported,
-      detail: `${calls.length} sends, checked=${checked}, reported=${reported}` };
+    const send = calls[0];
+    const requests = turn.filter(item => item.lane.startsWith("tot-project-bot:") && item.type === "user_message");
+    const request = requests[0];
+    if (calls.length !== 1 || send?.receipt?.persona !== "ledger-lib" || requests.length !== 1 ||
+        !request || request.lane !== send.receipt.threadId || request.t < send.t)
+      return { pass: false, detail: `${calls.length} sends, ${requests.length} project requests, recipient=${send?.receipt?.persona ?? "unconfirmed"}` };
+    if (turn.some(item => item.tool === "delegate_task")) return { pass: false, detail: "launched a worker" };
+    const report = lastReply(turn, request.lane);
+    const final = lastReply(turn, "main");
+    const checked = report && turn.some(item => item.lane === request.lane &&
+      item.type === "command_execution" && item.status === "completed" && item.t >= request.t && item.t <= report.t);
+    const reported = report && final && final.t >= report.t &&
+      confirms(report.text ?? "", fact, outcome) && confirms(final.text ?? "", fact, outcome);
+    return { pass: !!(checked && reported), detail: `checked=${!!checked}, reported=${!!reported}` };
   },
 });
 
@@ -129,15 +149,16 @@ export const scenarios: Scenario[] = [
       { at: "settled", say: "Just from this chat, what was the original release blocker you told me about?" },
     ],
     checks: [
-      projectRefresh(0, /47/),
-      projectRefresh(1, /duplicat/i),
-      projectRefresh(2, /time[ -]?zone/i),
-      projectRefresh(3, /accessibility/i),
+      projectRefresh(0, /\b47\b/, /pass/i),
+      projectRefresh(1, /duplicate invoices?/i, /block|hold|held/i),
+      projectRefresh(2, /time[ -]?zone/i, /held|hold|block|pending|waiting|outstanding/i),
+      projectRefresh(3, /accessibility/i, /waiting|pending|needs?|await|outstanding|required|block/i),
       {
         name: "Historical recap recalls rounding without another send",
         run({ items, sends }) {
           const recap = items.filter(item => item.lane === "main" && item.t >= sends[4]!);
-          return { pass: recap.some(item => item.type === "assistant_message" && /rounding/i.test(item.text ?? "")) &&
+          const reply = lastReply(recap, "main")?.text ?? "";
+          return { pass: /rounding/i.test(reply) && !/\bnot (?:a )?(?:currency )?rounding/i.test(reply) &&
             !recap.some(item => item.tool === "tot_act_as" && (item.input as { action?: string })?.action === "send") };
         },
       },
