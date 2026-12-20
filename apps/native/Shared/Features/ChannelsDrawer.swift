@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// The phone navigation uses native scrolling while its parent keeps
-/// the current chat, draft and keyboard scroll position mounted beneath this inset panel.
+/// the current chat, draft and keyboard scroll position mounted beneath this panel.
 struct ChannelsDrawer: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
@@ -18,7 +18,6 @@ struct ChannelsDrawer: View {
     let usage: () -> Void
     let terminals: () -> Void
     let chats: () -> Void
-    let review: () -> Void
     let personas: () -> Void
     let settings: () -> Void
     let openChannel: (TotStore.PhoneChannel) -> Void
@@ -44,30 +43,28 @@ struct ChannelsDrawer: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            List {
-                if offline {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small).accessibilityHidden(true)
-                        Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
-                            .font(.footnote)
-                            .accessibilityIdentifier("tot.channels.reconnecting")
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if offline {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small).accessibilityHidden(true)
+                            Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
+                                .font(.footnote)
+                                .accessibilityIdentifier("tot.channels.reconnecting")
+                        }
+                        .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(.secondary)
+                    if query.isEmpty {
+                        shortcuts
+                    }
+                    projects
+                    if query.isEmpty, !offline { activity }
                 }
-                if query.isEmpty {
-                    shortcuts
-                }
-                projects
-                if query.isEmpty, !offline { activity }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .background(theme.background)
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("tot.channels.projects")
-            .listSectionSpacing(8)
-            .contentMargins(.vertical, 4, for: .scrollContent)
-            .contentMargins(.horizontal, 10, for: .scrollContent)
             Divider().padding(.horizontal, 14)
             HStack(spacing: 4) {
                 TokenUsageView(openUsage: usage)
@@ -75,10 +72,11 @@ struct ChannelsDrawer: View {
                 utility("Terminals", symbol: "terminal", id: "terminals", action: terminals)
                 utility("Settings", symbol: "gearshape", id: "settings", action: settings)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
+            .padding(.leading, 22)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
         }
-        .background(theme.background)
+        .background { theme.background.ignoresSafeArea() }
         .sheet(isPresented: Binding(get: { projectEntry != nil }, set: { if !$0 { projectEntry = nil } }),
                onDismiss: {
             refreshedFolders = store.api?.projectFolders.rows
@@ -98,7 +96,6 @@ struct ChannelsDrawer: View {
         .alert("Couldn’t update pin", isPresented: Binding(get: { pinError != nil }, set: { if !$0 { pinError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(pinError ?? "") }
-        .clipShape(.rect(cornerRadius: 26))
         .shadow(color: .black.opacity(0.14), radius: 16, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.channels.drawer")
@@ -159,23 +156,19 @@ struct ChannelsDrawer: View {
             .frame(minHeight: 36)
             .background(theme.muted, in: .rect(cornerRadius: 11))
             .padding(.trailing, 4)
-            if store.connection?.scopes.contains("settings:write") == true {
-                utility("Add project", symbol: "plus", id: "add") { projectEntry = .add }
-                    .disabled(offline)
-            }
             utility("Close channels", symbol: "xmark", id: "close", action: close)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
+        .padding(.leading, 12)
+        .padding(.trailing, 12)
         .padding(.vertical, 6)
     }
 
     private var shortcuts: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 200 : 132), spacing: 4)], spacing: 0) {
+        VStack(spacing: 0) {
             destination("Tot chat", id: "main", selected: activeChannel == nil, action: main) {
-                CompanionView().frame(width: 22, height: 22)
+                CompanionView().frame(width: 20, height: 20)
             }
             destination("Personas", id: "personas", selected: personaSelected, unread: personaUnread, action: personas) {
                 Image(systemName: "person.2")
@@ -184,20 +177,15 @@ struct ChannelsDrawer: View {
                 destination("Chats", id: "chats", unread: unreadChats, action: chats) {
                     Image(systemName: "bubble.left.and.bubble.right")
                 }
-                destination("Review", id: "review", action: review) {
-                    Image(systemName: "checklist")
-                }
             }
         }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
     }
 
     private var availableTools: [(String, () -> Void)] {
         var tools = [("Tot chat", main), ("Personas", personas), ("Usage", usage),
                      ("Terminals", terminals), ("Settings", settings)]
         if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
-            tools += [("Chats", chats), ("Review", review)]
+            tools.append(("Chats", chats))
         }
         return tools
     }
@@ -218,8 +206,6 @@ struct ChannelsDrawer: View {
         let term = String(query.dropFirst(workersOnly || toolsOnly ? 1 : 0)).trimmingCharacters(in: .whitespaces)
         let channels = workersOnly || toolsOnly ? [] : store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders)
             .filter { term.isEmpty || $0.title.localizedStandardContains(term) }
-        let pinned = channels.filter(\.pinned)
-        let others = channels.filter { !$0.pinned }
         let workers = query.isEmpty || toolsOnly ? [] : store.searchableWorkers.filter {
             term.isEmpty || $0.title.localizedStandardContains(term) || $0.projectTitle?.localizedStandardContains(term) == true
         }
@@ -232,66 +218,119 @@ struct ChannelsDrawer: View {
             if tools.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
-                Section("Tools") {
-                    ForEach(tools, id: \.0) { tool in
-                        Button(tool.0, action: tool.1)
-                    }
+                groupLabel("Tools")
+                ForEach(tools, id: \.0) { tool in
+                    searchResult(tool.0, action: tool.1)
                 }
             }
         } else if channels.isEmpty && workers.isEmpty && people.isEmpty && messages.isEmpty && (!offline || !query.isEmpty) {
             if query.isEmpty {
+                projectsHeader(count: 0)
                 ContentUnavailableView("No projects yet", systemImage: "folder")
             } else if workersOnly || searched == query {
                 ContentUnavailableView.search(text: query)
                     .accessibilityIdentifier("tot.channels.no-results")
             }
         } else {
-            if !pinned.isEmpty {
-                Section("Pinned") { projectRows(pinned) }
-            }
-            if !others.isEmpty {
-                Section(isExpanded: query.isEmpty ? $projectsExpanded : .constant(true)) {
-                    projectRows(others)
-                } header: {
-                    HStack {
-                        Text("Projects")
-                        Spacer()
-                        Text(others.count, format: .number).monospacedDigit()
-                            .contentTransition(reduceMotion ? .identity : .numericText())
-                            .accessibilityIdentifier("tot.channels.project-count")
-                    }
-                }
+            if !channels.isEmpty {
+                if query.isEmpty { projectsHeader(count: channels.count) }
+                else { groupLabel("Projects") }
+                if !query.isEmpty || projectsExpanded { projectRows(channels) }
             }
             if !people.isEmpty {
-                Section("Personas") {
-                    ForEach(people) { person in
-                        Button(person.title) { openChannel(person) }
-                    }
+                groupLabel("Personas")
+                ForEach(people) { person in
+                    searchResult(person.title) { openChannel(person) }
                 }
             }
             if !workers.isEmpty {
-                Section("Workers") {
-                    ForEach(workers) { worker in
-                        Button { openWorker(worker) } label: {
-                            VStack(alignment: .leading) {
-                                Text(worker.title).lineLimit(2)
-                                Text([worker.projectTitle, worker.status.capitalized].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                groupLabel("Workers")
+                ForEach(workers) { worker in
+                    workRow(worker, status: worker.status.capitalized)
                 }
             }
             if !messages.isEmpty {
-                Section("Loaded Tot messages") {
-                    ForEach(messages) { match in
-                        Button { openMessage(match.id) } label: {
-                            Text(match.excerpt).lineLimit(3)
-                        }
-                    }
+                groupLabel("Loaded Tot messages")
+                ForEach(messages) { match in
+                    searchResult(match.excerpt) { openMessage(match.id) }
                 }
             }
         }
+    }
+
+    private func searchResult(_ text: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text).font(.subheadline).multilineTextAlignment(.leading)
+                .lineLimit(textSize.isAccessibilitySize ? nil : 3)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(theme.mutedForeground)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 34)
+            .padding(.top, 10)
+    }
+
+    private func disclosure(_ title: String, id: String, count: Int, expanded: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                expanded.wrappedValue.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).fontWeight(.semibold)
+                Spacer()
+                Text(count, format: .number).monospacedDigit()
+                    .accessibilityIdentifier("tot.channels." + id + "-count")
+                Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.forward")
+                    .font(.caption2.weight(.semibold)).frame(width: 14)
+            }
+            .font(.footnote)
+            .foregroundStyle(theme.mutedForeground)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+    }
+
+    private func projectsHeader(count: Int) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { projectsExpanded.toggle() }
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "folder").font(.callout).frame(width: 20)
+                    Text("Projects").font(.subheadline.weight(.medium))
+                    Spacer(minLength: 0)
+                    Text(count, format: .number).monospacedDigit()
+                        .accessibilityIdentifier("tot.channels.project-count")
+                    Image(systemName: projectsExpanded ? "chevron.down" : "chevron.forward")
+                        .font(.caption2.weight(.semibold)).frame(width: 12)
+                }
+                .font(.footnote)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44).contentShape(.rect)
+            }
+            .accessibilityValue(projectsExpanded ? "Expanded" : "Collapsed")
+            if store.connection?.scopes.contains("settings:write") == true {
+                utility("Add project", symbol: "plus", id: "add") { projectEntry = .add }
+                    .disabled(offline)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(theme.foreground)
+        .padding(.top, 4)
     }
 
     private func projectRows(_ channels: [TotStore.DrawerProjectChannel]) -> some View {
@@ -300,13 +339,11 @@ struct ChannelsDrawer: View {
             let unread = project.unread
             destination(project.title, id: "project." + project.id,
                         selected: route != nil && activeChannel == route?.id,
-                        unread: unread, working: project.working, action: {
+                        unread: unread, working: project.working, pinned: project.pinned, action: {
                 if let route { openChannel(route) } else { projectEntry = .settings(project.id) }
             }) {
-                ProjectIconView(projectId: project.id, size: 22, name: project.title)
+                ProjectIconView(projectId: project.id, size: 20, name: project.title)
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
             .contextMenu {
                 if let route {
                     Button("Open chat", systemImage: "bubble.left") { openChannel(route) }
@@ -356,7 +393,8 @@ struct ChannelsDrawer: View {
                 !ongoing.contains($0.id) && ["completed", "done", "finished", "failed", "cancelled", "interrupted", "stopped"].contains($0.status)
             }
             if !running.isEmpty || !extra.isEmpty {
-                Section("Running tasks (\(running.count + extra.count))", isExpanded: $runningExpanded) {
+                disclosure("Running tasks", id: "running", count: running.count + extra.count, expanded: $runningExpanded)
+                if runningExpanded {
                     ForEach(running, id: \.0.id) { reference, worker in
                         workRow(reference, status: worker.snooze?.detail ?? worker.statusLabel,
                                 started: worker.timing?.endMs == nil ? worker.timing?.startMs : nil,
@@ -380,7 +418,8 @@ struct ChannelsDrawer: View {
                 }
             }
             if !finished.isEmpty {
-                Section("Finished (\(finished.count))", isExpanded: $finishedExpanded) {
+                disclosure("Finished", id: "finished", count: finished.count, expanded: $finishedExpanded)
+                if finishedExpanded {
                     ForEach(finished) { worker in
                         workRow(worker, status: worker.status.capitalized, finished: true)
                     }
@@ -413,26 +452,35 @@ struct ChannelsDrawer: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
     }
 
     private func destination<Icon: View>(_ title: String, id: String, selected: Bool = false,
-                                        unread: Bool = false, working: Bool = false,
+                                        unread: Bool = false, working: Bool = false, pinned: Bool = false,
                                         action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                icon().font(.body).frame(width: 22).accessibilityHidden(true)
+                icon().font(.callout).frame(width: 20).accessibilityHidden(true)
                 Text(title).font(.subheadline.weight(selected ? .semibold : .regular))
                     .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 Spacer(minLength: 0)
                 if working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                 if unread { UnreadIndicator() }
+                if pinned {
+                    Image(systemName: "pin.fill").font(.caption2).frame(width: 24)
+                        .foregroundStyle(theme.mutedForeground).accessibilityLabel("Pinned")
+                }
             }
-            .foregroundStyle(selected ? Color.accentColor : theme.foreground)
+            .foregroundStyle(selected ? theme.foreground : theme.foreground.opacity(0.82))
             .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 10))
+            .frame(minHeight: textSize.isAccessibilitySize ? 48 : 40)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(theme.foreground.opacity(0.065))
+                        .strokeBorder(theme.foreground.opacity(0.09), lineWidth: 0.5)
+                        .padding(.vertical, 2)
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -453,7 +501,7 @@ struct ChannelsDrawer: View {
 
 struct UnreadIndicator: View {
     var body: some View {
-        Circle().fill(Color.accentColor).frame(width: 9, height: 9).accessibilityLabel("Unread")
+        Circle().fill(Color.accentColor).frame(width: 7, height: 7).accessibilityLabel("Unread")
     }
 }
 

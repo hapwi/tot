@@ -350,7 +350,7 @@ struct TokenUsageView: View {
     private func trend(_ period: TokenUsage.Period) -> some View {
         Chart(period.trend, id: \.day) { day in
             BarMark(x: .value("Date", day.day), y: .value("Tokens", day.tokens))
-                .foregroundStyle(Color.accentColor).cornerRadius(2)
+                .foregroundStyle(openUsage == nil ? Color.accentColor : Color.primary.opacity(0.6)).cornerRadius(2)
         }
         .chartXAxis(.hidden).chartYAxis(.hidden)
     }

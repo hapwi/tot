@@ -39,90 +39,119 @@ struct PhonePullRequest: Decodable, Sendable, Identifiable {
     var subtitle: String { "\(project.title ?? ref.repository) #\(ref.number)" }
 }
 
-struct NativeReview: View {
-    private struct Queue: Decodable, Sendable {
-        struct Problem: Decodable, Sendable { let title, message: String }
-        let items: [PhonePullRequest]
-        let errors: [Problem]
-    }
-    private enum Filter: String, CaseIterable {
-        case review = "To review", changes = "Sent back", merging = "Merging", done = "Done"
-        var statuses: [String] {
-            switch self {
-            case .review: ["needs-review", "updated"]
-            case .changes: ["changes-requested"]
-            case .merging: ["merging"]
-            case .done: ["closed", "merged"]
-            }
+struct ChatPullEvent: Decodable, Identifiable, Equatable, Sendable {
+    let key, projectTitle, title, state, createdAt: String
+    let ref: PhonePullRequest.Reference
+    var id: String { key }
+    var label: String {
+        switch state {
+        case "merged": "Merged"
+        case "closed": "Closed"
+        case "draft": "Draft"
+        default: "Opened"
         }
     }
-    let api: BackendClient
+    var color: Color {
+        switch state {
+        case "merged": .purple
+        case "closed": .red
+        case "draft": .secondary
+        default: .green
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var chatPullEvents: [ChatPullEvent] = []
+}
+
+struct ChatPullFeed: ViewModifier {
+    private struct Queue: Decodable, Sendable { let pullEvents: [ChatPullEvent]? }
+    @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
-    @State private var filter = Filter.review
-    @State private var queue: Queue?
-    @State private var error: String?
+    @State private var events: [ChatPullEvent] = []
+    @State private var owner: String?
+
+    func body(content: Content) -> some View {
+        let api = store.phase == "Connected" && !store.restoredSnapshot ? store.api : nil
+        let id = api.map(ObjectIdentifier.init)
+        content.environment(\.chatPullEvents, owner == api?.record.deviceId ? events : [])
+            .task(id: scene == .active ? id : nil) {
+                guard scene == .active, let api, api.record.scopes.contains("read") else { return }
+                while !Task.isCancelled {
+                    if let queue: Queue = try? await api.postResult("/api/review", ["action": "list"]),
+                       !Task.isCancelled, store.api === api {
+                        let next = (queue.pullEvents ?? []).sorted { ($0.createdAt, $0.key) < ($1.createdAt, $1.key) }
+                        if events != next { events = next }
+                        owner = api.record.deviceId
+                    }
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                }
+            }
+    }
+}
+
+struct ChatPullPlacement {
+    private(set) var before: [String: [ChatPullEvent]] = [:]
+    private(set) var trailing: [ChatPullEvent] = []
+
+    init<Rows: Collection>(_ events: [ChatPullEvent], rows: Rows, hasEarlier: Bool,
+                           timestamp: (Rows.Element) -> String?) where Rows.Element: Identifiable, Rows.Element.ID == String {
+        guard !events.isEmpty else { return }
+        var index = events.startIndex
+        var first = true
+        for row in rows {
+            guard let time = timestamp(row), let date = NativeTimestampParser.parse(time) else { continue }
+            while index < events.endIndex {
+                let event = events[index]
+                guard let opened = NativeTimestampParser.parse(event.createdAt) else { index += 1; continue }
+                if opened >= date { break }
+                if !first || !hasEarlier { before[row.id, default: []].append(event) }
+                index += 1
+            }
+            first = false
+            if index == events.endIndex { return }
+        }
+        if !first || !hasEarlier { trailing = Array(events[index...]) }
+    }
+}
+
+struct ChatPullRows: View {
+    let events: [ChatPullEvent]
+    @Environment(TotStore.self) private var store
+    @State private var selected: ChatPullEvent?
 
     var body: some View {
-        let visible = queue?.items.filter { filter.statuses.contains($0.status) } ?? []
-        List {
-            if let error { Text(error).foregroundStyle(.secondary) }
-            if let queue {
-                ForEach(queue.errors.indices, id: \.self) { index in
-                    Text("\(queue.errors[index].title) · \(queue.errors[index].message)").foregroundStyle(.secondary)
-                }
-                if visible.isEmpty {
-                    ContentUnavailableView("No pull requests here", systemImage: "checkmark.circle")
-                }
-            }
-            ForEach(visible) { item in
-                NavigationLink(value: item.ref) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary)
-                        Text(item.title).font(.headline)
-                        HStack {
-                            Text(item.status.replacingOccurrences(of: "-", with: " ").capitalized)
-                            if item.checks.total > 0 {
-                                Label("\(item.checks.passed)/\(item.checks.total)", systemImage: item.checks.failed > 0 ? "exclamationmark.circle" : "checkmark.circle")
-                            }
-                            if let proofs = item.proofCount, proofs > 0 { Label("\(proofs)", systemImage: "paperclip") }
-                        }.font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical, 4)
-                }
-            }
-        }
-        .overlay { if queue == nil && error == nil { ProgressView() } }
-        .navigationTitle("Review")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu(filter.rawValue, systemImage: "line.3.horizontal.decrease") {
-                    Picker("Status", selection: $filter) {
-                        ForEach(Filter.allCases, id: \.self) { option in
-                            let count = queue?.items.filter { option.statuses.contains($0.status) }.count ?? 0
-                            Text("\(option.rawValue) (\(count))").tag(option)
+        if !events.isEmpty {
+            VStack(spacing: 4) {
+                ForEach(events) { event in
+                    Button { selected = event } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: event.state == "merged" ? "arrow.triangle.merge" : "arrow.triangle.branch")
+                                .foregroundStyle(event.color)
+                            Text(event.label).foregroundStyle(event.color)
+                            Text(verbatim: "\(event.projectTitle) #\(event.ref.number)").fontWeight(.medium)
+                            Text(event.title).foregroundStyle(.secondary).layoutPriority(-1)
+                            Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(.secondary)
                         }
+                        .font(.caption).lineLimit(1)
+                        .padding(8).background(event.color.opacity(0.09), in: .rect(cornerRadius: 7))
+                        .frame(minHeight: 44).contentShape(.rect)
                     }
-                }.labelStyle(.titleAndIcon)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(event.label) pull request \(event.projectTitle) #\(String(event.ref.number)), \(event.title)")
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .sheet(item: $selected) { event in
+                if let api = store.api {
+                    NavigationStack {
+                        ReviewDetail(api: api, ref: event.ref)
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { selected = nil } } }
+                    }
+                }
             }
         }
-        .navigationDestination(for: PhonePullRequest.Reference.self) { ref in
-            ReviewDetail(api: api, ref: ref)
-        }
-        .refreshable { await refresh() }
-        .task(id: scene) {
-            guard scene == .active else { return }
-            while !Task.isCancelled {
-                await refresh()
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            }
-        }
-    }
-
-    private func refresh() async {
-        do {
-            let result: Queue = try await api.postResult("/api/review", ["action":"list"])
-            guard !Task.isCancelled else { return }
-            queue = result
-            error = nil
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }

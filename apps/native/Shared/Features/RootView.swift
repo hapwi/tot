@@ -59,14 +59,14 @@ struct RootView: View {
                 .accessibilityHidden(channelsPresented || callExpanded)
                 .allowsHitTesting(!channelsPresented && !callExpanded)
             if channelsPresented {
-                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: min(344, surfaceWidth - 44))
+                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: min(330, surfaceWidth - 44))
                     .ignoresSafeArea()
                     .onTapGesture { closeChannels() }
                     .accessibilityHidden(true)
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     .zIndex(1)
                 GeometryReader { proxy in
-                    let width = min(344, proxy.size.width - 44)
+                    let width = min(330, proxy.size.width - 44)
                     ChannelsDrawer(
                         close: { closeChannels() },
                         drag: { distance in
@@ -86,7 +86,6 @@ struct RootView: View {
                         usage: { navigateFromChannels { section = .limits } },
                         terminals: { navigateFromChannels { section = .terminals } },
                         chats: { navigateFromChannels { section = .chats } },
-                        review: { navigateFromChannels { section = .review } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
                         settings: { navigateFromChannels { section = .settings } },
                         openChannel: { channel in
@@ -99,8 +98,6 @@ struct RootView: View {
                         openingFolders: channelsOpeningFolders
                     )
                     .frame(width: width)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .leading)
                     .modifier(DrawerOffset(distance: $drawerDrag, open: channelsOpen, width: width))
@@ -115,6 +112,7 @@ struct RootView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
         .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded(handleChannelSwipe))
         .modifier(CompanionActivity())
+        .modifier(ChatPullFeed())
         .overlay {
             if callExpanded {
                 LiveVoiceCallScreen(voice: voice, startedAt: callStarted, motion: callMotion,
@@ -477,14 +475,15 @@ struct RootView: View {
             .environment(\.openProjectChat, selectPhoneChannel)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(theme.background, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .toolbar {
                 // Principal centers on the screen, not between the leading and trailing items.
                 ToolbarItem(placement: .principal) {
-                    // Draw a slightly larger orb a little lower, inside the original 52pt toolbar footprint.
                     ZStack {
-                        CompanionView(motionPaused: voice.active).frame(width: 56, height: 56)
+                        CompanionView(motionPaused: voice.active).frame(width: 42, height: 42)
                             .opacity(voice.active ? 0 : 1)
-                        LiveVoiceOrb(phase: voice.phase, size: 60, motionPaused: callExpanded || !voice.active)
+                        LiveVoiceOrb(phase: voice.phase, size: 44, motionPaused: callExpanded || !voice.active)
                             .opacity(voice.active ? 1 : 0)
                     }
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: voice.active)
@@ -498,7 +497,6 @@ struct RootView: View {
                                     .allowsHitTesting(false)
                             }
                         }
-                        .offset(y: 5)
                         .contentShape(.rect)
                         // Absorb taps over the decoration before they reach the transcript behind the bar.
                         .onTapGesture { }
@@ -604,10 +602,9 @@ struct RootView: View {
     @ContentBuilder
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
-        case .chats, .review:
+        case .chats:
             if let connection = store.connection, RuneWorkspaceView.canOpen(connection), let api = store.api {
-                if selected == .chats { NativeChats(api: api) }
-                else { NativeReview(api: api) }
+                NativeChats(api: api)
             } else {
                 ContentUnavailableView("Reconnect to Tot", systemImage: "network.slash")
             }
@@ -629,7 +626,10 @@ private struct DrawerBackdrop: View {
     let width: CGFloat
 
     var body: some View {
-        Color.black.opacity(open ? 0.22 * max(0, 1 - distance / max(1, width)) : 0)
+        Rectangle()
+            .fill(.regularMaterial)
+            .overlay(Color.black.opacity(0.26))
+            .opacity(open ? max(0, 1 - distance / max(1, width)) : 0)
     }
 }
 

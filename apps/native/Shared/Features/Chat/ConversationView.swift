@@ -11,6 +11,7 @@ struct ConversationView: View {
     @State private var returnedAt = Date()
     @State private var sendMotion = MessageSendTransitionCoordinator()
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.chatPullEvents) private var pullEvents
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
@@ -118,9 +119,16 @@ struct ConversationView: View {
             let start = firstDisplayedID.flatMap { id in allRows.firstIndex { $0.id == id } }
                 ?? max(0, allRows.count - TranscriptEnd.historyBatch)
             let rows = allRows[start...]
+            let pulls = ChatPullPlacement(pullEvents, rows: rows, hasEarlier: start > 0 || store.hasOlder) { row in
+                switch row {
+                case .user(let message), .agent(let message), .workerResult(let message): message.created_at
+                case .response(_, let messages), .routine(_, let messages): messages.first?.created_at
+                default: nil
+                }
+            }
             let historyReady = rows.isEmpty || (tail.landed && !preparingReadingPosition)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
-                                    followsLatest: tail.following && !userScrolling) {
+                                    followsLatest: tail.following && !userScrolling, showsTopScrollEdge: true) {
                 VStack(spacing: 0) {
                     history(firstRow: rows.first?.id, start: start)
                     // An empty saved copy is not an empty conversation; keep loading visible until
@@ -148,8 +156,10 @@ struct ConversationView: View {
                     // Measure the current page at its real height. Estimated heights in a long
                     // lazy transcript can leave the viewport below its last rendered message.
                     ForEach(rows) { row in
+                        ChatPullRows(events: pulls.before[row.id] ?? [])
                         transcriptRow(row, isLatest: row.id == rows.last?.id).transition(.identity)
                     }
+                    ChatPullRows(events: pulls.trailing)
                     Color.clear.frame(height: TranscriptEnd.trailingSpace + (rows.isEmpty ? 0 : rowSpacing)).accessibilityHidden(true)
                 }
             }
@@ -162,6 +172,10 @@ struct ConversationView: View {
             .animation(nil, value: historyReady)
             .overlay {
                 if !historyReady { ProgressView().accessibilityLabel("Loading conversation") }
+            }
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [theme.background, theme.background.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 14).allowsHitTesting(false)
             }
             .accessibilityIdentifier("tot.transcript")
             #if DEBUG
