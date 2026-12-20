@@ -913,14 +913,14 @@ struct DemoJob {
 const DEMO_JOBS: [DemoJob; 8] = [
     DemoJob { project: "Juniper Notes", title: "Offline sync", phase: 1, hold: None,
         steps: ["Reproduce the missing edits", "Merge changes from both devices", "Verify the offline edits survived"] },
-    DemoJob { project: "Atlas", title: "CSV import", phase: 2, hold: None,
+    DemoJob { project: "Atlas", title: "CSV import", phase: 0, hold: None,
         steps: ["Read 120 sample rows", "Skip duplicate addresses", "Check all 24 import cases"] },
     DemoJob { project: "Relay", title: "Notification copy", phase: 1, hold: Some("Needs you"),
         steps: ["Draft two notification styles", "Choose short or detailed alerts", "Apply the chosen wording"] },
-    DemoJob { project: "Orbit", title: "Map rendering", phase: 0, hold: None,
+    DemoJob { project: "Atlas", title: "Map rendering", phase: 0, hold: None,
         steps: ["Measure the first frame", "Cache the visible tiles", "Check scrolling at 60 fps"] },
-    DemoJob { project: "Atlas", title: "Search index", phase: 0, hold: Some("Queued"),
-        steps: ["Wait for the CSV import", "Index imported places", "Compare the search results"] },
+    DemoJob { project: "Atlas", title: "Search index", phase: 0, hold: None,
+        steps: ["Read the sample places", "Index place names", "Compare the search results"] },
     DemoJob { project: "Juniper Notes", title: "Editor shortcuts", phase: 1, hold: Some("Paused"),
         steps: ["List conflicting shortcuts", "Resume to remap the shortcuts", "Test on Mac and Linux"] },
     DemoJob { project: "Relay", title: "Delivery retries", phase: 3, hold: None,
@@ -1014,7 +1014,7 @@ fn demo_state(s: &State, i: usize) -> (usize, &'static str) {
     let job = &DEMO_JOBS[i];
     if let Some(&(phase, status)) = s.demo_overrides.get(&i) { return (phase, status); }
     let phase = if job.hold.is_some() { job.phase } else {
-        (job.phase + (s.preview_step + i % 2) / 2).min(if i == 0 || i == 3 { 2 } else { 3 })
+        (job.phase + (s.preview_step + i % 2) / 2).min(if matches!(i, 0 | 1 | 3 | 4) { 2 } else { 3 })
     };
     (phase, job.hold.unwrap_or(if phase == 3 { "Finished" } else { "Working" }))
 }

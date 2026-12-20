@@ -123,6 +123,8 @@ struct Assignment {
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledWorker {
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
     pub thread_id: String,
     pub title: String,
     pub status: Option<String>,
@@ -171,6 +173,8 @@ pub struct Worker {
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
     pub timing: Option<Timing>,
     pub active_run_id: Option<String>,
     pub run_id: Option<String>,
@@ -379,6 +383,10 @@ impl Channel {
                     }
                     if worker.run.active_subagent_count.is_none() {
                         worker.run.active_subagent_count = existing.run.active_subagent_count;
+                    }
+                    if worker.run.branch.is_none() && worker.run.worktree.is_none() {
+                        worker.run.branch.clone_from(&existing.run.branch);
+                        worker.run.worktree.clone_from(&existing.run.worktree);
                     }
                     worker.job = existing.job.clone();
                     worker.preview = existing.preview.clone();

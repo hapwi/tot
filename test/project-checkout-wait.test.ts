@@ -110,6 +110,17 @@ function fixture(t: TestContext) {
   };
 }
 
+test("Activity retains the branch and short worktree name after a thread finishes", t => {
+  const f = fixture(t);
+  const row = { ...f.readWorker(), branch: "feat/import", worktreePath: "/tmp/checkouts/import-1" } as Parameters<typeof workspaceWorkerState>[1];
+  const run = workspaceWorkerState(f.chat.store, row)!.run;
+  const finished = settledWorkerShell(row, f.chat.store, run);
+  for (const state of [run, finished]) {
+    assert.equal(state?.branch, "feat/import");
+    assert.equal(state?.worktree, "import-1");
+  }
+});
+
 test("the same worker is snoozed until handback, then starts once across lost response and restart", async t => {
   const f = fixture(t);
   const waits = f.start();

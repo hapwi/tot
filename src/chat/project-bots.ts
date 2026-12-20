@@ -74,6 +74,15 @@ export function recentProjectRuns(
     }));
 }
 
+// Only send the display name of the checkout to Activity, never its absolute path.
+function workerCheckout(thread: ShellThread) {
+  const worktree = thread.worktreePath?.split(/[\\/]/u).filter(Boolean).at(-1);
+  return {
+    ...(thread.branch ? { branch: thread.branch } : {}),
+    ...(worktree ? { worktree } : {}),
+  };
+}
+
 export function settledWorkerShell(
   thread: ShellThread,
   store?: Pick<Store, "get">,
@@ -90,6 +99,7 @@ export function settledWorkerShell(
     projectId: thread.projectId,
     parentThreadId: thread.lineage.parentThreadId,
     title: thread.title || "Worker thread",
+    ...workerCheckout(thread),
     settledAt: thread.settledAt ?? thread.updatedAt,
     ...workerTiming("closed", thread.latestRunStartedAt, thread.latestRunCompletedAt),
     settled,
@@ -219,6 +229,7 @@ function workspaceWorkerRun(
     ? selected.options : undefined, provider?.models?.find((candidate) => candidate.id === model));
   const reasoningLabel = reasoning?.effort && reasoning.label;
   return {
+    ...workerCheckout(thread),
     status, title: thread.title?.slice(0, 200), activeRunId,
     startedAt: closed ? null : thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
     ...workerTiming(nativeStatus,

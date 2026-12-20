@@ -143,7 +143,7 @@ function replyRun(runs: Run[], messageId: string, observedId?: string | null) {
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
-type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel" | "snooze"> & {
+type LiveProjectWorker = Pick<WorkspaceWorker["run"], "branch" | "worktree" | "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel" | "snooze"> & {
   threadId: string;
   parentThreadId: string;
   activeSubagentCount?: number;
@@ -542,7 +542,7 @@ export class PersonaThreads {
       .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
         !this.main.store.get(`dismissed-worker:${environmentId}:${worker.threadId}`))
       .sort((a, b) => b.settledAt.localeCompare(a.settledAt) || a.threadId.localeCompare(b.threadId))
-      .map(({ threadId, title, model, status, driverKind, reasoningLabel, settled, timing }) => ({ threadId, title, model, status, driverKind, reasoningLabel, settled, timing }));
+      .map(({ threadId, title, model, status, driverKind, reasoningLabel, branch, worktree, settled, timing }) => ({ threadId, title, model, status, driverKind, reasoningLabel, branch, worktree, settled, timing }));
   }
 
   projectReplyId(threadId: string) {
@@ -1690,6 +1690,8 @@ export class PersonaThreads {
       ...(typeof run.model === "string" && run.model ? { model: run.model } : {}),
       ...(run.reasoningLabel ? { reasoningLabel: run.reasoningLabel } : {}),
       ...(run.timing ? { timing: run.timing } : {}),
+      ...(run.branch ? { branch: run.branch } : {}),
+      ...(run.worktree ? { worktree: run.worktree } : {}),
       status,
       ...(attention ? { attention } : {}),
       ...(paused ? { paused } : {}),

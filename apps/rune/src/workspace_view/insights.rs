@@ -382,6 +382,8 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
 }
 
 struct Lane<'a> {
+    branch: Option<&'a str>,
+    worktree: Option<&'a str>,
     project: &'a str,
     id: &'a str,
     thread: String,
@@ -454,17 +456,36 @@ fn lanes(s: &State, now: u64) -> Vec<Lane<'_>> {
             .enumerate()
             .map(|(i, job)| {
                 let status = demo_state(s, i).1;
+                let (driver, model) = match i {
+                    3 => ("antigravity", "gemini-4-neon"),
+                    4 => ("grok", "grok-4.7"),
+                    1 => ("codex", "gpt-6.1-terra"),
+                    _ => ("codex", "gpt-6-astra"),
+                };
                 let initial = [260, 158, 185, 115, 62, 285, 256, 202][i] * 1000;
                 let age = initial + s.insights.tick.saturating_sub(s.insights.demo_started.unwrap_or(0)) * 1000;
                 Lane {
+                    branch: Some(
+                        [
+                            "fix/offline-sync",
+                            "feat/csv-import",
+                            "copy/alerts",
+                            "perf/map-tiles",
+                            "feat/search",
+                            "feat/shortcuts",
+                            "fix/retries",
+                            "theme/night",
+                        ][i],
+                    ),
+                    worktree: Some(job.title),
                     project: job.project,
                     id: "",
                     thread: i.to_string(),
                     title: job.title.into(),
                     status,
                     preview: Some(job.steps[demo_state(s, i).0.min(2)]),
-                    driver: Some("codex"),
-                    model: Some(if i % 2 == 0 { "gpt-6.1-terra" } else { "gpt-6-astra" }),
+                    driver: Some(driver),
+                    model: Some(model),
                     start: Some(now.saturating_sub(age)),
                     end: (status == "Finished").then(|| now.saturating_sub(age - initial * 2 / 3)),
                 }
@@ -474,8 +495,14 @@ fn lanes(s: &State, now: u64) -> Vec<Lane<'_>> {
     let mut list = Vec::new();
     for p in &s.catalog.project_bots {
         for (w, status) in TeamRoster::new(s, p).workers {
-            let Some(status) = status.filter(|x| *x != "Snoozed") else { continue };
+            let status = match status {
+                Some("Snoozed") if w.run.snooze.as_ref().is_some_and(|wait| wait.kind == "checkout") => "Checkout wait",
+                Some("Snoozed") | None => continue,
+                Some(status) => status,
+            };
             list.push(Lane {
+                branch: w.run.branch.as_deref(),
+                worktree: w.run.worktree.as_deref(),
                 project: &p.name,
                 id: &p.id,
                 thread: w.thread_id.clone(),
@@ -485,7 +512,7 @@ fn lanes(s: &State, now: u64) -> Vec<Lane<'_>> {
                 driver: w.run.driver_kind.as_deref(),
                 model: w.run.model.as_deref(),
                 start: w.run.timing.as_ref().map(|t| t.start_ms),
-                end: w.run.timing.as_ref().and_then(|t| t.end_ms),
+                end: if status == "Checkout wait" { None } else { w.run.timing.as_ref().and_then(|t| t.end_ms) },
             });
         }
         for w in p.settled_workers() {
@@ -494,6 +521,8 @@ fn lanes(s: &State, now: u64) -> Vec<Lane<'_>> {
                 continue;
             }
             list.push(Lane {
+                branch: w.branch.as_deref(),
+                worktree: w.worktree.as_deref(),
                 project: &p.name,
                 id: &p.id,
                 thread: w.thread_id.clone(),
@@ -518,6 +547,8 @@ fn child_lanes<'a>(s: &'a State, lane: &Lane<'a>) -> Vec<Lane<'a>> {
             .enumerate()
             .map(|(i, title)| Lane {
                 id: "",
+                branch: None,
+                worktree: None,
                 project: lane.project,
                 thread: format!("demo-helper-{i}"),
                 title: title.into(),
@@ -546,6 +577,8 @@ fn child_lanes<'a>(s: &'a State, lane: &Lane<'a>) -> Vec<Lane<'a>> {
             };
             Lane {
                 id: lane.id,
+                branch: None,
+                worktree: None,
                 project: lane.project,
                 thread: child.thread_id.clone(),
                 title: child.task_title(),
@@ -578,6 +611,7 @@ fn tracks<'a>(s: &'a State, mut list: Vec<Lane<'a>>, origin: u64, end: u64) -> V
             && row.parent.is_none()
             && let Some(last) = row.tasks.last()
             && (last.id, last.project) == (lane.id, lane.project)
+            && (last.branch, last.worktree) == (lane.branch, lane.worktree)
             && last.end.zip(lane.start).is_some_and(|(end, start)| end <= start)
         {
             row.tasks.push(lane);
@@ -591,6 +625,20 @@ fn tracks<'a>(s: &'a State, mut list: Vec<Lane<'a>>, origin: u64, end: u64) -> V
 }
 
 const ROW: f32 = 52.;
+const GROUP: f32 = 34.;
+
+fn projects<'a, 'b>(rows: &'a [Track<'b>]) -> impl Iterator<Item = (&'a [Track<'b>], usize, bool)> {
+    rows.chunk_by(|a, b| {
+        let (a, b) = (&a.tasks[0], &b.tasks[0]);
+        (a.id, a.project) == (b.id, b.project)
+    })
+    .map(|group| {
+        let roots = group.iter().filter(|t| t.parent.is_none());
+        let grouped = roots.clone().count() > 1 || group[0].tasks[0].worktree.is_some();
+        let count = roots.map(|track| track.tasks.len()).sum();
+        (group, count, grouped)
+    })
+}
 #[derive(Clone, Copy)]
 struct LaneWindow {
     end: u64,
@@ -618,7 +666,7 @@ fn time_ago(ms: u64) -> String {
 fn chart(s: &State, c: &Colors, rows: &[Track], width: f32, view: LaneWindow, viewport: f32) -> El {
     let LaneWindow { end: now, latest, earliest, span: window, clock } = view;
     let live = now == clock;
-    let left = (width * 0.29).clamp(144., 190.);
+    let left = (width * 0.31).clamp(144., 218.);
     let plot = width - left;
     let steps = if plot < 440. {
         3
@@ -662,35 +710,86 @@ fn chart(s: &State, c: &Colors, rows: &[Track], width: f32, view: LaneWindow, vi
     );
     let mut body = col().w(width);
     let motion = s.activity.motion_allowed(s.surfaces.motion_enabled());
-    for (index, track) in rows.iter().enumerate() {
+    let tracks = projects(rows).flat_map(|(group, count, grouped)| {
+        group.iter().enumerate().map(move |(i, track)| (track, grouped, i == 0, count))
+    });
+    for (index, (track, grouped, first, count)) in tracks.enumerate() {
+        let project = &track.tasks[0];
+        if grouped && first {
+            body = body.child(
+                row()
+                    .w_full()
+                    .h(GROUP)
+                    .gap(8.)
+                    .items_center()
+                    .child(project_mark(s, project.id, project.project, 21., c))
+                    .child(label(project.project, NAV, c.text).shrink().min_w(0.).truncate())
+                    .child(label(&format!("{count} thread{}", if count == 1 { "" } else { "s" }), META, c.muted))
+                    .child(el().grow(1.).h(1.).fill(c.edge_soft)),
+            );
+        }
         let latest = track.tasks.last().unwrap();
         let sub = track.parent.is_some();
-        let name = if sub { "Subagent" } else { latest.project };
+        let name = if sub {
+            "Subagent"
+        } else if grouped {
+            latest.branch.or(latest.worktree).unwrap_or(&latest.title)
+        } else {
+            latest.project
+        };
+        let detail = match (latest.branch, latest.worktree) {
+            (Some(branch), Some(tree)) => format!("{branch} · Worktree {tree}"),
+            (_, Some(tree)) => format!("Worktree {tree}"),
+            (Some(branch), _) => format!("{branch} · Project folder"),
+            _ => latest.title.clone(),
+        };
         let mut identity =
             row().w_full().items_center().gap(5.).child(label(name, NAV, c.text).min_w(0.).shrink().truncate());
-        if !latest.running() {
+        if !latest.running() && !(grouped && latest.status == "Finished") {
             let text = if latest.status == "Finished" { "Idle" } else { latest.status };
             let tone = if text == "Idle" { c.secondary } else { latest.tint(c) };
             identity = identity.child(label(text, BADGE, tone).px(5.).py(2.).radius(4.).fill(tone.alpha(0.10)));
         }
-        let mut line = row().key(format!("track-{}", track.tasks[0].thread)).w(width).h(ROW).items_center().child(
-            row()
-                .w(left)
-                .pr(12.)
-                .gap(9.)
-                .items_center()
-                .child(if sub {
-                    el().size(25., 25.).center().radius(7.).border(1., c.edge).child(glyph(&LANES, 14., sky))
-                } else {
-                    project_mark(s, latest.id, latest.project, 25., c)
-                })
-                .child(col().grow(1.).min_w(0.).gap(3.).child(identity).child(worker_model_line(
-                    s,
-                    latest.driver,
-                    latest.model,
-                    c,
-                ))),
-        );
+        let info = row()
+            .pl(if sub {
+                24.
+            } else if grouped {
+                5.
+            } else {
+                0.
+            })
+            .w(left)
+            .pr(12.)
+            .gap(9.)
+            .items_center()
+            .child(if sub {
+                el().size(25., 25.).center().radius(7.).border(1., c.edge).child(glyph(&LANES, 14., sky))
+            } else if grouped {
+                el().size(16., 20.).center().child(glyph(
+                    if latest.worktree.is_some() { &crate::hugeicons::GIT_BRANCH } else { &crate::hugeicons::FOLDER },
+                    15.,
+                    if latest.running() { sky } else { c.muted },
+                ))
+            } else {
+                project_mark(s, latest.id, latest.project, 25., c)
+            })
+            .child(col().grow(1.).min_w(0.).gap(3.).child(identity).child(worker_model_line(
+                s,
+                latest.driver,
+                latest.model,
+                c,
+            )))
+            .help(detail);
+        let info = if grouped && !sub && !latest.id.is_empty() {
+            let page = Page::Worker { project: latest.id.to_owned(), thread: latest.thread.clone() };
+            info.cursor(Cursor::Pointer)
+                .radius(6.)
+                .hover_fill(c.edge_soft)
+                .on_press(move |s: &mut State| s.open(page.clone()))
+        } else {
+            info
+        };
+        let mut line = row().key(format!("track-{}", track.tasks[0].thread)).w(width).h(ROW).items_center().child(info);
         for i in 1..steps {
             line = line.child(
                 el().size(1., ROW)
@@ -699,7 +798,7 @@ fn chart(s: &State, c: &Colors, rows: &[Track], width: f32, view: LaneWindow, vi
                     .absolute(left + plot * i as f32 / steps as f32, 0.),
             );
         }
-        if index + 1 == rows.len() || rows[index + 1].tasks[0].project != latest.project {
+        if !grouped && (index + 1 == rows.len() || rows[index + 1].tasks[0].project != latest.project) {
             line = line.child(el().absolute(left, ROW - 1.).size(plot, 1.).fill(c.edge_soft));
         }
         if let Some(parent) = track.parent
@@ -838,7 +937,7 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
     let viewport = if browsing {
         s.insights.history_height.min((size.1 - 174.).max(65.))
     } else {
-        (rows.len() as f32 * ROW).max(108.).min((size.1 - 174.).max(65.))
+        (rows.len() as f32 * ROW + projects(&rows).filter(|(_, _, grouped)| *grouped).count() as f32 * GROUP).max(108.).min((size.1 - 174.).max(65.))
     };
     let all = rows.iter().flat_map(|row| row.tasks.iter());
     let running = all.clone().filter(|l| l.running()).count();
