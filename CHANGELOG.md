@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Select a pinned usage meter on desktop to see just that account’s limits and reset times. Disabled and hidden providers no longer appear in the top bar.
+
 - Tot keeps clean, idle primary checkouts in sync with the remote default branch, including changes merged by teammates. It rechecks running shared previews and retries blocked updates in the background.
 
 - On iPhone, find loaded messages from the project or persona title menu or the search button in Tot chat and worker threads. Channels now follows your swipe as you close it. Switching chats skips the extra slide, and live replies can arrive while worker controls refresh.

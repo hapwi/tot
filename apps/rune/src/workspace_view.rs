@@ -1404,9 +1404,10 @@ fn work_area_toggle(s: &State, c: &Colors) -> El {
 const PIN_H: f32 = 30.;
 const PIN_W: f32 = 60.;
 
-fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
+fn pinned_usage(s: &State, c: &Colors, x: f32, top: f32, size: (f32, f32)) -> Option<(El, f32, Option<El>)> {
     let meters = s.surfaces.pinned_usage_meters();
     if meters.is_empty() { return None; }
+    let mut popup = None;
     const TRACK: f32 = 44.;
     let count = meters.len() as f32;
     let width = count * PIN_W + (count - 1.) + 6.;
@@ -1426,14 +1427,27 @@ fn pinned_usage(s: &State, c: &Colors) -> Option<(El, f32)> {
             .children(crate::desktop_surfaces::ui::provider_brand_mark(provider, 14., c))
             .child(text(percent).font(TextStyle::new(12., 600.).lh(16.))
                 .color(c.text).max_lines(1));
+        let selected = s.surfaces.usage_popup.as_deref() == Some(id);
+        if selected {
+            let w = 304_f32.min(size.0 - 16.);
+            let left = (x + index as f32 * (PIN_W + 1.)).min(size.0 - w - 8.);
+            popup = Some(floating_surface(col().key("usage-popup").role("dialog").label(&label)
+                .absolute(left, top).w(w).max_h((size.1 - top - 8.).max(1.))
+                .child(col().w_full().min_h(0.).shrink().scroll(ScrollSpec::default())
+                    .child(s.surfaces.usage_popup_body(id, provider, &label, c))), c, 12.));
+        }
+        let id = id.to_owned();
         group = group.child(col().key(format!("chrome-usage-pin-{id}"))
             .size(PIN_W, PIN_H - 6.).gap(2.).center().radius(7.).continuous_corners()
-            .role("button").label(&label).help(&help).focusable(true).no_window_drag()
+            .role("button").label(&label).help(if selected { "" } else { &help }).focusable(true).no_window_drag()
             .hover_fill(c.well_hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
-            .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
+            .checked(selected).press_on_return()
+            .on_press(move |s: &mut State| {
+                s.surfaces.usage_popup = (!selected).then(|| id.clone());
+            })
             .child(value).child(meter));
     }
-    Some((group, width))
+    Some((group, width, popup))
 }
 
 fn jump_button(key: &'static str, touch: bool, mini: bool, fresh: bool, c: &Colors) -> El {
@@ -2482,20 +2496,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
                 .child(sidebar_toggle(s, &c, narrow).absolute(sidebar_x, sidebar_y));
-            // Usage belongs to the conversation. A full-width Work pane covers it.
-            let thread_x = (width - right - inset - content_width).max(chrome_start);
-            let thread_end = actions_x - GROUP_GAP;
-            if !narrow && (!s.work_area || bench_split)
-                && let Some((pins, pins_w)) = pinned_usage(s, &c)
-                && thread_x + pins_w <= thread_end
-            {
-                // Keep value changes instant inside the strip. Move the parent with
-                // the rail so the meters and their hit targets travel together.
-                window = window.child(el().key("usage-motion").size(pins_w, PIN_H)
-                    .absolute(chrome_start, chrome_y + (CHROME_BAND_H - PIN_H) / 2.)
-                    .offset(thread_x - chrome_start, 0.).offset_motion(rail_motion)
-                    .instant_entrances().child(pins));
-            }
             // Keep the strip mounted at the same offscreen origin as the pane. Clip
             // its path before the fixed window actions, including on rapid reversals.
             let lane = el().key("work-area-chrome-lane").paint_contained_self()
@@ -2516,6 +2516,26 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(if show_work_tabs { lane } else { lane.inert() }));
             window = window.child(chrome_actions(s, &c).absolute(actions_x, action_y).frame_motion(work_motion))
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
+            // Usage belongs to the conversation. A full-width Work pane covers it.
+            let thread_x = (width - right - inset - content_width).max(chrome_start);
+            let thread_end = actions_x - GROUP_GAP;
+            if !narrow && (!s.work_area || bench_split)
+                && let Some((pins, pins_w, popup)) = pinned_usage(s, &c, thread_x, content_y, (actions_x, window_size.1))
+                && thread_x + pins_w <= thread_end
+            {
+                if let Some(card) = popup {
+                    window = window.child(el().key("usage-popup-layer").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                        .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                            .on_background_press(|s: &mut State| s.surfaces.usage_popup = None))
+                        .child(card));
+                }
+                // Keep value changes instant inside the strip. Move the parent with
+                // the rail so the meters and their hit targets travel together.
+                window = window.child(el().key("usage-motion").size(pins_w, PIN_H)
+                    .absolute(chrome_start, chrome_y + (CHROME_BAND_H - PIN_H) / 2.)
+                    .offset(thread_x - chrome_start, 0.).offset_motion(rail_motion)
+                    .instant_entrances().child(pins));
+            }
         }
         if settings_open {
             return col().w_full().h_full()

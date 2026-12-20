@@ -7461,6 +7461,14 @@ fn pinned_usage_survives_missing_claude_reading() {
     s.surfaces.usage = Some(serde_json::from_value(json!({"accounts":[{"id":"claudeAgent",
         "provider":"claudeAgent","label":"Claude","windows":[{"id":"5h","label":"Session","kind":"session","usedPercent":42}]}]})).unwrap());
     assert_eq!(s.surfaces.pinned_usage_meters()[0].2, Some(58.));
+    s.surfaces.providers_data = Some(serde_json::from_value(json!({"available":true,"providers":[
+        {"instanceId":"claudeAgent","driver":"claudeAgent","enabled":false}
+    ]})).unwrap());
+    assert!(s.surfaces.pinned_usage_meters().is_empty());
+    s.surfaces.usage = None;
+    assert!(s.surfaces.pinned_usage_meters().is_empty());
+    s.surfaces.providers_data.as_mut().unwrap().providers[0].enabled = true;
+    assert_eq!(s.surfaces.pinned_usage_meters().len(), 1);
 }
 
 #[test]
@@ -7520,7 +7528,13 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
             let [pane, _, _, _] = find(rt, "work-area-page").unwrap();
             let [x, _, w, _] = find(rt, "work-area-tabs").unwrap();
             assert!((x - pane.max(lane)).abs() <= 1., "tabs {x} pane {pane}");
-            assert!(x + w <= find(rt, "chrome-actions").unwrap()[0] - 8.);
+            let [actions_x, _, actions_w, _] = find(rt, "chrome-actions").unwrap();
+            if rt.state.work_area_state.bench.split() {
+                assert!(actions_x + actions_w <= x);
+                assert!(x + w <= find(rt, "work-area").unwrap()[0] - 8.);
+            } else {
+                assert!(x + w <= actions_x - 8.);
+            }
         }
     };
     for key in ["work-area", "sidebar-toggle", "sidebar-toggle", "work-area"] {
@@ -7575,7 +7589,23 @@ fn pinned_usage_shows_in_the_top_bar_with_the_percent_left() {
         settle(&mut rt);
     }
     press(&mut rt, "chrome-usage-pin-grok");
-    assert_eq!(rt.state.surfaces.active(), Some(crate::desktop_surfaces::DesktopSurface::Usage));
+    settle(&mut rt);
+    assert_eq!(rt.state.surfaces.active(), None);
+    let grok = find(&rt, "usage-popup").unwrap();
+    assert!(grok[3] > 80.);
+    press(&mut rt, "chrome-usage-pin-codex");
+    settle(&mut rt);
+    let codex = find(&rt, "usage-popup").unwrap();
+    assert!(codex[0] < grok[0] && codex[3] > grok[3]);
+    capture_surface(&mut rt, "usage-popup", 1180, 760);
+    press(&mut rt, "chrome-usage-pin-codex");
+    assert!(rt.state.surfaces.usage_popup.is_none());
+    press(&mut rt, "chrome-usage-pin-grok");
+    settle(&mut rt);
+    rt.pointer_down(700., 500.);
+    rt.pointer_up(700., 500.);
+    rt.frame(0.);
+    assert!(rt.state.surfaces.usage_popup.is_none());
 }
 
 #[test]

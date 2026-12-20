@@ -138,6 +138,7 @@ pub struct DesktopSurfacesState {
     usage_selector_open: bool,
     usage_hidden: std::collections::BTreeSet<String>,
     usage_order: Vec<String>,
+    pub(crate) usage_popup: Option<String>,
     usage_pinned: Vec<String>,
     usage_pins_read_at: f64,
     usage_drag: Option<usage::UsageProviderDrag>,
@@ -405,6 +406,7 @@ impl DesktopSurfacesState {
             usage_selector_open: false,
             usage_hidden: usage::load_hidden(),
             usage_order: usage::load_order(),
+            usage_popup: None,
             usage_pinned: usage::load_pinned(),
             usage_pins_read_at: f64::NEG_INFINITY,
             usage_drag: None,
@@ -1583,6 +1585,10 @@ impl DesktopSurfacesState {
                 && !self.usage_load.is_pending()
                 && now - self.usage_pins_read_at >= 60.
             {
+                // The usage cache can outlive an enabled provider, even before Settings opens.
+                if !self.providers_load.is_pending() && self.active != Some(DesktopSurface::Settings) {
+                    self.request_providers_load();
+                }
                 // Pinned meters in the top bar read the host's cached limits each minute and
                 // ask for a provider refresh at most every five minutes.
                 self.request_usage_load();

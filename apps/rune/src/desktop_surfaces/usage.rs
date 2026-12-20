@@ -140,17 +140,19 @@ impl DesktopSurfacesState {
         let now = crate::work_area_project::models::now_secs();
         self.usage_pinned.iter().filter_map(|id| {
             let account = self.usage.as_ref().and_then(|u| u.accounts.iter().find(|a| &a.id == id));
+            let provider = self.providers_data.as_ref()
+                .and_then(|data| data.providers.iter().find(|p| &p.instance_id == id));
+            if provider.is_some_and(|p| !p.enabled) { return None; }
             let (driver, label) = if let Some(a) = account {
                 (a.provider.as_str(), a.label.as_str())
-            } else if let Some(p) = self.providers_data.as_ref()
-                .and_then(|data| data.providers.iter().find(|p| &p.instance_id == id)) {
-                if !p.enabled { return None; }
+            } else if let Some(p) = provider {
                 (p.driver.as_str(), p.name.as_str())
             } else if native_meter(id) {
                 (id.as_str(), if id == "claudeAgent" { "Claude" } else { id.as_str() })
             } else {
                 return None;
             };
+            if self.usage_hidden.contains(driver) { return None; }
             if let Some((left, window, reset)) = account.and_then(|a| tightest_window(a, now)) {
                 Some((id.as_str(), driver, Some(left), format!("{label} · {window}: {left:.0}% left"), reset.map(reset_label)))
             } else {
@@ -165,6 +167,7 @@ impl DesktopSurfacesState {
     /// Pins accounts without touching the device's saved pins, for gallery captures.
     #[cfg(test)]
     pub(crate) fn pin_usage_for_test(&mut self, ids: Vec<String>) {
+        self.usage_hidden.clear();
         self.usage_pinned = ids;
     }
 
@@ -527,13 +530,21 @@ pub fn usage_view<S: 'static>(
         .child(scroll_body)
 }
 
-fn usage_account_card<S: 'static>(
-    s: &DesktopSurfacesState,
-    account: &UsageAccount,
-    write: fn(&mut S) -> &mut DesktopSurfacesState,
-    c: &ThemeColors,
-    busy: bool,
-) -> El {
+impl DesktopSurfacesState {
+    pub(crate) fn usage_popup_body(&self, id: &str, driver: &str, label: &str, c: &ThemeColors) -> El {
+        let body = col().w_full().gap(10.).padding(12.);
+        if let Some(account) = self.usage.as_ref().and_then(|u| u.accounts.iter().find(|a| a.id == id)) {
+            let (header, _) = account_header(self, account, c);
+            account_windows(body.child(header), account, c)
+        } else {
+            body.child(row().w_full().gap(8.).items_center()
+                .children(super::ui::provider_brand_mark(driver, 18., c))
+                .child(txt(label, LABEL, c.secondary).min_w(0.).grow(1.).wrap()))
+        }
+    }
+}
+
+fn account_header(s: &DesktopSurfacesState, account: &UsageAccount, c: &ThemeColors) -> (El, bool) {
     let mut header = row().w_full().gap(11.).items_center();
     if let Some(mark) = super::ui::provider_brand_mark(&account.provider, 18., c) {
         header = header.child(super::ui::field_box(row().size(36., 36.).center().child(mark), c, 9.));
@@ -548,23 +559,10 @@ fn usage_account_card<S: 'static>(
     if last_known {
         header = header.child(badge_pill("Last known", c.paused_bg, c.paused));
     }
-    let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
-    let pin_id = account.id.clone();
-    let pin_label = if pinned { format!("Unpin {} from the top bar", account.label) } else { format!("Pin {} to the top bar", account.label) };
-    let pin = inset_control(el().key(format!("usage-pin-{}", account.id)).size(32., 32.).center().radius(8.).continuous_corners(),
-        pinned, false, c)
-        .role("button").label(&pin_label).help(&pin_label).checked(pinned).focusable(true).cursor(Cursor::Pointer)
-        .child(icon(&crate::hugeicons::PIN, 15.).color(if pinned { c.action } else { c.secondary }))
-        .on_press(move |root: &mut S| write(root).toggle_usage_pin(&pin_id));
-    header = header.child(pin);
+    (header, last_known)
+}
 
-    let mut card = col()
-        .key(format!("usage-account-{}", account.id))
-        .w_full()
-        .padding(16.)
-        .gap(14.)
-        .child(header);
-
+fn account_windows(mut card: El, account: &UsageAccount, c: &ThemeColors) -> El {
     if account.windows.is_empty() {
         card = card.child(txt("Awaiting fresh usage window reading.", META, c.muted));
     } else {
@@ -594,6 +592,36 @@ fn usage_account_card<S: 'static>(
         }
         card = card.child(tiles);
     }
+
+    card
+}
+
+fn usage_account_card<S: 'static>(
+    s: &DesktopSurfacesState,
+    account: &UsageAccount,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    busy: bool,
+) -> El {
+    let (mut header, last_known) = account_header(s, account, c);
+    let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
+    let pin_id = account.id.clone();
+    let pin_label = if pinned { format!("Unpin {} from the top bar", account.label) } else { format!("Pin {} to the top bar", account.label) };
+    let pin = inset_control(el().key(format!("usage-pin-{}", account.id)).size(32., 32.).center().radius(8.).continuous_corners(),
+        pinned, false, c)
+        .role("button").label(&pin_label).help(&pin_label).checked(pinned).focusable(true).cursor(Cursor::Pointer)
+        .child(icon(&crate::hugeicons::PIN, 15.).color(if pinned { c.action } else { c.secondary }))
+        .on_press(move |root: &mut S| write(root).toggle_usage_pin(&pin_id));
+    header = header.child(pin);
+
+    let mut card = col()
+        .key(format!("usage-account-{}", account.id))
+        .w_full()
+        .padding(16.)
+        .gap(14.)
+        .child(header);
+
+    card = account_windows(card, account, c);
 
     if let (Some(credits), Some(credit_id)) = (account.credits, account.credit_id.as_ref())
         && !last_known
@@ -664,6 +692,16 @@ fn usage_account_card<S: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_usage_respects_hidden_providers() {
+        let mut s = crate::tests::state("http://127.0.0.1:1", false);
+        s.surfaces.pin_usage_for_test(vec!["claudeAgent".into(), "grok".into()]);
+        s.surfaces.usage_hidden.insert("claudeAgent".into());
+        let meters = s.surfaces.pinned_usage_meters();
+        assert_eq!(meters.len(), 1);
+        assert_eq!(meters[0].0, "grok");
+    }
 
     #[test]
     fn ordered_providers_respects_saved_order_and_appends_new_alphabetically() {
