@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { StateProjector } from "../src/state-feed.ts";
 import { Store } from "../src/store.ts";
 import {
   DeploymentCatchup,
@@ -81,7 +82,7 @@ test("host baseline, offline deploy, lost acknowledgement and restart produce on
   assert.equal(store.statement("SELECT count(*) AS n FROM deployment_notices").get()?.n, 0);
 });
 
-test("successful deployment updates share one card and retry the same message", async (t) => {
+test("successful deployment updates share one activity row and retry the same message", async (t) => {
   const { coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
   t.mock.method(chat.threadWatchHost, "owner", () => owner);
   const records: Parameters<T3ChatCoordinator["recordFact"]>[0][] = [];
@@ -113,17 +114,16 @@ test("successful deployment updates share one card and retry the same message", 
   assert.equal(records.length, 2);
   assert.deepEqual(records[0], records[1]);
   assert.equal(records[0]!.messageId, notice.id);
-  const [start, json, end, gap, links, ...extra] = records[0]!.text.split("\n");
-  assert.deepEqual([start, end, gap, ...extra], ["```tot-result", "```", ""]);
-  const card = JSON.parse(json!);
-  assert.equal(card.type, "work");
-  assert.equal(card.kind, "deployment");
-  assert.equal(card.title, project.title);
-  assert.equal(card.status, "Succeeded");
-  assert.equal(card.fields[0].value, "production");
-  assert.match(card.detail, /Latest of 2/);
-  assert.ok(links?.includes(`https://github.com/acme/site/commit/${sha}`));
-  assert.ok(links?.includes("https://ci.example/log/2"));
+  const fact = records[0]!;
+  const row = StateProjector.prototype.message({
+    id: `tot-chat-message:local:${fact.messageId}`, role: "assistant", work_id: null,
+    project_id: "__workspace__", text: fact.text, created_at: at,
+  }, chat.store);
+  assert.deepEqual(row.deployment, {
+    project: "Site", environment: "production", commit: "aaaaaaaa", failed: false, count: 2,
+  });
+  assert.ok(row.text.includes(`https://github.com/acme/site/commit/${sha}`));
+  assert.ok(row.text.includes("https://ci.example/log/2"));
 });
 
 test("a failed deploy waits for idle, uses a report-only notification and retries its exact accepted command", async (t) => {
@@ -185,4 +185,15 @@ test("a failed deploy waits for idle, uses a report-only notification and retrie
   assert.match(command.text, /Build failed/);
   assert.match(command.text, /ci.example/);
   assert.equal(store.get("report-only:deploy-1"), "deploy-1");
+  const reply = {
+    id: "tot-chat-message:local:reply", role: "assistant", work_id: notice.id,
+    project_id: "__workspace__", text: "Build failed", created_at: at,
+  };
+  const progress = { ...reply, id: "tot-chat-message:local:progress", text: "Checking logs" };
+  store.put("messages", progress);
+  store.put("messages", reply);
+  assert.equal(StateProjector.prototype.message(progress, store).deployment, undefined);
+  const row = StateProjector.prototype.message(reply, store);
+  assert.equal(row.deployment?.failed, true);
+  assert.equal(row.text, "Build failed");
 });

@@ -352,6 +352,17 @@ export class StateProjector {
   }
   message(row: MessageRow & { streaming?: boolean }, store: ReadStore = this.store) {
     const source = store.get(`message-source:${row.id}`);
+    // Successes are standalone facts. Failure reports belong to the notice's work.
+    const noticeId = row.work_id ?? (row.id.startsWith("tot-chat-message:")
+      ? row.id.slice(row.id.lastIndexOf(":") + 1) : null);
+    const deployment = row.role === "assistant" && noticeId?.startsWith("deploy-")
+      ? store.get(`deployment-activity:${noticeId}`) : null;
+    // A report can include progress replies. Only its last visible reply owns the row,
+    // even when the report crosses a history page boundary.
+    const showDeployment = deployment && (!row.work_id || store.db.prepare(
+      `SELECT m.id FROM messages m WHERE m.work_id = ? AND m.role = 'assistant'
+       AND ${visibleTranscriptRow} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`,
+    ).get(row.work_id)?.id === row.id);
     const request = row.role === "user" && row.work_id
       ? store.get(`work-source:${row.work_id}`)
       : null;
@@ -374,6 +385,7 @@ export class StateProjector {
       ? store.get(`chat-run:${source.sessionId}:${source.runId}`) : null;
     return {
       ...row,
+      ...(showDeployment ? { deployment } : {}),
       ...(source?.runId && source.threadId ? { sourceThreadId: source.threadId } : {}),
       ...(attachmentRun && attachmentRun.id === source?.runId && !terminalRunStatuses.has(attachmentRun.status)
         ? { attachmentRunPending: true as const } : {}),

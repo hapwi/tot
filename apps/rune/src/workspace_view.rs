@@ -32,6 +32,7 @@ mod composer_model;
 pub(crate) use composer_model::project_model_poll;
 mod result_cards;
 mod merge_events;
+mod deployment_activity;
 pub(crate) mod pull_request_links;
 mod worker_activity;
 pub(crate) mod chat_find;
@@ -118,6 +119,19 @@ type Colors = crate::appearance::ThemeColors;
 
 fn label(t: &str, font: TextStyle, color: Color) -> El {
     text(t.to_owned()).font(font).color(color)
+}
+
+fn activity_row(key: String, column: f32, embedded: bool, tone: Color, icon: &'static rune::Icon,
+    status: &str, caption: &str, detail: &str, open: bool, c: &Colors) -> El {
+    row().key(key).max_w(column).min_w(0.)
+        .min_h(if embedded { 44. } else { 28. }).px(7.).gap(7.).items_center().radius(5.)
+        .fill(tone.alpha(0.08)).hover_fill(tone.alpha(0.15)).focus_ring(2., 1.5, tone)
+        .cursor(Cursor::Pointer).focusable(true).press_on_return()
+        .child(glyph(icon, 14., tone).a11y_hidden())
+        .child(label(status, META, tone))
+        .child(label(caption, LABEL, c.text).max_lines(1).max_w((column - 145.).clamp(50., 230.)).min_w(0.).shrink())
+        .child(label(detail, META, c.secondary).max_lines(1).min_w(0.).shrink())
+        .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.secondary).a11y_hidden())
 }
 
 fn glyph(i: &'static rune::Icon, size: f32, color: Color) -> El {
@@ -3882,6 +3896,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let live_prs = if message.role == "assistant" && !streaming && pull_request_links::contains_github(body) {
             chat_live_prs
         } else { Default::default() };
+        if let Some(deployment) = &message.deployment {
+            let key = format!("{entry}/deployment");
+            let open = found || s.expanded_messages.contains(&key);
+            let mut activity = col().key(entry.clone()).w(column).items_center().gap(8.)
+                .child(deployment_activity::button(deployment, key, open, column, s.embedded, &c));
+            if open {
+                activity = activity.child(result_cards::markdown(paced_body, &prose, &c, s, result_cards::ReplyKeys {
+                    entry: &entry, palette: &palette.id, verified_merges, live_prs, participants: &participants,
+                }, message, streaming).w_full());
+            }
+            transcript = transcript.child(activity);
+            previous_speaker = None;
+            previous_project_reply = None;
+            rendered_entries += 1;
+            continue;
+        }
         let delivery_unconfirmed = message.delivery.as_ref()
             .is_some_and(|receipt| receipt.phase == crate::host::SendPhase::Unconfirmed);
         let build_entry = || {
