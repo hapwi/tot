@@ -33,6 +33,9 @@ pub(crate) struct Message {
     photos: Vec<Attachment>,
     text: String,
     created_at: String,
+    reply_to_id: Option<String>,
+    #[serde(default)]
+    mentions_owner: bool,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +76,7 @@ pub(crate) struct Panel {
     /// The catalog state the transcript was read at: its latest message and who was replying.
     seen: Option<String>,
     draft: TextEdit,
+    reply_targets: std::collections::HashMap<String, String>,
     drafts: std::collections::HashMap<String, TextEdit>,
     pub(super) photos: Drafts<String>,
     retry: Option<(String, Message)>,
@@ -215,6 +219,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
             Ok(Done::Posted(room, post)) => {
                 let panel = &mut s.group_chat;
+                if panel.reply_targets.get(&room) == post.reply_to_id.as_ref() {
+                    panel.reply_targets.remove(&room);
+                }
                 panel.photos.forget_sent(&room, &post.photos);
                 panel.retry = None;
                 if panel.room.as_ref() == Some(&room) {
@@ -294,6 +301,7 @@ fn send(s: &mut State, tx: &mut Tx) {
     let text = s.group_chat.draft.text.trim().to_owned();
     if !s.can_chat || s.group_chat.job.is_pending() { return; }
     let panel = &mut s.group_chat;
+    let reply = panel.reply_targets.get(&id).cloned();
     if !panel.photos.entries(&id).is_empty() {
         if !panel.photos.all_ready(&id) { return; }
         let photos: Vec<_> = panel.photos.entries(&id).iter().filter_map(|entry| match &entry.status {
@@ -301,11 +309,11 @@ fn send(s: &mut State, tx: &mut Tx) {
             _ => None,
         }).collect();
         let message_id = panel.retry.as_ref()
-            .filter(|(room, m)| room == &id && m.photos == photos && m.text == text)
+            .filter(|(room, m)| room == &id && m.photos == photos && m.text == text && m.reply_to_id == reply)
             .map(|(_, m)| m.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let body = json!({"action": "postPhotos", "id": id, "text": text, "messageId": message_id,
+        let body = json!({"action": "postPhotos", "id": id, "text": text, "messageId": message_id, "replyToId": reply,
             "photos": photos.iter().map(|p| &p.id).collect::<Vec<_>>()});
-        let post = Message { id: message_id, author: Author::User, photos, text, created_at: String::new() };
+        let post = Message { id: message_id, author: Author::User, photos, text, reply_to_id: reply, mentions_owner: false, created_at: String::new() };
         panel.retry = Some((id.clone(), post.clone()));
         run(s, body, move |_| Ok(Done::Posted(id, post)));
         return;
@@ -315,10 +323,12 @@ fn send(s: &mut State, tx: &mut Tx) {
     s.group_chat.draft.focused = true;
     let message_id = uuid::Uuid::new_v4().to_string();
     // Show the post at once; the reread replaces it with the saved one.
+    s.group_chat.reply_targets.remove(&id);
     s.group_chat.messages.push(Message {
-        id: message_id.clone(), author: Author::User, photos: vec![], text: text.clone(), created_at: String::new(),
+        id: message_id.clone(), author: Author::User, photos: vec![], text: text.clone(),
+        reply_to_id: reply.clone(), mentions_owner: false, created_at: String::new(),
     });
-    run(s, json!({"action": "post", "id": id, "text": text, "messageId": message_id}), |_| Ok(Done::Saved));
+    run(s, json!({"action": "post", "id": id, "text": text, "messageId": message_id, "replyToId": reply}), |_| Ok(Done::Saved));
 }
 
 fn update(s: &mut State, change: Value) {
@@ -772,13 +782,17 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
     let stamp = |m: &Message| crate::work_area_project::models::parse_timestamp(&m.created_at);
     let continued = previous.is_some_and(|p| p.author == message.author &&
         match (stamp(p), stamp(message)) { (Some(a), Some(b)) => b - a < GROUP_SECONDS, _ => message.created_at.is_empty() });
+    let reply = message.reply_to_id.as_ref().and_then(|id| s.group_chat.messages.iter().find(|m| &m.id == id))
+        .filter(|parent| matches!(parent.author, Author::Bot { .. }))
+        .map(|parent| label(&format!("↳ {}", parent.text.lines().next().unwrap_or("")), META, c.muted)
+            .max_lines(1).shrink().min_w(0.));
     let Author::Bot { id, name } = &message.author else {
         let chips = mention_ranges(&message.text, &room_names(s, room)).into_iter()
             .map(|(range, _)| chip_span(range, c)).collect::<Vec<_>>();
         let content = label(&message.text, thread_font(s, BUBBLE_BODY), c.prose).spans(chips)
             .wrap_anywhere().selectable(true).max_w(544.);
         let bubble = message_bubble(col(), false, c).key(format!("group-bubble/{}", message.id))
-            .max_w(572.).shrink().items_start().gap(6.)
+            .max_w(572.).shrink().items_start().gap(6.).children(reply)
             .children((!message.photos.is_empty()).then(|| composer_files::sent_files(
                 s, &format!("group/{}", message.id), &message.photos, (width - 120.).clamp(64., 544.), true, c)))
             .children((!message.text.is_empty()).then_some(content));
@@ -786,8 +800,18 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
             .help(when(&message.created_at, now)).child(bubble);
     };
     let body = message_body(s, message, c);
-    if continued {
-        return row().w_full().pl(46.).child(col().grow(1.).min_w(0.).child(body));
+    let target = message.id.clone();
+    let room_id = room.id.clone();
+    let action = (s.can_chat && !room.closed).then(|| {
+        quiet_button(&format!("group-reply/{target}"), if message.mentions_owner { "Reply to mention" } else { "Reply" },
+            if message.mentions_owner { c.accent } else { c.muted }, c)
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.group_chat.reply_targets.insert(room_id.clone(), target.clone());
+                tx.focus_when_shown("group-input", true);
+            })
+    });
+    if continued && !message.mentions_owner {
+        return row().w_full().pl(46.).child(col().grow(1.).min_w(0.).children(reply).child(body).children(action));
     }
     let name = room.members.iter().find(|m| &m.id == id).map_or(name, |m| &m.name);
     let avatar = member_mark(s, id, name, 34., c);
@@ -796,8 +820,8 @@ fn message_view(s: &State, message: &Message, previous: Option<&Message>, room: 
         .child(col().grow(1.).shrink().min_w(0.).gap(2.)
             .child(row().gap(8.).items_center()
                 .child(label(name, LABEL, c.text))
-                .child(label(&when(&message.created_at, now), META, c.muted)))
-            .child(body))
+                .child(label(&when(&message.created_at, now), META, c.muted)).children(action))
+            .children(reply).child(body))
 }
 
 /// A member's words as Markdown, flowing in while the stream pacer reveals them.
@@ -859,6 +883,15 @@ fn composer(s: &State, room: &GroupRoom, c: &Colors, width: f32) -> El {
         && if has_photos { panel.photos.all_ready(&room.id) } else { has_text };
     let found = suggestions(s);
     let mut stack = col().w_full().gap(6.);
+    if let Some(id) = panel.reply_targets.get(&room.id) {
+        let room_id = room.id.clone();
+        let preview = panel.messages.iter().find(|m| &m.id == id)
+            .map(|m| m.text.as_str()).unwrap_or("Earlier message");
+        stack = stack.child(row().w_full().items_center().gap(6.)
+            .child(label(&format!("↳ {preview}"), META, c.secondary).max_lines(1).grow(1.).min_w(0.))
+            .child(icon_button("group-cancel-reply", "Cancel reply", &crate::hugeicons::CANCEL, c)
+                .on_press(move |s: &mut State| { s.group_chat.reply_targets.remove(&room_id); })));
+    }
     if !found.is_empty() {
         let mut list = list_well(col(), c, 10.).key("group-mentions").w_full().max_w(360.).padding(4.).gap(1.)
             .role("listbox").label("People to mention");
@@ -1261,6 +1294,22 @@ mod tests {
             "latest": {"text": "Ready", "at": "2026-12-09T10:00:00Z", "author": bot.name},
         }])).unwrap();
         s
+    }
+
+    #[test]
+    fn room_mentions_can_be_answered_and_cancelled() {
+        let mut s = room_state();
+        super::show_for_test(&mut s, "g1", json!([{
+            "id": "question", "author": {"kind": "bot", "id": "tot", "name": "Tot"},
+            "text": "@Pete Which release?", "mentionsOwner": true, "createdAt": "2026-12-09T10:00:00Z"
+        }]));
+        let mut rt = Runtime::new(s, view, (1100., 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "group-reply/question");
+        settle(&mut rt);
+        assert_eq!(rt.state.group_chat.reply_targets["g1"], "question");
+        press(&mut rt, "group-cancel-reply");
+        assert!(rt.state.group_chat.reply_targets.is_empty());
     }
 
     #[test]

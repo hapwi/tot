@@ -12,7 +12,7 @@ const members = [
   { id: "project-bot-pickem", name: "nfl-pickem", projectBot: true },
 ];
 
-function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.ts").GroupClassifier) {
+function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.ts").GroupClassifier, roster = members) {
   const directory = mkdtempSync(join(tmpdir(), "tot-group-rooms-"));
   const store = new Store(directory);
   t.after(() => {
@@ -23,12 +23,16 @@ function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.
   const sent: { id: string; text: string; sourceId: string; context: string; replyThreadId?: string }[] = [];
   const replies = new Map<string, string>();
   const tot: string[] = [];
+  const notifications: string[] = [];
+  const alerts: string[] = [];
   const uploads: string[][] = [];
   const groups = new GroupRooms({
     store,
     ...(classify ? { classify } : {}),
     totName: () => "Tot",
-    members: () => members,
+    members: () => roster,
+    ownerName: () => "Pete",
+    onMention: (_room, message) => alerts.push(message.id),
     async send(id, text, sourceId, turn) {
       if (turn.photos) uploads.push(turn.photos.ids);
       sent.push({ id, text, sourceId, context: turn.context, replyThreadId: turn.replyThreadId });
@@ -38,13 +42,14 @@ function rooms(t: test.TestContext, classify?: import("../src/chat/group-intent.
       const text = replies.get(messageId);
       return text === undefined ? { state: "working" } : { state: "done", status: "completed", text };
     },
-    async submitToTot(text) {
+    async submitToTot(text, id) {
+      notifications.push(id);
       tot.push(text);
       return true;
     },
     changed() {},
   });
-  return { groups, sent, replies, tot, store, uploads };
+  return { groups, sent, replies, tot, store, uploads, alerts, notifications };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -103,7 +108,7 @@ test("a user post wakes only the mentioned members, or everyone on @everyone", a
 });
 
 test("replies land in the room and bot mentions cannot reawaken earlier participants", async (t) => {
-  const { groups, sent, replies, tot } = rooms(t);
+  const { groups, sent, replies, tot, notifications } = rooms(t);
   const room = groups.create("Pair", ["nova", "nova-pro", TOT_MEMBER]);
   groups.post(room.id, "@Nova start", "msg-0000000000000003");
   await settle();
@@ -129,7 +134,7 @@ test("replies land in the room and bot mentions cannot reawaken earlier particip
   groups.post(room.id, "@Tot your view?", "msg-0000000000000005");
   await groups.check();
   assert.match(tot.at(-1)!, /Answer in the room with one tot_groups action=post/);
-  groups.postAsTot(room.id, "Looks good. @Nova ship it");
+  groups.postAsTot(room.id, "Looks good. @Nova ship it", notifications[0]);
   await settle();
   assert.equal(groups.read(room.id).messages.at(-1)!.author.kind, "bot");
   assert.equal(sent.at(-1)!.id, "nova");
@@ -507,4 +512,106 @@ test("room photos stay bound to one post, reach named members and survive a capt
   await settle();
   assert.deepEqual(sent.map(m => m.id).sort(), ["nova", "nova-pro"]);
   assert.deepEqual(uploads, [["two", "three"], ["two", "three"]]);
+});
+
+const projects = [
+  { id: "app", name: "Tot", projectBot: true },
+  { id: "site", name: "Built by Pete", projectBot: true },
+];
+
+test("two projects negotiate after a broadcast, ask the owner and keep the exact reply without Main Tot", async t => {
+  const { groups, sent, replies, tot, alerts } = rooms(t, async () => null, projects);
+  const room = groups.create("Distribution", ["app", "site"]);
+  const plan = groups.post(room.id, "@everyone Plan downloads. No publishing.", "plan-00000000000001");
+  await settle();
+  replies.set("m-1", "@Built by Pete Which manifest fields do you need?");
+  replies.set("m-2", "I can host the downloads.");
+  await groups.check();
+  await groups.check();
+  await settle();
+  assert.deepEqual(sent.map(m => m.id), ["app", "site", "site"]);
+  replies.set("m-3", "@Tot I need platform and checksum. Can you provide both?");
+  await groups.check();
+  await settle();
+  assert.equal(sent[3]?.id, "app");
+  assert.match(sent[3]!.context, /No publishing/);
+  assert.match(sent[3]!.context, /I can host/);
+  replies.set("m-4", "@Pete Should old releases stay private?");
+  await groups.check();
+  const question = groups.messages(room.id).at(-1)!;
+  assert.deepEqual(alerts, [question.id]);
+  assert.equal(question.requestId, plan.id);
+  assert.equal(question.replyToId, groups.messages(room.id).at(-2)?.id);
+  assert.deepEqual(groups.list()[0]?.working, []);
+  groups.post(room.id, "Yes, keep them private.", "answer-000000000001", undefined, question.id);
+  await settle();
+  assert.equal(sent[4]?.id, "app");
+  assert.match(sent[4]!.context, /Should old releases/);
+  assert.deepEqual(groups.messages(room.id).at(-1)?.author, { kind: "user", id: "owner" });
+  assert.throws(() => groups.post(room.id, "Yes, keep them private.", "answer-000000000001", undefined, plan.id));
+  assert.throws(() => groups.post(room.id, "Yes", "answer-000000000002", undefined, "missing"));
+  assert.deepEqual(tot, []);
+});
+
+test("project exchanges stop on repeats, owner interruptions and the request budget", async t => {
+  const { groups, sent, replies } = rooms(t, undefined, projects);
+  const room = groups.create("Downloads", ["app", "site"]);
+  groups.post(room.id, "@Tot plan this", "plan-00000000000002");
+  await settle();
+  assert.equal(sent[0]?.id, "app");
+  async function answer(text: string) {
+    replies.set("m-" + sent.length, text);
+    await groups.check();
+    await settle();
+  }
+  await answer("@Built by Pete What format?");
+  await answer("@Tot JSON. Which version?");
+  await answer("@Built by Pete What format?");
+  assert.equal(sent.length, 3);
+  groups.post(room.id, "@Tot try again", "plan-00000000000003");
+  await settle();
+  await answer("@Built by Pete What fields?");
+  groups.post(room.id, "No reply needed", "plan-00000000000004");
+  await answer("@Tot What else?");
+  assert.equal(sent.length, 5);
+  groups.post(room.id, "@Tot new plan", "plan-00000000000005");
+  await settle();
+  for (let n = 0; n < 15 && groups.list()[0]!.working.length; n++)
+    await answer((n % 2 ? "@Tot" : "@Built by Pete") + " Can you verify field " + n + "?");
+  assert.deepEqual(groups.list()[0]!.working, []);
+  assert.match(groups.messages(room.id).at(-1)!.text, /Paused/);
+});
+
+test("a correction drops queued peer requests and a targeted answer skips the latest speaker", async t => {
+  const { groups, sent, replies } = rooms(t, async () => null, projects);
+  const room = groups.create("Distribution", ["app", "site"]);
+  groups.post(room.id, "@Tot @Built by Pete Plan it", crypto.randomUUID());
+  await settle();
+  replies.set("m-1", "@Built by Pete Which fields?");
+  await groups.check();
+  const question = groups.messages(room.id).at(-1)!;
+  groups.post(room.id, "No reply needed", crypto.randomUUID());
+  replies.set("m-2", "The site is ready.");
+  await groups.check();
+  await groups.check();
+  assert.equal(sent.length, 2);
+  groups.post(room.id, "Only version.", crypto.randomUUID(), undefined, question.id);
+  assert.equal(sent[2]?.id, "app");
+  assert.match(sent[2]!.context, /Which fields/);
+});
+
+test("Main Tot cannot post to a project-only chat or consume another notification after stop", async t => {
+  const { groups, notifications } = rooms(t, undefined, projects);
+  const room = groups.create("Projects", ["app", "site"]);
+  assert.throws(() => groups.postAsTot(room.id, "Uninvited"), /not a member/);
+  groups.update(room.id, { memberIds: ["app", "site", TOT_MEMBER] });
+  groups.post(room.id, "@Tot First", crypto.randomUUID());
+  await groups.check();
+  groups.stop(room.id);
+  const next = groups.post(room.id, "@Tot Second", crypto.randomUUID());
+  await groups.check();
+  assert.equal(notifications.length, 2);
+  assert.throws(() => groups.postAsTot(room.id, "Late reply", notifications[0]), /no longer waiting/);
+  groups.postAsTot(room.id, "Second answer", notifications[1]);
+  assert.equal(groups.messages(room.id).at(-1)?.replyToId, next.id);
 });

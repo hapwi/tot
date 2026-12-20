@@ -39,6 +39,7 @@ const terminal = new Set(["completed", "failed", "cancelled", "interrupted", "ro
 const copy: Record<string, string> = {
   "routine-succeeded": "Your routine finished. Open Tot to see the run.",
   "routine-failed": "Your routine couldn’t finish. Open Tot to review the run.",
+  "room-mention": "You were mentioned in a chat. Open Chats to reply.",
   reply: "Tot has a reply. Open Tot to read it.",
   completed: "Project work finished. Open Tot to review the result.",
   failed: "Project work stopped with an error. Open Tot to review it.",

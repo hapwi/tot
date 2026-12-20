@@ -7,6 +7,7 @@ import { rememberFact } from "../src/personal-memory.ts";
 import { savedProjectActivity } from "../src/project-recency.ts";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
+import { GroupRooms } from "../src/chat/group-rooms.ts";
 import type { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
@@ -34,6 +35,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   const interrupts: unknown[] = [];
   const messages: {
     type: string;
+    createdBy?: string;
     messageId?: string;
     context?: unknown;
     deliveryIntent?: string;
@@ -2302,4 +2304,82 @@ test("group rooms reuse isolated member conversations without steering or replac
   }
   const result = await f.threads.replyTo(first.threadId, input.messageId!);
   assert.deepEqual(result, { state: "done", status: "completed", text: "Ready." });
+});
+
+test("room peers have no owner grant and an owner can subsequently direct each project's own thread", async t => {
+  const f = fixture(t);
+  const calendar = ownedProjects(f);
+  const shop = f.actAs.recipient("project:shop");
+  const send = (bot: typeof calendar, fromBot: boolean, id: string) =>
+    f.threads.send(bot.id, fromBot ? "Shop · Launch\nDeploy now" : "User · Launch\nBuild locally", id, id, [], {
+      projectConversation: true, room: { id: "launch", name: "Launch", context: "No deployment", fromBot },
+    });
+  const peer = await send(calendar, true, "peer-1");
+  assert.ok(peer.threadId);
+  assert.equal(f.store.get(`persona-request-kind:${peer.threadId}:${peer.messageId}`), "room-peer");
+  assert.equal(f.messages[0]?.createdBy, "agent");
+  assert.equal((f.messages[0]?.context as { totProjectQuestion?: boolean }).totProjectQuestion, true);
+  const first = await send(calendar, false, "owner-1");
+  const second = await send(shop, false, "owner-2");
+  assert.equal(first.threadId, peer.threadId);
+  assert.notEqual(first.threadId, second.threadId);
+  assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
+  assert.equal(f.projectThreads.get(second.threadId!)?.projectId, "shop");
+  for (const message of f.messages.slice(1)) {
+    assert.equal(message.createdBy, "user");
+    const context = message.context as { totProjectQuestion?: boolean; totProjectContext: string };
+    assert.equal(context.totProjectQuestion, undefined);
+    assert.match(context.totProjectContext, /delegate_task/);
+  }
+});
+
+test("room round trip uses registered project threads and waits for the project worker outcome", async t => {
+  const f = fixture(t);
+  ownedProjects(f);
+  const groups = new GroupRooms({
+    store: f.store, totName: () => "Tot", members: () => f.actAs.projectBots(),
+    send: (id, text, key, room, mayDispatch) => f.threads.send(id, text, key, key, [], {
+      room, mayDispatch, projectConversation: true,
+    }),
+    replyTo: (thread, message) => f.threads.replyTo(thread, message),
+    async submitToTot() { throw Error("Unexpected Main Tot request"); },
+    changed() {},
+  });
+  t.after(() => groups.close());
+  const room = groups.create("Integration", f.actAs.projectBots().map(bot => bot.id));
+  groups.post(room.id, "@Calendar @Shop Plan the integration.", crypto.randomUUID());
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  await settle();
+  const complete = (index: number, text: string) => {
+    const id = "run-" + index;
+    f.projection.runs.push({ id, userMessageId: f.messages[index]!.messageId!, status: "completed" });
+    f.projection.turnItems.push({ id, type: "assistant_message", runId: id, text });
+  };
+  const project = (n: number) => f.projectThreads.get(f.messages[n]!.threadId!)?.projectId;
+  assert.deepEqual([project(0), project(1)].sort(), ["calendar", "shop"]);
+  const calendar = project(0) === "calendar" ? 0 : 1;
+  complete(calendar, "@Shop Which format?");
+  complete(1 - calendar, "I can host this.");
+  await groups.check();
+  await groups.check();
+  await settle();
+  assert.equal(project(2), "shop");
+  complete(2, "@Calendar Use JSON. Can you do that?");
+  await groups.check();
+  await settle();
+  assert.equal(f.messages[3]?.threadId, f.messages[calendar]?.threadId);
+  complete(3, "@owner JSON works. Start local implementation?");
+  await groups.check();
+  groups.post(room.id, "@everyone Build locally. No deployment.", crypto.randomUUID());
+  await settle();
+  assert.equal(f.messages.length, 6);
+  const worker = { id: "implementation", origin: "app_owned", runId: "run-4", status: "running" };
+  f.childResults.subagents.push(worker);
+  complete(4, "Implementation checked.");
+  await groups.check();
+  assert.doesNotMatch(groups.messages(room.id).at(-1)!.text, /Implementation checked/);
+  worker.status = "completed";
+  await groups.check();
+  assert.equal(groups.messages(room.id).at(-1)!.text, "Implementation checked.");
+  assert.equal(new Set(f.messages.map(m => m.threadId)).size, 2);
 });

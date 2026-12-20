@@ -536,6 +536,13 @@ actAs.delivery = personaThreads;
 // Group chats: the user, Tot, personas and project bots in one room.
 const groupRooms = new GroupRooms({
   store,
+  ownerName: () => rememberedOwnerName(store),
+  onMention(room, message) {
+    void push.event({
+      id: `room-mention:${message.id}`, kind: "room-mention", title: room.name,
+      environmentId: chatProvider.session()?.environmentId ?? "", threadId: room.id,
+    }).catch(() => {});
+  },
   totName: () => botName(store),
   members: () => [...actAs.list(), ...actAs.projectBots()].map(({ id, name, description, projectBot }) =>
     ({ id, name, description, projectBot: Boolean(projectBot) })),
@@ -1884,7 +1891,7 @@ const server = createServer(async (req, res) => {
               throw new Error("Attach at least one photo.");
             const message = groupRooms.post(id, input.text, input.messageId, input.photos === undefined ? undefined : {
               ids: input.photos, sessionId: chatProvider.requireSession().id, deviceId: access.device?.deviceId ?? null,
-            });
+            }, input.replyToId);
             sendChatUpdate("threads");
             return json(res, 200, { message });
           }

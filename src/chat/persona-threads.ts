@@ -1294,12 +1294,15 @@ export class PersonaThreads {
       const workspaceContext = persona.projectBot
         ? projectContextBrief(this.main.store, session.environmentId, projectId)
         : "";
+      const peer = options.room?.fromBot === true;
       const question = assignment?.kind === "question";
       const projectContext = question
         ? [
             `Read-only question from ${JSON.stringify(this.actAs.threadOwner(assignment.source.threadId)?.name ?? assignment.source.projectId)}. Answer only the question addressed to your project. Other work in the same message stays with the sender. Answer from your own registered project using tot_project_files list/read. Verify currently shipped behavior at the release tag when relevant. Cite paths and revisions, distinguish verified facts from proposals, and explain what each project needs to provide, how changes propagate and what remains open. Return the answer here for automatic delivery. Do not share private chat, credentials or signing material. Do not edit, delegate, send messages, publish or install anything.`,
             workspaceContext, replyStyle,
           ].join("\n\n")
+        : peer ? [options.room!.context, workspaceContext, replyStyle,
+            "Read-only room discussion. Answer from your project. No edits, delegation, approvals or external actions."].join("\n\n")
         : [options.room?.context ?? "", assignmentGuidance, projectEvidence, projectRoutine, replyStyle, workflowNote, checkoutNote, workerControlEvidence, peers, workspaceContext, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
@@ -1316,7 +1319,7 @@ export class PersonaThreads {
                   version: 1, records: options.context?.records ?? [],
                   ...(directChat ? { totDirectChat: true } : {}),
                   totProjectContext: projectContext.slice(0, 64_000),
-                  ...(question ? { totProjectQuestion: true } : {}),
+                  ...(question || peer ? { totProjectQuestion: true } : {}),
                   ...(options.voiceReadback ? { totVoice: true } : {}),
                   ...(handoff ? {
                     totProjectHandoff: options.workerBriefEvidence
@@ -1333,7 +1336,7 @@ export class PersonaThreads {
               }),
           attachments,
           ...(assignment ? { senderThreadId: assignment.source.threadId } : {}),
-          createdBy: assignment ? "agent" : "user",
+          createdBy: assignment || peer ? "agent" : "user",
           creationSource: "server",
           modelSelection: this.personaModel(persona, session),
           // The backend resolves the run and model together under the thread lock.
@@ -1383,9 +1386,9 @@ export class PersonaThreads {
       };
       if (!previous)
         this.main.store.transaction(() => {
-          if (persona.projectBot && projectId && sourceWorkId && !options.continuation)
+          if (!peer && persona.projectBot && projectId && sourceWorkId && !options.continuation)
             rememberProjectJob(this.main.store, session.environmentId, projectId, sourceWorkId, text);
-          if (sourceWorkId && session.environmentId)
+          if (!peer && sourceWorkId && session.environmentId)
             bindActingFor(this.main.store, {
               originId: sourceWorkId,
               ...(assignment ? { originRunId: assignment.source.runId } : {}),
@@ -1403,10 +1406,10 @@ export class PersonaThreads {
           if (assignment) this.main.store.set(`project-assignment-target:${messageId}`, assignment.id);
           if (options.fromTot && session.environmentId)
             this.main.store.set(`tot-handoff-sender:${session.environmentId}:${threadId}:${messageId}`, true);
-          this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId, options.routineBrowserClientId);
+          if (!peer) this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId, options.routineBrowserClientId);
           this.main.store.set(
             `persona-request-kind:${threadId}:${messageId}`,
-            options.jobKey ? "routine" : options.continuation || assignment ? "continuation" : "user",
+            peer ? "room-peer" : options.jobKey ? "routine" : options.continuation || assignment ? "continuation" : "user",
           );
           this.main.store.set(`act-as-pending:${id}`, [...this.pending(id), pending]);
         });
