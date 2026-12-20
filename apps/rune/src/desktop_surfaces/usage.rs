@@ -172,7 +172,11 @@ impl DesktopSurfacesState {
             let open = expanded == Some(id.as_str());
             let mut line = row().key(format!("limit-{id}")).w_full().h(30.).px(5.).gap(6.).items_center()
                 .child(el().size(15., 15.).center().children(super::ui::provider_brand_mark(driver, 15., c)))
-                .child(txt(if name.is_empty() { driver } else { name }, LABEL, c.text).grow(1.).min_w(0.).truncate());
+                .child(txt(if name.is_empty() { driver } else { name }, LABEL, c.text).shrink().min_w(0.).truncate());
+            if let Some(account) = account && (open || self.usage_pinned.contains(id)) {
+                line = line.child(usage_pin(self, account, write, c, true));
+            }
+            line = line.child(el().grow(1.));
             if let Some((left, window, reset)) = account.and_then(|a| tightest_window(a, now)) {
                 let stale = self.usage_read_failed || account.is_some_and(|a| a.stale);
                 let tone = if stale { c.muted } else { super::ui::usage_tone(left, c) };
@@ -668,6 +672,27 @@ fn account_windows(mut card: El, account: &UsageAccount, c: &ThemeColors) -> El 
     card
 }
 
+fn usage_pin<S: 'static>(
+    s: &DesktopSurfacesState,
+    account: &UsageAccount,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    compact: bool,
+) -> El {
+    let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
+    let pin_id = account.id.clone();
+    let pin_label = if pinned { format!("Unpin {} from the top bar", account.label) } else { format!("Pin {} to the top bar", account.label) };
+    let pin = el().key(format!("usage-pin-{}", account.id)).center().continuous_corners();
+    if compact {
+        pin.size(20., 20.).radius(5.).hover_fill(c.text.alpha(0.09))
+    } else {
+        inset_control(pin.size(32., 32.).radius(8.), pinned, false, c)
+    }
+        .role("button").label(&pin_label).help(&pin_label).checked(pinned).focusable(true).cursor(Cursor::Pointer)
+        .child(icon(&crate::hugeicons::PIN, if compact { 12. } else { 15. }).color(if compact && pinned { c.text } else if pinned { c.action } else { c.secondary }))
+        .on_press(move |root: &mut S| write(root).toggle_usage_pin(&pin_id))
+}
+
 fn usage_account_card<S: 'static>(
     s: &DesktopSurfacesState,
     account: &UsageAccount,
@@ -676,7 +701,7 @@ fn usage_account_card<S: 'static>(
     busy: bool,
     compact: bool,
 ) -> El {
-    let (mut header, last_known) = if compact {
+    let (header, last_known) = if compact {
         let plan = account.plan.as_deref().map(str::trim).filter(|p| !p.is_empty());
         let tier = plan.map(|p| {
             let name = p.strip_prefix("ChatGPT ").unwrap_or(p);
@@ -686,22 +711,9 @@ fn usage_account_card<S: 'static>(
             .child(txt(tier, META_ON, c.secondary).help(plan.unwrap_or(tier)).min_w(0.).grow(1.).truncate()),
             account.stale || s.usage_read_failed)
     } else {
-        account_header(s, account, c)
+        let (header, stale) = account_header(s, account, c);
+        (header.child(usage_pin(s, account, write, c, false)), stale)
     };
-    let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
-    let pin_id = account.id.clone();
-    let pin_label = if pinned { format!("Unpin {} from the top bar", account.label) } else { format!("Pin {} to the top bar", account.label) };
-    let pin = el().key(format!("usage-pin-{}", account.id)).center().continuous_corners();
-    let pin = if compact {
-        pin.size(22., 22.).radius(5.).hover_fill(c.hover)
-    } else {
-        inset_control(pin.size(32., 32.).radius(8.), pinned, false, c)
-    }
-        .role("button").label(&pin_label).help(&pin_label).checked(pinned).focusable(true).cursor(Cursor::Pointer)
-        .child(icon(&crate::hugeicons::PIN, if compact { 12. } else { 15. }).color(if pinned { c.action } else { c.secondary }))
-        .on_press(move |root: &mut S| write(root).toggle_usage_pin(&pin_id));
-    header = header.child(pin);
-
     let card = col().key(format!("usage-account-{}", account.id)).w_full();
     let mut card = if compact {
         // Match the header inset, provider mark and gap.
