@@ -3161,7 +3161,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let compact = narrow || left_width < 680.;
             let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, 0.);
             panel_frame(pane.key("desktop-surface"), &c)
-        } else if s.show_groups { group_chat::page(s, &c, left_width) }
+        } else if s.show_groups { group_chat::page(s, &c, left_width, rail_motion) }
         else if s.show_review { review::page(s, &c, left_width) }
         else { persona_directory(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
