@@ -125,10 +125,16 @@ export class DevTot {
 
   async projectLeads() {
     const prefix = "act-as-thread-project:";
-    const rows = this.db.prepare("SELECT key FROM settings WHERE key LIKE 'act-as-thread-project:tot-project-bot:%'").all();
+    const rows = this.db.prepare(`
+      SELECT binding.key, json_extract(project.value, '$.title') AS title
+      FROM settings binding
+      LEFT JOIN json_each((SELECT value FROM settings WHERE key='discovery'), '$.projects') project
+        ON json_extract(project.value, '$.id') = json_extract(binding.value, '$')
+      WHERE binding.key LIKE 'act-as-thread-project:tot-project-bot:%'
+    `).all();
     return Promise.all(rows.map(async row => {
       const lane = String(row.key).slice(prefix.length);
-      return { lane, ...await this.projection(lane) };
+      return { lane, title: row.title, ...await this.projection(lane) };
     }));
   }
 
