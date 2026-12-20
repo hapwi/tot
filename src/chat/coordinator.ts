@@ -433,10 +433,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         throw new Error("Choose an option from the exact Tot Chat model catalog.");
       return { id, value };
     });
-    const runtimeMode =
-      input.runtimeMode ??
-      session?.selection.runtimeMode ??
-      this.store.get("chat-selection")?.runtimeMode;
+    const savedMode = session?.selection.runtimeMode ?? this.store.get("chat-selection")?.runtimeMode;
+    const savedCeiling = this.store.get("chat-access-ceiling");
+    // Only a fresh host gets the initial default. A model switch keeps the user's grant.
+    const firstSelection = !session && !savedMode && !savedCeiling && input.runtimeMode === undefined;
+    const runtimeMode = input.runtimeMode ?? savedMode ?? savedCeiling ??
+      (firstSelection ? "full-access" : undefined);
     if (session && session.state !== "idle" && runtimeMode !== session.selection.runtimeMode)
       throw new Error("Finish the current Tot Chat turn before changing its access policy.");
     if (
@@ -450,9 +452,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       ["approval-required", "auto-accept-edits", "auto", "full-access"].indexOf(value);
     const explicitlyAuthorized =
       authority.authorizeRuntimeMode === true && input.runtimeMode !== undefined;
-    const ceiling = explicitlyAuthorized
+    const ceiling = explicitlyAuthorized || firstSelection
       ? runtimeMode
-      : this.store.get("chat-access-ceiling", "approval-required");
+      : savedCeiling ?? savedMode ?? "approval-required";
     if (
       !(
         provider.supportedRuntimeModes?.length
@@ -472,7 +474,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       environmentId: catalog.environmentId,
     };
     this.store.transaction(() => {
-      if (explicitlyAuthorized) this.store.set("chat-access-ceiling", runtimeMode);
+      if (explicitlyAuthorized || firstSelection) this.store.set("chat-access-ceiling", runtimeMode);
       this.store.set("chat-selection", selection);
       if (session?.threadId)
         this.store.set(`chat-pending-selection:${session.id}`, {

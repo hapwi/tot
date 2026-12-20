@@ -2890,13 +2890,7 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await chatProvider.discover());
       if (url.pathname === "/api/chat/selection") {
         const selected = await chatProvider.select(
-          selectionInput({
-            ...input,
-            runtimeMode:
-              input.runtimeMode ??
-              chatProvider.session()?.selection.runtimeMode ??
-              store.get("chat-access-ceiling", "approval-required"),
-          }),
+          selectionInput(input),
           { authorizeRuntimeMode: Object.hasOwn(input, "runtimeMode") },
         );
         if (!chatProvider.active() && !nativeProvider.active() && !chatProvider.session()) {

@@ -1012,8 +1012,6 @@ impl LeadModelOption {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeadModelProvider {
-    #[serde(default)]
-    pub runtime_modes: Vec<String>,
     pub provider_instance_id: String,
     #[serde(default)]
     pub driver_kind: String,
@@ -1060,7 +1058,6 @@ pub struct LeadModelSnapshot {
     pub worker_model: Option<crate::host::ProjectModel>,
     pub worker_model_automatic: bool,
     pub favorite_models: Vec<FavoriteModel>,
-    pub access_ceiling: Option<String>,
     pub coordinator_backend: Option<String>,
     pub coordinator_selection_label: Option<String>,
     pub active_work: bool,
@@ -1078,15 +1075,6 @@ pub struct FavoriteModel {
 impl LeadModelSnapshot {
     pub fn favorite(&self, provider: &str, model: &str) -> bool {
         self.favorite_models.iter().any(|m| m.provider_id == provider && m.model_id == model)
-    }
-
-    pub fn access_modes(&self) -> Vec<(&'static str, &'static str)> {
-        const MODES: [(&str, &str); 4] = [("approval-required","Supervised"),
-            ("auto-accept-edits","Auto-accept edits"), ("auto","Auto"), ("full-access","Full access")];
-        let Some(sel) = &self.selection else { return vec![] };
-        let Some(provider) = self.providers.iter().find(|p| p.provider_instance_id == sel.provider_id) else { return vec![] };
-        let ceiling = if self.is_tot_t3() { MODES.len() } else { MODES.iter().position(|(id,_)| Some(*id) == self.access_ceiling.as_deref()).unwrap_or(0) + 1 };
-        MODES.into_iter().take(ceiling).filter(|(id,_)| provider.runtime_modes.is_empty() || provider.runtime_modes.iter().any(|m| m == id)).collect()
     }
 
     pub fn current_model(&self) -> Option<(&LeadModelSelection, &LeadModelOption)> {
@@ -1210,7 +1198,6 @@ impl LeadModelSnapshot {
             worker_model_automatic: value.pointer("/preferences/workerModel").is_none(),
             worker_model: value.pointer("/preferences/workerModel").and_then(|v| serde_json::from_value(v.clone()).ok()),
             favorite_models: value.pointer("/preferences/favoriteModels").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-            access_ceiling: value.pointer("/discovery/runtimeMode").and_then(Value::as_str).map(str::to_owned),
             active_work,
             selection,
             providers,

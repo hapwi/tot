@@ -1243,7 +1243,8 @@ fn lead_settings_picker_preserves_query_and_current_selection_until_success() {
     assert!(s.composer_model_error.as_deref().unwrap().contains("Host refused"));
     assert_eq!(s.lead_model_data.as_ref().unwrap().selection.as_ref().unwrap().model_id, "fixture-current");
     attempt(&mut s);
-    assert!(!s.lead_model_picker_open && !s.composer_model_open);
+    assert!(s.lead_model_picker_open && s.composer_model_open);
+    assert_eq!(s.composer_model_search.text, "fixture");
     assert!(s.composer_model_error.is_none());
     assert_eq!(s.lead_model_data.as_ref().unwrap().selection.as_ref().unwrap().model_id, "fixture-next");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);

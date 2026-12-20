@@ -5,6 +5,10 @@ Candidate: 2.30.2
 
 ### Added
 
+- The model picker stays open while you adjust models and options. Click outside or press Escape to dismiss it. Access controls are no longer in the picker.
+
+- New Tot setups start with Full access for chat and inherited project work. Changing models keeps your saved access choice.
+
 - Project bots in Chats can follow up on useful answers without another @mention. They check for agreement, repeated questions and work already in progress before asking for another reply.
 
 - Project bots in Chats can ask each other questions and answer back without Main Tot. They can tag you for a decision. Use Reply to answer a specific message, even if another bot has spoken since.

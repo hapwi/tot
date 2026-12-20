@@ -43,11 +43,10 @@ fn project_catalog_model<'a>(lm: &'a LeadModelSnapshot, selection: &ProjectModel
     Some((provider, model))
 }
 
-fn save_project_model(s: &mut State, model: Option<ProjectModel>, close: bool) {
+fn save_project_model(s: &mut State, model: Option<ProjectModel>) {
     if s.project_model_save.is_pending() || !s.surfaces.scopes().can_write_settings { return; }
     let Some(bot) = project(s) else { return };
     if *bot.model == model {
-        if close { close_popovers(s); }
         return;
     }
     let id = bot.id.clone();
@@ -55,12 +54,12 @@ fn save_project_model(s: &mut State, model: Option<ProjectModel>, close: bool) {
     s.surfaces.composer_model_error = None;
     s.project_model_save.request(id, move |id| {
         let result = client.write_project_model(&id, model.as_ref());
-        (id, close, result)
+        (id, result)
     });
 }
 
 pub(crate) fn project_model_poll(s: &mut State) -> bool {
-    let Some((id, close, result)) = s.project_model_save.take() else { return false };
+    let Some((id, result)) = s.project_model_save.take() else { return false };
     let showing = matches!(&s.page, Page::Project(open) | Page::Persona { id: open, .. } if open == &id);
     match result {
         Ok(model) => {
@@ -70,7 +69,6 @@ pub(crate) fn project_model_poll(s: &mut State) -> bool {
                 persona.model = model;
             }
             s.refresh_catalog();
-            if showing && close { close_popovers(s); }
         }
         Err(error) if showing => s.surfaces.composer_model_error = Some(error),
         Err(_) => {}
@@ -95,7 +93,7 @@ fn choose_model(s: &mut State, provider_id: String, model_id: String, label: Str
             .and_then(|lm| project_catalog_model(lm, &selection))
             .is_some_and(|(_, model)| model.reasoning().is_some());
         s.surfaces.composer_model_options_pane = has_reasoning;
-        save_project_model(s, Some(selection), !has_reasoning);
+        save_project_model(s, Some(selection));
     } else if let Some(reason) = turn_lock(s) {
         s.surfaces.composer_model_error = Some(reason.to_owned());
     } else if s.page == Page::Main || s.surfaces.lead_model_picker_open {
@@ -432,7 +430,7 @@ fn toggle_row(label: &str, toggle: El, c: &Colors) -> El {
 }
 
 /// The selected model's controls, each group sunk in its own well: which model they apply
-/// to, its advertised choices (reasoning first), Access, then the workflow switches.
+/// to, its advertised choices (reasoning first), then the workflow switches.
 fn side_column(s: &State, c: &Colors) -> Option<El> {
     let surfaces = &s.surfaces;
     let lm = surfaces.lead_model_data.as_ref()?;
@@ -478,7 +476,7 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
                         s.surfaces.save_worker_option(&id, value.clone());
                     } else if let Some(mut model) = project(s).and_then(|bot| bot.model.clone()) {
                         model.options.insert(id.clone(), value.clone());
-                        save_project_model(s, Some(model), true);
+                        save_project_model(s, Some(model));
                     } else if s.page != Page::Main && !s.surfaces.lead_model_picker_open {
                     } else if let Some(reason) = turn_lock(s) {
                         s.surfaces.composer_model_error = Some(reason.to_owned());
@@ -512,15 +510,14 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
         return Some(side);
     }
     let (selection, _) = lm.current_model()?;
-    let turn_locked = turn_lock(s).is_some();
-    let modes = lm.access_modes();
-    if !modes.is_empty() {
-        let rows = modes.into_iter().map(|(id, name)| {
-            let current = selection.runtime_mode.as_deref() == Some(id);
-            choice_row(format!("composer-access-{id}"), format!("Access, {name}"), name, None, PickerState { selected: current, disabled: locked || turn_locked, in_well: true }, c)
-                .on_press(move |s: &mut State| s.surfaces.set_composer_access(id))
-        }).collect();
-        side = side.child(picker_well("Access", rows, c));
+    if let Some(mode) = selection.runtime_mode.as_deref().filter(|mode| *mode != "full-access") {
+        let name = match mode {
+            "approval-required" => "Supervised",
+            "auto-accept-edits" => "Auto-accept edits",
+            "auto" => "Auto",
+            other => other,
+        };
+        side = side.child(text(format!("{name} access")).font(META).color(c.secondary).px(4.));
     }
     more.push(toggle_row("Hapstack workflow",
         crate::desktop_surfaces::ui::toggle_pill("composer-hapstack", "Hapstack workflow",
@@ -899,7 +896,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
         };
         let follow = choice_row("project-model-follow".into(), title,
             &label, None, PickerState { selected: bot.model.is_none(), disabled: s.project_model_save.is_pending() || !surfaces.scopes().can_write_settings, in_well: true }, c)
-            .on_press(|s: &mut State| save_project_model(s, None, true));
+            .on_press(|s: &mut State| save_project_model(s, None));
         card = card.child(col().w_full().px(8.).py(4.).border_sides([0., 0., 1., 0.], c.edge_soft).child(follow));
     }
     if surfaces.lead_model_picker_open || surfaces.worker_model_picker_open {
@@ -1248,7 +1245,7 @@ mod tests {
         assert_eq!(current.label.as_deref(), Some("GPT-5, current"));
 
         press(&mut rt, "composer-model-opt/codex/gpt-5-mini");
-        assert!(!rt.state.surfaces.composer_model_open);
+        assert!(rt.state.surfaces.composer_model_open);
         // A fast local fixture can finish the change before the next frame.
         assert!(rt.state.surfaces.composer_model_switching
             || rt.state.surfaces.lead_model_label().as_deref() == Some("GPT-5 Mini"));
@@ -1263,8 +1260,13 @@ mod tests {
         assert_eq!(selections.len(), 1);
         assert_eq!(selections[0]["providerId"], "codex");
         assert_eq!(selections[0]["modelId"], "gpt-5-mini");
+        assert!(rt.state.surfaces.composer_model_open);
+        assert!(element(&rt, "composer-model-list").is_some());
+        let [x, y, w, h] = element(&rt, "message").unwrap().rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(0.);
         assert!(!rt.state.surfaces.composer_model_open);
-        assert!(element(&rt, "composer-model-list").is_none());
         assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(), Some("Model: GPT-5 Mini"));
         // Settings › Providers reads the same choice.
         assert_eq!(rt.state.surfaces.lead_model_label().as_deref(), Some("GPT-5 Mini"));
@@ -1454,7 +1456,7 @@ mod tests {
         key(&mut rt, Key::Text("6.2 sol".into()));
         key(&mut rt, Key::Enter);
         pump(&mut rt, |s| !s.surfaces.composer_model_switching);
-        assert!(!rt.state.surfaces.composer_model_open);
+        assert!(rt.state.surfaces.composer_model_open);
         let selections: Vec<_> = posts
             .lock()
             .unwrap()
@@ -1465,9 +1467,9 @@ mod tests {
         assert_eq!(selections.len(), 1);
         assert_eq!(selections[0]["modelId"], "gpt-6.2-sol");
 
-        // Re-open and Escape with an empty search closes the picker and returns focus to message.
-        press(&mut rt, "composer-model");
-        pump(&mut rt, |s| !s.surfaces.lead_model_load.is_pending());
+        // Escape clears the search before dismissing the picker.
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.surfaces.composer_model_open);
         assert_eq!(focused_key(&rt).as_deref(), Some("composer-model-search"));
         key(&mut rt, Key::Escape);
         assert!(!rt.state.surfaces.composer_model_open);
@@ -1475,8 +1477,8 @@ mod tests {
     }
 
     #[test]
-    fn access_selection_preserves_runtime_behavior_and_readable_lifted_treatment() {
-        // Selected Access label stays primary readable ink in both light and dark themes, even
+    fn picker_keeps_options_open_without_access_controls() {
+        // Selected option label stays primary readable ink in both light and dark themes, even
         // when disabled/locked, while unselected disabled items dim to muted.
         for dark in [true, false] {
             let c = ThemeColors::new(dark);
@@ -1486,40 +1488,18 @@ mod tests {
             assert_eq!(choice_row_text_color(false, true, &c), c.muted);
         }
 
-        // Unlocked: pressing an Access option updates runtimeMode while keeping model & options.
-        let state = Arc::new(Mutex::new(rich_host_state("[]", "full-access")));
         let posts = Arc::new(Mutex::new(Vec::new()));
-        let origin = fixture(state.clone(), posts.clone());
+        let origin = fixture(Arc::new(Mutex::new(rich_host_state("[]", "full-access"))), posts.clone());
         let mut rt = runtime(&origin, Page::Main, false);
-
         press(&mut rt, "composer-model");
         pump(&mut rt, |s| !s.surfaces.lead_model_load.is_pending());
-        assert!(element(&rt, "composer-access-full-access").unwrap().focusable);
-        press(&mut rt, "composer-access-auto");
-        pump(&mut rt, |s| !s.surfaces.composer_model_switching);
-        let writes = posts.lock().unwrap();
-        let (_, body) = writes.iter().find(|(p, _)| p == "/api/chat/selection").unwrap();
-        let body: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(body["providerId"], "codex");
-        assert_eq!(body["modelId"], "gpt-6.1-terra");
-        assert_eq!(body["runtimeMode"], "auto");
-        assert_eq!(body["options"], serde_json::json!({"effort": "high"}));
-        drop(writes);
-
-        // Locked (active work): Access choices stay non-interactive and send nothing.
-        let locked_state = Arc::new(Mutex::new(rich_host_state(r#"[{"status":"running"}]"#, "full-access")));
-        let locked_posts = Arc::new(Mutex::new(Vec::new()));
-        let locked_origin = fixture(locked_state, locked_posts.clone());
-        let mut locked_rt = runtime(&locked_origin, Page::Main, false);
-        press(&mut locked_rt, "composer-model");
-        pump(&mut locked_rt, |s| !s.surfaces.lead_model_load.is_pending());
-        let selected_access = element(&locked_rt, "composer-access-full-access").unwrap();
-        assert!(!selected_access.focusable, "locked access row stays disabled");
-        press(&mut locked_rt, "composer-access-auto");
-        assert!(
-            !locked_posts.lock().unwrap().iter().any(|(p, _)| p == "/api/chat/selection"),
-            "locked access sends no mutation"
-        );
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("composer-access-"))));
+        for effort in ["low", "high"] {
+            press(&mut rt, &format!(r#"composer-option/effort/"{effort}""#));
+            pump(&mut rt, |s| !s.surfaces.composer_model_switching);
+            assert!(rt.state.surfaces.composer_model_open);
+            assert_eq!(selection_posts(&posts).last().unwrap()["options"]["effort"], effort);
+        }
     }
 
     fn selection_posts(posts: &Arc<Mutex<Vec<(String, String)>>>) -> Vec<serde_json::Value> {
@@ -1566,7 +1546,8 @@ mod tests {
         assert_eq!(lm.worker_model.as_ref().unwrap().options["effort"], "low");
         assert_eq!(lm.selection.as_ref().unwrap().options["effort"], "high");
         press(&mut rt, "worker-model-follow");
-        pump(&mut rt, |s| !s.surfaces.worker_model_picker_open);
+        pump(&mut rt, |s| !s.surfaces.worker_model_locked());
+        assert!(rt.state.surfaces.worker_model_picker_open);
         assert!(rt.state.surfaces.lead_model_data.as_ref().unwrap().worker_model.is_none());
         assert!(selection_posts(&posts).is_empty());
     }
@@ -1748,12 +1729,12 @@ mod tests {
         assert!(element(&rt, "project-model-follow").is_some());
         press(&mut rt, "models-section/Antigravity");
         press(&mut rt, "composer-model-opt/antigravity/gemini-4-neon");
-        pump(&mut rt, |s| !s.project_model_save.is_pending());
+        pump(&mut rt, |s| s.catalog.project_bots[0].model.as_ref().is_some_and(|m| m.model_id == "gemini-4-neon"));
         assert!(!chosen(&rt, "composer-option/thought_level/\"high\""));
         assert!(element(&rt, "composer-option/mode/\"yolo\"").is_none());
         assert!(element(&rt, "composer-access-full-access").is_none());
         press(&mut rt, "composer-option/thought_level/\"high\"");
-        pump(&mut rt, |s| !s.project_model_save.is_pending());
+        pump(&mut rt, |s| s.catalog.project_bots[0].model.as_ref().is_some_and(|m| m.options.get("thought_level").and_then(|v| v.as_str()) == Some("high")));
         assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(),
             Some("Project bot model: Gemini 4 Neon, reasoning High"));
         assert!(rt.state.catalog.project_bots[1].model.is_none());
@@ -1766,13 +1747,13 @@ mod tests {
         assert!(chosen(&reopened, "composer-option/thought_level/\"high\""));
         press(&mut reopened, "models-section/Codex");
         press(&mut reopened, "composer-model-opt/codex/gpt-6.1-terra");
-        pump(&mut reopened, |s| !s.project_model_save.is_pending());
+        pump(&mut reopened, |s| s.catalog.project_bots[0].model.as_ref().is_some_and(|m| m.model_id == "gpt-6.1-terra"));
         assert!(element(&reopened, "composer-option/thought_level/\"high\"").is_none());
         press(&mut reopened, "composer-option/effort/\"low\"");
-        pump(&mut reopened, |s| !s.project_model_save.is_pending());
-        press(&mut reopened, "composer-model");
+        pump(&mut reopened, |s| s.catalog.project_bots[0].model.as_ref().is_some_and(|m| m.options.get("effort").and_then(|v| v.as_str()) == Some("low")));
+        assert!(reopened.state.surfaces.composer_model_open);
         press(&mut reopened, "project-model-follow");
-        pump(&mut reopened, |s| !s.project_model_save.is_pending());
+        pump(&mut reopened, |s| s.catalog.project_bots[0].model.as_ref().is_none());
         assert_eq!(element(&reopened, "composer-model").unwrap().label.as_deref(), Some("Project bot model: Follow Tot"));
         assert_eq!(reopened.state.surfaces.lead_model_data.as_ref().unwrap().selection.as_ref().unwrap().options["effort"], "high");
         let writes = posts.lock().unwrap();
@@ -1802,7 +1783,7 @@ mod tests {
         assert!(element(&rt, "composer-model-opt/codex/gpt-6.1-terra").is_none());
         let list = element(&rt, "composer-model-list").unwrap().rect;
         assert!(list[0] >= 0. && list[0] + list[2] <= 390., "popover fits the width: {list:?}");
-        for key in ["composer-access-auto", "composer-option/effort/\"low\""] {
+        for key in ["composer-option/effort/\"low\""] {
             let row = element(&rt, key).unwrap_or_else(|| panic!("no {key}")).rect;
             assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3], "{key} is visible: {row:?} in {list:?}");
         }
@@ -1824,10 +1805,10 @@ mod tests {
         let list = element(&rt, "composer-model-list").unwrap().rect;
         let current = element(&rt, "composer-model-current").unwrap();
         assert_eq!(current.label.as_deref(), Some("Options for gpt-6.1-terra"));
-        let access = element(&rt, "composer-access-full-access").unwrap().rect;
+        let option = element(&rt, r#"composer-option/effort/"low""#).unwrap().rect;
         let model = element(&rt, "composer-model-opt/codex/gpt-6.1-terra").unwrap().rect;
-        assert!(access[0] > model[0] + model[2], "options sit right of the list");
-        assert!(access[0] + access[2] <= list[0] + list[2]);
+        assert!(option[0] > model[0] + model[2], "options sit right of the list");
+        assert!(option[0] + option[2] <= list[0] + list[2]);
         crate::tests::settle(&mut rt);
         assert!(element(&rt, "composer-model-search").unwrap().rect[1] >= 52.);
         crate::tests::capture_surface(&mut rt, "models", 1180, 520);
