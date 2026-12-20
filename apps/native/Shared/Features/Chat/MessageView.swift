@@ -263,6 +263,7 @@ struct ResponseView: View {
                 switch part {
                 case .text(let message):
                     let text = message.visibleText
+                    ProjectExchanges(message: message)
                     if heads.contains(message.id), message.personaSetup == nil, !message.isVoiceOverview { SpeakerHeader(speaker: message.speaker) }
                     VStack(alignment: .leading, spacing: 8) {
                         if let result = WorkerResult(message) {
@@ -813,5 +814,47 @@ struct RoutineRunView: View {
         if let id = run.personaID { parts.insert(store.personaName(id), at: 0) }
         if let date = NativeTimestampParser.parse(run.scheduledFor) { parts.append(date.formatted(.dateTime.hour().minute())) }
         return parts.joined(separator: " · ")
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var openProjectChat: (@MainActor (TotStore.PhoneChannel) -> Void)? = nil
+}
+
+struct ProjectExchanges: View {
+    @Environment(TotStore.self) private var store
+    @Environment(\.openProjectChat) private var openChat
+    let message: ChatMessage
+
+    var body: some View {
+        if let exchanges = message.projectHandoffs, !exchanges.isEmpty {
+            DisclosureGroup {
+                ForEach(Array(exchanges.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let channel = store.phoneChannel(forProjectBot: item.id), let openChat {
+                            Button { openChat(channel) } label: {
+                                Label(item.name, systemImage: "bubble.left")
+                            }
+                        } else { Text(item.name).bold() }
+                        if let request = item.request, !request.isEmpty {
+                            Text("Tot").font(.caption).foregroundStyle(.secondary)
+                            Text(request).textSelection(.enabled)
+                        }
+                        if let reply = item.reply {
+                            Text(item.name).font(.caption).foregroundStyle(.secondary)
+                            Text(reply).textSelection(.enabled)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                }
+            } label: {
+                let names = exchanges.map(\.name).joined(separator: ", ")
+                Label(message.role == "user" ? "Tot messaged \(names)" : "Reply from \(names)",
+                      systemImage: "bubble.left.and.bubble.right")
+                    .lineLimit(2)
+            }
+            .font(.footnote)
+            .padding(12)
+            .background(.secondary.opacity(0.08), in: .rect(cornerRadius: 14))
+        }
     }
 }

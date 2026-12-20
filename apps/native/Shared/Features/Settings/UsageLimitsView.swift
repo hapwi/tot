@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct UsageLimitsView: View {
@@ -201,5 +202,151 @@ private struct Freshness {
         if let checked { return Text("Checked \(checked, format: .relative(presentation: .named))") }
         if let lastKnown, !mixed { return Text("Last known limits · \(lastKnown, format: .relative(presentation: .named))") }
         return nil
+    }
+}
+
+private struct TokenUsage: Decodable, Sendable {
+    struct Day: Decodable, Sendable {
+        let day: String
+        let tokens: Int
+    }
+    struct Model: Decodable, Sendable {
+        let provider, model: String
+        let tokens: Int
+    }
+    struct Period: Decodable, Sendable {
+        let trend: [Day]
+        let tokens: Int
+        let models: [Model]
+    }
+    let readable, refreshing, partial: Bool
+    let streak, best, active, sessions: Int
+    let days: [Day]
+    let ranges: [Period]
+}
+
+struct TokenUsageView: View {
+    @Environment(TotStore.self) private var store
+    @Environment(\.scenePhase) private var scene
+    var openUsage: (() -> Void)?
+    @State private var summary: TokenUsage?
+    @State private var selection = 1
+    @State private var failed = false
+
+    private var client: BackendClient? {
+        guard scene == .active, store.phase == "Connected", !store.restoredSnapshot,
+              store.connection?.fullControl == true else { return nil }
+        return store.api
+    }
+
+    var body: some View {
+        Group {
+            if let openUsage {
+                if let summary, summary.readable {
+                    Button(action: openUsage) { graph(summary, index: 1) }
+                        .buttonStyle(.plain)
+                }
+            } else {
+                List {
+                    if let summary, summary.readable {
+                        Section {
+                            Picker("Period", selection: $selection) {
+                                Text("7 days").tag(0)
+                                Text("28 days").tag(1)
+                                Text("All time").tag(2)
+                            }.pickerStyle(.segmented)
+                            graph(summary, index: selection)
+                            ForEach(Array(summary.ranges[selection].models.enumerated()), id: \.offset) { _, model in
+                                LabeledContent {
+                                    Text(model.tokens, format: .number.notation(.compactName))
+                                } label: {
+                                    Text(model.model)
+                                    Text(model.provider)
+                                }
+                            }
+                        }
+                        Section("Activity · All time") {
+                            history(summary.days)
+                            LabeledContent("Sessions", value: summary.sessions.formatted())
+                            LabeledContent("Active days", value: summary.active.formatted())
+                            LabeledContent("Current streak", value: summary.streak.formatted())
+                            LabeledContent("Longest streak", value: summary.best.formatted())
+                        }
+                    } else if client == nil || failed || summary != nil {
+                        Text(summary?.refreshing == true ? "Refreshing usage…" : "Token usage unavailable")
+                            .foregroundStyle(.secondary)
+                    } else { ProgressView("Loading usage…") }
+                    NavigationLink("Provider limits") { UsageLimitsView() }
+                }
+                .phoneListSurface()
+                .navigationTitle("Usage").inlineNavigationTitle()
+                .refreshable { if let client { await load(client) } }
+            }
+        }
+        .task(id: client.map(ObjectIdentifier.init)) {
+            summary = nil
+            failed = false
+            guard let client else { return }
+            while !Task.isCancelled {
+                await load(client)
+                do { try await Task.sleep(for: .seconds(summary?.refreshing == true ? 5 : 60)) }
+                catch { return }
+            }
+        }
+    }
+
+    private func load(_ api: BackendClient) async {
+        do {
+            let result: TokenUsage = try await api.get("/api/usage/sidebar")
+            guard client === api, !Task.isCancelled else { return }
+            summary = result.ranges.count == 3 ? result : nil
+            failed = summary == nil
+        } catch {
+            guard client === api, !Task.isCancelled else { return }
+            failed = true
+        }
+    }
+
+    private func history(_ days: [TokenUsage.Day]) -> some View {
+        let peak = Double(max(1, days.map(\.tokens).max() ?? 0))
+        return VStack(alignment: .leading) {
+            Text("Last 21 weeks").font(.caption).foregroundStyle(.secondary)
+            GeometryReader { proxy in
+                let width = max(1, (proxy.size.width - 60) / 21)
+                LazyHGrid(rows: Array(repeating: GridItem(.fixed(10), spacing: 3), count: 7), spacing: 3) {
+                    ForEach(days, id: \.day) { day in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(day.tokens > 0 ? Color.accentColor.opacity(0.2 + 0.8 * sqrt(Double(day.tokens) / peak)) : Color.secondary.opacity(0.12))
+                            .frame(width: width, height: 10)
+                            .accessibilityElement()
+                            .accessibilityLabel(day.day)
+                            .accessibilityValue("\(day.tokens.formatted()) tokens")
+                    }
+                }
+            }
+            .frame(height: 88)
+        }
+    }
+
+    private func graph(_ summary: TokenUsage, index: Int) -> some View {
+        let period = summary.ranges[index]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(period.tokens, format: .number.notation(.compactName)).font(.headline)
+                Text(openUsage == nil ? "tokens" : "tokens · 28 days").font(.subheadline)
+                Spacer()
+                if openUsage != nil { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+            }
+            Chart(period.trend, id: \.day) { day in
+                BarMark(x: .value("Date", day.day), y: .value("Tokens", day.tokens))
+                    .foregroundStyle(Color.accentColor).cornerRadius(2)
+            }
+            .chartXAxis(.hidden).chartYAxis(.hidden)
+            .frame(height: openUsage == nil ? 120 : 44)
+            if failed || summary.partial || summary.refreshing {
+                Text(failed ? "Last known usage" : summary.refreshing ? "Refreshing…" : "Partial usage")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 4).contentShape(.rect)
     }
 }

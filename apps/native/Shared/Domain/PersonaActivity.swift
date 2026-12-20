@@ -67,6 +67,7 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         let paused: Bool?
         let timing: Timing?
         var snooze: Snooze? = nil
+        var preview: String? = nil
         var statusLabel: String {
             if attention == "approval" { return "Needs approval" }
             if attention == "question" { return "Needs your answer" }
