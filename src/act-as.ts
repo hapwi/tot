@@ -109,7 +109,7 @@ export const actAsTools = [
           description:
             `send: address the recipient directly. ${briefingGuidance} For a named project, match the exact title, checkout or repository. For existing PR work include the verified repository and head branch.`,
         },
-        id: { type: "string", description: "The exact specialist when chosen. Omit for route to match the current user request." },
+        id: { type: "string", description: "Exact recipient ID. For a project implied by earlier turns, send with its registered bot id and evidence quoting the current request. Name or threadId alone cannot select it. Omit for route to match the current user request." },
         threadId: {
           type: "string",
           description:
