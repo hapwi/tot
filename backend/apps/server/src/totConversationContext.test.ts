@@ -60,9 +60,10 @@ describe("Tot conversation context", () => {
         expect(input).toContain('{"action":"invoke","id":"hapstack:catch-up"}');
         expect(input).toContain("User request:\ncatchup");
       }
-      const named = await Effect.runPromise(totConversationInput(store, user.threadId, { ...user, text: "/skill:ship" }));
+      const named = await Effect.runPromise(totConversationInput(store, user.threadId, { ...user, text: "/skill:ship" }, undefined, undefined, []));
       expect(named).toContain('{"action":"invoke","id":"ship"}');
       expect(named).not.toMatch(/^\//);
+      expect(named).not.toContain("tot_act_as");
       const typedMain = await Effect.runPromise(totConversationInput(store, user.threadId, { ...user, creationSource: "web" }));
       expect(typedMain).toContain('{"action":"invoke","id":"hapstack:catch-up"}');
       const typedElsewhere = await Effect.runPromise(totConversationInput(store,
@@ -105,7 +106,7 @@ describe("Tot conversation context", () => {
       expect(await Effect.runPromise(totConversationInput(store, main, { ...followUp, creationSource: "web" })))
         .toBe(followUp.text);
       const greeting = { ...message, text: "Hey Tot", context: { ...message.context, totVoiceCue: "I’m here." } };
-      const answered = await Effect.runPromise(totConversationInput(store, main, greeting));
+      const answered = await Effect.runPromise(totConversationInput(store, main, greeting, undefined, undefined, []));
       expect(answered).toMatch(/already answered .* with "I’m here\.".*Reply with exactly that text/s);
       expect(answered).not.toMatch(/tot_act_as/);
       for (const [threadId, submitted] of [
@@ -274,6 +275,12 @@ describe("Tot conversation context", () => {
       expect(result).not.toContain("Hidden notification");
       expect(result).toMatch(/Latest message:\nOpen X$/);
       expect(second.text).toBe("Open X");
+      const command = { ...second, text: "/compact" };
+      const control = await Effect.runPromise(totConversationInput(
+        store as Parameters<typeof totConversationInput>[0], first.threadId, command, command, undefined, [],
+      ));
+      expect(control).toContain(first.text);
+      expect(control).not.toContain("tot_act_as");
     } finally { vi.unstubAllEnvs(); }
   });
 
