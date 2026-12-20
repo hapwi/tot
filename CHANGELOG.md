@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Provider details expand with aligned dividers and grouped model limits. Pinned meters have centered hover highlights. Project search and Add project share a stable dialog and show focus rings for keyboard navigation.
+
 - Usage groups the date range, token chart and model breakdown together. Activity stats adapt to the sidebar width.
 
 - Narrow Tot Dev windows keep the same collapsible Projects, running tasks, Finished list, token graph and Usage panel as wider windows.

@@ -329,7 +329,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
             .child(el().grow(1.)).child(bar)
             .child(col().w(57.).items_end().child(label(&count(m.tokens), META, c.text))));
     }
-    body = body.child(card(summary, c));
+    body = body.child(card(summary, c).key("token-breakdown").frame_motion(RAIL_MOTION));
 
     let mut history = col().w_full().padding(11.).gap(if wide { 10. } else { 7. })
         .help(format!("Lifetime usage across providers since {} · Includes cached tokens",
@@ -356,7 +356,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
                 }
             })));
     }
-    body = body.child(card(history, c));
+    body = body.child(card(history, c).key("usage-history").frame_motion(RAIL_MOTION));
     if s.insights.failed {
         body = body.child(label("Refresh failed · Showing last usage", META, c.waiting));
     } else if d.partial || d.refreshing {

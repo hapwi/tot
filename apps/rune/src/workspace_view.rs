@@ -1943,7 +1943,7 @@ fn pinned_usage(s: &State, c: &Colors, x: f32, top: f32, size: (f32, f32)) -> Op
     const TRACK: f32 = 44.;
     let count = meters.len() as f32;
     let width = count * PIN_W + (count - 1.) + 6.;
-    let mut group = well(row().key("chrome-usage-pins").size(width, PIN_H).padding(2.)
+    let mut group = well(row().key("chrome-usage-pins").size(width, PIN_H).justify_center()
         .items_center().instant_changes().instant_entrances(), c, 10.);
     for (index, (id, provider, left, label, reset)) in meters.into_iter().enumerate() {
         if index > 0 {
@@ -1970,7 +1970,7 @@ fn pinned_usage(s: &State, c: &Colors, x: f32, top: f32, size: (f32, f32)) -> Op
         }
         let id = id.to_owned();
         group = group.child(col().key(format!("chrome-usage-pin-{id}"))
-            .size(PIN_W, PIN_H - 6.).gap(2.).center().radius(7.).continuous_corners()
+            .size(PIN_W, PIN_H - 6.).gap(1.).center().radius(7.).continuous_corners()
             .role("button").label(&label).help(if selected { "" } else { &help }).focusable(true).no_window_drag()
             .hover_fill(c.well_hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
             .checked(selected).press_on_return()
