@@ -303,7 +303,6 @@ struct State {
     /// Main chat's streaming replies as the host's live frames extend them.
     live_replies: live_replies::LiveReplies,
     expanded_snoozed: HashSet<String>,
-    expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
     insights: workspace_view::insights::Sidebar,
@@ -3403,7 +3402,6 @@ impl State {
             stream_reveal: Default::default(),
             live_replies: Default::default(),
             expanded_snoozed: HashSet::new(),
-            expanded_persona_history: HashSet::new(),
             expanded_settled: HashSet::new(),
             page: Page::Main,
             catalog: Catalog::default(),

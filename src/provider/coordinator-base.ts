@@ -472,7 +472,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const suggested = route();
         if (!suggested.recipient) return suggested;
         return this.actAs.command(
-          { ...rawArgs, id: suggested.recipient.id }, binding.sourceWorkId ?? work.id, undefined, true,
+          { ...rawArgs, id: suggested.recipient.id }, binding.sourceWorkId ?? work.id,
         );
       }
       return this.actAs.command(send, binding.sourceWorkId ?? work.id);

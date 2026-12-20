@@ -5,6 +5,10 @@ Candidate: 2.30.2
 
 ### Added
 
+- Main chat shows requests to personas and their replies alongside project bot exchanges. Ask Tot to check with a busy persona and it will report back after the current work.
+- NFL slate research checks the saved matchup evidence and follows up on missing coverage automatically. Unverified research stays marked incomplete.
+- Personas open in one continuous conversation. Chats and Personas stay above Projects on desktop, and the expanded Projects header is highlighted.
+
 - On iPhone, Channels now groups running and finished work, shows 28-day token usage, and offers project actions on long press. Open Usage for trends, model totals, activity and provider limits.
 - Main chat on iPhone shows expandable project requests and replies with links to project chats. You can create a first persona directly from Personas.
 - iPhone shows the hosting computer’s update channel and uses its verified Latest build when available.

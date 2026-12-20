@@ -1,3 +1,4 @@
+import { slateGuidance, slateOutcome, slateRequest } from "./slate-research.ts";
 import { totSkillInvocation } from "../../backend/packages/shared/src/totSkillInvocation.ts";
 import { reviewNotice } from "./outcome-review.ts";
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind, stripProjectUpdatePrefix } from "../../backend/packages/contracts/src/projectWorkerUpdate.ts";
@@ -85,7 +86,8 @@ type ThreadOptions = {
   mayDispatch?: (projection?: ChatProjection) => boolean;
 };
 type Pending = {
-  summaryFor?: { workId: string; sessionId: string; epoch: string; environmentId: string };
+  slate?: { file: string; pass: number; messageId: string; browserClientId?: string };
+  summaryFor?: { request?: string; workId: string; sessionId: string; epoch: string; environmentId: string };
   observedRunId?: string;
   projectConversation?: boolean;
   voiceReadback?: boolean;
@@ -305,7 +307,7 @@ function handoffReplies(projection: ChatProjection, run: Run, replies: ReturnTyp
 /**
  * Each Act As persona is its own bot: a private thread the host owns, opened with the persona's
  * skill and re-briefed whenever the skill changes. Messages go straight in; replies come back to
- * the user's conversation under the persona's name without Tot relaying them.
+ * the requesting conversation. Main combines results from its own handoffs.
  */
 export const personaMessageId = (id: string, source: string) =>
   `persona:${createHash("sha256").update(JSON.stringify([id, source])).digest("hex")}`;
@@ -976,7 +978,7 @@ export class PersonaThreads {
       ...(result?.delivered ? { replyMessageId: result.messageId, runId: result.runId } : {}),
       note: result?.delivered
         ? "The persona's response is already in the conversation. Do not announce a future reply or repeat it."
-        : "The persona's own response is posted directly. Do not send a separate acknowledgement or promise a future reply.",
+        : "The recipient will report back in this conversation. Do not send a separate acknowledgement or promise a future reply.",
     };
   }
 
@@ -998,7 +1000,7 @@ export class PersonaThreads {
         threadId: pending.threadId,
         persona: pending.personaName,
         ...(pending.summaryFor && pending.dispatch?.command.type === "message.dispatch"
-          ? { request: pending.dispatch.command.text } : {}),
+          ? { request: pending.summaryFor.request ?? pending.dispatch.command.text } : {}),
         ...(pending.observedRunId ? { observedRunId: pending.observedRunId } : {}),
       });
     this.main.store.set(
@@ -1321,16 +1323,19 @@ export class PersonaThreads {
       // Direct messages steer when the provider can take input. Scheduled work and internal
       // follow-through each keep their own reply. A steered input still has its own receipt.
       const handoff = Boolean(options.fromTot || options.room?.fromBot || options.jobKey || options.continuation || assignment);
-      const queue = Boolean(options.room || options.jobKey || options.continuation || assignment);
+      const queue = Boolean((options.fromTot && !persona.projectBot) || options.room || options.jobKey || options.continuation || assignment);
       const directChat = options.directComposer && !queue && !options.fromTot && !options.voiceReadback;
       const totSkill = directChat && !persona.projectBot ? totSkillInvocation(text) : null;
+      const slate = !persona.projectBot && !options.room && !options.continuation && !options.voiceReadback &&
+        sourceWorkId && slateRequest(persona.instructions, text)
+        ? `slate-${createHash("sha256").update(messageId).digest("hex").slice(0, 16)}.md` : undefined;
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
         ? (options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. " : "") +
-          "You own this project’s work threads. Manage them through completion, verify their results and report back to the requester. For every implementation, even creating one small file in an empty folder, steer the unfinished owner or use delegate_task. Never implement via shell, scripts or file edits yourself unless the user explicitly requests direct work. You can answer questions and inspect results directly. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
+          "When the user requests a specialist or another domain needs input, use tot_personas list and consult with the relevant context. Incorporate its answer into your result. You own this project’s work threads. Manage them through completion, verify their results and report back to the requester. For every implementation, even creating one small file in an empty folder, steer the unfinished owner or use delegate_task. Never implement via shell, scripts or file edits yourself unless the user explicitly requests direct work. You can answer questions and inspect results directly. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1378,7 +1383,7 @@ export class PersonaThreads {
                 },
               }
             : {
-                text: brief + workflowNote + (options.room ? options.room.context + "\n" : "") + text + workerControlEvidence + peers,
+                text: brief + workflowNote + (slate ? slateGuidance(slate) + "\n\nRequest:\n" : "") + (options.room ? options.room.context + "\n" : "") + text + workerControlEvidence + peers,
                 ...(directChat
                   ? { context: { ...(options.context ?? { version: 1, records: [] }), totDirectChat: true, ...(totSkill ? { totSkill } : {}) } }
                   : options.context ? { context: options.context } : {}),
@@ -1418,9 +1423,10 @@ export class PersonaThreads {
       }
       if (!maySend()) return { delivered: false };
       const pending: Pending = previous ?? {
-        ...(persona.projectBot && options.fromTot && sourceWorkId && !options.continuation &&
+        ...(slate ? { slate: { file: slate, pass: 0, messageId, browserClientId: options.routineBrowserClientId } } : {}),
+        ...((persona.projectBot || sourceMessageId?.startsWith("persona-handoff:")) && options.fromTot && sourceWorkId && !options.continuation &&
           !options.voiceReadback && !options.projectConversation && !assignment && !options.room && !options.jobKey
-          ? { summaryFor: { workId: sourceWorkId, sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId } } : {}),
+          ? { summaryFor: { request: text, workId: sourceWorkId, sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId } } : {}),
         ...(observedRunId ? { observedRunId } : {}),
         ...(options.projectConversation ? { projectConversation: true } : {}),
         ...(options.voiceReadback ? { voiceReadback: true } : {}),
@@ -2050,10 +2056,11 @@ export class PersonaThreads {
             }
           }
           const runs = runsOf(projection);
+          const inputId = pending.slate?.messageId ?? pending.messageId;
           const messageRunId = projection.messages?.find(
-            (message) => message.id === pending.messageId && message.role === "user",
+            (message) => message.id === inputId && message.role === "user",
           )?.runId;
-          let run = replyRun(runs, pending.messageId, messageRunId ?? pending.runId);
+          let run = replyRun(runs, inputId, messageRunId ?? pending.runId);
           if (!run) continue;
           if (pending.awaitingAcceptance) {
             this.main.store.transaction(() => this.confirm(id, pending));
@@ -2167,6 +2174,39 @@ export class PersonaThreads {
             );
             this.actAs.changed();
           }
+          // Keep the original delivery open. Each queued pass has a stable receipt,
+          // stays in this conversation and cannot publish a second result to Main.
+          let researchStatus: "blocked" | "incomplete" | undefined;
+          if (pending.slate && pending.sourceWorkId && run.status === "completed") {
+            if (waiting) continue;
+            const reply = publicReplies(projection, items, run.id).at(-1)?.text ?? "";
+            const state = slateOutcome(reply, this.actAs.folderOf(id), pending.slate.file);
+            const source = pending.sourceWorkId;
+            const runId = run.id;
+            const active = () => !this.closed && !this.main.store.get(`stopped-run:${runId}`) &&
+              !this.main.store.get(`stop:${source}`) && !continuationGate(this.main.store, source) &&
+              this.pending(id).some(item => item.messageId === pending.messageId);
+            if (state === "incomplete" && pending.slate.pass < 3 && active() &&
+                runs.at(-1)?.id === runId) {
+              const pass = pending.slate.pass + 1;
+              const follow = await this.send(id,
+                "Continue the original slate research in this conversation. The coverage check did not pass. " +
+                "Read the saved evidence, finish only missing work and report the verified result. No new permissions. " +
+                (pass === 3 ? "This is the last automatic pass. Explicitly list any remaining gaps and why. " : "") +
+                slateGuidance(pending.slate.file),
+                `slate-check:${pending.messageId}:${pass}`, source, [], {
+                  threadId: pending.threadId, continuation: true, fromTot: true, projectConversation: true,
+                  routineBrowserClientId: pending.slate.browserClientId, mayDispatch: active,
+                });
+              if (follow.delivered && follow.messageId) {
+                const slate = { ...pending.slate, pass, messageId: follow.messageId };
+                this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(item =>
+                  item.messageId === pending.messageId ? { ...item, slate, runId: undefined } : item));
+                continue;
+              }
+            }
+            if (state !== "completed") researchStatus = state;
+          }
           if (!projectBot && pending.sourceMessageId?.startsWith("routine:")) {
             if (!terminalRunStatuses.has(run.status)) continue;
             const outcome = projectBotOutcomeRun(projection, run.id);
@@ -2187,7 +2227,7 @@ export class PersonaThreads {
                 this.main.store.delete(resultKey);
               }
               this.main.store.set(`act-as-outcome:${pending.messageId}`, outcome.status === "completed" && !reply
-                ? "empty-reply" : outcome.status);
+                ? "empty-reply" : researchStatus ?? outcome.status);
               this.main.store.set(`act-as-pending:${id}`,
                 this.pending(id).filter((entry) => entry.messageId !== pending.messageId));
             });
@@ -2206,7 +2246,7 @@ export class PersonaThreads {
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) continue;
             this.main.store.transaction(() => {
-              this.main.store.set(`act-as-outcome:${pending.messageId}`, outcome.status);
+              this.main.store.set(`act-as-outcome:${pending.messageId}`, researchStatus ?? outcome.status);
               this.main.store.set(`act-as-pending:${id}`,
                 this.pending(id).filter((entry) => entry.messageId !== pending.messageId));
             });
@@ -2272,7 +2312,7 @@ export class PersonaThreads {
           if (awaitingWorker || !terminalRunStatuses.has(run.status)) {
             // Main already owns the acknowledgement for a routed request. Keep routine
             // progress in the project thread while forwarding decisions and attachments.
-            const routed = projectBot && this.main.store.get(
+            const routed = (projectBot || pending.summaryFor) && this.main.store.get(
               `tot-handoff-sender:${this.main.requireSession().environmentId}:${pending.threadId}:${pending.messageId}`,
             );
             for (const item of awaitingWorker ? replies.slice(-1) : replies) {
@@ -2355,7 +2395,8 @@ export class PersonaThreads {
           const finalReply = replies.at(-1);
           const notice = projectBot && !awaitingWorker && run.status === "completed"
             ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, run.id) : "";
-          const reply = notice + String(finalReply?.text ?? "").trim();
+          const reply = (researchStatus === "incomplete" ? "Research coverage could not be verified.\n\n" : "") +
+            notice + String(finalReply?.text ?? "").trim();
           const hash = createHash("sha256").update(reply).digest("hex");
           const sameReply = projectBot && reply && replies.at(-2)?.text.trim() === reply
             ? replies.at(-2) : undefined;
@@ -2443,7 +2484,7 @@ export class PersonaThreads {
               this.main.store.delete(resultKey);
             this.main.store.set(
               `act-as-outcome:${pending.messageId}`,
-              missingReply ? "empty-reply" : run.status,
+              missingReply ? "empty-reply" : researchStatus ?? run.status,
             );
             this.main.store.set(
               `act-as-pending:${id}`,
