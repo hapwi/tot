@@ -16,6 +16,7 @@ test("only a repository with a commit can host worktrees", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "tot-project-history-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.equal(await hasCommittedHistory(root), false);
+  assert.equal(await automaticWriterBase(root), null);
   execFileSync("git", ["-C", root, "init", "-q"]);
   assert.equal(await hasCommittedHistory(root), false);
   execFileSync("git", [
@@ -34,7 +35,7 @@ test("only a repository with a commit can host worktrees", async (t) => {
   assert.equal(await hasCommittedHistory(root), true);
 });
 
-test("automatic isolation preserves local-only and uncommitted project source", async (t) => {
+test("dirty local projects isolate Git edits while shared checkout checks protect local source", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "tot-local-project-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args]);
@@ -64,7 +65,10 @@ test("automatic isolation preserves local-only and uncommitted project source", 
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "update");
   writeFileSync(join(root, "keyboard.swift"), "untracked keyboard");
   assert.equal(await canIsolateProject(root), false);
-  assert.equal(await automaticWriterBase(root), null);
+  assert.equal(await canIsolateProject(root, { type: "worktree", baseRef: "HEAD" }), true);
+  const localHead = git("rev-parse", "HEAD").toString().trim();
+  assert.deepEqual(await automaticWriterBase(root), { baseRef: localHead, offline: false });
+  assert.deepEqual(await automaticWriterBase(root, false), { baseRef: "HEAD", offline: false });
   git("branch", "existing-pr");
   assert.equal(await canIsolateProject(root, { type: "worktree", baseRef: "existing-pr" }), true);
   git("remote", "add", "origin", root);
