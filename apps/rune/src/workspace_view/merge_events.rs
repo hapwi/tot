@@ -1,8 +1,8 @@
 use super::{Colors, LABEL, META, State, glyph, icons, label, pull_request_links};
-use crate::transcript::Message;
+use crate::transcript::MergedPullRequest;
 use rune::{Cursor, El};
 
-pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors, embedded: bool) -> El {
+pub(super) fn row<'a>(pulls: impl Iterator<Item = &'a MergedPullRequest>, entry: &str, column: f32, c: &Colors, embedded: bool) -> El {
     let merged = pull_request_links::merged_tone(c);
     rune::row()
         .key(entry.to_owned())
@@ -10,7 +10,7 @@ pub(super) fn row(message: &Message, entry: &str, column: f32, c: &Colors, embed
         .items_start()
         .flex_wrap()
         .gap(5.)
-        .children(message.merged_pull_requests.iter().map(|pr| {
+        .children(pulls.map(|pr| {
             let url = pr.url.clone();
             let reference = format!("{} #{}", pr.repository, pr.number);
             let description = format!(

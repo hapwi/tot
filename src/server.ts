@@ -611,9 +611,10 @@ const cursorReviews = new CursorReviews(async () =>
 const reviewQueue = new ReviewQueue({
   store,
   async list() {
+    const registeredIds = new Set<string>();
     const page = await readRegisteredProjectPullRequests(chatProvider.rpc, { state: "all", limit: 30 }, undefined,
-      { maxBytes: Number.POSITIVE_INFINITY, includeObservation: true });
-    return { entries: page.pullRequests, errors: page.errors };
+      { maxBytes: Number.POSITIVE_INFINITY, includeObservation: true, registeredIds });
+    return { entries: page.pullRequests, errors: page.errors, registeredIds, environmentId: chatProvider.rpc.runtime().environmentId };
   },
   detail: (ref) => ref.host === ORIGIN_HOST ? cursorReviews.detail(ref) :
     chatProvider.rpc.request("pullRequests.detail", { host: "github.com", ...ref }) as unknown as Promise<ReviewDetail>,
