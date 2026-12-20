@@ -607,6 +607,9 @@ fn worker_model_line(s: &State, driver: Option<&str>, model: Option<&str>, c: &C
 
 /// How long the worker has run (frozen once it stopped), by the host's clock.
 fn elapsed_text(s: &State, worker: &Worker) -> Option<String> {
+    if let Some(time) = worker.run.timing.as_ref().filter(|time| !time.is_live()) {
+        return Some(time.elapsed(0));
+    }
     if worker.run.paused || worker.run.status == "paused" { return Some("Paused".into()); }
     match worker.run.status.as_str() {
         "stopped" | "cancelled" | "canceled" | "interrupted" => return Some("Stopped".into()),
@@ -865,6 +868,10 @@ const DEMO_JOBS: [DemoJob; 8] = [
 ];
 
 fn feed_icon(s: &State, c: &Colors, status: &str, orbit: bool) -> El {
+    // A provider can wait on a tool between steps without asking the user anything.
+    if matches!(status, "Waiting" | "Starting") {
+        return activity::status_slot(&s.activity, "Working", 17., 22., c);
+    }
     if status == "Working" && orbit {
         return el().size(22., 22.).center().child(activity::composer_glyph(&s.activity));
     }
@@ -877,23 +884,23 @@ fn feed_icon(s: &State, c: &Colors, status: &str, orbit: bool) -> El {
 
 fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
     preview: &str, orbit: bool, expanded: bool) -> El {
-    let summary = if Colors::needs_attention(status) || status == "Needs you" {
+    let summary = if feed_rank(status) == 0 {
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
     let heading = row().w_full().items_center().gap(7.)
         .child(project_icon.help(project.to_owned()))
         .child(label(title, NAV, c.text).grow(1.).min_w(0.).wrap_anywhere()
-            .max_lines(if expanded { 3 } else { 1 }))
+            .max_lines(if expanded { 2 } else { 1 }))
         .child(feed_icon(s, c, status, orbit));
     let mut body = col().w_full().gap(4.).child(heading);
     if !preview.is_empty() {
         body = body.child(label(preview, META, summary).w_full().wrap_anywhere()
-            .max_lines(if expanded { 3 } else { 1 }));
+            .max_lines(1));
     }
-    item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.).hover_fill(c.hover)
+    let item = if expanded { item } else { item.hover_fill(c.hover) };
+    item.w_full().min_h(54.).py(if expanded { 6. } else { 8. }).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
         .label(format!("{project} · {title} · {status} · {preview}"))
-        .help(project.to_owned())
         .child(body)
 }
 
@@ -1018,12 +1025,79 @@ fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
 
 fn feed_rank(state: &str) -> u8 {
     match state {
-        "Needs you" | "Needs your response" | "Approval needed" | "Waiting" => 0,
-        "Working" | "Starting" => 1,
+        "Needs you" | "Needs your response" | "Approval needed" => 0,
+        "Working" | "Starting" | "Waiting" => 1,
         "Queued" => 2,
         "Finished" => 4,
         _ => 3,
     }
+}
+
+/// Keep each thread in its original slot through queue, tool waits, pause and resume.
+/// A verified decision can move to the top when nobody is inspecting a row.
+pub(super) fn update_activity_order(s: &mut State) {
+    if s.catalog.activity_workers_current == Some(false) { return; }
+    let mut workers: Vec<_> = s.catalog.project_bots.iter().flat_map(|p| &p.workers).collect();
+    workers.sort_by_key(|w| (
+        s.activity_order.get(&w.thread_id).copied().unwrap_or(usize::MAX),
+        feed_rank(w.run.non_attention_activity().unwrap_or("")),
+    ));
+    if s.preview_event.is_none() && s.feed_menu.is_none() {
+        workers.sort_by_key(|w| s.decisions.live_attention_for_thread(&w.thread_id).is_none());
+    }
+    s.activity_order = workers.into_iter().enumerate().map(|(i,w)| (w.thread_id.clone(), i)).collect();
+}
+
+fn feed_steps(s: &State, c: &Colors, steps: &[(&str, &str)]) -> El {
+    const BRANCHES: [rune::Icon; 3] = [
+        rune::Icon { name: "step-1", view: 108., body: r#"<path d="M6 0V7Q6 16 15 16H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"# },
+        rune::Icon { name: "step-2", view: 108., body: r#"<path d="M6 0V39Q6 48 15 48H19 M6 7Q6 16 15 16H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"# },
+        rune::Icon { name: "step-3", view: 108., body: r#"<path d="M6 0V71Q6 80 15 80H19 M6 7Q6 16 15 16H19 M6 39Q6 48 15 48H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"# },
+    ];
+    let mut body = col().w_full().clip_rounded(0.);
+    if let Some(branch) = steps.len().checked_sub(1).and_then(|i| BRANCHES.get(i)) {
+        body = body.child(glyph(branch, 108., c.muted).absolute(3., 0.));
+    }
+    for &(title, state) in steps {
+        body = body.child(row().w_full().h(32.).pl(22.).pr(7.).gap(5.).items_center()
+            .child(feed_icon(s, c, state, false))
+            .child(label(title, META, if state == "Working" { c.text } else { c.secondary })
+                .wrap_anywhere().max_lines(2).min_w(0.).shrink())
+            .help(format!("{title} · {state}")));
+    }
+    body
+}
+
+fn live_steps(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> El {
+    use crate::transcript::WorkerActivityKind as Kind;
+    let mut steps = Vec::new();
+    if s.feed_log_key.as_deref() == Some(key) {
+        for message in s.feed_log.segments.iter().rev().flat_map(|segment| segment.rows.iter().rev()) {
+            if worker.run.exact_run_id().is_some_and(|run| message.run_id.as_deref() != Some(run)) { continue; }
+            let Some(step) = &message.worker_activity else { continue };
+            if matches!(step.kind, Kind::Thought | Kind::Event) { continue; }
+            let state = match step.status {
+                "Completed" | "Recovered" | "No matches" => "Finished",
+                "Failed" | "Declined" => "Failed",
+                "Cancelled" | "Stopped" => "Stopped",
+                _ if step.active => "Working",
+                _ => "Idle",
+            };
+            steps.push((step.title.as_str(), state));
+            if steps.len() == 3 { break; }
+        }
+    }
+    steps.reverse();
+    if steps.is_empty() {
+        let title = match status {
+            "Approval needed" | "Needs your response" | "Paused" | "Queued" => status,
+            _ if s.feed_log.error.is_some() => "Activity unavailable",
+            _ if !s.feed_log.initialized => "Loading activity…",
+            _ => "No recorded actions yet",
+        };
+        steps.push((title, status));
+    }
+    feed_steps(s, c, &steps)
 }
 
 fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
@@ -1036,9 +1110,9 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             }
         }
     }
-    live.sort_by_key(|(p, w, state)| (feed_rank(state), &p.name, &w.thread_id));
+    live.sort_by_key(|(_, w, _)| s.activity_order.get(&w.thread_id).copied().unwrap_or(usize::MAX));
     let mut samples: Vec<_> = DEMO_JOBS.iter().enumerate().collect();
-    samples.sort_by_key(|(i, _)| feed_rank(demo_state(s, *i).1));
+    samples.sort_by_key(|(_, job)| feed_rank(job.hold.unwrap_or("Working")));
     let mut history: Vec<_> = s.catalog.project_bots.iter().filter(|_| !demo).flat_map(|project| {
         project.settled_workers().iter().filter(move |past|
             !project.workers.iter().any(|w| w.thread_id == past.thread_id)
@@ -1078,18 +1152,10 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let caption = if status == "Finished" { status } else { job.steps[phase.min(2)] };
             let expanded = s.preview_event.as_ref() == Some(&key);
             let detail = expanded.then(|| {
-                const BRANCHES: rune::Icon = rune::Icon {
-                    name: "demo-steps", view: 108.,
-                    body: r#"<path d="M19 18H15Q6 18 6 27V81Q6 90 15 90H19 M6 45Q6 54 15 54H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"#,
-                };
-                let mut steps = col().w_full().mt(6.).child(glyph(&BRANCHES, 108., c.muted).absolute(1., 0.));
-                for (n, step) in job.steps.iter().enumerate() {
-                    let state = if n < phase { "Finished" } else if n == phase { status } else { "Queued" };
-                    steps = steps.child(row().w_full().h(36.).pl(19.).pr(6.).gap(5.).items_center()
-                        .child(feed_icon(s, c, state, false))
-                        .child(label(step, META, if n == phase { c.text } else { c.secondary }).wrap().min_w(0.).shrink()));
-                }
-                steps
+                let steps: Vec<_> = job.steps.iter().enumerate().map(|(n, step)| {
+                    (*step, if n < phase { "Finished" } else if n == phase { status } else { "Queued" })
+                }).collect();
+                feed_steps(s, c, &steps)
             });
             let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, 20., c),
                 status, caption, i % 2 == 0, expanded);
@@ -1118,11 +1184,11 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let title = worker.task_title();
             let distinct = |text: &&str| !text.trim().is_empty() && text.trim() != title.trim();
             let update = worker.preview.as_deref().filter(distinct);
-            let job = worker.job.as_ref().map(|j| j.title.as_str()).filter(distinct);
-            let preview = update.or(job).unwrap_or(&project.name);
+            let preview = update.unwrap_or(&project.name);
             let detail = expanded.then(|| {
-                let mut lines = col().w_full().px(10.).pb(10.).gap(7.);
-                let mut meta = row().w_full().items_center().gap(6.).child(agent_line(s, worker, c));
+                let mut lines = col().w_full().pb(8.).gap(6.)
+                    .child(live_steps(s, c, &key, worker, status));
+                let mut meta = row().w_full().px(10.).items_center().gap(6.).child(agent_line(s, worker, c));
                 if let Some(reasoning) = &worker.run.reasoning_label {
                     meta = meta.child(label(reasoning, META, c.secondary).max_lines(1));
                 }
@@ -1143,32 +1209,37 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
     }
     let mut well_body = col().w_full().grow(1.).min_h(0.).padding(5.);
     if let Some(empty) = empty_state {
-        if !expanded_history { well_body = well_body.child(empty); }
+        // The two clipped regions share a moving edge. Keep them mounted on reversal.
+        well_body = well_body.child(col().key("feed-idle").w_full().h(0.).min_h(0.)
+            .grow(if expanded_history { 0. } else { 1. }).clip_rounded(0.)
+            .frame_motion(RAIL_MOTION).child(empty.opacity(if expanded_history { 0. } else { 1. })
+                .opacity_motion(rune::Spring::smooth(0.18, 0.))));
     } else {
         well_body = well_body.child(col().key(if demo { "sample-scroll" } else { "worker-scroll" })
-            .w_full().h(0.).grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(items));
+            .w_full().h(0.).grow(1.).min_h(0.).frame_motion(RAIL_MOTION).scroll(ScrollSpec { stick_bottom: false }).child(items));
     }
     if finished > 0 {
         well_body = well_body.child(team_disclosure(s, c, "Finished", finished, expanded_history)
-            .key("feed-finished").min_h(34.)
+            .key("feed-finished").min_h(34.).frame_motion(RAIL_MOTION)
             .on_press(|s: &mut State| {
                 s.finished_open = !s.finished_open;
                 s.preview_event = None;
             }));
-        if expanded_history {
-            if !demo {
-                for (project, worker) in history {
-                    let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
-                    let status = worker.status_label();
-                    let item = row().key(format!("finished-{}", worker.thread_id))
-                        .on_press(move |s: &mut State| s.open(page.clone()));
-                    past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
-                        mark(s, Some(project), 20., c), status, status, false, false));
-                }
+        if !demo {
+            for (project, worker) in history {
+                let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
+                let status = worker.status_label();
+                let item = row().key(format!("finished-{}", worker.thread_id))
+                    .on_press(move |s: &mut State| s.open(page.clone()));
+                past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
+                    mark(s, Some(project), 20., c), status, &project.name, false, false));
             }
-            well_body = well_body.child(col().key("finished-scroll").w_full().h(0.).min_h(0.).grow(1.)
-                .scroll(ScrollSpec { stick_bottom: false }).child(past));
         }
+        let drawer = col().key("finished-scroll").w_full().h(0.).min_h(0.)
+            .grow(if expanded_history { 1. } else { 0. }).frame_motion(RAIL_MOTION)
+            .clip_rounded(0.)
+            .scroll(ScrollSpec { stick_bottom: false }).child(past);
+        well_body = well_body.child(if expanded_history { drawer } else { drawer.inert().a11y_hidden() });
     }
     body.child(list_well(well_body, c, 13.))
 }
@@ -3187,6 +3258,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Split panes can be only 360 pt wide. Let the project name yield space first.
     let actions_min_width = if s.embedded || s.confirm_delete_worker.is_some() { 425. } else { 296. };
     let compact_actions = header_width < actions_min_width;
+    let inline_worker = in_worker && !s.embedded && !mini && !narrow && header_width >= 520.
+        && s.confirm_delete_worker.is_none();
+    let mut worker_back = None;
+    let mut worker_tools = None;
     let mut worker_actions = in_worker
         .then(|| worker_header::actions(s, project, worker, &c))
         .flatten();
@@ -3212,11 +3287,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
             &c,
         );
-        let tools = row().gap(8.).items_center()
+        let tools = row().gap(6.).items_center()
+            .children(inline_worker.then(|| chat_find::trigger(&c)))
             .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c, wide_project)))
             .children(if compact_actions { None } else { worker_actions.take() });
-        header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
-            .items_center().child(back).child(el().grow(1.)).child(tools));
+        if inline_worker {
+            worker_back = Some(back.max_w(148.));
+            worker_tools = Some(tools);
+        } else {
+            header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
+                .items_center().child(back).child(el().grow(1.)).child(tools));
+        }
     }
 
     // Worker task titles may span several lines. Project identity stays on one line.
@@ -3231,7 +3312,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.embedded && !mini && let Some(id) = persona_id {
         heading = heading.child(persona_back_button(id, false, &c));
     }
-    if let Some(status) = worker_status() {
+    if let Some(back) = worker_back {
+        heading = heading.child(back);
+    } else if let Some(status) = worker_status() {
         heading = heading.child(status);
     } else if let Some(p) = persona {
         heading = heading.child(persona_mark(s, p, 24., &c).key("conversation-persona-mark"));
@@ -3296,6 +3379,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .key("worker-reasoning").min_w(0.).shrink().max_lines(1));
             }
             meta = meta.child(label(w.status_label(), META, c.muted));
+            if let Some(time) = w.timing.as_ref().filter(|time| !time.is_live()) {
+                meta = meta.child(label(&time.elapsed(0), CODE_META, c.secondary).key("worker-duration"));
+            }
             has_meta = true;
         }
     } else if let Some(st) = live_status.filter(|status| {
@@ -3325,13 +3411,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .grow(1.)
             .shrink()
             .gap(3.)
-            .pt(3.)
+            .pt(if inline_worker { 5. } else { 3. })
             .items_start()
-            .child(name.w_full().wrap().max_lines(3));
+            .child(name.w_full().wrap().max_lines(if inline_worker { 1 } else { 3 }).help(title.to_owned()));
+        if inline_worker {
+            let status = live_status.or_else(|| worker.map(|w| w.run.status_label()))
+                .or_else(|| finished_worker.map(|w| w.status_label())).unwrap_or("Idle");
+            meta = meta.key("worker-header-status").role("status").label(status);
+            if worker.is_some() {
+                meta = meta.child(label(status, META, c.secondary).max_lines(1));
+            }
+        }
         if has_meta {
             headings = headings.child(meta);
         }
-        heading = heading.child(headings);
+        heading = heading.child(headings).children(worker_tools);
     } else {
         heading = heading.child(name.shrink().min_w(0.).max_lines(1));
         if has_meta {
@@ -3372,7 +3466,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
             .child(face));
     }
-    if !s.embedded && !constrained && !mini {
+    if !inline_worker && !s.embedded && !constrained && !mini {
         has_tools = true;
         tools = tools.child(chat_find::trigger(&c));
     }

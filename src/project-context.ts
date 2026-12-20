@@ -71,7 +71,7 @@ export function projectContextBrief(store: Pick<Store, "get">, environmentId: st
     ? discovery.projects.find((entry) => entry.id === projectId) : undefined;
   // Missing repository metadata alone cannot establish whether Git is available.
   const folder = project?.workspaceRoot && !project.repositoryIdentity
-    ? `Registered project folder: ${JSON.stringify(project.workspaceRoot)}. An empty folder is valid for new files. If the assigned workspace is this folder and has no Git repository, create and verify requested new files there within your existing permissions. Keep the assigned worker and avoid overlapping writes. No checkout, Git initialization or commit is required for local file creation. If existing source is needed, the path is missing, or the request requires Git or isolation, report that specific requirement. Never substitute a different folder.`
+    ? `Registered project folder: ${JSON.stringify(project.workspaceRoot)}. An empty folder is valid for new files. If the assigned workspace is this folder and has no Git repository, have the assigned worker create and verify requested new files there within existing permissions. Keep the assigned worker and avoid overlapping writes. No checkout, Git initialization or commit is required for local file creation. If existing source is needed, the path is missing, or the request requires Git or isolation, report that specific requirement. Never substitute a different folder.`
     : "";
   const instructions = selection?.followup ? "" : context.instructions;
   const documents = selection ? [] : context.documents;

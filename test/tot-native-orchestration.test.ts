@@ -9366,7 +9366,9 @@ test("outcome reviews inspect the exact native result, correct twice and require
     assert.doesNotMatch(JSON.stringify(inspect), /Looks perfect|password|hidden|old-browser/);
     const findings = ["Saw the form submit.", "Text fits at 375px."];
     assert.equal((await review("accept", { findings, evidenceIds: ["probe" + i] })).isError, true);
-    assert.equal((await review("accept", { findings, evidenceIds: ["latest-read"] })).isError, true);
+    const missingRead = await review("accept", { findings, evidenceIds: ["latest-read"] });
+    assert.equal(missingRead.isError, true);
+    assert.match(JSON.stringify(missingRead), /tot_project_files action read/);
     assert.equal((await call("tot_thread_send", { threadId: "child", message: "Try again" })).isError, true);
     const reason = "The composer is static. Animate the send and replay at phone width.";
     assert.equal((await review("revise", { reason, runId: "stale" })).isError, true);

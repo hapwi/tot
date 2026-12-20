@@ -210,3 +210,21 @@ test("ordinary persona replies and routines are delivered without a wording-base
   await check();
   assert.equal(checks.length, 0);
 });
+
+test("routed project results wait for sibling handoffs and reach Tot once", async t => {
+  const f = fixture(t);
+  const report = { personaId: "nfl-odds", personaName: "Calendar", threadId: "tot-project-bot:calendar", runId: "first", text: "Created README." };
+  f.store.set("act-as-pending:second", [{ summaryFor: { workId: "work", sessionId: session.id, epoch: session.epoch } }]);
+  f.messages.queueProjectResult(session as never, "work", report);
+  f.messages.queueProjectResult(session as never, "work", report);
+  assert.equal(f.messages.deliverNext(), false);
+  f.store.set("act-as-pending:second", []);
+  f.messages.queueProjectResult(session as never, "work", { ...report, threadId: "persona-thread", runId: "second", text: "Missing folder." });
+  assert.equal(f.messages.deliverNext(), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.messages.deliverNext(), false);
+  assert.equal(f.dispatched.length, 1);
+  const text = f.dispatched[0].events[0].text;
+  assert.equal(text.split("Created README.").length, 2);
+  assert.match(text, /Missing folder/);
+});

@@ -128,6 +128,7 @@ pub struct SettledWorker {
     pub driver_kind: Option<String>,
     pub reasoning_label: Option<String>,
     pub settled: Option<bool>,
+    pub timing: Option<Timing>,
 }
 
 impl SettledWorker {

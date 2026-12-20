@@ -5,6 +5,12 @@ Candidate: 2.30.2
 
 ### Added
 
+- Search folders or paste a path in Add project. Use the arrow keys and Enter to browse, then confirm the project name or start a blank project.
+- Finished opens and closes smoothly in Activity. Live rows keep their order and expand to show recent worker steps.
+- Worker threads have a compact desktop header with search, model details and the elapsed or final runtime.
+- Tot combines routed project reports into one follow-up. Project leads are instructed to delegate small edits as well as larger tasks.
+- Project reviews explain which reads count as evidence and which findings need correction.
+
 - Activity rows show the project icon and a preview of the worker’s latest visible reply.
 
 - When Tot hands off a request, routine project progress stays in the project thread and the result appears in Main.

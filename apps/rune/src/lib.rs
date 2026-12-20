@@ -308,6 +308,9 @@ struct State {
     preview_next: f64,
     preview_demo: bool,
     finished_open: bool,
+    feed_log: worker_history::WorkerLog,
+    feed_log_key: Option<String>,
+    activity_order: std::collections::HashMap<String, usize>,
     preview_event: Option<String>,
     feed_menu: Option<(String, rune::PointerPress)>,
     demo_overrides: std::collections::HashMap<usize, (usize, &'static str)>,
@@ -1176,6 +1179,10 @@ impl State {
                 let cleared_error = self.catalog_error.take().is_some();
                 self.catalog_received = std::time::Instant::now();
                 self.order_projects_by_activity();
+                if !self.embedded && development_directory().is_some() {
+                    if !same_environment { self.activity_order.clear(); self.feed_log.close(); self.feed_log_key = None; self.preview_event = None; }
+                    workspace_view::update_activity_order(self);
+                }
                 self.initialize_read_receipts();
                 if changed_environment || self.target() != previous_target {
                     self.unread_visit = None;
@@ -2935,6 +2942,29 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.warm_recent_project();
     let expanded_worker = (!s.rail_hidden && !s.preview_demo)
         .then_some(s.preview_event.as_deref()).flatten();
+    let selected = expanded_worker.filter(|_| s.window_actions.visible && s.catalog_error.is_none())
+        .and_then(|key| s.catalog.project_bots.iter().flat_map(|p| &p.workers)
+            .find(|w| workspace_view::worker_key(w) == key));
+    let log_key = selected.and(expanded_worker);
+    if s.feed_log_key.as_deref() != log_key {
+        s.feed_log.close();
+        s.feed_log_key = log_key.map(str::to_owned);
+        changed = true;
+    }
+    if let Some(worker) = selected {
+        if let Some(result) = s.feed_log.poll(|_| false) {
+            if result.is_err() {
+                s.feed_log.close();
+                s.feed_log.error = Some("Activity unavailable".into());
+                s.feed_log.next_refresh = now + 5.;
+            }
+            changed = true;
+        }
+        if !s.feed_log.pending() && now >= s.feed_log.next_refresh {
+            s.feed_log.load(&s.host, &worker.thread_id, None, s.wake.clone());
+            s.feed_log.next_refresh = now + 2.;
+        }
+    }
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.flight_activity_shown() || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
@@ -3322,6 +3352,9 @@ impl State {
             preview_step: 0,
             preview_next: 0.,
             finished_open: false,
+            feed_log: Default::default(),
+            feed_log_key: None,
+            activity_order: Default::default(),
             preview_demo: development_directory().is_some() && std::env::var_os("TOT_DEV_ACTIVITY_DEMO").is_some(),
             preview_event: None,
             feed_menu: None,

@@ -84,6 +84,7 @@ type ThreadOptions = {
   mayDispatch?: (projection?: ChatProjection) => boolean;
 };
 type Pending = {
+  summaryFor?: { workId: string; sessionId: string; epoch: string; environmentId: string };
   observedRunId?: string;
   projectConversation?: boolean;
   voiceReadback?: boolean;
@@ -527,7 +528,7 @@ export class PersonaThreads {
       .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
         !this.main.store.get(`dismissed-worker:${environmentId}:${worker.threadId}`))
       .sort((a, b) => b.settledAt.localeCompare(a.settledAt) || a.threadId.localeCompare(b.threadId))
-      .map(({ threadId, title, model, status, driverKind, reasoningLabel, settled }) => ({ threadId, title, model, status, driverKind, reasoningLabel, settled }));
+      .map(({ threadId, title, model, status, driverKind, reasoningLabel, settled, timing }) => ({ threadId, title, model, status, driverKind, reasoningLabel, settled, timing }));
   }
 
   markReplyRead(environmentId: string, threadId: string, messageId: string) {
@@ -1280,10 +1281,8 @@ export class PersonaThreads {
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
-        ? (options.room ? "For substantial work, "
-          : options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. For substantial work, "
-          : "For implementation or multi-step investigation, briefly acknowledge the scope first, then ") +
-          "steer the unfinished owner or use delegate_task. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
+        ? (options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. " : "") +
+          "You coordinate and review. For every implementation, even creating one small file in an empty folder, steer the unfinished owner or use delegate_task. Never implement via shell, scripts or file edits yourself unless the user explicitly requests direct work. You can answer questions and inspect results directly. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1370,6 +1369,9 @@ export class PersonaThreads {
       }
       if (!maySend()) return { delivered: false };
       const pending: Pending = previous ?? {
+        ...(persona.projectBot && options.fromTot && sourceWorkId && !options.continuation &&
+          !options.voiceReadback && !options.projectConversation && !assignment && !options.room && !options.jobKey
+          ? { summaryFor: { workId: sourceWorkId, sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId } } : {}),
         ...(observedRunId ? { observedRunId } : {}),
         ...(options.projectConversation ? { projectConversation: true } : {}),
         ...(options.voiceReadback ? { voiceReadback: true } : {}),
@@ -2333,11 +2335,16 @@ export class PersonaThreads {
           };
           const resultKey = `act-as-result:${pending.messageId}` as const;
           if (!silentCompletion) this.main.store.set(resultKey, result);
-          if (!silentCompletion && !workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
+          const owner = pending.summaryFor;
+          const current = this.main.session();
+          const grouped = owner && current && current.id === owner.sessionId && current.epoch === owner.epoch &&
+            current.environmentId === owner.environmentId && !silentCompletion && !workerUpdateDelivered &&
+            !alreadyPublished && !publicImages.size && !visuals.published && text ? current : null;
+          if (!grouped && !silentCompletion && !workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
           const summary = handoff && result.messageId === handoff.summaryId ? handoff : null;
           const environment = summary ? this.main.session()?.environmentId : undefined;
           const relayed =
-            silentCompletion || workerUpdateDelivered || (alreadyPublished && !attachments.length)
+            grouped || silentCompletion || workerUpdateDelivered || (alreadyPublished && !attachments.length)
               ? true
               : await this.main
                   .recordFact({
@@ -2351,7 +2358,7 @@ export class PersonaThreads {
                   .catch(() => null);
           if (!relayed) continue;
           const session = pending.threadId.startsWith("tot-project-bot:") ? this.main.session() : null;
-          if (session && !silentCompletion) {
+          if (session && !silentCompletion && !grouped) {
             const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
             this.main.nativeMcp.worktreeCleanup.attach(
               session.id,
@@ -2362,6 +2369,9 @@ export class PersonaThreads {
           }
           this.projectWorkers.delete(pending.messageId);
           this.main.store.transaction(() => {
+            if (grouped && owner) this.main.personaTot.queueProjectResult(grouped, owner.workId, {
+              personaId: id, personaName: name, threadId: pending.threadId, runId: run.id, text,
+            });
             if (!silentCompletion) this.main.store.set(resultKey, { ...result, delivered: true });
             else if (!this.main.store.get<{ delivered: boolean }>(resultKey)?.delivered)
               this.main.store.delete(resultKey);
@@ -2375,6 +2385,7 @@ export class PersonaThreads {
             );
           });
           this.actAs.changed();
+          if (grouped) queueMicrotask(() => this.main.recover());
         }
       }
     } finally {
@@ -2418,6 +2429,7 @@ export class PersonaThreads {
         message.role === "user" && message.runId === anchor.id && !message.delegatedCompletion);
       if (this.main.store.get(`project-conversation:${source}`) ||
           (lastInput && this.main.store.get(`project-conversation:${lastInput.id}`))) continue;
+      if (pending.get(source)?.summaryFor || (lastInput && pending.get(lastInput.id)?.summaryFor)) continue;
       const outstanding = pending.has(source);
       const key = `act-as-result:${source}` as const;
       const prior = this.main.store.get<{ delivered: boolean; runId: string }>(key);

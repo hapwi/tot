@@ -91,6 +91,7 @@ export function settledWorkerShell(
     parentThreadId: thread.lineage.parentThreadId,
     title: thread.title || "Worker thread",
     settledAt: thread.settledAt ?? thread.updatedAt,
+    ...workerTiming("closed", thread.latestRunStartedAt, thread.latestRunCompletedAt),
     settled,
     status: thread.status === "failed" && thread.lastErrorClass === "usage_limit" ? "usage-limit" : thread.status,
     model: thread.displayedRunModel ?? thread.modelSelection?.model ?? null,

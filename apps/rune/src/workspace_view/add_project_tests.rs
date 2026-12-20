@@ -69,6 +69,8 @@ fn adds_on_the_connected_host_from_its_own_listing() {
     // The test host lists its root again; Add registers whatever this host listed.
     rt.invalidate();
     settle(&mut rt);
+    press(&mut rt, "add-project-use");
+    settle(&mut rt);
     rt.update(|_, tx| tx.focus("add-project-submit", true));
     rt.frame(0.);
     rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });

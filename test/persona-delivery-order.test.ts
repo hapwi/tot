@@ -54,6 +54,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   const recorded: string[] = [];
   const contexts = new Map<string, { records: readonly unknown[] }>();
   const visuals = new Map<string, unknown>();
+  const reports: string[] = [];
   const followThroughs: { runId: string; sourceWorkId?: string }[] = [];
   let loseAcceptance = false;
   let loseFactAcceptance = false;
@@ -111,7 +112,8 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       ],
     }),
     nativeMcp: { bindPersonaBrowser() {}, worktreeCleanup: { attach() {} } },
-    personaTot: { followThrough: (input: { runId: string; sourceWorkId?: string }) => {
+    recover() {},
+    personaTot: { queueProjectResult: (_session: unknown, _work: string, report: { text: string }) => reports.push(report.text), followThrough: (input: { runId: string; sourceWorkId?: string }) => {
       followThroughs.push({ runId: input.runId, sourceWorkId: input.sourceWorkId });
     } },
     rpc: {
@@ -196,6 +198,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     recorded,
     contexts,
     visuals,
+    reports,
     followThroughs,
     childResults,
     mainSession,
@@ -903,7 +906,8 @@ test("a project handoff from Tot relays the result without a second acknowledgem
   f.projection.turnItems.push({ id: "result", runId: run.id, type: "assistant_message", text: "Created README.md." });
   await check();
   await check();
-  assert.deepEqual([...f.replies], [[`act-as-reply:${run.id}`, `[[act-as:${bot.id}]]\n\nCreated README.md.`]]);
+  assert.deepEqual([...f.replies], []);
+  assert.deepEqual(f.reports, ["Created README.md."]);
 });
 
 test("a project bot relays identical commentary and final text once to Main", async (t) => {
