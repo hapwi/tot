@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import {
   hasCommittedHistory,
   independentWriterBase,
+  automaticWriterBase,
   canIsolateProject,
   existingWorktreeBinding,
 } from "../src/chat/project-history.ts";
@@ -63,6 +64,7 @@ test("automatic isolation preserves local-only and uncommitted project source", 
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "update");
   writeFileSync(join(root, "keyboard.swift"), "untracked keyboard");
   assert.equal(await canIsolateProject(root), false);
+  assert.equal(await automaticWriterBase(root), null);
   git("branch", "existing-pr");
   assert.equal(await canIsolateProject(root, { type: "worktree", baseRef: "existing-pr" }), true);
   git("remote", "add", "origin", root);
@@ -135,7 +137,9 @@ test("independent writers follow the remote default without switching the main c
   const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=Test",
     "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
   git("init", "-q", "-b", "main");
-  git("commit", "--allow-empty", "-qm", "first");
+  writeFileSync(join(root, "app"), "initial");
+  git("add", "app");
+  git("commit", "-qm", "first");
   const initial = git("rev-parse", "HEAD");
   git("clone", "--bare", ".", "remote.git");
   git("remote", "add", "origin", join(root, "remote.git"));
@@ -145,9 +149,17 @@ test("independent writers follow the remote default without switching the main c
   const tip = git("rev-parse", "HEAD");
   git("push", join(root, "remote.git"), "main");
   git("checkout", "-qb", "feature", initial);
-  assert.deepEqual(await independentWriterBase(root), { baseRef: tip, offline: false });
+  writeFileSync(join(root, "app"), "staged");
+  git("add", "app");
+  writeFileSync(join(root, "app"), "unstaged");
+  writeFileSync(join(root, "notes"), "untracked");
+  const before = git("status", "--porcelain");
+  assert.equal(await canIsolateProject(root), false);
+  assert.deepEqual(await automaticWriterBase(root), { baseRef: tip, offline: false });
+  assert.equal(git("status", "--porcelain"), before);
+  assert.equal(git("show", ":app"), "staged");
   git("remote", "set-url", "origin", join(root, "offline"));
-  assert.deepEqual(await independentWriterBase(root), { baseRef: tip, offline: true });
+  assert.deepEqual(await automaticWriterBase(root), { baseRef: tip, offline: true });
   git("remote", "remove", "origin");
   assert.deepEqual(await independentWriterBase(root), { baseRef: tip, offline: false });
   assert.equal(git("rev-parse", "HEAD"), initial);
