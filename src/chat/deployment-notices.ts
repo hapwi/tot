@@ -25,18 +25,35 @@ export async function deliverDeploymentNotice(chat: T3ChatCoordinator, notice: D
     return deliverProjectReport(chat, owner, notice.id, "deployment-report", event);
   }
   const key = `deployment-fact:${notice.id}`;
-  const latest = notice.facts.at(-1)!;
-  const link = latest.logUrl || `https://github.com/${notice.repository}/deployments`;
-  const plain = (value: string) =>
-    value.replace(/\s+/g, " ").replace(/[\\`*_<>[\]()#!|~]/g, "\\$&");
-  const text =
-    chat.store.get<string>(key) ??
-    [
-      `GitHub recorded a successful ${plain(latest.environment)} deployment for ${plain(notice.project)} at ${latest.at}. [Commit ${latest.commit.slice(0, 8)}](https://github.com/${notice.repository}/commit/${latest.commit}) · [Deployment](<${link}>)`,
-      ...(notice.facts.length > 1
-        ? [`Caught up on ${notice.facts.length} deployment updates.`]
-        : []),
-    ].join("\n\n");
+  const text = chat.store.get<string>(key) ?? deploymentCard(notice);
   if (!chat.store.get(key)) chat.store.set(key, text);
   return Boolean(await chat.recordFact({ messageId: notice.id, attempt: 1, text }));
+}
+
+function deploymentCard(notice: DeploymentNotice) {
+  const latest = notice.facts.at(-1)!;
+  const repository = `https://github.com/${notice.repository}`;
+  const link = latest.logUrl || `${repository}/deployments`;
+  const card = {
+    type: "work",
+    kind: "deployment",
+    title: (notice.project.trim() || notice.repository).slice(0, 160).toWellFormed(),
+    provider: { name: "GitHub" },
+    status: "Succeeded",
+    fields: [
+      { label: "Environment", value: latest.environment },
+      { label: "Deployed", value: new Date(latest.at).toUTCString() },
+    ],
+    ...(notice.facts.length > 1
+      ? { detail: `Latest of ${notice.facts.length} successful deployment updates` }
+      : {}),
+    source: { label: "GitHub", url: `${repository}/deployments` },
+  };
+  return [
+    "```tot-result",
+    JSON.stringify(card),
+    "```",
+    "",
+    `[Commit ${latest.commit.slice(0, 8)}](${repository}/commit/${latest.commit}) · [Deployment](<${link}>)`,
+  ].join("\n");
 }

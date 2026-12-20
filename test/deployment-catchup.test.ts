@@ -81,6 +81,51 @@ test("host baseline, offline deploy, lost acknowledgement and restart produce on
   assert.equal(store.statement("SELECT count(*) AS n FROM deployment_notices").get()?.n, 0);
 });
 
+test("successful deployment updates share one card and retry the same message", async (t) => {
+  const { coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
+  t.mock.method(chat.threadWatchHost, "owner", () => owner);
+  const records: Parameters<T3ChatCoordinator["recordFact"]>[0][] = [];
+  t.mock.method(chat, "recordFact", async (fact: (typeof records)[number]) => {
+    records.push(fact);
+    if (records.length === 1) throw Error("lost acknowledgement");
+    return { messageId: fact.messageId };
+  });
+  const notice: DeploymentNotice = {
+    id: "deploy-2",
+    project: project.title,
+    repository: remote.fullName,
+    owner,
+    facts: [1, 2].map((id) => ({
+      id: `acme/site#${id}/${id}`,
+      repository: remote.fullName,
+      deploymentId: id,
+      statusId: id,
+      commit: id === 1 ? "b".repeat(40) : sha,
+      environment: "production",
+      status: "success" as const,
+      at,
+      live: id === 2,
+      logUrl: `https://ci.example/log/${id}`,
+    })),
+  };
+  await assert.rejects(deliverDeploymentNotice(chat, notice), /lost acknowledgement/);
+  assert.equal(await deliverDeploymentNotice(chat, notice), true);
+  assert.equal(records.length, 2);
+  assert.deepEqual(records[0], records[1]);
+  assert.equal(records[0]!.messageId, notice.id);
+  const [start, json, end, gap, links, ...extra] = records[0]!.text.split("\n");
+  assert.deepEqual([start, end, gap, ...extra], ["```tot-result", "```", ""]);
+  const card = JSON.parse(json!);
+  assert.equal(card.type, "work");
+  assert.equal(card.kind, "deployment");
+  assert.equal(card.title, project.title);
+  assert.equal(card.status, "Succeeded");
+  assert.equal(card.fields[0].value, "production");
+  assert.match(card.detail, /Latest of 2/);
+  assert.ok(links?.includes(`https://github.com/acme/site/commit/${sha}`));
+  assert.ok(links?.includes("https://ci.example/log/2"));
+});
+
 test("a failed deploy waits for idle, uses a report-only notification and retries its exact accepted command", async (t) => {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
   store.set("coordinator-backend", "tot-t3");
