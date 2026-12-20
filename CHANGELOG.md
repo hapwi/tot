@@ -5,7 +5,7 @@ Candidate: 2.30.2
 
 ### Added
 
-- Open Activity in Tot Dev to see live agent lanes. Running tasks shimmer as they advance, and dotted lines connect native subagents to their parent threads. Select a task to open its thread.
+- Open Activity in Tot Dev to see live agent lanes. Running tasks shimmer as they advance, and dotted lines connect native subagents to their parent threads. Zoom from 30 seconds to 24 hours or select a task to open its thread. Sequential runs share a project row and the latest batch stays visible when work ends.
 - Projects expands inline with search and add controls. Projects and Usage stay open when you switch conversations, and Finished sits above the footer.
 - Usage preloads provider limits and token totals. Expand a provider to see its subscription tier and reset times. The streak card includes lifetime active days and sessions.
 
