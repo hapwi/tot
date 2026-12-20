@@ -186,15 +186,15 @@ pub(super) fn token_summary(s: &State, c: &Colors) -> El {
         .child(token_chart(range, c, true))
 }
 
-fn heatmap(data: &Usage, c: &Colors) -> El {
+fn heatmap(data: &Usage, c: &Colors, wide: bool) -> El {
     let mut grid = row().w_full().gap(3.);
     let max = data.days.iter().map(|d| d.tokens).max().unwrap_or(0).max(1) as f32;
     for week in data.days.chunks(7) {
-        let mut column = col().w(0.).grow(1.).gap(3.);
+        let mut column = col().w(0.).grow(1.).gap(if wide { 3. } else { 2. });
         for day in week {
             let intensity = if day.tokens == 0 { 0. } else { 0.18 + 0.82 * (day.tokens as f32 / max).sqrt() };
             column = column.child(
-                el().w_full().h(8.).radius(2.).fill(c.text.alpha(0.09).mix(mint(c), intensity)).help(format!(
+                el().w_full().h(if wide { 8. } else { 6. }).radius(2.).fill(c.text.alpha(0.09).mix(mint(c), intensity)).help(format!(
                     "{} · {} tokens",
                     day.day,
                     count(day.tokens)
@@ -217,7 +217,7 @@ fn usage_state(s: &State, c: &Colors) -> El {
     label(text, META, c.secondary)
 }
 
-pub(super) fn details(s: &State, c: &Colors) -> El {
+pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     let header = row()
         .w_full()
         .items_center()
@@ -251,8 +251,8 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
         || (s.surfaces.usage.is_none() && s.surfaces.usage_load.is_pending())
         || (s.surfaces.providers_data.is_none() && s.surfaces.providers_load.is_pending());
     if loading {
-        let mut placeholder = col().w_full().gap(12.);
-        for height in [92., 32., 132.] {
+        let mut placeholder = col().w_full().gap(10.);
+        for height in [104., 258., 156.] {
             placeholder = placeholder.child(el().w_full().h(height).radius(12.).fill(c.text.alpha(0.045)));
         }
         return panel.child(placeholder.a11y_hidden());
@@ -264,7 +264,7 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
         .w_full()
         .min_h(0.)
         .grow(1.)
-        .gap(13.)
+        .gap(10.)
         .pb(14.)
         .scroll_edge_fade(8.)
         .scroll(ScrollSpec { stick_bottom: false });
@@ -301,76 +301,62 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
         ranges = ranges.child(if i == s.insights.range { rail_selected(button, c) } else { button });
     }
     let range = &d.ranges[s.insights.range];
-    body = body.child(well(ranges, c, 10.));
-    let mut models = col()
-        .w_full()
-        .padding(12.)
-        .gap(10.)
-        .child(label("Tokens used", META, c.secondary))
-        .child(label(&count(range.tokens), TextStyle::new(25., 500.).lh(28.), c.text));
-    let chart = token_chart(range, c, false);
-    body = body.child(card(models.child(chart), c));
-    models = col().w_full().px(9.).gap(8.).child(label("Top models", SECTION, c.secondary));
-    for m in &range.models {
-        let fraction = m.tokens as f32 / range.tokens.max(1) as f32;
-        models = models
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(5.)
-                    .child(worker_model_line(s, Some(&m.provider), Some(&m.model), c))
-                    .child(el().grow(1.))
-                    .child(label(&count(m.tokens), META, c.secondary)),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .h(5.)
-                    .radius(3.)
-                    .fill(c.text.alpha(0.08))
-                    .child(el().w(0.).grow(fraction).h(5.).radius(3.).fill(mint(c)))
-                    .child(el().w(0.).grow(1. - fraction)),
-            );
+    let wide = width >= 360.;
+    let mut summary = col().w_full().padding(11.).gap(if wide { 9. } else { 7. })
+        .child(well(ranges, c, 9.))
+        .child(row().w_full().items_center().gap(7.)
+            .child(label(&count(range.tokens), TextStyle::new(23., 500.).lh(28.), c.text))
+            .child(label("tokens", META, c.secondary)))
+        .child(token_chart(range, c, !wide));
+    if let (Some(first), Some(last)) = (range.trend.first(), range.trend.last()) {
+        summary = summary.child(row().w_full().items_center()
+            .child(label(&first.day, BADGE, c.muted))
+            .child(el().grow(1.))
+            .child(label(&last.until, BADGE, c.muted)));
     }
-    body = body.child(models).child(card(
-        col()
-            .w_full()
-            .padding(12.)
-            .gap(12.)
-            .child(row().w_full().child(metric("Streak", &format!("{} days", d.streak), c)).child(metric(
-                "Best",
-                &format!("{} days", d.best),
-                c,
-            )))
-            .child(heatmap(d, c))
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .child(label("Last 21 weeks", META, c.secondary))
-                    .child(el().grow(1.))
-                    .child(label("Less", BADGE, c.muted))
-                    .children(
-                        [0.15, 0.38, 0.66, 1.]
-                            .into_iter()
-                            .map(|v| el().size(7., 7.).ml(3.).radius(2.).fill(mint(c).alpha(v))),
-                    )
-                    .child(label("More", BADGE, c.muted).pl(4.)),
-            )
-            .child(el().w_full().h(1.).fill(c.edge_top))
-            .child(
-                row()
-                    .w_full()
-                    .help(format!(
-                        "Lifetime usage across providers since {} · Includes cached tokens",
-                        d.first.as_deref().unwrap_or("first activity")
-                    ))
-                    .child(metric("Active days", &d.active.to_string(), c))
-                    .child(metric("Sessions", &d.sessions.to_string(), c)),
-            ),
-        c,
-    ));
+    if !range.models.is_empty() {
+        summary = summary.child(el().w_full().h(1.).fill(c.edge_soft))
+            .child(label("Top models", SECTION, c.secondary));
+    }
+    for m in &range.models {
+        let fraction = (m.tokens as f32 / range.tokens.max(1) as f32).min(1.);
+        let bar = row().w(if wide { 100. } else { 42. }).h(5.).radius(3.).fill(c.text.alpha(0.08))
+            .help(format!("{:.1}% of tokens", fraction * 100.))
+            .child(el().w(0.).grow(fraction).h(5.).radius(3.).fill(mint(c)))
+            .child(el().w(0.).grow(1. - fraction));
+        summary = summary.child(row().w_full().items_center().gap(7.)
+            .child(worker_model_line(s, Some(&m.provider), Some(&m.model), c))
+            .child(el().grow(1.)).child(bar)
+            .child(col().w(57.).items_end().child(label(&count(m.tokens), META, c.text))));
+    }
+    body = body.child(card(summary, c));
+
+    let mut history = col().w_full().padding(11.).gap(if wide { 10. } else { 7. })
+        .help(format!("Lifetime usage across providers since {} · Includes cached tokens",
+            d.first.as_deref().unwrap_or("first activity")))
+        .child(row().w_full().items_center()
+            .child(label("Activity", SECTION, c.text))
+            .child(el().grow(1.))
+            .child(label("Last 21 weeks", META, c.secondary)))
+        .child(heatmap(d, c, wide))
+        .child(el().w_full().h(1.).fill(c.edge_soft));
+    let stats = [
+        ("Streak", format!("{}d", d.streak)),
+        ("Best", format!("{}d", d.best)),
+        ("Active days", d.active.to_string()),
+        ("Sessions", d.sessions.to_string()),
+    ];
+    for group in stats.chunks(if wide { 4 } else { 2 }) {
+        history = history.child(row().w_full().gap(6.)
+            .children(group.iter().map(|(name, value)| {
+                if wide { metric(name, value, c) } else {
+                    row().w(0.).grow(1.).items_center().gap(5.)
+                        .child(label(name, META, c.secondary))
+                        .child(label(value, META, c.text))
+                }
+            })));
+    }
+    body = body.child(card(history, c));
     if s.insights.failed {
         body = body.child(label("Refresh failed · Showing last usage", META, c.waiting));
     } else if d.partial || d.refreshing {

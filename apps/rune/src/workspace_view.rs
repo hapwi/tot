@@ -1390,7 +1390,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
     }
     let chats = if s.show_groups && (!activity_rail || s.insights.home()) { rail_selected(chats, c) } else { chats };
     if activity_rail && !s.insights.home() {
-        nav = nav.child(insights::details(s, c));
+        nav = nav.child(insights::details(s, c, width));
     } else {
         let count = s.catalog.project_bots.len().to_string();
         let open = activity_rail && s.insights.projects_open;
