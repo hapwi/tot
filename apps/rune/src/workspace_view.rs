@@ -957,25 +957,42 @@ fn feed_run_meta(s: &State, c: &Colors, driver: Option<&str>, model: Option<&str
     meta
 }
 
+fn feed_run_summary(s: &State, c: &Colors, project: &str, driver: Option<&str>, model: Option<&str>,
+    elapsed: Option<String>) -> El {
+    let mut line = row().w_full().items_center().gap(6.)
+        .child(label(project, META, c.secondary).min_w(0.).shrink().truncate().help(project.to_owned()));
+    if let Some(driver) = driver.filter(|d| !d.is_empty()) {
+        line = line.child(provider_mark(s, Some(driver), 13., c).help(model.unwrap_or(driver).to_owned()));
+    }
+    if let Some(time) = elapsed {
+        line = line.child(el().grow(1.)).child(label(&time, META.mono(), c.secondary).max_lines(1));
+    }
+    line
+}
+
 fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
     preview: &str, orbit: bool, expanded: bool, meta: Option<El>) -> El {
     let summary = if feed_rank(status) == 0 {
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
     let mut copy = col().min_w(0.).grow(1.).gap(2.)
-        .child(label(title, NAV, c.text).w_full().max_lines(1).help(title.to_owned()));
-    if !preview.is_empty() {
-        copy = copy.child(label(preview, META, summary).w_full().max_lines(1).help(preview.to_owned()));
+        .child(row().w_full().items_center().gap(8.)
+            .child(label(title, NAV, c.text).min_w(0.).grow(1.).truncate().help(title.to_owned()))
+            .children(meta.is_some().then(|| feed_icon(s, c, status, orbit))));
+    let mut body = row().w_full().items_center().gap(8.).child(project_icon.help(project.to_owned()));
+    if let Some(line) = meta {
+        body = body.child(copy.child(line));
+    } else {
+        if !preview.is_empty() {
+            copy = copy.child(label(preview, META, summary).w_full().max_lines(1).help(preview.to_owned()));
+        }
+        body = body.child(copy).child(feed_icon(s, c, status, orbit));
     }
-    let body = row().w_full().items_center().gap(8.)
-        .child(project_icon.help(project.to_owned())).child(copy)
-        .child(feed_icon(s, c, status, orbit));
     let item = if expanded { item } else { item.hover_fill(c.hover) };
     item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
         .label(format!("{project} · {title} · {status} · {preview}"))
-        .child(col().w_full().gap(5.).child(body)
-            .children(meta.map(|line| line.pl(28.))))
+        .child(body)
 }
 
 fn feed_toggle(s: &mut State, key: &str) {
@@ -1208,7 +1225,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 status, caption, i % 2 == 0, expanded, (status == "Working").then(|| {
                     let (driver, model, _, age) = insights::demo_run(s, i);
                     let elapsed = crate::host::Timing { start_ms: 0, end_ms: None }.elapsed(age);
-                    feed_run_meta(s, c, Some(driver), Some(model), None, Some(elapsed))
+                    feed_run_summary(s, c, job.project, Some(driver), Some(model), Some(elapsed))
                 }));
             let actions = demo_actions(s, c, i);
             let entry = feed_entry(s, &key, c, head, detail, actions);
@@ -1232,17 +1249,16 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             let detail = {
                 let mut lines = col().w_full().pb(8.).gap(6.)
                     .child(live_update(s, c, &key, worker, status));
-                if feed_rank(status) != 1 {
-                    lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(), worker.run.model.as_deref(),
-                        worker.run.reasoning_label.as_deref(), elapsed_text(s, worker)).px(10.));
-                }
+                let time = if feed_rank(status) == 1 { None } else { elapsed_text(s, worker) };
+                lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(),
+                    worker.run.model.as_deref(), worker.run.reasoning_label.as_deref(), time).px(10.));
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
             };
             let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), 20., c),
                 status, preview, false, expanded, (feed_rank(status) == 1).then(|| {
-                    feed_run_meta(s, c, worker.run.driver_kind.as_deref(), worker.run.model.as_deref(),
-                        worker.run.reasoning_label.as_deref().filter(|_| expanded), elapsed_text(s, worker))
+                    feed_run_summary(s, c, &project.name, worker.run.driver_kind.as_deref(),
+                        worker.run.model.as_deref(), elapsed_text(s, worker))
                 }));
             let actions = worker_actions(s, c, project, worker, status);
             let entry = feed_entry(s, &key, c, head, detail, actions);
