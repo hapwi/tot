@@ -178,6 +178,11 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
         let truncated: Bool
         var id: String { runId }
     }
+    struct ProjectHandoff: Codable, Equatable, Sendable {
+        let id, name, threadId: String
+        let request, reply: String?
+    }
+    var projectHandoffs: [ProjectHandoff]? = nil
     var workerDetails: [WorkerDetail]? = nil
     var artifacts: [Artifact]? = nil
     var streaming: Bool?

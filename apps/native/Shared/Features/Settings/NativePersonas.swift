@@ -74,10 +74,16 @@ struct NativePersonas: View {
         List {
             Section {
                 VStack(spacing: 8) {
-                    Image(systemName: "theatermasks").font(.largeTitle).foregroundStyle(.secondary)
+                    Image(systemName: "person.2").font(.largeTitle).foregroundStyle(.secondary)
                     Text("No personas yet").font(.headline)
-                    Text("Give Tot a role to create, or choose an idea below.").font(.callout).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                    if canWrite {
+                        Button("New persona", systemImage: "plus") { editing = PersonaDraft() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if canChat {
+                        Text("Give Tot a role to create, or choose an idea below.").font(.callout).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 12)
             }
@@ -94,10 +100,6 @@ struct NativePersonas: View {
                     }
                 }
                 .listRowBackground(theme.card)
-            }
-            if canWrite {
-                Section { Button("New persona", systemImage: "plus") { editing = PersonaDraft() } }
-                    .listRowBackground(theme.card)
             }
         }
         .phoneListSurface()
@@ -206,6 +208,15 @@ struct NativePersonas: View {
 }
 
 // MARK: - Editor
+
+struct NewPersonaSheet: View {
+    @Environment(TotStore.self) private var store
+
+    var body: some View {
+        PersonaEditor(initial: PersonaDraft()) { await store.refreshPhoneActivity() }
+            .phoneDrawerSurface()
+    }
+}
 
 private struct PersonaEditor: View {
     @Environment(TotStore.self) private var store

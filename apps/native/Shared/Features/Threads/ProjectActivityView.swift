@@ -281,7 +281,7 @@ struct ProjectWorkerRow: View {
         model = worker.model
         reasoning = worker.reasoningLabel
         running = ["preparing", "starting", "running", "in_progress"].contains(worker.status)
-            && worker.attention == nil && worker.paused != true
+            && worker.attention == nil && worker.paused != true && worker.snooze == nil
         started = worker.timing.map { Date(timeIntervalSince1970: $0.startMs / 1000) } ?? Self.date(worker.startedAt)
         ended = worker.timing?.endMs.map { Date(timeIntervalSince1970: $0 / 1000) }
         snoozeDetail = worker.snooze?.detail
@@ -334,7 +334,7 @@ struct ProjectWorkerRow: View {
                         .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground).lineLimit(1)
                 }
                 HStack(spacing: 5) {
-                    Circle().fill(running ? theme.settled : theme.mutedForeground)
+                    Circle().fill(status == "Paused" || snoozeDetail != nil ? theme.waiting : running ? theme.settled : theme.mutedForeground)
                         .frame(width: 6, height: 6).accessibilityHidden(true)
                     Text(status)
                 }.font(.tot(.caption)).foregroundStyle(theme.mutedForeground)

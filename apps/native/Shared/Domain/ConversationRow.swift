@@ -201,6 +201,7 @@ struct ConversationInput: Sendable {
                 if message.role == "assistant", previous.streaming == false, message.streaming == true {
                     continue
                 }
+                message.projectHandoffs = message.projectHandoffs ?? previous.projectHandoffs
                 message.position = message.position ?? previous.position
             }
             items[message.id] = message
@@ -208,6 +209,7 @@ struct ConversationInput: Sendable {
         for var message in thread {
             let saved = items[message.id]
             message.artifacts = saved?.artifacts
+            message.projectHandoffs = saved?.projectHandoffs ?? message.projectHandoffs
             message.position = saved?.position
             message.reply_to_message_id = saved?.reply_to_message_id
             message.senderIdentity = message.senderIdentity ?? saved?.senderIdentity

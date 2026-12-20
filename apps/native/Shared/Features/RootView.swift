@@ -17,6 +17,7 @@ struct RootView: View {
     @State private var channelsOpeningFolders: [ProjectFolder] = []
     @State private var phoneChannel: TotStore.PhoneChannel?
     @State private var showPhonePersonas = false
+    @State private var creatingPersona = false
     @State private var surfaceWidth: CGFloat = 0
     @State private var questionTarget: String?
     @State private var activityLink: URL?
@@ -271,9 +272,17 @@ struct RootView: View {
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
                 .overlay {
                     if store.phonePersonas.isEmpty {
-                        ContentUnavailableView("No personas", systemImage: "person.2")
+                        ContentUnavailableView {
+                            Label("No personas yet", systemImage: "person.2")
+                        } actions: {
+                            if store.connection?.scopes.contains("settings:write") == true {
+                                Button("New persona", systemImage: "plus") { creatingPersona = true }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
                     }
                 }
+                .sheet(isPresented: $creatingPersona) { NewPersonaSheet() }
                 .navigationTitle("Personas").inlineNavigationTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { showPhonePersonas = false }
@@ -465,6 +474,7 @@ struct RootView: View {
                          callDock: phoneChannel == nil ? AnyView(callDock) : nil,
                          composerCovered: phoneChannel != nil,
                          openActivity: openInFlight)
+            .environment(\.openProjectChat, selectPhoneChannel)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -606,7 +616,7 @@ struct RootView: View {
             ThreadsView()
                 .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         case .terminals: AgentTerminalsView()
-        case .limits: UsageLimitsView()
+        case .limits: TokenUsageView()
         }
     }
 }

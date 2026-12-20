@@ -2,6 +2,12 @@ import SwiftUI
 
 /// Native project management: the same `/api/projects*` contracts as desktop Settings → Projects.
 struct NativeProjects: View {
+    enum Entry {
+        case all, add, settings(String), remove(String)
+    }
+    var entry: Entry = .all
+    @State private var openedEntry = false
+
     @Environment(TotStore.self) private var store
     @Environment(\.conversationTheme) private var theme
     @Environment(\.openURL) private var openURL
@@ -49,7 +55,19 @@ struct NativeProjects: View {
                 }
             }
         }
-        .task(id: store.connection?.deviceId) { await load() }
+        .task(id: store.connection?.deviceId) {
+            await load()
+            guard !openedEntry, !Task.isCancelled, view?.ready == true else { return }
+            openedEntry = true
+            switch entry {
+            case .add where canWrite: adding = true
+            case .remove(let id) where canWrite:
+                if let project = view?.projects.first(where: { $0.id == id && !$0.remote }) {
+                    await inspect(project)
+                }
+            default: break
+            }
+        }
         .refreshable { await load() }
         .sheet(isPresented: $adding) {
             AddProjectSheet(hostReady: view?.ready == true && canWrite) { workspaceRoot, title in
@@ -115,7 +133,18 @@ struct NativeProjects: View {
                         Text("No projects yet.").foregroundStyle(.secondary)
                     }
                 }
-                ForEach(projects) { project in row(project, ready: details?.ready == true) }
+                ForEach(projects) { project in
+                    if case .settings(let id) = entry, id == project.id {
+                        row(project, ready: details?.ready == true)
+                        if let path = project.remoteWorkspaceRoot ?? project.workspaceRoot {
+                            Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    } else if case .settings = entry {
+                        EmptyView()
+                    } else {
+                        row(project, ready: details?.ready == true)
+                    }
+                }
             } header: { Text("Repositories") } footer: {
                 if !canWrite { Text("This device can view projects. Pair with settings access to change them.") }
             }

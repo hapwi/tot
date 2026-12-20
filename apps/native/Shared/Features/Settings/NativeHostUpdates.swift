@@ -28,7 +28,7 @@ struct NativeHostUpdates: View {
         transportInterrupted || (connectionError == nil && store.reconnectingConversation)
     }
     private var checkKey: CheckKey {
-        CheckKey(instanceId: view?.instanceId, backend: view?.backendVersion, app: view?.appVersion, updating: updating)
+        CheckKey(instanceId: view?.instanceId, backend: view?.backendVersion, app: view?.appVersion, channel: view?.channel, updating: updating)
     }
 
     var body: some View {
@@ -140,8 +140,9 @@ struct NativeHostUpdates: View {
                 ProgressView().accessibilityHidden(true)
             }
         } else if let version = installOffer {
+            let target = view?.latestOffer
             Button {
-                Task { await requestUpdate(version) }
+                Task { await requestUpdate(version, snapshot: target) }
             } label: {
                 Label("Install \(version)", systemImage: "arrow.down.circle")
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -175,6 +176,14 @@ struct NativeHostUpdates: View {
 
     private func versions(_ view: UpdateView) -> some View {
         section("Versions") {
+            if let channel = view.channel {
+                versionRow("Host channel", channel.capitalized, symbol: "arrow.triangle.branch")
+                Divider()
+            }
+            if let snapshot = view.latestOffer {
+                versionRow("Latest build", "#\(snapshot.sequence) · \(snapshot.sourceCommit.prefix(8))", symbol: "hammer")
+                Divider()
+            }
             versionRow("Tot server", view.backendVersion, symbol: "server.rack")
             Divider()
             versionRow("Hosting app", view.appVersion, symbol: "desktopcomputer")
@@ -372,12 +381,17 @@ struct NativeHostUpdates: View {
             }
             guard store.api === api, next.instanceId == api.record.instanceId,
                   reading == revision, !Task.isCancelled else { return }
-            if view?.backendVersion != next.backendVersion || view?.appVersion != next.appVersion {
+            if view?.backendVersion != next.backendVersion || view?.appVersion != next.appVersion || view?.channel != next.channel {
                 offered = nil
                 checked = false
                 checkError = nil
             }
             view = next
+            if next.channel == "latest" {
+                offered = next.latestOffer?.version
+                checked = true
+                checkError = next.latestError ?? (next.latestChecked == true ? nil : "Open Tot on the hosting computer to check the Latest channel.")
+            }
             connectionError = nil
             transportInterrupted = false
             remember(next, for: api)
@@ -422,6 +436,10 @@ struct NativeHostUpdates: View {
 
     private func check(refresh: Bool = false) async {
         guard let api = store.api, let view, !installing else { return }
+        if view.channel == "latest" {
+            if !refresh { await load() }
+            return
+        }
         let key = checkKey
         var components = URLComponents()
         components.path = "/api/desktop-updates"
@@ -444,14 +462,23 @@ struct NativeHostUpdates: View {
     }
 
     /// Tapping the versioned Install button is the explicit request to install and restart.
-    private func requestUpdate(_ version: String) async {
+    private func requestUpdate(_ version: String, snapshot: UpdateView.Snapshot?) async {
         guard !installing, !checkingManually, installOffer == version,
               let api = store.api, let view else { return }
         startingVersion = version
         error = nil
         defer { startingVersion = nil }
         do {
-            let next: UpdateView = try await api.postResult("/api/host-app-update", ["version": version, "instanceId": view.instanceId])
+            guard snapshot == view.latestOffer, (view.channel == "latest") == (snapshot != nil) else {
+                error = "The host update changed. Check for updates again."
+                return
+            }
+            var body: [String: Any] = ["version": version, "instanceId": view.instanceId]
+            if let snapshot {
+                body["snapshot"] = ["version": snapshot.version, "sourceCommit": snapshot.sourceCommit,
+                                    "sequence": snapshot.sequence] as [String: Any]
+            }
+            let next: UpdateView = try await api.postResult("/api/host-app-update", body)
             guard store.api === api else { return }
             revision += 1
             self.view = next
@@ -519,6 +546,14 @@ struct NativeHostUpdates: View {
 // MARK: - Host contracts (GET /api/host-app-update, /api/host-app-update-policy, /api/desktop-updates)
 
 private struct UpdateView: Codable, Equatable, Sendable {
+    struct Snapshot: Codable, Equatable, Sendable {
+        let version, sourceCommit: String
+        let sequence: Int
+    }
+    let channel: String?
+    let latestChecked: Bool?
+    let latestError: String?
+    let latestOffer: Snapshot?
     struct Request: Codable, Equatable, Sendable {
         let id: String
         let version: String
@@ -595,5 +630,6 @@ private struct CheckKey: Equatable {
     let instanceId: String?
     let backend: String?
     let app: String?
+    let channel: String?
     let updating: Bool
 }

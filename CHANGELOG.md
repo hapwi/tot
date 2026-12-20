@@ -5,6 +5,10 @@ Candidate: 2.30.2
 
 ### Added
 
+- On iPhone, Channels now groups running and finished work, shows 28-day token usage, and offers project actions on long press. Open Usage for trends, model totals, activity and provider limits.
+- Main chat on iPhone shows expandable project requests and replies with links to project chats. You can create a first persona directly from Personas.
+- iPhone shows the hosting computer’s update channel and uses its verified Latest build when available.
+
 - Right-click or long-press a sidebar project to open its chat or settings, copy its name, pin it, or review and confirm removal without deleting files on disk.
 
 - Project bots can distinguish a new request delegated by Tot from a background update, even when the user asks for another batch in a few words.

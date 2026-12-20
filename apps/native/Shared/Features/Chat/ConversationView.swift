@@ -537,7 +537,10 @@ private struct TranscriptRowContent: View, Equatable {
         switch row {
         case .day(let date): DayMarker(date: date)
         case .user(let message):
-            UserMessageView(message: message, sendMotion: sendMotion, animatesEntrance: store.animatesSendEntrance(message.id))
+            VStack(spacing: 8) {
+                UserMessageView(message: message, sendMotion: sendMotion, animatesEntrance: store.animatesSendEntrance(message.id))
+                ProjectExchanges(message: message)
+            }
         case .agent(let message): AgentHandoffView(message: message)
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
         case .response(let workId, let messages):

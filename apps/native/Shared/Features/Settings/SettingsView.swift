@@ -74,7 +74,7 @@ struct SettingsView: View {
     }
     private struct SettingsGroup { let title: String; let rows: [Item] }
     private let groups: [SettingsGroup] = [
-        .init(title: "Chat", rows: [.init("Provider limits", "chart.bar.fill", .green, "usage quota reset", .limits),
+        .init(title: "Chat", rows: [.init("Usage", "chart.bar.fill", .green, "usage quota reset", .limits),
             .init("Appearance", "paintpalette.fill", .purple, "themes palettes light dark color motion", .appearance),
             .init("Replies & instructions", "bubble.left.fill", .blue, "name suggestions progress", .replies),
             .init("Model & options", "slider.horizontal.3", .indigo, "provider reasoning", .model),
@@ -88,7 +88,7 @@ struct SettingsView: View {
     @ViewBuilder private func row(_ item: Item) -> some View {
         switch item.destination {
         case .browser: Button { showBrowser = true } label: { settingLabel(item) }.accessibilityIdentifier("tot.browser")
-        case .limits: NavigationLink { UsageLimitsView() } label: { settingLabel(item) }
+        case .limits: NavigationLink { TokenUsageView() } label: { settingLabel(item) }
         case .panel(let panel): NavigationLink { HostPanelView(panel: panel) } label: { settingLabel(item) }
         default:
             NavigationLink {

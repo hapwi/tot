@@ -24,6 +24,12 @@ struct ChannelsDrawer: View {
     let openChannel: (TotStore.PhoneChannel) -> Void
     let activeChannel: String?
     let openingFolders: [ProjectFolder]
+    @State private var projectEntry: NativeProjects.Entry?
+    @State private var pinning = false
+    @State private var pinError: String?
+    @AppStorage("channels.projectsExpanded") private var projectsExpanded = true
+    @AppStorage("channels.runningExpanded") private var runningExpanded = true
+    @AppStorage("channels.finishedExpanded") private var finishedExpanded = false
     @State private var unreadChats = false
     @State private var query = ""
     @State private var matches: [MessageMatch] = []
@@ -67,6 +73,12 @@ struct ChannelsDrawer: View {
                     }
                 }
                 projects
+                if query.isEmpty {
+                    if !offline { activity }
+                    if store.connection?.fullControl == true {
+                        TokenUsageView(openUsage: usage)
+                    }
+                }
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
@@ -80,6 +92,12 @@ struct ChannelsDrawer: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .toolbar {
+                if store.connection?.scopes.contains("settings:write") == true {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Add project", systemImage: "plus") { projectEntry = .add }
+                            .disabled(offline)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Close channels", systemImage: "xmark", action: close)
                         .accessibilityIdentifier("tot.channels.close")
@@ -93,6 +111,25 @@ struct ChannelsDrawer: View {
                 }
             }
         }
+        .sheet(isPresented: Binding(get: { projectEntry != nil }, set: { if !$0 { projectEntry = nil } }),
+               onDismiss: {
+            refreshedFolders = store.api?.projectFolders.rows
+            Task { await store.refreshPhoneActivity() }
+        }) {
+            if let projectEntry {
+                NavigationStack {
+                    NativeProjects(entry: projectEntry)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { self.projectEntry = nil }
+                            }
+                        }
+                }.phoneDrawerSurface()
+            }
+        }
+        .alert("Couldn’t update pin", isPresented: Binding(get: { pinError != nil }, set: { if !$0 { pinError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(pinError ?? "") }
         .clipShape(.rect(cornerRadius: 26))
         .shadow(color: .black.opacity(0.14), radius: 16, y: 4)
         .accessibilityElement(children: .contain)
@@ -191,7 +228,7 @@ struct ChannelsDrawer: View {
                 Section("Pinned") { projectRows(pinned) }
             }
             if !others.isEmpty {
-                Section {
+                Section(isExpanded: query.isEmpty ? $projectsExpanded : .constant(true)) {
                     projectRows(others)
                 } header: {
                     HStack {
@@ -242,12 +279,90 @@ struct ChannelsDrawer: View {
             destination(project.title, id: "project." + project.id,
                         selected: route != nil && activeChannel == route?.id,
                         unread: unread, working: project.working, action: {
-                if let route { openChannel(route) }
+                if let route { openChannel(route) } else { projectEntry = .settings(project.id) }
             }) {
                 ProjectIconView(projectId: project.id, size: 28, name: project.title)
             }
-            .disabled(route == nil)
+            .contextMenu {
+                if let route {
+                    Button("Open chat", systemImage: "bubble.left") { openChannel(route) }
+                    if store.connection?.scopes.contains("chat:write") == true {
+                        Button(project.pinned ? "Unpin" : "Pin", systemImage: project.pinned ? "pin.slash" : "pin") {
+                            pin(route.id, pinned: !project.pinned)
+                        }.disabled(offline || pinning)
+                    }
+                }
+                Button("Copy name", systemImage: "doc.on.doc") { UIPasteboard.general.string = project.title }
+                Button("Project settings", systemImage: "gearshape") { projectEntry = .settings(project.id) }
+                if store.connection?.scopes.contains("settings:write") == true,
+                   (refreshedFolders ?? openingFolders).contains(where: { $0.id == project.id && !$0.remote }) {
+                    Button("Remove project…", systemImage: "trash", role: .destructive) {
+                        projectEntry = .remove(project.id)
+                    }.disabled(offline)
+                }
+            }
         }
+    }
+
+    private func pin(_ id: String, pinned: Bool) {
+        guard !pinning, let api = store.api else { return }
+        pinning = true
+        Task {
+            defer { pinning = false }
+            do {
+                try await api.post("/api/projects/pin", ["id": id, "pinned": pinned])
+                if store.api === api { await store.refreshPhoneActivity() }
+            } catch {
+                if store.api === api { pinError = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder private var activity: some View {
+        if let environment = store.personaEnvironment {
+            let running = store.phoneFlightProjects.flatMap { project in
+                project.workers.filter(\.isInFlight).map { worker in
+                    (worker.reference(environment: environment, project: project.name), worker)
+                }
+            }
+            let live = Set(running.map { $0.0.id })
+            let extra = store.phoneFlightWorkers.filter { !live.contains($0.reference.id) }
+            let ongoing = live.union(extra.map { $0.reference.id })
+            let finished = store.searchableWorkers.filter {
+                !ongoing.contains($0.id) && ["completed", "done", "finished", "failed", "cancelled", "interrupted", "stopped"].contains($0.status)
+            }
+            if !running.isEmpty || !extra.isEmpty {
+                Section("Running tasks (\(running.count + extra.count))", isExpanded: $runningExpanded) {
+                    ForEach(running, id: \.0.id) { reference, worker in
+                        workRow(reference, row: ProjectWorkerRow(worker), note: worker.preview)
+                    }
+                    ForEach(extra) { agent in
+                        workRow(agent.reference, row: ProjectWorkerRow(agent))
+                    }
+                }
+            }
+            if !finished.isEmpty {
+                Section("Finished (\(finished.count))", isExpanded: $finishedExpanded) {
+                    ForEach(finished) { worker in
+                        workRow(worker, row: ProjectWorkerRow(worker))
+                    }
+                }
+            }
+        }
+    }
+
+    private func workRow(_ worker: WorkerReference, row: ProjectWorkerRow, note: String? = nil) -> some View {
+        Button { openWorker(worker) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                if let project = worker.projectTitle {
+                    Text(project).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                }
+                row
+                if let note, !note.isEmpty {
+                    Text(note).font(.footnote).lineLimit(3)
+                }
+            }.padding(.vertical, 3)
+        }.buttonStyle(.plain)
     }
 
     private func destination<Icon: View>(_ title: String, id: String, selected: Bool = false,
