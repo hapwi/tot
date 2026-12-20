@@ -833,76 +833,154 @@ fn home_trailing(s: &State, c: &Colors) -> El {
         .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
 }
 
-// Simulated events are separate from the native project destinations.
-fn preview_activity(s: &State, c: &Colors) -> El {
-    const THREAD: rune::Icon = rune::Icon {
-        name: "preview-thread", view: 180.,
-        body: r#"<path d="M24 30H22Q10 30 10 42V138Q10 150 22 150H24 M10 78Q10 90 22 90H24" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/>"#,
-    };
-    let paused = s.preview_paused || s.preview_event.is_some();
-    let toggle = utility("preview-play", if paused { "Play simulation" } else { "Pause simulation" }, c)
-        .gap(6.).px(6.).min_h(26.)
-        .on_press(move |s: &mut State| {
-            s.preview_paused = !paused;
-            s.preview_event = None;
-            s.preview_next = 0.;
-        })
-        .child(label("Simulation", META, c.muted))
-        .child(glyph(if paused { &icons::PLAY } else { &icons::PAUSE }, 12., c.secondary));
-    let header = row().w_full().items_center().pl(10.).pr(4.).pt(13.).pb(5.)
-        .child(label("Latest activity", SECTION, c.secondary).grow(1.)).child(toggle);
-    let mut timeline = col().w_full().h(180.)
-        .child(glyph(&THREAD, 180., c.secondary.alpha(0.55)).absolute(0., 0.));
-    let amber = Color { r: 0.96, g: 0.73, b: 0.41, a: 1. };
-    let blue = c.accent.mix(c.text, 0.38);
-    let events = [
-        ("designs", "Empty state", "Juniper Notes", ["Drawing two layouts", "Choose a layout", "Layout approved"]),
-        ("imports", "Import tests", "Atlas", ["Reading the fixtures", "Running 24 checks", "24 checks passed"]),
-        ("sync", "Offline sync", "Juniper Notes", ["Reproducing the bug", "Testing the fix", "Sync restored"]),
-    ];
-    let mut detail = None;
-    for position in 0..3 {
-        let tick = (s.preview_step + 9 - position) % 9;
-        let i = tick % 3;
-        let phase = tick / 3;
-        let (key, title, project, steps) = events[i];
-        let (status, tint) = match (i, phase) {
-            (_, 2) => ("Done", c.working),
-            (0, 1) => ("Needs you", amber),
-            (_, 0) => ("Started", blue),
-            _ => ("Testing", blue),
-        };
-        let selected = s.preview_event == Some(i);
-        let text = col().key(format!("stage-{i}-{phase}")).grow(1.).min_w(0.).gap(4.)
-            .child(row().w_full().items_center()
-                .child(label(title, NAV, c.text).grow(1.))
-                .child(label(status, META, tint)))
-            .child(label(project, META, c.secondary));
-        let text = if s.activity.motion_allowed(s.surfaces.motion_enabled()) {
-            text.transition(rune::Transition::offset(0., -8.).combined(rune::Transition::opacity()))
-                .transition_motion(rune::Curve::tween(0.36, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
-                .enter_in_instant()
-        } else { text };
-        let event = utility(key, title, c).w_full().h(60.).pl(22.).pr(10.).gap(10.)
-            .frame_motion(rune::Curve::tween(0.42, rune::Easing::EASE_OUT))
-            .on_press(move |s: &mut State| {
-                s.preview_event = (!selected).then_some(i);
-                s.preview_next = 0.;
-            })
-            .child(el().size(8., 8.).radius(4.).gradient(tint.mix(c.text, 0.3), tint)
-                .shadow(0., 5., tint.alpha(0.35)))
-            .child(text);
-        timeline = timeline.child(event);
-        if selected {
-            detail = Some(rail_selected(row().w_full().px(12.).py(10.).radius(8.)
-                .child(label(&format!("{title} · {}", steps[phase]), META, c.text).wrap()), c));
-        }
-    }
-    col().w_full().child(header)
-        .child(list_well(col().w_full().padding(5.).child(timeline).children(detail), c, 13.))
+// The sample feed never dispatches work. Live rows route to the exact project worker.
+struct DemoJob {
+    project: &'static str,
+    title: &'static str,
+    steps: [&'static str; 3],
+    phase: usize,
+    hold: Option<&'static str>,
 }
 
-fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
+const DEMO_JOBS: [DemoJob; 8] = [
+    DemoJob { project: "Juniper Notes", title: "Offline sync", phase: 1, hold: None,
+        steps: ["Reproduce the missing edits", "Merge changes from both devices", "Verify the offline edits survived"] },
+    DemoJob { project: "Atlas", title: "CSV import", phase: 2, hold: None,
+        steps: ["Read 120 sample rows", "Skip duplicate addresses", "Check all 24 import cases"] },
+    DemoJob { project: "Relay", title: "Notification copy", phase: 1, hold: Some("Needs you"),
+        steps: ["Draft two notification styles", "Choose short or detailed alerts", "Apply the chosen wording"] },
+    DemoJob { project: "Orbit", title: "Map rendering", phase: 0, hold: None,
+        steps: ["Measure the first frame", "Cache the visible tiles", "Check scrolling at 60 fps"] },
+    DemoJob { project: "Atlas", title: "Search index", phase: 0, hold: Some("Queued"),
+        steps: ["Wait for the CSV import", "Index imported places", "Compare the search results"] },
+    DemoJob { project: "Juniper Notes", title: "Editor shortcuts", phase: 1, hold: Some("Paused"),
+        steps: ["List conflicting shortcuts", "Resume to remap the shortcuts", "Test on Mac and Linux"] },
+    DemoJob { project: "Relay", title: "Delivery retries", phase: 3, hold: None,
+        steps: ["Simulate a timeout", "Retry the failed delivery", "Confirm one message arrived"] },
+    DemoJob { project: "Orbit", title: "Dark map colors", phase: 3, hold: Some("Finished"),
+        steps: ["Adjust the night palette", "Check label contrast", "Save the map preview"] },
+];
+
+fn feed_icon(s: &State, c: &Colors, status: &str, orbit: bool) -> El {
+    if status == "Working" && orbit {
+        return el().size(22., 22.).center().child(activity::composer_glyph(&s.activity));
+    }
+    if Colors::needs_attention(status) || status == "Needs you" {
+        return el().size(22., 22.).center().child(glyph(&icons::STATUS_WAITING, 16.,
+            Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }));
+    }
+    activity::status_slot(&s.activity, status, 17., 22., c)
+}
+
+fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, status: &str, caption: &str, orbit: bool) -> El {
+    let color = match status {
+        "Finished" => c.working,
+        "Needs you" | "Approval needed" | "Needs your response" => Color { r: 0.96, g: 0.73, b: 0.41, a: 1. },
+        _ => c.secondary,
+    };
+    item.w_full().h(56.).items_center().px(9.).gap(10.).radius(9.).hover_fill(c.hover)
+        .role("button").focusable(true).cursor(Cursor::Pointer)
+        .label(format!("{title} · {project} · {caption}"))
+        .child(feed_icon(s, c, status, orbit))
+        .child(col().grow(1.).min_w(0.).gap(3.)
+            .child(label(title, NAV, c.text).max_lines(1))
+            .child(row().items_center().gap(5.)
+                .child(label(project, META, c.secondary).min_w(0.).shrink().max_lines(1))
+                .child(label("·", META, c.muted))
+                .child(label(caption, META, color).max_lines(1))))
+        .child(glyph(&icons::CHEVRON_RIGHT, 11., c.muted))
+}
+
+fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
+    let demo = s.preview_demo;
+    let mut live = Vec::new();
+    for project in &s.catalog.project_bots {
+        for (worker, status) in TeamRoster::new(s, project).workers {
+            if let Some(state) = status.filter(|state| *state != "Snoozed") {
+                live.push((project, worker, state));
+            }
+        }
+    }
+    let count = if demo { DEMO_JOBS.len() } else { live.len() };
+    let tab = |name: &'static str, target| {
+        let selected = target == demo;
+        let button = row().key(format!("feed-{name}")).h(23.).px(9.).items_center().radius(6.)
+            .role("button").label(name).focusable(true).cursor(Cursor::Pointer).hover_fill(c.hover)
+            .on_press(move |s: &mut State| {
+                s.preview_demo = target;
+                s.preview_event = None;
+                s.preview_next = 0.;
+            })
+            .child(label(name, META, if selected { c.text } else { c.secondary }));
+        if selected { rail_selected(button, c) } else { button }
+    };
+    let header = row().w_full().items_center().pl(10.).pr(3.).pt(14.).pb(7.).gap(6.)
+        .child(label("Activity", SECTION, c.secondary))
+        .child(label(&count.to_string(), META, c.muted))
+        .child(el().grow(1.))
+        .child(well(row().padding(2.).child(tab("Live", false)).child(tab("Demo", true)), c, 8.));
+    let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
+    let mut body = col().w_full().child(header);
+    let mut detail = None;
+    let viewport = (height - 490.).clamp(100., 294.);
+    if demo {
+        for (i, job) in DEMO_JOBS.iter().enumerate() {
+            let phase = if job.hold.is_some() { job.phase } else { (job.phase + (s.preview_step + i % 2) / 2) % 4 };
+            let status = job.hold.unwrap_or(if phase == 3 { "Finished" } else { "Working" });
+            let caption = job.hold.unwrap_or(["Starting", "Working", "Verifying", "Finished"][phase]);
+            if s.preview_event == Some(i) {
+                let back = utility("demo-back", "Back to activity", c).w_full()
+                    .on_press(|s: &mut State| { s.preview_event = None; s.preview_next = 0.; })
+                    .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary))
+                    .child(label("All activity", META, c.secondary));
+                let mut summary = col().w_full().gap(3.).child(back)
+                    .child(row().items_center().px(9.).gap(9.)
+                        .child(feed_icon(s, c, status, i % 2 == 0))
+                        .child(col().gap(2.).child(label(job.title, NAV, c.text))
+                            .child(label(&format!("{} · {caption}", job.project), META, c.secondary))));
+                const BRANCHES: rune::Icon = rune::Icon {
+                    name: "demo-steps", view: 108.,
+                    body: r#"<path d="M19 18H15Q6 18 6 27V81Q6 90 15 90H19 M6 45Q6 54 15 54H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"#,
+                };
+                let mut steps = col().w_full().mt(6.).child(glyph(&BRANCHES, 108., c.muted).absolute(1., 0.));
+                for (n, step) in job.steps.iter().enumerate() {
+                    let state = if n < phase { "Finished" } else if n == phase { status } else { "Queued" };
+                    steps = steps.child(row().w_full().h(36.).pl(19.).pr(6.).gap(5.).items_center()
+                        .child(feed_icon(s, c, state, false))
+                        .child(label(step, META, if n == phase { c.text } else { c.secondary }).wrap().min_w(0.).shrink()));
+                }
+                summary = summary.child(steps);
+                detail = Some(col().key("sample-detail").absolute(5., 5.).pin(Some(5.), Some(5.), Some(5.), Some(5.))
+                    .scroll(ScrollSpec { stick_bottom: false }).child(summary));
+            }
+            let item = row().key(format!("sample-{i}")).on_press(move |s: &mut State| s.preview_event = Some(i));
+            items = items.child(feed_row(s, c, item, job.title, job.project, status, caption, i % 2 == 0));
+        }
+    } else {
+        if count == 0 {
+            let msg = if s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false) {
+                "Worker status unavailable"
+            } else { "No active workers" };
+            return body.child(row().w_full().px(10.).py(9.).gap(9.).items_center()
+                .child(glyph(&crate::hugeicons::CHART_LINE, 16., c.muted))
+                .child(label(msg, NAV_ITEM, c.secondary)));
+        }
+        for (project, worker, status) in live {
+            let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
+            let item = row().key(format!("feed-worker/{}", worker.thread_id))
+                .on_press(move |s: &mut State| s.open(page.clone()));
+            let caption = if Colors::needs_attention(status) { "Needs you" } else { status };
+            items = items.child(feed_row(s, c, item, &worker.task_title(), &project.name, status, caption, false));
+        }
+    }
+    let list = col().key(if demo { "sample-scroll" } else { "worker-scroll" }).w_full().h(viewport.min(count as f32 * 56.)).clip_rounded(9.)
+        .scroll_edge_fade(12.).scroll(ScrollSpec { stick_bottom: false }).child(items);
+    let list = if detail.is_some() { list.opacity(0.).inert() } else { list };
+    body = body.child(list_well(col().w_full().padding(5.).child(list).children(detail), c, 13.));
+    body
+}
+
+fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 8. };
     let mut nav = col()
@@ -975,7 +1053,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     nav = nav.child(primary);
 
     if !narrow && crate::development_directory().is_some() {
-        nav = nav.child(preview_activity(s, c));
+        nav = nav.child(preview_activity(s, c, height));
     }
 
     let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
@@ -2670,7 +2748,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // width is reserved separately so pane reflow, the rail and its toggle share one
         // spring, including mid-flight reversals, with no opacity animation.
         let nav = el().key("rail-slide").w(rail_width).h_full().pl(inset)
-            .child(navigation(s, &c, rail_width - inset, false))
+            .child(navigation(s, &c, rail_width - inset, false, window_size.1))
             .absolute(0., 0.).offset(if rail { 0. } else { -rail_width }, 0.)
             .instant_entrances().paint_contained_self().offset_motion(rail_motion);
         root = root.child(el().key("rail-clip")
@@ -2680,7 +2758,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(el().key("rail-space").w(rail_width));
         }
     } else if nav_only {
-        root = root.child(navigation(s, &c, content_width, true));
+        root = root.child(navigation(s, &c, content_width, true, window_size.1));
     }
     // The mini chat floats this conversation over the Work area: the same transcript, drafts
     // and composer built below, in a movable frame inside the Work area panel.
