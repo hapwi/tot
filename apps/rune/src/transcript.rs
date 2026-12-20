@@ -10,6 +10,7 @@ pub struct Message {
     #[serde(default)]
     pub(crate) project_handoffs: Vec<ProjectHandoff>,
     pub(crate) project_request: Option<String>,
+    pub(crate) deployment: Option<DeploymentActivity>,
     pub role: String,
     pub text: String,
     pub(crate) question_answers: Option<Vec<QuestionAnswer>>,
@@ -44,6 +45,18 @@ pub struct Message {
     pub photos: Vec<Attachment>,
     #[serde(default)]
     pub(crate) attachment_run_pending: bool,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeploymentActivity {
+    #[serde(default)]
+    pub project_id: String,
+    pub project: String,
+    pub environment: String,
+    pub commit: String,
+    pub failed: bool,
+    pub count: usize,
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -386,6 +399,7 @@ impl ThreadItem {
             text = body.trim_start();
         }
         (worker_activity.is_some() || role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
+            deployment: None,
             streaming: self.streaming,
             project_handoffs: vec![],
             project_request: self.project_request,

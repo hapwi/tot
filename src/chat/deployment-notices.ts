@@ -15,6 +15,17 @@ export async function deliverDeploymentNotice(chat: T3ChatCoordinator, notice: D
     return false;
   const latestByEnvironment = new Map(notice.facts.map((f) => [f.environment.toLowerCase(), f]));
   const failed = notice.facts.filter((f) => f.status !== "success");
+  // Attach presentation data to the existing fact or report, never a second message.
+  const outcome = failed.at(-1) ?? notice.facts.at(-1)!;
+  const activityKey = `deployment-activity:${notice.id}` as const;
+  if (!chat.store.get(activityKey)) chat.store.set(activityKey, {
+    projectId: notice.projectId,
+    project: notice.project,
+    environment: outcome.environment,
+    commit: outcome.commit.slice(0, 8),
+    failed: failed.length > 0,
+    count: notice.facts.length,
+  });
   if (failed.length) {
     const key = `deployment-report:${notice.id}`;
     const event = chat.store.get<{ kind: string; text: string }>(key) ?? {

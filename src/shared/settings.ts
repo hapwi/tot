@@ -869,6 +869,14 @@ export interface Settings {
   [key: `coordinator-environment:${string}`]: string;
   [key: `work-goal:${string}`]: string;
   [key: `work-goal-correction:${string}`]: string;
+  [key: `deployment-activity:${string}`]: {
+    projectId: string;
+    project: string;
+    environment: string;
+    commit: string;
+    failed: boolean;
+    count: number;
+  };
   [key: `work-kind:${string}`]: string;
   [key: `work-activity-provider-session:${string}`]: string;
   [key: `workers:${string}`]: WorkerRecord[];

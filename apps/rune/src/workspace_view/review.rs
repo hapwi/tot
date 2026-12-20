@@ -667,16 +667,8 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
         "draft" => ("Draft", &crate::hugeicons::GIT_PULL_REQUEST),
         _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
     };
-    row().key(format!("chat-review/{key}")).max_w(column).min_w(0.)
-        .min_h(if embedded { 44. } else { 28. }).px(7.).gap(7.).items_center().radius(5.)
-        .fill(tone.alpha(0.08)).hover_fill(tone.alpha(0.15)).focus_ring(2., 1.5, tone)
-        .role("link").cursor(Cursor::Pointer).focusable(true).press_on_return()
-        .label(format!("{status} pull request {caption}: {}", item.title)).help(&item.title)
-        .child(glyph(icon, 14., tone).a11y_hidden())
-        .child(label(status, META, tone))
-        .child(label(&caption, LABEL, c.text).max_lines(1).max_w((column - 145.).clamp(50., 230.)).min_w(0.).shrink())
-        .child(label(&item.title, META, c.secondary).max_lines(1).min_w(0.).shrink())
-        .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary).a11y_hidden())
+    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, status, None, &caption, &item.title, false, c)
+        .role("link").label(format!("{status} pull request {caption}: {}", item.title)).help(&item.title)
         .on_press(move |s: &mut State| {
             if s.embedded {
                 s.open_review();
