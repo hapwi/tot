@@ -835,48 +835,55 @@ fn home_trailing(s: &State, c: &Colors) -> El {
 
 // Local design study for a fresh Tot Dev session. Never mix examples with real projects.
 fn preview_activity(s: &State, c: &Colors) -> El {
+    use crate::hugeicons::{BOOK_OPEN, GLOBE, CHART_LINE};
+    let amber = Color { r: 0.96, g: 0.73, b: 0.41, a: 1. };
+    let blue = c.accent.mix(c.text, 0.36);
     let mut body = col().w_full().min_h(0.).shrink().scroll(ScrollSpec { stick_bottom: false })
-        .child(row().items_center().px(10.).pt(16.).pb(6.)
+        .child(row().items_center().px(11.).pt(19.).pb(9.)
             .child(label("Latest activity", SECTION, c.secondary).grow(1.))
-            .child(label("Sample", META, c.muted)));
+            .child(glyph(&CHART_LINE, 15., c.muted).help("Sample activity")));
     let events = [
-        ("designs", "Two designs ready", "Juniper Notes", "Now", "Choose an empty state for new notes."),
-        ("imports", "Import tests started", "Atlas", "3m", "Checking duplicate rows and date formats."),
-        ("sync", "Sync fix started", "Juniper Notes", "8m", "Investigating edits made while offline."),
+        ("designs", "Two designs ready", "Juniper Notes · Needs you", "Now", "Choose an empty state for new notes."),
+        ("imports", "Import tests started", "Atlas · Running", "3m", "Checking duplicate rows and date formats."),
+        ("sync", "Sync fix started", "Juniper Notes · Running", "8m", "Investigating edits made while offline."),
     ];
+    let mut timeline = col().w_full().padding(5.);
     for (i, (key, title, project, time, detail)) in events.into_iter().enumerate() {
         let selected = s.preview_event == Some(i);
-        let tint = if i == 0 { c.waiting } else { c.accent };
-        let segment = |visible| el().size(1., 21.).fill(c.edge.alpha(if visible { 1. } else { 0. }));
-        let track = col().items_center().w(12.)
+        let tint = if i == 0 { amber } else { blue };
+        let segment = |visible| el().size(1., 22.).fill(c.text.alpha(if visible { 0.23 } else { 0. }));
+        let track = col().items_center().w(14.).gap(4.)
             .child(segment(i != 0))
-            .child(el().size(8., 8.).radius(4.).fill(tint).shadow(0., 4., tint.alpha(0.3)))
+            .child(el().size(8., 8.).radius(4.).gradient(tint.mix(c.text, 0.3), tint)
+                .shadow(0., 5., tint.alpha(0.35)))
             .child(segment(i != 2));
-        let mut text = col().grow(1.).min_w(0.).gap(3.)
-            .child(label(title, NAV_ITEM, c.text).max_lines(1))
-            .child(label(project, META, if i == 0 { c.waiting } else { c.secondary }));
-        if selected {
-            text = text.child(label(detail, META, c.secondary).wrap().py(5.));
-        }
-        let event = utility(key, title, c).w_full().gap(7.)
+        let text = col().grow(1.).min_w(0.).gap(4.)
+            .child(row().w_full().items_center()
+                .child(label(title, NAV, c.text).grow(1.).max_lines(1))
+                .child(label(time, META, c.muted)))
+            .child(label(project, META, c.secondary).max_lines(1));
+        let event = utility(key, title, c).w_full().gap(10.).pr(11.)
             .on_press(move |s: &mut State| s.preview_event = (!selected).then_some(i))
-            .child(track).child(text).child(label(time, META, c.muted));
-        body = body.child(if selected { rail_selected(event, c) } else { event });
+            .child(track).child(text);
+        timeline = timeline.child(if selected { rail_selected(event, c) } else { event });
+        if selected {
+            timeline = timeline.child(label(detail, META, c.secondary).wrap().w_full().pl(34.).pr(12.).py(10.));
+        }
     }
-    body = body.child(label("Pinned projects", SECTION, c.secondary).pl(10.).pt(16.).pb(8.));
-    let mut pins = col().w_full().padding(5.).gap(2.);
-    for (i, name, initial, tint) in [(0, "Juniper Notes", "J", c.working), (1, "Atlas", "A", c.accent)] {
+    body = body.child(list_well(timeline, c, 13.))
+        .child(row().w_full().items_center().pl(11.).pr(5.).pt(15.).pb(4.)
+            .child(label("Pinned projects", SECTION, c.secondary).grow(1.))
+            .child(add_project::button(s, c).size(28., 28.)));
+    for (i, name, icon) in [(0, "Juniper Notes", &BOOK_OPEN), (1, "Atlas", &GLOBE)] {
         let pin = utility(if i == 0 { "preview-juniper" } else { "preview-atlas" }, name, c)
-            .w_full().min_h(37.)
+            .w_full().min_h(41.)
             .on_press(move |s: &mut State| s.preview_event = Some(i))
-            .child(el().size(21., 21.).radius(6.).center().fill(tint.alpha(0.15))
-                .border_gradient(1., tint.alpha(0.4), tint.alpha(0.1))
-                .child(label(initial, NAV, tint)))
+            .child(identity_mark(name, None, Some(icon), 24., c))
             .child(label(name, NAV_ITEM, c.text).grow(1.))
-            .child(glyph(&icons::PIN, 12., c.muted));
-        pins = pins.child(if s.preview_event.unwrap_or(0) % 2 == i { rail_selected(pin, c) } else { pin });
+            .child(glyph(&icons::CHEVRON_RIGHT, 11., c.muted));
+        body = body.child(if s.preview_event.is_some_and(|n| n % 2 == i) { rail_selected(pin, c) } else { pin });
     }
-    body.child(list_well(pins, c, 13.))
+    body
 }
 
 fn preview_jobs(s: &State, c: &Colors) -> El {
@@ -890,9 +897,9 @@ fn preview_jobs(s: &State, c: &Colors) -> El {
                 .child(label(time, META, c.muted)));
         }
     }
-    jobs.child(rail_selected(utility("preview-jobs", "2 jobs running", c).w_full().min_h(38.)
+    jobs.child(rail_selected(utility("preview-jobs", "2 jobs running", c).w_full().min_h(41.)
         .on_press(|s: &mut State| s.preview_jobs_open = !s.preview_jobs_open)
-        .child(glyph(&icons::STATUS_WORKING, 16., c.accent))
+        .child(glyph(&icons::STATUS_WORKING, 16., c.accent.mix(c.text, 0.38)))
         .child(label("2 jobs running", NAV, c.text).grow(1.))
         .child(glyph(if s.preview_jobs_open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP }, 13., c.secondary)), c))
 }
@@ -2459,7 +2466,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let chrome_top = cx.chrome_insets().top;
     let chrome_right = right.max(cx.chrome_insets().trailing);
     let keyboard = cx.keyboard_inset();
-    let rail_width = (width * 0.205).clamp(232., 256.);
+    let rail_width = if crate::development_directory().is_some() && s.catalog.project_bots.is_empty() {
+        (width * 0.26).clamp(264., 304.)
+    } else { (width * 0.205).clamp(232., 256.) };
     let inset = if narrow { PHONE_INSET } else { INSET };
     let rail = !narrow && !s.rail_hidden;
     let nav_only = narrow && s.sidebar;
