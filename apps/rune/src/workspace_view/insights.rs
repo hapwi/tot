@@ -167,21 +167,12 @@ pub(super) fn token_summary(s: &State, c: &Colors) -> El {
             "Token usage unavailable"
         } else { "Loading token usage…" }, META, c.muted));
     };
-    let range = &data.ranges[s.insights.range];
-    let mut header = row().w_full().gap(3.).items_center()
+    let [_, range, _] = &data.ranges;
+    let header = row().w_full().gap(3.).items_center()
         .child(label(&count(range.tokens), NAV, c.text))
         .child(label("tokens", META, c.secondary))
-        .child(el().grow(1.));
-    for (i, (short, name)) in [("7d", "Last 7 days"), ("28d", "Last 28 days"), ("Life", "Lifetime")].into_iter().enumerate() {
-        let selected = s.insights.range == i;
-        let button = el().key(format!("sidebar-token-range-{i}"))
-            .h(22.).px(5.).center().radius(5.)
-            .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
-            .label(name).help(name).hover_fill(c.hover)
-            .on_press(move |s: &mut State| s.insights.range = i)
-            .child(label(short, META, if selected { c.text } else { c.muted }));
-        header = header.child(if selected { rail_selected(button, c) } else { button });
-    }
+        .child(el().grow(1.))
+        .child(label("Last 28 days", META, c.muted));
     panel.child(header).child(token_chart(range, c, true)
         .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
         .label("Open token usage")
