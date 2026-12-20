@@ -324,7 +324,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         assert!(find(&rt, "persona-earlier").is_none());
         assert!(find(&rt, "persona/persona-routine").is_none());
         assert!(find(&rt, "persona-history/editor").is_none());
-        assert!(find(&rt, "persona-history-activity/reviewer").is_some());
+        assert!(find(&rt, "persona-history/reviewer").is_none());
         rt.pointer_move(px + pw - 6., py + ph - 6.);
         settle(&mut rt);
         let persona_fill = |rt: &Runtime<State>| rt.elements().iter().find(|e|
@@ -333,11 +333,6 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         if size.0 > 1000. {
             capture_surface(&mut rt, "Persona directory", size.0 as u32, size.1 as u32);
         }
-        press(&mut rt, "persona-history/reviewer");
-        settle(&mut rt);
-        assert!(find(&rt, "persona-state/persona-routine").is_some());
-        assert!(find(&rt, "persona/old-review").is_some());
-        assert!(find(&rt, "persona-state/old-review").is_none());
         press(&mut rt, "persona/reviewer");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
@@ -362,13 +357,7 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
         settle(&mut rt);
         assert!(rt.state.show_personas && find(&rt, "persona-directory").is_some());
         assert!(find(&rt, "message").is_none());
-        press(&mut rt, "persona/old-review");
-        settle(&mut rt);
-        assert!(matches!(rt.state.target(), History::Thread(ref thread) if thread == "old-review"));
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Earlier thread")));
-        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
-        settle(&mut rt);
-        assert!(rt.state.show_personas);
+        assert!(find(&rt, "persona/old-review").is_none());
         press(&mut rt, "persona/reviewer");
         settle(&mut rt);
         assert_eq!(rt.state.editor.text, "Keep this draft.");
@@ -1634,8 +1623,13 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
         rt.on_key = Some(on_key);
         settle(&mut rt);
         assert!(find(&rt, "sidebar-tokens").is_some());
+        let chats = find(&rt, "open-groups").unwrap();
+        let personas = find(&rt, "open-personas").unwrap();
+        assert!(chats[1] < personas[1] && personas[1] < find(&rt, "open-projects").unwrap()[1]);
         press(&mut rt, "open-projects");
         settle(&mut rt);
+        assert_eq!(find(&rt, "open-groups").unwrap(), chats);
+        assert_eq!(find(&rt, "open-personas").unwrap(), personas);
         let well = find(&rt, "project-group").unwrap();
         let usage = find(&rt, "usage").expect("Usage is in the sidebar footer");
         let settings = find(&rt, "settings").expect("Settings is in the sidebar footer");

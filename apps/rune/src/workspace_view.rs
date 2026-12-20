@@ -285,14 +285,21 @@ fn handoff_toggle(s: &State, key: String, button: El, c: &Colors) -> El {
 
 fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
     let exchanges = &message.project_handoffs;
+    let avatar = |bot: &crate::transcript::ProjectHandoff, size| {
+        if bot.thread_id.starts_with("tot-persona:") && let Some(p) = s.catalog.personas.iter().find(|p| p.id == bot.id) {
+            return persona_mark(s, p, size, c);
+        }
+        project_mark(s, &bot.id, &bot.name, size, c)
+    };
     let incoming = message.role == "assistant";
     let direction = if incoming { "Message from" } else { "Messaged" };
     let key = format!("{}/{id}", if incoming { "received" } else { "messaged" });
     let mut summary = row().child(label(direction, META, c.secondary));
     for bot in exchanges.iter().take(3) {
-        summary = summary.child(project_mark(s, &bot.id, &bot.name, 17., c).help(bot.name.clone()));
+        summary = summary.child(avatar(bot, 17.).help(bot.name.clone()));
     }
     let title = if exchanges.len() == 1 { exchanges[0].name.clone() }
+        else if exchanges.iter().any(|bot| bot.thread_id.starts_with("tot-persona:")) { format!("{} bots", exchanges.len()) }
         else { format!("{} projects", exchanges.len()) };
     let mut body = col().key(format!("exchanges/{id}")).w_full().items_center().gap(4.)
         .child(handoff_toggle(s, key.clone(), summary.label(format!("{direction} {title}"))
@@ -305,7 +312,7 @@ fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, 
         let open = single || s.expanded_messages.contains(&detail);
         let state = if bot.reply.is_some() { "Reported back to Tot" } else { "Sent" };
         let heading = row().w_full().label(format!("{} · {state}", bot.name))
-            .child(project_mark(s, &bot.id, &bot.name, 18., c))
+            .child(avatar(bot, 18.))
             .child(label(&bot.name, LABEL, c.text).min_w(0.).grow(1.).max_lines(1))
             .child(if open || bot.reply.is_none() { label(state, META, c.secondary) }
                 else { glyph(&icons::CHECK, 14., c.working).help(state) });
@@ -320,7 +327,7 @@ fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, 
         }
         if let Some(reply) = &bot.reply {
             conversation = conversation.child(row().items_center().gap(6.)
-                .child(project_mark(s, &bot.id, &bot.name, 16., c)).child(label(&bot.name, META, c.secondary)))
+                .child(avatar(bot, 16.)).child(label(&bot.name, META, c.secondary)))
                 .child(label(reply, NAV, c.text).w_full().wrap_anywhere());
         }
         if let Some(project) = s.catalog.project_bots.iter().find(|p| p.id == bot.id &&
@@ -328,6 +335,12 @@ fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, 
             let project = project.id.clone();
             conversation = conversation.child(feed_action("Open project", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c,
                 move |s| s.open(Page::Project(project.clone()))));
+        }
+        if bot.thread_id.starts_with("tot-persona:") && s.catalog.personas.iter().any(|p|
+            p.id == bot.id && p.thread_id.as_deref() == Some(&bot.thread_id)) {
+            let id = bot.id.clone();
+            conversation = conversation.child(feed_action("Open persona", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c,
+                move |s| s.open(Page::Persona { id: id.clone(), thread: None })));
         }
         list = list.child(conversation);
     }
@@ -1318,10 +1331,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                     s.pins.close_menu();
                     s.insights.projects_open = !s.insights.projects_open;
                 })
-                .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
-                .child(label("Projects", NAV_ITEM, c.secondary).grow(1.))
+                .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., if open { c.accent } else { c.secondary })))
+                .child(label("Projects", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }).grow(1.))
                 .child(label(&count, META, c.muted))
                 .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted));
+            let projects = if open { projects.fill(c.accent.alpha(0.12)) } else { projects };
             row().w_full().items_center().child(projects)
         } else {
             row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.).gap(3.).items_center()
@@ -1449,8 +1463,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                 .child(projects)
         };
         nav = if activity_rail {
-            nav.child(header).child(group)
-                .child(chats.frame_motion(RAIL_MOTION)).child(personas.frame_motion(RAIL_MOTION))
+            nav.child(chats).child(personas).child(header).child(group)
                 .child(sidebar_activity(s, c).key("rail-activity").frame_motion(RAIL_MOTION))
                 .children(show_tokens.then(|| insights::token_summary(s, c)))
         } else {
@@ -1967,45 +1980,6 @@ fn persona_roster_row(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
         .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(heading).child(line))
 }
 
-fn persona_directory_item(s: &State, p: &Persona, c: &Colors, now: i64) -> El {
-    let chat = persona_roster_row(s, p, c, now);
-    let earlier = p.threads.iter()
-        .filter(|thread| Some(thread.thread_id.as_str()) != p.thread_id.as_deref())
-        .collect::<Vec<_>>();
-    if earlier.is_empty() { return chat; }
-
-    let expanded = s.expanded_persona_history.contains(&p.id);
-    let active = earlier.iter().any(|thread| thread.status().is_some());
-    let unread = earlier.iter().any(|thread| thread.unread == Some(true) &&
-        unread_dot(s, &thread.thread_id, thread.latest_reply_id.as_deref(), c).is_some());
-    let action = if expanded { "Hide" } else { "Show" };
-    let activity = if active { ", active work" } else if unread { ", unread" } else { "" };
-    let name = format!("{action} earlier threads for {} ({}){activity}", p.name, earlier.len());
-    let id = p.id.clone();
-    let history = el().key(format!("persona-history/{id}"))
-        .size(if s.embedded { 44. } else { 32. }, if s.embedded { 44. } else { 32. })
-        .mr(6.).center().radius(7.).continuous_corners()
-        .hover_fill(c.hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
-        .no_window_drag().role("button").label(&name).help(&name)
-        .focusable(true).press_on_return().expanded(expanded)
-        .child(glyph(&icons::ARCHIVE, 16., c.secondary).a11y_hidden())
-        .children((active || unread).then(|| el().key(format!("persona-history-activity/{id}"))
-            .size(5., 5.).radius(3.).fill(if active { c.waiting } else { c.accent })
-            .pin(None, Some(6.), Some(6.), None).a11y_hidden()))
-        .on_press(move |s: &mut State| {
-            if !s.expanded_persona_history.remove(&id) { s.expanded_persona_history.insert(id.clone()); }
-        });
-    let history = if expanded { rail_selected(history, c) } else { history };
-
-    col().key(format!("persona-directory/{}", p.id)).w_full().min_w(0.)
-        .child(row().w_full().min_w(0.).items_center().gap(4.)
-            .child(chat.w(0.).grow(1.).shrink().min_w(0.)).child(history))
-        .children(expanded.then(|| list_well(col(), c, 8.).key(format!("persona-archive/{}", p.id))
-            .w_full().padding(3.).gap(2.)
-            .children(earlier.iter().map(|thread|
-                persona_row(s, p, c, if s.embedded { 44. } else { 40. }, false, Some(thread)).press_on_return()))))
-}
-
 fn persona_back_button(id: &str, embedded: bool, c: &Colors) -> El {
     let key = format!("persona/{id}");
     back_control("persona-back", "Personas", "Back to personas", if embedded { 44. } else { WORKER_BACK_H }, c)
@@ -2058,7 +2032,7 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
         rank(a).cmp(&rank(b)).then_with(|| b.latest_reply_at.cmp(&a.latest_reply_at))
     });
     let body = list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
-        .children(personas.iter().map(|p| persona_directory_item(s, p, c, now)));
+        .children(personas.iter().map(|p| persona_roster_row(s, p, c, now)));
     panel_frame(panel
         .child(header)
         .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)

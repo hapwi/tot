@@ -880,12 +880,11 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
     rmSync(directory, { recursive: true, force: true });
   });
   const first = (await threads.send("fantasy", "Review roster", "first")) as { threadId: string };
-  const second = (await actAs.command({
-    action: "send",
-    id: "fantasy",
-    message: "Independent league review",
-    newThread: true,
-  })) as { threadId: string };
+  await assert.rejects(async () => actAs.command({
+    action: "send", id: "fantasy", message: "Independent league review", newThread: true,
+  }), /persistent conversation/);
+  // Existing secondary conversations remain addressable for in-flight jobs.
+  const second = await threads.send("fantasy", "Independent league review", "second", undefined, [], { newThread: true });
   assert.notEqual(first.threadId, second.threadId);
   assert.equal(
     actAs.threadOf("fantasy"),

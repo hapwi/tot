@@ -359,16 +359,22 @@ test("Main groups only confirmed project exchanges for the originating request",
     if (name !== "Private") store.set("tot-handoff-sender:env:" + threadId + ":" + name, true);
     store.set("act-as-result:" + name, { delivered: name !== "Beacon", text: "Done" });
   }
+  store.set("act-as-delivered:persona-handoff:work:odds", {
+    persona: "Odds", threadId: "tot-persona:one", messageId: "odds-input", request: "Any results?",
+  });
+  store.set("tot-handoff-sender:env:tot-persona:one:odds-input", true);
+  store.set("act-as-result:odds-input", { delivered: true, text: "Verified" });
   assert.deepEqual(projector.messages().messages[0]?.projectHandoffs, [
     { id: "project-bot-Atlas", name: "Atlas", threadId: "tot-project-bot:Atlas", request: "Check Atlas", reply: "Done" },
     { id: "project-bot-Beacon", name: "Beacon", threadId: "tot-project-bot:Beacon", request: "Check Beacon" },
+    { id: "odds", name: "Odds", threadId: "tot-persona:one", request: "Any results?", reply: "Verified" },
   ]);
   store.set("persona-tot-delivery:persona-message-result", "result");
   store.set("persona-tot-message:result", { phase: "sent", sourceWorkId: "work",
-    projectResults: [{ personaId: "project-bot-Atlas" }, { personaId: "project-bot-Private" }] });
+    projectResults: [{ personaId: "odds" }, { personaId: "project-bot-Atlas" }, { personaId: "project-bot-Private" }] });
   for (const id of ["2", "3"]) store.put("messages", { id, role: "assistant", text: "Verified",
     work_id: "persona-message-result", project_id: "__workspace__", created_at: id });
   const replies = projector.messages(2).messages;
-  assert.deepEqual(replies[0]?.projectHandoffs?.map(bot => bot.name), ["Atlas"]);
+  assert.deepEqual(replies[0]?.projectHandoffs?.map(bot => bot.name), ["Atlas", "Odds"]);
   assert.equal(replies[1]?.projectHandoffs, undefined);
 });

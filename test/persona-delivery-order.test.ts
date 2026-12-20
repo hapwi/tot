@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { rememberFact } from "../src/personal-memory.ts";
@@ -2421,4 +2421,62 @@ test("room round trip uses registered project threads and waits for the project 
   await groups.check();
   assert.equal(groups.messages(room.id).at(-1)!.text, "Implementation checked.");
   assert.equal(new Set(f.messages.map(m => m.threadId)).size, 2);
+});
+
+test("a specialist handoff from Tot queues on the primary thread and reports once", async t => {
+  const f = fixture(t);
+  const first = await f.threads.send("reviewer", "Review the code", "first");
+  const args = { action: "send", id: "reviewer", message: "Tell me when done" };
+  const sent = await f.actAs.command(args, "status") as { threadId: string; messageId: string };
+  assert.equal(sent.threadId, first.threadId);
+  assert.deepEqual(f.messages.at(-1)?.dispatchMode, { type: "queue_after_active" });
+  await f.actAs.command(args, "status");
+  assert.equal(f.messages.length, 2);
+  f.projection.runs.push({ id: "answer", userMessageId: sent.messageId, status: "completed" });
+  f.projection.turnItems.push({ id: "result", runId: "answer", type: "assistant_message", text: "Verified." });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  await check();
+  assert.deepEqual(f.reports, ["Verified."]);
+  assert.deepEqual(f.recorded, []);
+});
+
+test("slate research keeps the original request open and resumes only missing work", async t => {
+  const f = fixture(t);
+  f.actAs.save({ id: "odds", name: "Odds", instructions: "NFL evidence matrix for every matchup." });
+  const sent = await f.threads.send("odds", "can you run todays games please", "ask", "ask", [], { projectConversation: true });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  f.projection.runs.push({ id: "partial", userMessageId: sent.messageId!, status: "completed" });
+  f.projection.turnItems.push({ id: "partial", runId: "partial", type: "assistant_message", text: "Research coverage: 1/12 games" });
+  await check();
+  await check();
+  assert.equal(f.messages.length, 2);
+  assert.equal(f.messages[1]?.threadId, sent.threadId);
+  assert.equal(f.store.get(`act-as-outcome:${sent.messageId}`), null);
+  const file = /research\/(slate-\w+\.md)/.exec(f.messages[1]!.text!)![1]!;
+  const directory = join(f.actAs.folderOf("odds"), "research");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, file), Array.from({ length: 12 }, (_, i) =>
+    `## Team ${i} at Home\nInjuries, Usage, Countercase, 21 points https://example.org/game\n`).join(""));
+  f.projection.runs.push({ id: "done", userMessageId: f.messages[1]!.messageId!, status: "completed" });
+  f.projection.turnItems.push({ id: "done", runId: "done", type: "assistant_message", text: "Research coverage: 12/12 games\n[Evidence](slate.md)" });
+  await check();
+  assert.equal(f.store.get(`act-as-outcome:${sent.messageId}`), "completed");
+  assert.equal(f.messages.length, 2);
+  assert.deepEqual(f.recorded, []);
+});
+
+test("slate research rejects missing evidence and respects stops and blockers", async t => {
+  for (const reason of ["missing", "stop", "blocked"] as const) {
+    const f = fixture(t);
+    f.actAs.save({ id: "odds", name: "Odds", instructions: "NFL evidence matrix for every matchup." });
+    const sent = await f.threads.send("odds", "Run the Sunday NFL slate", "ask", "ask", [], { projectConversation: true });
+    if (reason === "stop") f.store.set("stop:ask", true);
+    f.projection.runs.push({ id: "one", userMessageId: sent.messageId!, status: "completed" });
+    f.projection.turnItems.push({ id: "one", runId: "one", type: "assistant_message",
+      text: reason === "blocked" ? "Research blocked: permission required" : "Research coverage: 12/12 games" });
+    await (f.threads as unknown as { check(): Promise<void> }).check();
+    assert.equal(f.messages.length, reason === "missing" ? 2 : 1);
+    assert.notEqual(f.store.get(`act-as-outcome:${sent.messageId}`), "completed");
+  }
 });

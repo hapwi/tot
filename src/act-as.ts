@@ -92,7 +92,7 @@ export const actAsTools = [
   {
     name: "tot_act_as",
     description: [
-      "Send each specialist or project bot its part once. Continue related work in its existing thread. Routed project results return to Tot for one combined reply. Specialist replies appear directly. Skip dispatch announcements and repeated answers.",
+      "Send each specialist or project bot its part once. Continue related work in its existing thread. Results return to Tot for one combined reply. When asked to check with a specialist or report back when done, send a status request in its persistent conversation. Ask for the verified outcome when ready without restarting work. Reading history alone does not subscribe to a result. Skip dispatch announcements and repeated answers.",
       "Honor direct requests by name, @name or /command. Mere mentions of a persona, app or topic are not assignments. Answer direct questions and questions about extensions, connections, settings or a persona's capabilities as Tot. Keep other bots’ transcripts private.",
       "Host <tot-act-as> hints: invoke means already delivered, stay silent. available lists options. create starts setup.",
       "List or get personas, read their threads, or route by expertise. Delete leaves routines and active work intact. Schedule only with consent via tot_routine using actAs.",
@@ -114,11 +114,6 @@ export const actAsTools = [
           type: "string",
           description:
             "send/read: an exact registered thread of this persona. Related follow-ups stay on their existing thread.",
-        },
-        newThread: {
-          type: "boolean",
-          description:
-            "send: start an independent authorized job in another private thread; never relaunch existing work.",
         },
         evidence: {
           type: "string",
@@ -550,7 +545,7 @@ export class ActAs {
   }
 
   command(
-    args: Record<string, unknown>, sourceWorkId?: string, continuationId?: string, automatic = false,
+    args: Record<string, unknown>, sourceWorkId?: string, continuationId?: string,
   ) {
     if (args.action === "list")
       return {
@@ -582,9 +577,9 @@ export class ActAs {
         throw new Error("newThread must be a boolean.");
       if (args.newThread && threadId)
         throw new Error("Choose an existing thread or start a new one.");
-      if (persona.projectBot && args.newThread)
+      if (args.newThread)
         throw new Error(
-          "Send to the project's persistent bot. It starts independent worker threads as needed.",
+          "Use the existing persistent conversation.",
         );
       if (args.action === "read")
         return this.delivery.read(
@@ -637,12 +632,11 @@ export class ActAs {
           ? `persona-continuation:${continuationId}`
           : persona.projectBot && sourceWorkId
             ? `project-bot:${sourceWorkId}:${persona.id}`
-            : automatic && sourceWorkId ? `specialist-route:${sourceWorkId}` : undefined,
+            : sourceWorkId ? `persona-handoff:${sourceWorkId}:${persona.id}` : undefined,
         sourceWorkId,
         [],
         {
           threadId,
-          newThread: args.newThread === true,
           continuation: Boolean(continuationId),
           fromTot: Boolean(sourceWorkId || continuationId),
           ...(mainHandoff && sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId

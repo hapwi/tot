@@ -438,21 +438,24 @@ export class StateProjector {
     const groups = new Map<string, { id: string; name: string; threadId: string; request?: string; reply?: string }[]>();
     if (!work.length) return groups;
     const rows = this.store.statement(`
-      SELECT w.value AS work, substr(d.key, length('act-as-delivered:project-bot:' || w.value || ':') + 1) AS bot,
+      SELECT w.value AS work, substr(d.key, length(prefix.value || w.value || ':') + 1) AS bot,
         json_extract(d.value,'$.persona') AS name, json_extract(d.value,'$.threadId') AS thread,
         json_extract(d.value,'$.request') AS request,
         CASE WHEN json_extract(r.value,'$.delivered') THEN json_extract(r.value,'$.text') END AS reply
       FROM json_each(?) w
       CROSS JOIN settings src ON src.key = 'work-source:' || w.value
-      CROSS JOIN settings d ON d.key >= 'act-as-delivered:project-bot:' || w.value || ':project-bot-'
-        AND d.key < 'act-as-delivered:project-bot:' || w.value || ':project-bot.'
+      CROSS JOIN json_each('["act-as-delivered:project-bot:","act-as-delivered:persona-handoff:"]') prefix
+      CROSS JOIN settings d ON d.key >= prefix.value || w.value || ':'
+        AND d.key < prefix.value || w.value || ';'
+        AND ((prefix.value = 'act-as-delivered:project-bot:' AND json_extract(d.value,'$.threadId') GLOB 'tot-project-bot:*')
+          OR (prefix.value = 'act-as-delivered:persona-handoff:' AND json_extract(d.value,'$.threadId') GLOB 'tot-persona:*'))
       JOIN settings sender ON sender.key = 'tot-handoff-sender:' || json_extract(src.value,'$.environmentId')
         || ':' || json_extract(d.value,'$.threadId') || ':' || json_extract(d.value,'$.messageId')
       LEFT JOIN settings r ON r.key = 'act-as-result:' || json_extract(d.value,'$.messageId')
       ORDER BY d.rowid`).all(JSON.stringify(work));
     for (const row of rows) {
       if (typeof row.work !== "string" || typeof row.bot !== "string" || typeof row.name !== "string" ||
-          typeof row.thread !== "string" || !row.thread.startsWith("tot-project-bot:")) continue;
+          typeof row.thread !== "string") continue;
       const group = groups.get(row.work) ?? [];
       group.push({ id: row.bot, name: row.name, threadId: row.thread,
         ...(typeof row.request === "string" ? { request: row.request } : {}),
@@ -806,7 +809,7 @@ function entities(before: Entity[], after: Entity[], patches = false): EntityDel
 }
 export function changeTopics(table: string, key = "") {
   if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack", "work"];
-  if (/^act-as-(delivered:project-bot:|result:persona:)/.test(key)) return ["messages"];
+  if (/^act-as-(delivered:(project-bot|persona-handoff):|result:persona:)/.test(key)) return ["messages"];
   if (key === "act-as-revision") return ["personas"];
   if (table === "routines" || table === "routine-runs") return ["routines"];
   if (/^act-as-(routine|runs|outcome):/.test(key)) return ["routines"];
