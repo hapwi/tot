@@ -984,7 +984,7 @@ fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, sta
     actions
 }
 
-fn worker_key(worker: &Worker) -> String {
+pub(super) fn worker_key(worker: &Worker) -> String {
     format!("{}:{}", worker.thread_id, worker.run.exact_run_id().unwrap_or_default())
 }
 
@@ -1121,7 +1121,7 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
                     meta = meta.child(label(reasoning, META, c.secondary).max_lines(1));
                 }
                 if let Some(time) = elapsed_text(s, worker) {
-                    meta = meta.child(el().grow(1.)).child(label(&time, CODE_META, c.muted));
+                    meta = meta.child(el().grow(1.)).child(label(&time, CODE_META, c.secondary).key("feed-elapsed").max_lines(1));
                 }
                 lines = lines.child(meta);
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }

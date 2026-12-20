@@ -5,6 +5,11 @@ Candidate: 2.30.2
 
 ### Added
 
+- When Tot hands off a request, routine project progress stays in the project thread and the result appears in Main.
+
+- Expanded Activity rows show elapsed time beside the worker model, including while you are in another chat.
+- Project bots and workers now recognize empty registered folders as valid destinations for requested new files without requiring Git.
+
 - Finished worker threads and expanded Activity rows show the provider, model and recorded reasoning level.
 
 - Choose a model or adjust reasoning while Tot replies. The new settings apply on the next turn in the same conversation.

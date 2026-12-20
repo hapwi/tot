@@ -889,6 +889,23 @@ I checked all 18 workspaces.`],
   ]);
 });
 
+test("a project handoff from Tot relays the result without a second acknowledgement", async t => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const request = await f.threads.send(bot.id, "Create a README.", "readme", "readme", [], { fromTot: true });
+  const run = nativeRun("readme-run", request.threadId!, "running", { userMessageId: request.messageId! });
+  f.projection.runs.push(run);
+  f.projection.turnItems.push({ id: "ack", runId: run.id, type: "assistant_message", text: "I'll create it." });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.deepEqual(f.recorded, []);
+  run.status = "completed";
+  f.projection.turnItems.push({ id: "result", runId: run.id, type: "assistant_message", text: "Created README.md." });
+  await check();
+  await check();
+  assert.deepEqual([...f.replies], [[`act-as-reply:${run.id}`, `[[act-as:${bot.id}]]\n\nCreated README.md.`]]);
+});
+
 test("a project bot relays identical commentary and final text once to Main", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);

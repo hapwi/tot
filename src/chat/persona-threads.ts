@@ -2149,8 +2149,7 @@ export class PersonaThreads {
           ) {
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) {
-              // Keep the request open for worker results, but publish the lead's dispatch
-              // acknowledgement even if its entire turn finished between projection reads.
+              // Keep the request open until the worker outcome arrives.
               if (!projectBot || run.status !== "completed" || this.completedBeforeProjectRelay(run)) continue;
               awaitingWorker = true;
             } else run = outcome;
@@ -2198,15 +2197,18 @@ export class PersonaThreads {
               if (reply.messageId && !(reply.id && pending.progressIds?.includes(reply.id)))
                 reply.id = reply.messageId;
           if (awaitingWorker || !terminalRunStatuses.has(run.status)) {
-            // Project leads relay completed public text immediately. The final-result path
-            // reuses its receipt when the provider subsequently closes the run.
+            // Main already owns the acknowledgement for a routed request. Keep routine
+            // progress in the project thread while forwarding decisions and attachments.
+            const routed = projectBot && this.main.store.get(
+              `tot-handoff-sender:${this.main.requireSession().environmentId}:${pending.threadId}:${pending.messageId}`,
+            );
             for (const item of awaitingWorker ? replies.slice(-1) : replies) {
               const attachments = item.attachments.filter(
                 (attachment) => !pending.attachmentIds?.includes(attachment.id),
               );
               // Automatic follow-through is already visible as work activity. Keep its
               // intermediate prose in the owner thread, but never withhold an attachment.
-              if (pending.continuation && !attachments.length) continue;
+              if (!attachments.length && (pending.continuation || (routed && !attention))) continue;
               const alreadyRelayed = item.id && pending.progressIds?.includes(item.id);
               if (
                 !item.id ||

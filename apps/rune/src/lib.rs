@@ -2933,12 +2933,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.prefetch_history();
     }
     s.warm_recent_project();
+    let expanded_worker = (!s.rail_hidden && !s.preview_demo)
+        .then_some(s.preview_event.as_deref()).flatten();
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.flight_activity_shown() || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
             Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => false,
         };
-        visible && c.workers.iter().any(|w| w.run.timing.as_ref().is_some_and(host::Timing::is_live))
+        c.workers.iter().any(|w| {
+            w.run.timing.as_ref().is_some_and(host::Timing::is_live)
+                && (visible || expanded_worker.is_some_and(|key| key == workspace_view::worker_key(w)))
+        })
     });
     if ticking && now >= s.next_timer_tick {
         s.next_timer_tick = now + 1.;
