@@ -732,19 +732,14 @@ impl DecisionState {
     /// Verified live attention label for an exact thread ID.
     /// Never trusts stale `/api/act-as` attention flags.
     pub fn live_attention_for_thread(&self, thread_id: &str) -> Option<&'static str> {
-        let mut has_question = false;
-        for item in &self.items {
-            if self.confirmed.contains(&item.id) || !item.availability.is_live_pending() {
-                continue;
-            }
-            if item.target.thread_id.as_deref() == Some(thread_id) {
-                if item.kind == DecisionKind::Approval {
-                    return Some("Approval needed");
-                }
-                has_question = true;
-            }
-        }
-        has_question.then_some("Needs your response")
+        self.pending_for_thread(thread_id).map(DecisionCard::badge_label)
+    }
+
+    pub(crate) fn pending_for_thread(&self, thread_id: &str) -> Option<&DecisionCard> {
+        self.items.iter().filter(|item| {
+            item.target.thread_id.as_deref() == Some(thread_id)
+                && !self.confirmed.contains(&item.id) && item.availability.is_live_pending()
+        }).min_by_key(|item| item.kind != DecisionKind::Approval)
     }
 
     /// Verified live attention label for a project channel (its bot thread or any worker thread).

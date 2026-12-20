@@ -958,17 +958,20 @@ fn feed_run_meta(s: &State, c: &Colors, driver: Option<&str>, model: Option<&str
 }
 
 fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
-    preview: &str, orbit: bool, expanded: bool) -> El {
+    preview: &str, orbit: bool) -> El {
     let summary = if feed_rank(status) == 0 {
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
     let title_line = label(title, NAV, c.text).w_full().max_lines(1).help(title.to_owned());
-    let body = if feed_rank(status) == 1 {
+    let body = if feed_rank(status) <= 1 {
         col().w_full().gap(2.).child(title_line)
             .child(row().w_full().items_center().gap(6.)
                 .child(project_icon)
                 .child(label(project, META, c.secondary).min_w(0.).grow(1.).truncate().help(project.to_owned()))
-                .child(feed_icon(s, c, status, orbit)))
+                .child(if feed_rank(status) == 0 {
+                    let badge = if status == "Approval needed" { "Approval" } else { "Needs you" };
+                    label(badge, BADGE, summary).px(6.).py(2.).radius(5.).fill(summary.alpha(0.12))
+                } else { feed_icon(s, c, status, orbit) }))
     } else {
         let mut copy = col().min_w(0.).grow(1.).gap(2.).child(title_line);
         if !preview.is_empty() {
@@ -978,7 +981,6 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
             .child(project_icon.help(project.to_owned())).child(copy)
             .child(feed_icon(s, c, status, orbit))
     };
-    let item = if expanded { item } else { item.hover_fill(c.hover) };
     item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
         .label(format!("{project} · {title} · {status} · {preview}"))
@@ -1025,7 +1027,8 @@ fn feed_entry(s: &State, key: &str, c: &Colors, head: El, detail: El, actions: V
                 .border_sides([1., 0., 0., 0.], c.edge)
                 .children(actions.into_iter().map(|action| action.grow(1.).justify_center()
                     .fill(c.text.alpha(0.055)).border(1., c.edge_soft)))));
-    let entry = col().key(format!("entry-{key}")).w_full().frame_motion(RAIL_MOTION)
+    // Keep hover and selection on one surface through both directions of the drawer animation.
+    let entry = col().key(format!("entry-{key}")).w_full().hover_fill(c.active).frame_motion(RAIL_MOTION)
         .radius(10.).continuous_corners().clip_rounded(10.);
     let entry = if expanded { rail_selected(entry, c) } else { entry };
     entry.child(head).child(if expanded { drawer } else { drawer.h(0.).inert().a11y_hidden() })
@@ -1047,7 +1050,7 @@ fn demo_actions(s: &State, c: &Colors, i: usize) -> Vec<El> {
         "Paused" => ("Resume", &icons::PLAY, (phase, "Working")),
         "Finished" => ("Replay", &crate::hugeicons::REFRESH, (0, "Working")),
         "Queued" => ("Start", &icons::PLAY, (0, "Working")),
-        _ => ("Use short alerts", &icons::CHECK, (2, "Working")),
+        _ => ("Short alerts", &icons::CHECK, (2, "Working")),
     };
     let mut actions = vec![feed_action(name, icon, c, move |s| { s.demo_overrides.insert(i, next); })];
     if status == "Needs you" {
@@ -1061,7 +1064,12 @@ fn demo_actions(s: &State, c: &Colors, i: usize) -> Vec<El> {
 
 fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, status: &str) -> Vec<El> {
     let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
-    let mut actions = vec![feed_action("Open thread", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| s.open(page.clone()))];
+    let open = match status {
+        "Approval needed" => "Review request",
+        "Needs your response" => "View question",
+        _ => "Open thread",
+    };
+    let mut actions = vec![feed_action(open, &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| s.open(page.clone()))];
     if s.can_operate && !s.worker_action.is_pending()
         && let Some(env) = s.catalog.environment_id.clone()
         && let Some(run) = worker.run.exact_run_id().map(str::to_owned)
@@ -1132,39 +1140,26 @@ pub(super) fn update_activity_order(s: &mut State) {
     s.activity_order = workers.into_iter().enumerate().map(|(i,w)| (w.thread_id.clone(), i)).collect();
 }
 
-fn feed_steps(s: &State, c: &Colors, steps: &[(&str, &str)]) -> El {
-    const BRANCHES: [rune::Icon; 3] = [
-        rune::Icon { name: "step-1", view: 108., body: r#"<path d="M6 0V7Q6 16 15 16H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"# },
-        rune::Icon { name: "step-2", view: 108., body: r#"<path d="M6 0V39Q6 48 15 48H19 M6 7Q6 16 15 16H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"# },
-        rune::Icon { name: "step-3", view: 108., body: r#"<path d="M6 0V71Q6 80 15 80H19 M6 7Q6 16 15 16H19 M6 39Q6 48 15 48H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"# },
-    ];
-    let mut body = col().w_full().clip_rounded(0.);
-    if let Some(branch) = steps.len().checked_sub(1).and_then(|i| BRANCHES.get(i)) {
-        body = body.child(glyph(branch, 108., c.muted).absolute(3., 0.));
+fn feed_note(c: &Colors, text: &str, status: &str) -> El {
+    let mut block = col().w_full().px(10.).pb(3.).gap(4.);
+    if feed_rank(status) == 1 {
+        block = block.child(row().w_full().gap(6.).items_center()
+            .child(el().size(5., 5.).radius(3.).fill(insights::mint(c)))
+            .child(label("Latest update", META, c.secondary)));
     }
-    for &(title, state) in steps {
-        body = body.child(row().w_full().h(32.).pl(22.).pr(7.).gap(5.).items_center()
-            .child(feed_icon(s, c, state, false))
-            .child(label(title, META, if state == "Working" { c.text } else { c.secondary })
-                .wrap_anywhere().max_lines(2).min_w(0.).shrink())
-            .help(format!("{title} · {state}")));
-    }
-    body
+    block.child(label(text, META, c.text).key("latest-update")
+        .w_full().wrap_anywhere().max_lines(4).help(text.to_owned()))
 }
 
 fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> Option<El> {
-    const THREAD: rune::Icon = rune::Icon { name: "worker-update", view: 24., body: r#"<path d="M6 0V5Q6 14 15 14H18" stroke="currentColor" stroke-width="1.5" fill="none"/>"# };
-    let update = (s.feed_update.key == key).then_some(s.feed_update.text.as_deref()).flatten()
-        .or_else(|| worker.preview.as_deref().filter(|text| !text.trim().is_empty()));
-    let text = match update.filter(|text| !text.trim().is_empty()) {
-        Some(text) => text,
-        None if matches!(status, "Approval needed" | "Needs your response" | "Paused" | "Queued") => status,
-        None => return None,
-    };
-    Some(col().w_full().pl(26.).pr(9.).pt(5.).pb(2.)
-        .child(glyph(&THREAD, 24., c.muted).absolute(3., 0.))
-        .child(label(text, META, if update.is_some() { c.text } else { c.secondary })
-            .key("latest-update").w_full().wrap_anywhere().max_lines(4).help(text.to_owned())))
+    if let Some(request) = s.decisions.pending_for_thread(&worker.thread_id) {
+        let prompt = request.questions.first().map(|q| q.question.as_str())
+            .or(request.summary.as_deref()).unwrap_or(&request.title);
+        return Some(feed_note(c, prompt, status));
+    }
+    let text = (s.feed_update.key == key).then_some(s.feed_update.text.as_deref()).flatten()
+        .or(worker.preview.as_deref()).filter(|text| !text.trim().is_empty())?;
+    Some(feed_note(c, text, status))
 }
 
 fn preview_activity(s: &State, c: &Colors) -> El {
@@ -1205,12 +1200,11 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             let key = i.to_string();
             let (phase, status) = demo_state(s, i);
             let caption = if status == "Finished" { status } else { job.steps[phase.min(2)] };
-            let expanded = s.preview_event.as_ref() == Some(&key);
             let detail = {
-                let steps: Vec<_> = job.steps.iter().enumerate().map(|(n, step)| {
-                    (*step, if n < phase { "Finished" } else if n == phase { status } else { "Queued" })
-                }).collect();
-                let mut detail = feed_steps(s, c, &steps);
+                let note = if status == "Needs you" {
+                    "Should Relay send short alerts or include the full notification details?"
+                } else { caption };
+                let mut detail = feed_note(c, note, status);
                 if status == "Working" {
                     let (driver, model, _, age) = insights::demo_run(s, i);
                     let elapsed = crate::host::Timing { start_ms: 0, end_ms: None }.elapsed(age);
@@ -1218,9 +1212,9 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 }
                 detail
             };
-            let size = if feed_rank(status) == 1 { 16. } else { 20. };
+            let size = if feed_rank(status) <= 1 { 16. } else { 20. };
             let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, size, c),
-                status, caption, i % 2 == 0, expanded);
+                status, caption, i % 2 == 0);
             let actions = demo_actions(s, c, i);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1249,9 +1243,9 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
             };
-            let size = if feed_rank(status) == 1 { 16. } else { 20. };
+            let size = if feed_rank(status) <= 1 { 16. } else { 20. };
             let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), size, c),
-                status, preview, false, expanded);
+                status, preview, false);
             let actions = worker_actions(s, c, project, worker, status);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1286,10 +1280,10 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             for (project, worker) in history {
                 let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
                 let status = worker.status_label();
-                let item = row().key(format!("finished-{}", worker.thread_id))
+                let item = row().key(format!("finished-{}", worker.thread_id)).hover_fill(c.hover)
                     .on_press(move |s: &mut State| s.open(page.clone()));
                 past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
-                    mark(s, Some(project), 20., c), status, &project.name, false, false));
+                    mark(s, Some(project), 20., c), status, &project.name, false));
             }
         }
         let drawer = col().key("finished-scroll").w_full().h(0.).min_h(0.)

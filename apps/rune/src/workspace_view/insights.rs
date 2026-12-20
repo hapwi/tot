@@ -125,7 +125,7 @@ fn count(n: u64) -> String {
     n.to_string()
 }
 
-fn mint(c: &Colors) -> Color {
+pub(super) fn mint(c: &Colors) -> Color {
     if c.dark { Color { r: 0.32, g: 0.76, b: 0.55, a: 1. } } else { Color { r: 0.05, g: 0.49, b: 0.34, a: 1. } }
 }
 
@@ -1017,6 +1017,7 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
                 ))
                 .on_press(|s: &mut State| {
                     s.preview_demo = !s.preview_demo;
+                    s.demo_overrides.clear();
                     s.finished_open = false;
                     s.preview_event = None;
                     s.preview_next = 0.;
