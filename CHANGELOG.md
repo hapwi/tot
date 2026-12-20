@@ -5,6 +5,7 @@ Candidate: 2.30.2
 
 ### Added
 
+- Resuming work keeps the sidebar card open and the timer in place. Quick thread switches skip the loading flash.
 - Create a persona uses the same icon as Personas in the sidebar.
 - Running tasks have a full-width title above the project and spinner. Expand a task for its provider, model, reasoning effort and elapsed time. The highlight stays steady when you open or close a hovered task.
 - Worker cards flag questions and approvals and show a short update or pending request.

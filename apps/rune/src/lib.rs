@@ -193,6 +193,7 @@ struct TranscriptPosition {
 }
 
 struct TranscriptOpening {
+    loading_after: Option<std::time::Instant>,
     position: Option<TranscriptPosition>,
     expires: std::time::Instant,
     check_unread: bool,
@@ -204,6 +205,7 @@ impl TranscriptOpening {
     fn new(position: Option<TranscriptPosition>, check_unread: bool) -> Self {
         Self {
             position, check_unread,
+            loading_after: Some(std::time::Instant::now() + Duration::from_millis(180)),
             expires: std::time::Instant::now() + Duration::from_secs(8),
             cached: false, previewed: false,
         }
@@ -2306,6 +2308,7 @@ struct WorkerNotice {
 
 #[derive(Default)]
 struct FeedUpdate {
+    run: Option<String>,
     read: worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>,
     key: String,
     text: Option<String>,
@@ -2314,10 +2317,11 @@ struct FeedUpdate {
 
 impl FeedUpdate {
     fn poll(&mut self, worker: &host::Worker, host: &Host, now: f64, wake: Option<rune::Waker>) -> bool {
-        let key = workspace_view::worker_key(worker);
-        if self.key != key {
+        let run = worker.run.exact_run_id();
+        if self.key != worker.thread_id || self.run.as_deref() != run {
             self.read.cancel();
-            self.key = key;
+            self.key.clone_from(&worker.thread_id);
+            self.run = run.map(str::to_owned);
             self.text = None;
             self.next = 0.;
         }
@@ -3038,6 +3042,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.place_unread_divider();
     }
     let landed = s.land_transcript(tx);
+    if let Some(opening) = &mut s.transcript_opening
+        && let Some(deadline) = opening.loading_after {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            opening.loading_after = None;
+            changed = true;
+        } else {
+            tx.wake_after(remaining);
+        }
+    }
     changed |= landed;
     if landed || (unread_inputs_changed && changed) {
         tx.wake_after(Duration::from_millis(16));
@@ -3052,7 +3066,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         .then_some(s.preview_event.as_deref()).flatten();
     let selected = expanded_worker.filter(|_| s.window_actions.visible && s.catalog_error.is_none())
         .and_then(|key| s.catalog.project_bots.iter().flat_map(|p| &p.workers)
-            .find(|w| workspace_view::worker_key(w) == key));
+            .find(|w| w.thread_id == key));
     if let Some(worker) = selected.filter(|_| s.catalog.activity_workers_current != Some(false)) {
         changed |= s.feed_update.poll(worker, &s.host, now, s.wake.clone());
     } else {
@@ -3067,7 +3081,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         };
         c.workers.iter().any(|w| {
             w.run.timing.as_ref().is_some_and(host::Timing::is_live)
-                && (visible || expanded_worker.is_some_and(|key| key == workspace_view::worker_key(w)))
+                && (visible || expanded_worker.is_some_and(|key| key == w.thread_id))
         })
     });
     if ticking && now >= s.next_timer_tick {

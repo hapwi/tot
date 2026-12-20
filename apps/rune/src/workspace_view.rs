@@ -1085,7 +1085,11 @@ fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, sta
             return actions;
         }
         let (action, name, icon) = match status {
-            "Paused" if worker.run.active_run_id.is_none() => ("resume", "Resume", &icons::PLAY),
+            "Paused" if worker.run.active_run_id.is_some() => {
+                actions.push(feed_action("Pausing…", &icons::PAUSE, c, |_| {}).disabled(true));
+                return actions;
+            }
+            "Paused" => ("resume", "Resume", &icons::PLAY),
             "Working" | "Starting" | "Waiting" => ("pause", "Pause", &icons::PAUSE),
             _ => return actions,
         };
@@ -1096,10 +1100,6 @@ fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, sta
     actions
 }
 
-pub(super) fn worker_key(worker: &Worker) -> String {
-    format!("{}:{}", worker.thread_id, worker.run.exact_run_id().unwrap_or_default())
-}
-
 fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
     let (key, point) = s.feed_menu.as_ref()?;
     let actions = if s.preview_demo {
@@ -1108,7 +1108,7 @@ fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
         s.catalog.project_bots.iter().find_map(|project| {
             TeamRoster::new(s, project).workers.into_iter().find_map(|(worker, state)| {
                 let state = state?;
-                (worker_key(worker) == *key).then(|| worker_actions(s, c, project, worker, state))
+                (worker.thread_id == *key).then(|| worker_actions(s, c, project, worker, state))
             })
         })?
     };
@@ -1176,7 +1176,8 @@ fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) 
     if status == "Checkout wait" {
         return Some(feed_note(c, "This thread will resume when the folder is free.", status));
     }
-    let text = (s.feed_update.key == key).then_some(s.feed_update.text.as_deref()).flatten()
+    let text = (s.feed_update.key == key && s.feed_update.run.as_deref() == worker.run.exact_run_id())
+        .then_some(s.feed_update.text.as_deref()).flatten()
         .or(worker.preview.as_deref()).filter(|text| !text.trim().is_empty())
         .unwrap_or(if status == "Paused" { "Resume to continue from this point." } else { "Waiting for the first update…" });
     Some(feed_note(c, text, status))
@@ -1244,16 +1245,20 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             }
         }
         for (project, worker, status) in live {
-            let key = worker_key(worker);
-            let expanded = s.preview_event.as_ref() == Some(&key);
+            // A continuation changes the run, but keeps the same drawer and scroll anchor.
+            let key = worker.thread_id.as_str();
+            let expanded = s.preview_event.as_deref() == Some(key);
             let title = worker.task_title();
             let distinct = |text: &&str| !text.trim().is_empty() && text.trim() != title.trim();
             let update = worker.preview.as_deref().filter(distinct);
             let preview = if expanded { &project.name } else { update.unwrap_or(&project.name) };
             let detail = {
                 let mut lines = col().w_full().pb(8.).gap(6.)
-                    .children(live_update(s, c, &key, worker, status));
-                let time = elapsed_text(s, worker);
+                    .children(live_update(s, c, key, worker, status));
+                let time = if let Some(timing) = &worker.run.timing {
+                    let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
+                    Some(timing.elapsed(now))
+                } else { None };
                 lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(),
                     worker.run.model.as_deref(), worker.run.reasoning_label.as_deref(), time).px(10.));
                 lines
@@ -1262,7 +1267,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), size, c),
                 status, preview, false);
             let actions = worker_actions(s, c, project, worker, status);
-            let entry = feed_entry(s, &key, c, head, detail, actions);
+            let entry = feed_entry(s, key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
             else { items = items.child(entry); }
         }
@@ -3747,8 +3752,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else { None };
         if let Some((key, text)) = notice {
             // It leaves at once when history lands rather than folding out above the rows.
+            let brief_open = opening && s.transcript_opening.as_ref().is_some_and(|o| o.loading_after.is_some());
             transcript = transcript.child(label(text, META, c.secondary).key(key)
-                .role("status").w(column).py(6.).transition(rune::Transition::none()));
+                .role("status").w(column).py(6.).opacity(if brief_open { 0. } else { 1. })
+                .transition(rune::Transition::none()));
         }
     }
     let project_chat = matches!(s.page, Page::Project(_));
