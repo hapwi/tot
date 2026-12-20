@@ -7,12 +7,13 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   localGitHandoffGuidance,
   workerCompletionGuidance,
+  projectSubagentGuidance,
   workerUiGuidance,
 } from "../backend/packages/shared/src/totProjectGuidance.ts";
 
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
-const workerRole =
-  "Worker handoff\nYou are Tot’s project worker. Tot is the user’s project lead. Own the change and check it. Reuse the checkout, findings and decisions that still apply. Delegate only when the user requests it or an allowed workflow calls for it. Isolate concurrent writers and own integration. Write back in plain language. Say what changed, how you checked it and what still needs doing. Respect user stops, approval gates and read-only scope. " +
+const workerRole = (owned: boolean) =>
+  `Worker handoff\nYou are Tot’s project worker. Tot is the user’s project lead. Own the change and check it. Reuse the checkout, findings and decisions that still apply. ${owned ? projectSubagentGuidance : "Delegate only when the user requests it or an allowed workflow calls for it."} Isolate concurrent writers and own integration. Write back in plain language. Say what changed, how you checked it and what still needs doing. Respect user stops, approval gates and read-only scope. ` +
   workerCompletionGuidance;
 export { workerUiGuidance };
 const externalDelivery =
@@ -105,7 +106,7 @@ export function readPinnedWorkflow(workflow: WorkflowPin, path: unknown = "hap-m
 
 export function workerHapmodeGuidance(workflow: WorkflowPin) {
   const handoff = workflow.enabled
-    ? " Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
+    ? " Follow the pin's task routing and the worker handoff's delegation policy. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
     : "";
   return privateWorkflowGuidance(workflow) + handoff;
 }
@@ -123,5 +124,5 @@ export function workerWorkflowContext(
 ) {
   if (initialized && workerWorkflowVersion(initialized) === workerWorkflowVersion(workflow))
     return message;
-  return `${message}\n\n<tot-workflow-context>\n${workerHapmodeGuidance(workflow)}\n</tot-workflow-context>\n\n${workerRole} ${owned ? ownedDelivery : externalDelivery}\n\n${workerUiGuidance}`;
+  return `${message}\n\n<tot-workflow-context>\n${workerHapmodeGuidance(workflow)}\n</tot-workflow-context>\n\n${workerRole(owned)} ${owned ? ownedDelivery : externalDelivery}\n\n${workerUiGuidance}`;
 }

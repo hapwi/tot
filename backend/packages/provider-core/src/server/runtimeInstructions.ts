@@ -11,6 +11,7 @@ import {
   projectDeliveryDefaults,
   projectVerificationGuidance,
   workerCompletionGuidance,
+  projectSubagentGuidance,
 } from "../../../shared/src/totProjectGuidance.ts";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -184,6 +185,9 @@ function readCoordinatorPolicyFile(): string {
   return text;
 }
 
+const projectWorkerDelegation = `${projectSubagentGuidance}
+Prefer an available native helper for compatible same-provider work in this turn (Codex spawn_agent then wait, Claude Agent with run_in_background:false). Use delegate_task for another provider, requested settings, separate checkouts (isolation:"worktree"), background work or unavailable native slots. Check orchestrator_capabilities before the first delegate_task. Never silently substitute a requested model or provider. Give each helper a distinct scope, constraints and success check. Isolate concurrent writers. For async calls use stable clientRequestIds, keep taskId and await completion notifications without polling. Cancel unneeded delegates with task_cancel. Verify and integrate results before reporting completion. Disclose unavailable or incomplete requested help.`;
+
 function totRoleInstructions(
   workspace?: string | null,
   threadId?: string,
@@ -193,7 +197,7 @@ function totRoleInstructions(
 
 ${SKILL_AVAILABILITY} Use tot_skills for shared skills. For unfamiliar worker controls, integration, project setup or recovery, read tot_skills action=read id=tot:project-operations when needed.
 
-For substantial work give a short scope update before tools. Use delegate_task with role implementation for authorized edits or research for read-only work. Project workers need no extra request under limits on optional helpers. Do not add optional helper subagents on your own. Give outcomes and constraints. Tot resolves Hapstack. Omit workflow boilerplate and local attachment paths. Use attachmentNames and projectDocuments for the specific files the worker needs. Generated attachment captions are not approvals or user quotes. Use tot_skills for this request's skills rather than old handoffs. Launch independent parts of one Git change in parallel with forIntegration:true and distinct scopes and clientRequestIds. Pass the reviewed task IDs in integrationTaskIds to one worker for conflict resolution, checks and a combined PR. Keep coupled changes together.
+For substantial work give a short scope update before tools. Use delegate_task with role implementation for authorized edits or research for read-only work. Project workers need no extra request under limits on optional helpers. Leave helper selection to the owning worker. Pass through the user’s exact requests and limits on subagents, parallel work, workflows and models on launch and follow-up. Give outcomes and constraints. Tot resolves Hapstack. Omit workflow boilerplate and local attachment paths. Use attachmentNames and projectDocuments for the specific files the worker needs. Generated attachment captions are not approvals or user quotes. Use tot_skills for this request's skills rather than old handoffs. Launch independent parts of one Git change in parallel with forIntegration:true and distinct scopes and clientRequestIds. Pass the reviewed task IDs in integrationTaskIds to one worker for conflict resolution, checks and a combined PR. Keep coupled changes together.
 
 ${outcomeGuidance}
 Use outcome "quick" for routine low-impact work. Otherwise supply outcome per owner. Choose direct proof for media, UI and research. Use tot_project_memory for durable project decisions supported by user evidence.
@@ -228,10 +232,10 @@ Verify the checkout before writing. Coordinate dependencies via tot_project_boar
       : "";
     if (!gitHandoff)
       return "You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself. Do not delegate again unless this assignment explicitly requests it. Preserve permissions, stops and scope. Honor skills and repo rules. Write only as authorized. Try allowed shell steps before reporting blockers. Continue past partial results until done or blocked. Check each criterion, fix gaps and cite evidence and limits. For Outcome to review, await lead review before approved merges.";
-    return `You are Tot's private execution worker, not its coordinator. Choose your method and recover within scope. Write only for authorized implementation. Do not delegate again unless this assignment explicitly requests it. Try authorized shell steps before reporting a blocker. Follow applicable skills and repository rules. Preserve permissions, stops and scope. ${workerCompletionGuidance}${gitHandoff}`;
+    return `You are Tot's private execution worker, not its coordinator. Choose your method and recover within scope. Write only for authorized implementation. ${projectWorkerDelegation} Try authorized shell steps before reporting a blocker. Follow applicable skills and repository rules. Preserve permissions, stops and scope. ${workerCompletionGuidance}${gitHandoff}`;
   }
   if (!isTotConversationWorkspace(workspace))
-    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${workerCompletionGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; keep project execution inside Tot. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
+    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${projectWorkerDelegation} ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${workerCompletionGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; keep project execution inside Tot. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
   return `${readCoordinatorPolicyFile()}\n\n${TOT_CHAT_VOICE}\n\n${TOT_STATUS_FOLLOWUPS}`;
 }
 

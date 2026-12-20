@@ -23,6 +23,9 @@ export const projectVerificationGuidance =
  * Names the early stops a worker should avoid, so finishing the outcome is the default and a stop
  * is reserved for something only Tot or the user can resolve.
  */
+export const projectSubagentGuidance =
+  "Do routine or tightly coupled work yourself. Use subagents when requested (including parallel investigations or ‘zerg it’), or when a specific independent investigation, check or implementation slice materially improves confidence or saves time. Use the fewest needed. This project worker policy replaces Hapstack’s on-request default. Respect stricter user, repository, provider and approval limits. Helpers do their own work without further delegation unless explicitly assigned.";
+
 export const workerCompletionGuidance =
   "Finish the assigned outcome before you hand off. When the assignment starts with Outcome to review, hand off the inspectable result before any approved merge and wait for the lead to continue it. Check the actual deliverable against each lead criterion, fix gaps and leave inspectable evidence with exact paths, commands, links, measurements or timed samples as appropriate. Distinguish what you observed from remaining uncertainty. A plan, a partial sample, a failing check you can fix or a question the checkout can answer is not a stopping point. Stop early only for a real blocker, missing authority, an approval gate or a user stop, and say which one and what you tried.";
 
