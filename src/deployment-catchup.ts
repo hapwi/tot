@@ -14,6 +14,7 @@ import type { WatchOwner } from "./chat/thread-watches.ts";
 export type DeploymentProject = { id: string; title: string; workspaceRoot: string };
 export type DeploymentNotice = {
   id: string;
+  projectId: string;
   project: string;
   repository: string;
   facts: DeploymentStatusFact[];
@@ -133,6 +134,7 @@ export class DeploymentCatchup {
                   .digest("hex");
               const notice: DeploymentNotice = {
                 id,
+                projectId: project.id,
                 project: project.title,
                 repository,
                 facts: fresh,
@@ -186,7 +188,7 @@ export class DeploymentCatchup {
       if (!repository || this.closed) return;
       if (
         repository.fullName.toLowerCase() === notice.repository &&
-        !(await this.io.deliver(notice))
+        !(await this.io.deliver({ ...notice, projectId: project.id }))
       )
         return;
       this.store.statement("DELETE FROM deployment_notices WHERE id=?").run(notice.id);

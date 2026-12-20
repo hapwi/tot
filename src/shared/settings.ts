@@ -870,6 +870,7 @@ export interface Settings {
   [key: `work-goal:${string}`]: string;
   [key: `work-goal-correction:${string}`]: string;
   [key: `deployment-activity:${string}`]: {
+    projectId: string;
     project: string;
     environment: string;
     commit: string;

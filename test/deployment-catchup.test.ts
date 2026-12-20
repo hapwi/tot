@@ -93,6 +93,7 @@ test("successful deployment updates share one activity row and retry the same me
   });
   const notice: DeploymentNotice = {
     id: "deploy-2",
+    projectId: project.id,
     project: project.title,
     repository: remote.fullName,
     owner,
@@ -120,7 +121,7 @@ test("successful deployment updates share one activity row and retry the same me
     project_id: "__workspace__", text: fact.text, created_at: at,
   }, chat.store);
   assert.deepEqual(row.deployment, {
-    project: "Site", environment: "production", commit: "aaaaaaaa", failed: false, count: 2,
+    projectId: project.id, project: "Site", environment: "production", commit: "aaaaaaaa", failed: false, count: 2,
   });
   assert.ok(row.text.includes(`https://github.com/acme/site/commit/${sha}`));
   assert.ok(row.text.includes("https://ci.example/log/2"));
@@ -155,6 +156,7 @@ test("a failed deploy waits for idle, uses a report-only notification and retrie
   });
   const notice: DeploymentNotice = {
     id: "deploy-1",
+    projectId: project.id,
     project: project.title,
     repository: remote.fullName,
     owner,

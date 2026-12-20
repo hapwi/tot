@@ -5,7 +5,7 @@ Candidate: 2.30.2
 
 ### Added
 
-- GitHub deployments appear as centered green or red activity rows in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
+- GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
 
 - The iPhone sidebar fits more projects on screen with paired shortcuts, compact task rows and a small usage chart beside Terminals and Settings. Long-press a running project task to preview its latest update.
 

@@ -50,6 +50,8 @@ pub struct Message {
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DeploymentActivity {
+    #[serde(default)]
+    pub project_id: String,
     pub project: String,
     pub environment: String,
     pub commit: String,

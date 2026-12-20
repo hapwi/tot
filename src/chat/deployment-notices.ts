@@ -19,6 +19,7 @@ export async function deliverDeploymentNotice(chat: T3ChatCoordinator, notice: D
   const outcome = failed.at(-1) ?? notice.facts.at(-1)!;
   const activityKey = `deployment-activity:${notice.id}` as const;
   if (!chat.store.get(activityKey)) chat.store.set(activityKey, {
+    projectId: notice.projectId,
     project: notice.project,
     environment: outcome.environment,
     commit: outcome.commit.slice(0, 8),

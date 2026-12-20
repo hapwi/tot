@@ -667,7 +667,7 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
         "draft" => ("Draft", &crate::hugeicons::GIT_PULL_REQUEST),
         _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
     };
-    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, status, &caption, &item.title, false, c)
+    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, status, None, &caption, &item.title, false, c)
         .role("link").label(format!("{status} pull request {caption}: {}", item.title)).help(&item.title)
         .on_press(move |s: &mut State| {
             if s.embedded {
