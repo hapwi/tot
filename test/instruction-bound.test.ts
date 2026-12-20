@@ -164,7 +164,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /For authorized host\/SSH checks, use delegate_task mode async with a shell-capable child; no project needed/,
     /Use tot_act_as for project work and shell requests/,
     /Continue the same bot after tot_message_tot/,
-    /The project bot manages its project terminals directly/,
+    /The project bot assigns terminal work to a project worker/,
     /Reuse known SSH aliases or have the child inspect host SSH config; never invent credentials or change access/,
     /background work stays pending across later messages/,
     /one user-facing assistant/,

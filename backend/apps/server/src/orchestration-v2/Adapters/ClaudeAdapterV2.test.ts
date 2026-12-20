@@ -222,7 +222,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     try {
       const build = (threadId: string) => ClaudeAdapterV2.makeClaudeQueryOptions({
         modelSelection: CLAUDE_TEST_MODEL_SELECTION, nativeThreadId: "native-thread", threadId,
-        resume: true, cwd: "/workspace",
+        resume: true, cwd: "/workspace", permissionMode: "bypassPermissions",
       });
       const lead = build("tot-project-bot:calendar");
       assert.deepEqual(lead.tools, []);

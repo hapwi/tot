@@ -1,13 +1,12 @@
-import { reviewNotice, reviewResult } from "../src/chat/outcome-review.ts";
+import { reviewNotice, reviewResult, reviewingWorkerResult } from "../src/chat/outcome-review.ts";
 import { outcomePrompt, outcomeWake } from "../backend/packages/shared/src/totOutcome.ts";
 import { nativeTotToolName, totToolName } from "../backend/packages/shared/src/totToolNames.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { basename, join } from "node:path";
-import { homedir } from "node:os";
+import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { effectiveWorkflow, readPinnedWorkflow } from "../src/hapstack-context.ts";
@@ -771,7 +770,7 @@ test("Main starts named dev servers in separate registered project terminals", a
   assert.ok(writes.every(line => line.includes("vp run dev")));
 });
 
-test("project bots and workers can use the request browser and workers can attach screenshots", async (t) => {
+test("project bots cannot drive the browser and workers can attach screenshots", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
@@ -813,50 +812,10 @@ test("project bots and workers can use the request browser and workers can attac
   );
   const claims = { threadId, runtimeProviderSessionId: "bot-session" };
   const listed = await f.invoke(undefined, {}, claims);
-  for (const name of ["tot_browser_open", "tot_browser_snapshot", "tot_browser_screenshot"])
-    assert.ok(listed.result.tools.some((tool: { name: string }) => tool.name === name), name);
-  const open = () => f.invoke("tot_browser_open", { url: "https://example.com" }, claims);
-  assert.match((await open()).result.content[0].text, /device binding/);
-  f.store.set("work-client:input", { browserClientId: "request-desktop" });
-  const routed: unknown[][] = [];
-  f.chat.nativeMcp.browsers = {
-    call: async (client: string, owner: string, tool: string, input: unknown) => {
-      routed.push([client, owner, tool, input]);
-      return { structuredContent: { tabId: "bot-tab" }, content: [] };
-    },
-  } as never;
-  assert.equal((await open()).result.structuredContent?.tabId, "bot-tab");
-  assert.deepEqual(routed, [["request-desktop", threadId, "preview_open", { url: "https://example.com" }]]);
-  const pins: unknown[][] = [];
-  Object.assign(f.chat.nativeMcp.browsers, {
-    workerTabClient: (owner: string, tab: string) =>
-      owner === threadId && tab === "bot-tab" ? "request-desktop" : undefined,
-    pin: async (client: string, owner: string, tab: string) => {
-      pins.push([client, owner, tab]);
-      return { tabId: tab, run: async () => ({ content: [] }) };
-    },
-  });
-  f.store.set("work-client:input", { browserClientId: "other-desktop" });
-  const act = () => f.invoke("tot_browser_act", {
-    action: { kind: "click", input: { tabId: "bot-tab" } },
-    observation: { tabId: "bot-tab" },
-  }, claims);
-  const actionCatalog = f.chat.nativeMcp.tools.bind(f.chat.nativeMcp);
-  t.mock.method(f.chat.nativeMcp, "tools", async (scope: unknown) =>
-    (await actionCatalog(scope)).map((tool) =>
-      ["preview_click", "preview_snapshot"].includes(tool.name)
-        ? { ...tool, inputSchema: { type: "object", properties: { tabId: { type: "string" } } } }
-        : tool,
-    ),
-  );
-  assert.notEqual((await act()).result.isError, true);
-  assert.deepEqual(pins, [["request-desktop", threadId, "bot-tab"]]);
-  f.store.set("stop:input", true);
-  assert.equal((await open()).result.isError, true);
-  assert.equal((await act()).result.isError, true);
-  assert.equal(pins.length, 1);
-  f.store.set("stop:input", null);
-  assert.equal(routed.length, 1);
+  for (const name of ["tot_browser_open", "tot_browser_snapshot", "tot_browser_screenshot", "tot_browser_act", "preview_open", "tot_office", "app_example"]) {
+    assert.ok(!listed.result.tools.some((tool: { name: string }) => tool.name === name), name);
+    assert.match((await f.invoke(name, {}, claims)).result.content[0].text, /Delegate project execution/);
+  }
   const workerId = "calendar-worker";
   const workerRun = "calendar-worker-run";
   bindActingFor(f.store, {
@@ -2485,7 +2444,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(guide, /After dispatching all ready assignments/);
   assert.match(guide, /A settled, dismissed, or fully completed and merged assignment is read-only history/);
   assert.match(instructions, /Keep verification, PR updates, conflict resolution and an authorized PR merge with the owning worker/);
-  assert.match(guide, /For an ordinary project checkout, list existing project terminals with tot_terminal/);
+  assert.match(guide, /Delegate setup and previews to a worker/);
   assert.match(guide, /close out its worktree with tot_worktree_cleanup auto/);
   assert.match(instructions, /Opening or updating a PR needs no approval/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
@@ -2501,7 +2460,7 @@ test("a project bot delegates in its project and keeps authority when the native
   const botFindings = await f.invoke("tot_thread_findings", { query: "calendar endpoint" }, claims);
   assert.equal(botFindings.result.structuredContent.matches[0].messageId, "previous-calendar-findings");
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
-  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_dev_server"));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_project_dev_server"));
   assert.doesNotMatch(instructions, /Foundry|tot_shared_work|tot_foundry_review/);
   assert.ok(!tools.some((tool: { name: string }) => ["tot_foundry_review", "tot_project_preview", "tot_shared_work"].includes(tool.name)));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_reset"));
@@ -2572,16 +2531,6 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(readFileSync(join(root, ".env.local"), "utf8"), "ignored project settings");
   assert.throws(() => readFileSync(join(expendable, "draft.txt")), { code: "ENOENT" });
 
-  {
-    writeFileSync(join(root, "package.json"), JSON.stringify({
-      packageManager: "bun@1.4.5", devDependencies: { "vite-plus": "1.8.0" }, scripts: { dev: "vp dev" },
-    }));
-    const empty=await f.invoke("tot_project_dev_server",{action:"commands"},claims);
-    assert.equal(empty.result.structuredContent?.checkout?.terminal, "tot_terminal");
-    assert.equal(empty.result.structuredContent?.checkout?.devCommand, "vp run dev");
-    assert.equal(empty.result.structuredContent?.checkout?.packageManager, "bun");
-    rmSync(join(root, "package.json"));
-  }
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
   const directText = "use high reasoning for the coupon thing please";
@@ -2597,45 +2546,10 @@ test("a project bot delegates in its project and keeps authority when the native
   botRun.userMessageId = "direct-project";
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_files"));
   const files = (args: Record<string, unknown>) => f.invoke("tot_project_files", args, claims);
-  const listing = await files({ action: "list" });
-  assert.deepEqual(listing.result.structuredContent.entries.map((entry: {name: string}) => entry.name), ["index.html"]);
-  assert.equal((await files({ action: "read", path: "index.html" })).result.structuredContent.text, "<h1>Calendar</h1>");
-  assert.equal((await files({ action: "read", path: "../outside" })).result.isError, true);
-  const imagesRoot = join(homedir(), ".codex", "generated_images");
-  mkdirSync(imagesRoot, { recursive: true });
-  const imageDir = mkdtempSync(join(imagesRoot, "tot-test-"));
-  t.after(() => rmSync(imageDir, { recursive: true, force: true }));
-  project.providerThreads[0]!.nativeThreadRef = { nativeId: basename(imageDir), strength: "strong", driver: "codex" };
-  const source = join(imageDir, "result.png");
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1LkAAAAASUVORK5CYII=", "base64");
-  writeFileSync(source, png);
-  const edit = { action: "write", path: "label.txt", text: "Calendar" };
-  assert.equal((await files(edit)).result.structuredContent?.bytesWritten, 8);
-  f.store.set("chat-access-ceiling", "approval-required");
-  assert.equal((await files(edit)).result.isError, true);
-  f.store.set("chat-access-ceiling", "auto-accept-edits");
-  f.store.set("chat-session:session", { ...f.session, selection: { ...f.session.selection, runtimeMode: "auto-accept-edits" } });
-  assert.equal((await files(edit)).result.structuredContent.bytesWritten, 8);
-  assert.equal(readFileSync(join(root, "label.txt"), "utf8"), "Calendar");
-  mkdirSync(join(root, "assets"));
-  const saved = await files({ action: "write", path: "assets/logo.png", generatedImage: source });
-  assert.equal(saved.result.structuredContent?.bytesWritten, png.length, JSON.stringify(saved.result));
-  assert.deepEqual(readFileSync(join(root, "assets/logo.png")), png);
-  const remove = { action: "delete", path: "assets/logo.png" };
-  assert.equal((await files(remove)).result.structuredContent?.deleted, true);
-  assert.throws(() => readFileSync(join(root, "assets/logo.png")), { code: "ENOENT" });
-  assert.equal((await files(remove)).result.structuredContent?.deleted, false);
-  assert.equal((await files({ ...remove, path: "../outside" })).result.isError, true);
-  assert.equal((await files({ ...remove, path: "assets" })).result.isError, true);
-  assert.equal((await files({ ...edit, path: "../outside" })).result.isError, true);
-  assert.equal((await files({ ...edit, path: ".git/config" })).result.isError, true);
-  assert.equal((await files({ action: "write", path: "icon.png", generatedImage: join(root, "label.txt") })).result.isError, true);
-  f.store.set("stop:direct-main", { reason: "User stopped" });
-  assert.equal((await files({ ...edit, text: "stopped" })).result.isError, true);
-  assert.equal(readFileSync(join(root, "label.txt"), "utf8"), "Calendar");
-  f.store.delete("stop:direct-main");
-  f.store.set("chat-session:session", f.session);
-  f.store.delete("chat-access-ceiling");
+  assert.match((await files({ action: "read", path: "index.html" })).result.content[0].text, /Delegate new work/);
+  for (const action of ["write", "delete"])
+    assert.equal((await files({ action, path: "index.html", text: "bad" })).result.isError, true);
+  assert.equal(readFileSync(join(root, "index.html"), "utf8"), "<h1>Calendar</h1>");
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_pull_requests"));
   const rpcRequest = f.chat.rpc.request.bind(f.chat.rpc);
   const lookups: unknown[] = [];
@@ -2650,20 +2564,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal((await f.invoke("tot_pull_requests", { projectIds: ["another"] }, claims)).result.isError, true);
   assert.deepEqual(lookups, [["project"]]);
   prLookup.mock.restore();
-  const routes = t.mock.method(f.chat.terminals, "pages", async () => [{name: "Calendar", url: "https://calendar.test:9460", projectId: "project"}]);
-  f.store.set("work-client:direct-main", { browserClientId: "desktop" });
-  const opened: unknown[] = [];
-  f.chat.nativeMcp.browsers = { call: async (client: string, thread: string, name: string, args: unknown) => {
-    opened.push({client, thread, name, args});
-    return { content: [] };
-  } } as never;
-  const open = (url: string) => f.invoke("tot_project_dev_server", {action: "open", url}, claims);
-  assert.equal((await open("https://other.test/")).result.isError, true);
-  const preview = await open("https://calendar.test:9460/schedule");
-  assert.notEqual(preview.result.isError, true, JSON.stringify(preview.result));
-  assert.deepEqual(opened, [{ client: "desktop", thread: threadId, name: "preview_open",
-    args: { url: "https://calendar.test:9460/schedule", open: true } }]);
-  routes.mock.restore();
+  assert.equal((await f.invoke("tot_project_dev_server", {action:"open", url:"https://calendar.test/"}, claims)).result.isError, true);
   const directControl = (evidence: string) =>
     f.invoke("tot_worker_control", { action: "set-model", evidence }, claims);
   assert.match((await directControl(directText)).result.content[0].text, /Choose an exact Tot worker thread/);
@@ -2690,13 +2591,16 @@ test("a project bot delegates in its project and keeps authority when the native
   }, claims);
   const started = await startTerminal();
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_terminal"));
-  assert.deepEqual(JSON.parse(started.result.content[0].text), { status: "started" });
+  assert.equal(started.result.isError, true);
+  assert.deepEqual(tools.find((tool: { name: string }) => tool.name === "tot_terminal").inputSchema.properties.action.enum, ["read"]);
+  for (const action of ["restart", "stop"])
+    assert.equal((await f.invoke("tot_terminal", { action, terminalId: "terminal" }, claims)).result.isError, true);
   f.store.set("stop:direct-main", true);
   assert.equal((await startTerminal()).result.isError, true);
   f.store.delete("stop:direct-main");
   botRun.status = "completed";
   assert.equal((await startTerminal()).result.isError, true);
-  assert.equal(starts, 1);
+  assert.equal(starts, 0);
   botRun.status = "running";
   project.runs.pop();
   botRun.userMessageId = "wake-message";
@@ -9531,6 +9435,8 @@ test("outcome reviews inspect the exact native result, correct twice and require
       toolName: "tot_browser_snapshot" } as ChatProjection["turnItems"][number]);
     const inspect = await review("inspect");
     assert.ok(!inspect.isError, JSON.stringify(inspect));
+    assert.equal(reviewingWorkerResult(f.store, "native", lead, wake), true);
+    assert.equal(reviewingWorkerResult(f.store, "native", lead, "unrelated"), false);
     assert.deepEqual(inspect.structuredContent.plan, outcome);
     assert.equal(inspect.structuredContent.remaining, 2 - i);
     assert.deepEqual(inspect.structuredContent.evidence, [], "direct inspection skips worker logs");

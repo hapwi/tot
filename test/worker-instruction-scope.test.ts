@@ -99,18 +99,14 @@ test("private children sharing Tot's workspace receive an execution role rather 
   const projectBot = text("tot-project-bot:example", "/projects/example");
   assert.match(projectBot, /Launch independent parts of one Git change in parallel with forIntegration:true/);
   assert.match(projectBot, /integrationTaskIds to one worker for conflict resolution, checks and a combined PR/);
+  assert.match(projectBot, /Pass through the user’s exact requests and limits on subagents/);
   assert.match(projectBot, chatVoice);
   assert.match(projectBot, /put the substantive findings, evidence, and limitations in this chat/);
   const persona = text("tot-persona:example", workspace);
   assert.match(persona, /You are the user's Act As persona/);
   assert.doesNotMatch(persona, /COORDINATOR_ONLY_POLICY_SENTINEL|Saved length default/);
-  // A project bot once reported a public version URL as inaccessible after hosted web search
-  // returned nothing and the browser had no device binding; a direct GET answered at once.
-  assert.match(projectBot, /empty or failed result means that tool did not read it, not that the site is down/);
-  assert.match(projectBot, /direct GET with tot_terminal \(for example curl -fsS <url>\)/);
-  assert.match(projectBot, /already-configured deploy CLI/);
-  assert.match(projectBot, /Send no credentials, change nothing and never bypass access controls/);
-  assert.match(projectBot, /name that route and its actual error or HTTP status, and say which route worked/);
+  assert.match(projectBot, /Route all project work.*to a project worker/);
+  assert.doesNotMatch(projectBot, /Use your own available reads|direct GET with tot_terminal/);
   for (const role of [projectBot, text("mcp:project", "/projects/example"),
     text("thread:delegated-task:child", "/projects/example")]) {
     assert.match(role, /local checkout and dev server/);
@@ -136,7 +132,26 @@ test("private children sharing Tot's workspace receive an execution role rather 
   const oldGateway = process.env.TOT_CHAT_GATEWAY_URL;
   process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4321/chat/mcp";
   try {
+    const { restrictProjectLeadTools } = await import(pathToFileURL(runtimePath).href);
+    assert.equal(restrictProjectLeadTools("tot-project-bot:example", { runtimeMode: "full-access" }), true);
+    assert.equal(restrictProjectLeadTools("thread:delegated-task:child", { runtimeMode: "full-access" }), false);
+    const { t3OrchestrationSystemPrompt } = await import(
+      "../backend/packages/provider-core/src/server/orchestrationInstructions.ts"
+    );
+    for (const id of ["thread:delegated-task:child", "tot-worker:example", "mcp:project"])
+      assert.equal(t3OrchestrationSystemPrompt(true, id), undefined);
+    assert.match(t3OrchestrationSystemPrompt(true, "tot-project-bot:example")!, /Do not substitute spawn_agent/);
     const worker = text("thread:delegated-task:child", "/projects/example");
+    for (const role of [worker, text("mcp:project", "/projects/example")]) {
+      assert.match(role, /Do routine or tightly coupled work yourself/);
+      assert.match(role, /Use subagents when requested.*zerg it.*materially improves confidence or saves time/);
+      assert.match(role, /Respect stricter user, repository, provider and approval limits/);
+      assert.match(role, /spawn_agent then wait.*run_in_background:false/);
+      assert.match(role, /delegate_task for another provider.*isolation:"worktree"/);
+      assert.match(role, /Verify and integrate results before reporting completion/);
+      assert.doesNotMatch(role, /Do not delegate again unless/);
+    }
+    assert.doesNotMatch(text("thread:delegated-task:child", workspace), /spawn_agent/);
     assert.match(worker, /Combined PR inputs stay local/);
     assert.match(worker, /Merging into the default branch needs the user's explicit approval/);
     assert.match(worker, /Use your Tot browser tab for requested browser work/);
@@ -166,4 +181,13 @@ test("private children sharing Tot's workspace receive an execution role rather 
     claude,
     /workspace: input\.cwd,\s+\.\.\.\(input\.threadId === undefined \? \{\} : \{ threadId: input\.threadId \}\)/,
   );
+});
+
+test("only Tot-owned project handoffs opt into selective delegation", async () => {
+  const { workerWorkflowContext } = await import("../src/hapstack-context.ts");
+  const handoff = (owned: boolean) =>
+    workerWorkflowContext("Investigate", { enabled: false }, undefined, owned);
+  assert.match(handoff(true), /Use subagents when requested.*independent investigation/);
+  assert.doesNotMatch(handoff(true), /Delegate only when the user requests it/);
+  assert.match(handoff(false), /Delegate only when the user requests it/);
 });

@@ -69,6 +69,8 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   assert.deepEqual(totChatCoordinatorConfig("tot-project-bot:calendar"), {
     ...totChatCoordinatorConfig("tot-chat:main"),
     "features.apps": false, "features.plugins": false, "features.multi_agent": false,
+    "features.multi_agent_v2": false, "agents.enabled": false, "features.shell_tool": false,
+    "features.unified_exec": false, "web_search": "disabled",
   });
   assert.deepEqual(totChatCoordinatorConfig("thread:delegated-task:research"), {});
   assert.deepEqual(totChatCoordinatorConfig("project-worker"), {});

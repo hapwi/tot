@@ -56,6 +56,15 @@ function reviewKey(env: string, task: ChatSubagent) {
   return "outcome-review:" + JSON.stringify([env, task.threadId, task.childThreadId, task.id]);
 }
 
+export function reviewingWorkerResult(store: Store, env: string, parent: ChatProjection, leadRun: string) {
+  return parent.subagents.some(task => {
+    if (task.origin !== "app_owned" || task.status !== "completed" || !task.childThreadId ||
+        task.completionDelivery?.state === "disposed") return false;
+    const receipt = store.get<Review>(reviewKey(env, task));
+    return receipt?.action === "inspect" && receipt.leadRun === leadRun;
+  });
+}
+
 export function requireReviewed(store: Store, env: string, task: ChatSubagent, runId: string) {
   if (!assignedOutcome(task.prompt)) return;
   const receipt = store.get<Review>(reviewKey(env, task));

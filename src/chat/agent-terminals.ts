@@ -333,6 +333,17 @@ export const terminalTool = {
   },
 };
 
+export const terminalEvidenceTool = {
+  name: terminalTool.name,
+  description: "After tot_project_review inspect, read existing worker terminal output. Assign commands to workers.",
+  inputSchema: {
+    type: "object",
+    properties: { action: { enum: ["read"] }, threadId: { type: "string" }, terminalId: { type: "string" } },
+    required: ["action", "terminalId"],
+    additionalProperties: false,
+  },
+};
+
 // Only Main can select another project. Workers and project bots keep their bound scope.
 export const mainTerminalTool = {
   ...terminalTool,
