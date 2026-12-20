@@ -404,7 +404,7 @@ const tools = [
   {
     name: "tot_route",
     description:
-      'Launch or continue exact authorized project work in an ordinary worker thread on the user\'s regular T3 Code. New work: fresh routeId (16-80 letters, digits, hyphens), intent new, exact projectId and workspaceRoot from tot_context kind=projects, short task title, workspaceStrategy {type:"root"} and a short plain brief (task, essential context, relevant constraints, expected result; no Tot policy or persona boilerplate). Related corrections: intent continue with the accepted owner threadId. Work has started only when the result confirms the worker thread and run. Reconcile failures or uncertainty with tot_route_receipt; never resend under a new routeId.',
+      'Launch or continue exact authorized project work in an ordinary worker thread on the user\'s regular T3 Code. New work: fresh routeId (16-80 letters, digits, hyphens), intent new, exact projectId and workspaceRoot from tot_context kind=projects, short task title and a short plain brief (task, essential context, relevant constraints, expected result; no Tot policy or persona boilerplate). Related corrections: intent continue with the accepted owner threadId. Work has started only when the result confirms the worker thread and run. Reconcile failures or uncertainty with tot_route_receipt; never resend under a new routeId.',
     inputSchema: schema(
       {
         routeId: string,

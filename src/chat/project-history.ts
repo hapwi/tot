@@ -13,12 +13,18 @@ const run = promisify(execFile);
 export async function hasCommittedHistory(root: string): Promise<boolean> {
   // A folder that is not on this host cannot be inspected here; keep the normal worktree route.
   if (!existsSync(root)) return true;
-  return run("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], {
-    timeout: 15_000,
-  }).then(
-    () => true,
-    () => false,
-  );
+  // Only an uninitialized folder or an unborn branch permits automatic in-place work.
+  // A broken Git installation, permissions error or timeout must not send a writer into the primary checkout.
+  try {
+    await run("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], {
+      timeout: 15_000, env: { ...process.env, LC_ALL: "C" },
+    });
+    return true;
+  } catch (error) {
+    if (isRecord(error) && (error.code === 1 ||
+        (error.code === 128 && String(error.stderr).includes("not a git repository")))) return false;
+    throw error;
+  }
 }
 
 /** A clean or explicitly selected snapshot must contain real committed source. */
@@ -37,8 +43,7 @@ export async function canIsolateProject(root: string, strategy?: unknown): Promi
   if (
     isRecord(strategy) &&
     strategy.type === "worktree" &&
-    typeof strategy.baseRef === "string" &&
-    (strategy.baseRef !== "HEAD" || typeof strategy.startFromOrigin === "boolean")
+    typeof strategy.baseRef === "string"
   ) {
     const baseRef = strategy.baseRef;
     const git = (args: string[]) => run("git", ["-C", root, ...args], { timeout: 15_000 });
@@ -76,28 +81,26 @@ export async function canIsolateProject(root: string, strategy?: unknown): Promi
   }
 }
 
-/** Independent remote work does not depend on the contents of the current checkout.
- * Keep local-only projects in place when their source cannot be isolated safely. */
-export async function automaticWriterBase(root: string) {
-  if (!existsSync(root)) return { baseRef: "HEAD", offline: false };
+/** Local edits never send an automatic writer back into the primary checkout.
+ * Dependent work keeps the assigned checkout's committed HEAD. */
+export async function automaticWriterBase(root: string, independent = true) {
   if (!(await hasCommittedHistory(root))) return null;
-  const remotes = await run("git", ["-C", root, "remote"], { timeout: 5000 })
-    .then(({ stdout }) => stdout.trim().split("\n"), () => []);
-  if (!remotes.includes("origin") && !(await canIsolateProject(root))) return null;
-  const base = await independentWriterBase(root, remotes);
-  const { stdout } = await run("git", ["-C", root, "ls-tree", base.baseRef], { timeout: 5000 });
-  return stdout.trim() ? base : null;
+  if (!independent || !existsSync(root)) return { baseRef: "HEAD", offline: false };
+  return independentWriterBase(root);
 }
 
 /** Pin the advertised default without modifying the user's checkout. Only for independent work. */
-export async function independentWriterBase(root: string, knownRemotes?: string[]) {
+export async function independentWriterBase(root: string) {
   const git = async (...args: string[]) => (await run("git", ["-C", root, ...args], {
     timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   })).stdout.trim();
   const commit = (ref: string) =>
     git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").catch(() => null);
-  const remotes = knownRemotes ?? (await git("remote")).split("\n");
-  if (!remotes.includes("origin")) return { baseRef: (await commit("refs/heads/main")) ?? "HEAD", offline: false };
+  const remotes = (await git("remote")).split("\n");
+  if (!remotes.includes("origin")) {
+    const baseRef = (await commit("refs/heads/main")) ?? await git("rev-parse", "--verify", "HEAD^{commit}");
+    return { baseRef, offline: false };
+  }
   const advertised = await git("ls-remote", "--symref", "origin", "HEAD").catch(() => "");
   const branch = advertised.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
   const head = advertised.match(/^([a-f0-9]{40,64})\tHEAD$/m)?.[1];

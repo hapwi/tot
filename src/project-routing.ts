@@ -996,8 +996,8 @@ export class ProjectRouter {
         ? await existingWorktreeBinding(workspaceRoot, requestedWorkspace)
         : null;
       const singleProject = localProject && !reusedCheckout && !projectId.startsWith("tot-group:");
-      const base = singleProject && !requestedWorkspace && !input.coordination?.dependsOn?.length && !contract.readOnly
-        ? await automaticWriterBase(workspaceRoot)
+      const base = singleProject && !requestedWorkspace && !contract.readOnly
+        ? await automaticWriterBase(workspaceRoot, !input.coordination?.dependsOn?.length)
         : undefined;
       const localRootRequired = base === null ||
         (base === undefined && singleProject && !(await canIsolateProject(workspaceRoot, requestedWorkspace)));

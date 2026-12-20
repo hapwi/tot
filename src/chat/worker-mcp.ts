@@ -1324,8 +1324,8 @@ export class WorkerMcp {
               : undefined,
           );
         const singleRoot = !existing && localRoot && !projectId?.startsWith("tot-group:") ? localRoot : undefined;
-        const base = singleRoot && !args.workspaceStrategy && !selectedBrief?.coordination?.dependsOn?.length && !replacement
-          ? await automaticWriterBase(singleRoot)
+        const base = singleRoot && !args.workspaceStrategy
+          ? await automaticWriterBase(singleRoot, !selectedBrief?.coordination?.dependsOn?.length && !replacement)
           : undefined;
         const localRootRequired = base === null ||
           (base === undefined && singleRoot && !(await canIsolateProject(singleRoot, args.workspaceStrategy)));
