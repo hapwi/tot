@@ -1284,19 +1284,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return view;
   }
 
-  private async saveSteeredPersonaInstructions(
+  private async steeredPersonaAction(
     sessionId: string,
     args: Record<string, unknown>,
     projection: ChatProjection,
   ) {
     const actAs = this.actAs;
-    if (
-      !actAs ||
+    if (!actAs || typeof args.id !== "string" ||
+        typeof args.evidence !== "string" || !args.evidence.trim()) return;
+    const send = args.action === "send";
+    if (send) {
+      if (!actAs.projectBots().some((bot) => bot.id === args.id || `project:${bot.projectId}` === args.id)) return;
+    } else if (
       args.action !== "save" ||
-      typeof args.id !== "string" ||
       typeof args.instructions !== "string" ||
-      typeof args.evidence !== "string" ||
-      !args.evidence.trim() ||
       Object.keys(args).some((key) => !["action", "id", "name", "description", "instructions", "evidence"].includes(key))
     ) return;
     const session = this.requireSession(sessionId);
@@ -1305,7 +1306,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const runId = current?.run_id;
     const evidence = args.evidence.trim();
     if (
-      input?.kind !== "user" || !input.nativeClient || input.phase !== "accepted" ||
+      input?.kind !== "user" || (!input.nativeClient && !send) || input.phase !== "accepted" ||
       !current || !runId || current.request.includes(evidence) ||
       this.store.get(`report-only:${current.id}`) ||
       this.store.get(`work-kind:${current.id}`)?.endsWith("control")
@@ -1323,17 +1324,52 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     if (matches.length !== 1) return;
     const ownerId = matches[0]!;
+    if (send) {
+      // A project clarification can disambiguate the preceding request without replacing it.
+      const owner = this.work(ownerId);
+      if (!owner || owner.request.trim() !== evidence ||
+          !/^(?:i mean(?:t)? )?(?:the |this |that )?(?:project|repo|repository)[.!?]*$/iu.test(current.request.trim()) ||
+          this.store.all("work", "run_id=?", runId).some((row) =>
+            row.id !== current.id && row.id !== ownerId && row.created_at >= owner.created_at &&
+            this.store.get(`provider-input:${row.id}`)?.kind === "user")) return;
+    }
+    // Host-dispatched steers have live receipts instead of retained native requests.
+    // Verify both sources independently, without transferring their authority.
+    if (send && !input.nativeClient) {
+      const primary = projection.runs.find((run) => run.id === runId)?.userMessageId;
+      const live = (id: string) => {
+        const receipt = this.store.get(`provider-input:${id}`);
+        return receipt?.sessionId === sessionId && receipt.workId === id &&
+          receipt.kind === "user" && receipt.delivery === "steer" &&
+          receipt.runId === runId && receipt.phase === "accepted" &&
+          !this.store.get(`report-only:${id}`) && !continuationGate(this.store, id);
+      };
+      if (!primary || this.store.get(`chat-message-work:${sessionId}:${primary}`) !== ownerId ||
+          !live(ownerId) || !live(current.id)) return;
+      const original = this.source({ workId: ownerId, coordinatorRunId: runId });
+      const clarification = this.source({ workId: current.id, coordinatorRunId: runId });
+      await Promise.all([original.verify(projection), clarification.verify(projection)]);
+      original.assertCurrent();
+      clarification.assertCurrent();
+      if (!live(ownerId) || !live(current.id) || this.requireSession(sessionId).activeInputId !== input.id)
+        throw new Error("The project request is no longer current.");
+      return actAs.command(args, ownerId);
+    }
     const allowed = () => {
       const request = this.store.get(`chat-retained-request:${ownerId}`);
+      const active = this.store.get(`chat-retained-request:${current.id}`);
       return request?.runId === runId && request.status === "pending" &&
-        !requestGate(this.store, session, request);
+        !requestGate(this.store, session, request) &&
+        (!send || (active?.runId === runId && active.status === "pending" &&
+          !requestGate(this.store, session, active)));
     };
     if (!allowed()) return;
     const authority = this.source({ workId: ownerId, sourceWorkId: current.id, coordinatorRunId: runId });
     await authority.verify(projection);
     authority.assertCurrent();
     if (!allowed() || this.requireSession(sessionId).activeInputId !== input.id)
-      throw new Error("The original persona instruction request is no longer current.");
+      throw new Error("The original request is no longer current.");
+    if (send) return actAs.command(args, ownerId);
 
     const persona = actAs.list().find((item) => item.id === args.id);
     if (!persona || (args.name !== undefined && args.name !== persona.name) ||
@@ -1345,7 +1381,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
 
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
     if (name === "tot_act_as" && projection && isRecord(args)) {
-      const updated = await this.saveSteeredPersonaInstructions(sessionId, args, projection);
+      const updated = await this.steeredPersonaAction(sessionId, args, projection);
       if (updated !== undefined) return updated;
     }
     if (name === "tot_context" && isRecord(args) && args.kind === "active-workers") {
@@ -4489,7 +4525,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         !child && session.activeInputId
           ? this.store.get(`provider-input:${session.activeInputId}`)
           : null;
-      let assertInvocation = this.nativeMcp.invocationGuard(claims);
+      const sending = !child && body.method === "tools/call" &&
+        body.params?.name === "tot_act_as" && body.params.arguments?.action === "send";
+      const assertSource = this.nativeMcp.invocationGuard(claims, sending);
+      let assertInvocation: () => void = assertSource;
       const registeredPersona = () => Boolean(child && this.actAs?.ownsThread(claims.threadId));
       const projectBot = child && claims.threadId.startsWith("tot-project-bot:");
       // A registered persona may be resuming its provider while MCP initializes. Reading its
@@ -4505,7 +4544,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               projectBot && body.params?.name === "task_status",
             )
           : undefined;
-      assertInvocation();
+      // A missed steer can leave a completed target in the local session. The send
+      // must validate its live successor against the projection before dispatch.
+      if (!sending) assertInvocation();
       if (childProjection && body.method === "tools/call" && registeredPersona()) {
         const provider = childProjection.providerThreads.find((thread) =>
           thread.providerInstanceId === claims.providerInstanceId &&
@@ -5031,8 +5072,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             threadId: session.threadId,
           }),
         );
-        // Reject changes during the RPC, then reconcile its authoritative snapshot.
-        assertInvocation();
+        const sourceRunId = assertSource(projection);
         if (this.store?.get("chat-native-client-since")) {
           this.observeNativeSelection(projection.thread);
           for (const current of projection.runs ?? [])
@@ -5051,11 +5091,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             if (!terminalRunStatuses.has(current.status)) this.receiveRun(current);
         }
         this.receiveNativeChildren(projection.subagents ?? []);
+        // Import itself may be the first observation of the source run.
+        if (!sourceRunId) assertSource(projection);
         const run = projection.runs.find((run) => run.id === this.requireSession().activeRunId);
         const providerThread =
           run && projection.providerThreads.find((thread) => thread.id === run.providerThreadId);
         if (
           !run ||
+          (sourceRunId && run.id !== sourceRunId) ||
           claims.providerInstanceId !==
             (providerThread?.providerInstanceId ?? this.requireSession().selection.providerId) ||
           terminalRunStatuses.has(run.status) ||

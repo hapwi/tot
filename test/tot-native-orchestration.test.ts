@@ -934,7 +934,18 @@ test("project bots and workers can use the request browser and workers can attac
   assert.equal(facts.length, 1);
 });
 
-test("a user's workspace activity question reaches the registered bot's read-only inventory", async (t) => {
+test("a user's workspace activity question reaches the registered bot's read-only inventory", (t) =>
+  workspaceQuestion(t, false));
+
+test("a project update keeps the original evidence after a same-run project clarification", (t) =>
+  workspaceQuestion(t, true));
+
+for (const mode of ["accepted", "completed target", "stopped", "corrected"] as const) {
+  test(`project update keeps host-steered evidence only when authorized: ${mode}`, (t) =>
+    workspaceQuestion(t, true, mode));
+}
+
+async function workspaceQuestion(t: test.TestContext, clarify: boolean, host?: "accepted" | "completed target" | "stopped" | "corrected") {
   const f = fixture(t);
   const question = "Why do these workspaces show activity? What is active?";
   f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request: question });
@@ -979,10 +990,52 @@ test("a user's workspace activity question reaches the registered bot's read-onl
     }));
     return { sequence: 1 };
   });
+  if (host) {
+    const text = host === "corrected" ? "Don't ask the project" : "the project";
+    const createdAt = "2026-10-20T00:00:01Z";
+    f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, id: "steer",
+      message_id: "steer", request: text, created_at: createdAt });
+    f.store.set("work-source:steer", { ...f.store.get("work-source:input")!, messageId: "steer" });
+    f.store.set("chat-message-work:session:steer", "steer");
+    f.store.set("chat-message-input:session:steer", "steer");
+    f.parent.messages.push(nativeMessage("input", { runId: "run", text: question }),
+      nativeMessage("steer", { runId: "run", text, createdAt }));
+    f.chat.receiveRun(f.parent.runs[0]!);
+    for (const message of f.parent.messages) {
+      f.store.set(`provider-input:${message.id}`, { ...f.store.get("provider-input:input")!,
+        id: message.id, messageId: message.id, workId: message.id, delivery: "steer", targetRunId: "previous",
+        createdAt: message.createdAt, nativeMessageSha256: undefined });
+      f.chat.receiveMessage(message);
+    }
+    assert.equal(f.chat.requireSession().activeInputId, "steer");
+    if (host === "completed target") {
+      f.parent.runs.unshift(nativeRun("previous", "thread", "completed", { ordinal: 0 }));
+      f.store.set("chat-run:session:previous", { id: "previous", ordinal: 0, status: "completed" });
+      f.chat.saveSession({ ...f.session, activeRunId: "previous", activeInputId: "previous-input" });
+    }
+    if (host === "stopped") f.store.set("stop:input", { requestedAt: "now" });
+  } else if (clarify) {
+    f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, nativeClient: true });
+    const { observeRequest } = await import("../src/chat/requests.ts");
+    observeRequest(f.store, f.session, "input", "run");
+    f.parent.messages.push(
+      nativeMessage("input", { runId: "run", text: question }),
+      nativeMessage("steer", { runId: "run", text: "the project", createdAt: "2026-10-20T00:00:01Z" }),
+    );
+    await f.invoke("tot_act_as", { action: "get", id: bot.id });
+    assert.equal(f.chat.requireSession().activeInputId, "steer");
+  }
   const dispatched = await f.invoke("tot_act_as", {
     action: "send", id: bot.id, message: question, evidence: question,
+    ...(clarify ? { threadId: current, userEvidence: [question] } : {}),
   });
+  if (host === "stopped" || host === "corrected") {
+    assert.equal(dispatched.result.isError, true);
+    assert.equal(project.runs.length, 0);
+    return;
+  }
   assert.notEqual(dispatched.result.isError, true, dispatched.result.content[0].text);
+  assert.equal(project.runs.length, 1);
   assert.match(context, /"activeRunId":"run:child"/);
   const claims = { threadId: current, runtimeProviderSessionId: "bot-session" };
   const inspect = () => f.invoke("tot_project_workers", { view: "activity" }, claims);
@@ -997,6 +1050,7 @@ test("a user's workspace activity question reaches the registered bot's read-onl
   const messageId = project.runs[0]!.userMessageId!;
   const bindingKey = `acting-for:native:${current}:message:${messageId}`;
   const binding = f.store.get(bindingKey);
+  assert.equal(binding?.originId, "input");
   f.store.delete(bindingKey);
   assert.equal((await inspect()).result.isError, true);
   assert.equal((await f.invoke("delegate_task", { task: "Start another worker" }, claims)).result.isError, true);
@@ -1005,7 +1059,7 @@ test("a user's workspace activity question reaches the registered bot's read-onl
   assert.equal((await inspect()).result.isError, true);
   assert.equal((await f.invoke("delegate_task", { task: "Start another worker" }, claims)).result.isError, true);
   assert.deepEqual(f.nativeCalls, []);
-});
+}
 
 function voiceThreads(chat: T3ChatCoordinator, synthesize?: ConstructorParameters<typeof VoiceCallThreads>[3]) {
   return new VoiceCallThreads(chat.store, () => chat.session(), (binding, messageId, text) =>
@@ -8098,6 +8152,75 @@ test("a gateway projection can reconcile steering before pinning its invocation"
   assert.equal(f.chat.requireSession().activeInputId, "steer");
   assert.deepEqual(result.result.structuredContent.providers, ["codex", "claude"]);
 });
+
+test("a project bot call can catch up to its first live run during the source read", async (t) => {
+  const f = fixture(t);
+  const live = f.chat.requireSession();
+  f.chat.saveSession({ ...live, state: "idle", activeInputId: null, activeRunId: null });
+  t.mock.method(f.chat.rpc, "request", async () => {
+    f.chat.saveSession(live);
+    f.chat.adoptNativeMessage(nativeMessage("steer", { runId: "run", text: "the project" }));
+    return f.parent;
+  });
+  const dispatch = t.mock.method(f.chat, "tool", async () => ({ sent: true }));
+  const result = await f.invoke("tot_act_as", { action: "send", message: "Check the latest" });
+  assert.notEqual(result.result.isError, true, JSON.stringify(result));
+  assert.equal(dispatch.mock.callCount(), 1);
+});
+
+test("an idle gateway cannot transfer a project bot call to a later run", async (t) => {
+  const f = fixture(t);
+  const live = f.chat.requireSession();
+  f.chat.saveSession({ ...live, state: "idle", activeInputId: null, activeRunId: null });
+  t.mock.method(f.chat.rpc, "request", async () => {
+    f.chat.saveSession(live);
+    return { ...f.parent, runs: f.parent.runs.map((run) => ({
+      ...run, startedAt: new Date(Date.now() + 1000).toISOString(),
+    })) };
+  });
+  const dispatch = t.mock.method(f.chat, "tool", async () => ({ sent: true }));
+  const result = await f.invoke("tot_act_as", { action: "send", message: "Check the latest" });
+  assert.equal(result.result.isError, true);
+  assert.equal(dispatch.mock.callCount(), 0);
+});
+
+for (const timing of ["stream", "projection"]) {
+  for (const scenario of ["missed steer", "unrelated run", "later run", "idle", "pending mismatch"]) {
+    test(`gateway handoff ${scenario} via ${timing}`, async (t) => {
+      const f = fixture(t);
+      const live = f.chat.requireSession();
+      const stale = scenario === "missed steer" || scenario === "unrelated run";
+      f.chat.saveSession({
+        ...live, state: stale ? "running" : "idle",
+        activeRunId: stale ? "previous" : null,
+        activeInputId: stale ? "previous-input" : scenario === "pending mismatch" ? "pending" : null,
+      });
+      if (stale) {
+        f.parent.runs.unshift(nativeRun("previous", live.threadId, "completed", { ordinal: 0 }));
+        f.store.set("chat-run:session:previous", { id: "previous", ordinal: 0, status: "running" });
+      }
+      if (scenario === "missed steer") {
+        f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!,
+          delivery: "steer", targetRunId: "previous" });
+      }
+      if (scenario === "later run") f.parent.runs[0] = {
+        ...f.parent.runs[0]!, startedAt: new Date(Date.now() + 60000).toISOString(),
+      };
+      t.mock.method(f.chat.rpc, "request", async () => {
+        if (timing === "stream") {
+          if (stale) f.chat.receiveRun(f.parent.runs[0]!);
+          f.chat.receiveRun(f.parent.runs.at(-1)!);
+        }
+        return f.parent;
+      });
+      const dispatch = t.mock.method(f.chat, "tool", async () => ({ sent: true }));
+      const result = await f.invoke("tot_act_as", { action: "send", message: "Check the latest" });
+      const expected = scenario === "missed steer" || scenario === "idle";
+      assert.equal(dispatch.mock.callCount(), expected ? 1 : 0, JSON.stringify(result));
+      assert.equal(result.result.isError === true, !expected);
+    });
+  }
+}
 
 test("a session change during gateway projection still rejects before native dispatch", async (t) => {
   const f = fixture(t);
