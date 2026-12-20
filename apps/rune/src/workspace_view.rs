@@ -1318,7 +1318,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
         .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
 
-    let activity_rail = !narrow && crate::development_directory().is_some();
+    let activity_rail = !s.embedded && crate::development_directory().is_some();
     let mut nav = col().w_full().grow(1.).min_h(0.);
     if activity_rail {
         // Replace the entire rail body together, keeping the footer fixed.
@@ -1590,7 +1590,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
     let settings = active == Some(DesktopSurface::Settings);
-    let dev = !s.embedded && !s.narrow.get() && crate::development_directory().is_some();
+    let dev = !s.embedded && crate::development_directory().is_some();
     let mut usage_row = utility("usage", "Usage", c)
         .on_press(move |s: &mut State| {
             if dev {

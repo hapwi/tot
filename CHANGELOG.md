@@ -5,6 +5,7 @@ Candidate: 2.30.2
 
 ### Added
 
+- Narrow Tot Dev windows keep the same collapsible Projects, running tasks, Finished list, token graph and Usage panel as wider windows.
 - Empty Personas now uses the Personas icon, with a centered New persona button and no zero count. Expanded tasks show updates directly, with yellow indicators for pauses and checkout waits.
 
 - Resuming work keeps the sidebar card open and the timer in place. Quick thread switches skip the loading flash.
