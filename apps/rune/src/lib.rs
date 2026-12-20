@@ -304,6 +304,8 @@ struct State {
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
+    preview_jobs_open: bool,
+    preview_event: Option<usize>,
     show_flight_inspector: bool,
     show_personas: bool,
     /// Chats (group rooms) own the main pane.
@@ -3265,6 +3267,8 @@ impl State {
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
+            preview_jobs_open: false,
+            preview_event: None,
             show_flight_inspector: false,
             show_personas: false,
             show_groups: false,

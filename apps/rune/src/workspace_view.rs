@@ -833,6 +833,70 @@ fn home_trailing(s: &State, c: &Colors) -> El {
         .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
 }
 
+// Local design study for a fresh Tot Dev session. Never mix examples with real projects.
+fn preview_activity(s: &State, c: &Colors) -> El {
+    let mut body = col().w_full().min_h(0.).shrink().scroll(ScrollSpec { stick_bottom: false })
+        .child(row().items_center().px(10.).pt(16.).pb(6.)
+            .child(label("Latest activity", SECTION, c.secondary).grow(1.))
+            .child(label("Sample", META, c.muted)));
+    let events = [
+        ("designs", "Two designs ready", "Juniper Notes", "Now", "Choose an empty state for new notes."),
+        ("imports", "Import tests started", "Atlas", "3m", "Checking duplicate rows and date formats."),
+        ("sync", "Sync fix started", "Juniper Notes", "8m", "Investigating edits made while offline."),
+    ];
+    for (i, (key, title, project, time, detail)) in events.into_iter().enumerate() {
+        let selected = s.preview_event == Some(i);
+        let tint = if i == 0 { c.waiting } else { c.accent };
+        let segment = |visible| el().size(1., 21.).fill(c.edge.alpha(if visible { 1. } else { 0. }));
+        let track = col().items_center().w(12.)
+            .child(segment(i != 0))
+            .child(el().size(8., 8.).radius(4.).fill(tint).shadow(0., 4., tint.alpha(0.3)))
+            .child(segment(i != 2));
+        let mut text = col().grow(1.).min_w(0.).gap(3.)
+            .child(label(title, NAV_ITEM, c.text).max_lines(1))
+            .child(label(project, META, if i == 0 { c.waiting } else { c.secondary }));
+        if selected {
+            text = text.child(label(detail, META, c.secondary).wrap().py(5.));
+        }
+        let event = utility(key, title, c).w_full().gap(7.)
+            .on_press(move |s: &mut State| s.preview_event = (!selected).then_some(i))
+            .child(track).child(text).child(label(time, META, c.muted));
+        body = body.child(if selected { rail_selected(event, c) } else { event });
+    }
+    body = body.child(label("Pinned projects", SECTION, c.secondary).pl(10.).pt(16.).pb(8.));
+    let mut pins = col().w_full().padding(5.).gap(2.);
+    for (i, name, initial, tint) in [(0, "Juniper Notes", "J", c.working), (1, "Atlas", "A", c.accent)] {
+        let pin = utility(if i == 0 { "preview-juniper" } else { "preview-atlas" }, name, c)
+            .w_full().min_h(37.)
+            .on_press(move |s: &mut State| s.preview_event = Some(i))
+            .child(el().size(21., 21.).radius(6.).center().fill(tint.alpha(0.15))
+                .border_gradient(1., tint.alpha(0.4), tint.alpha(0.1))
+                .child(label(initial, NAV, tint)))
+            .child(label(name, NAV_ITEM, c.text).grow(1.))
+            .child(glyph(&icons::PIN, 12., c.muted));
+        pins = pins.child(if s.preview_event.unwrap_or(0) % 2 == i { rail_selected(pin, c) } else { pin });
+    }
+    body.child(list_well(pins, c, 13.))
+}
+
+fn preview_jobs(s: &State, c: &Colors) -> El {
+    let mut jobs = col().w_full().gap(2.).pb(5.);
+    if s.preview_jobs_open {
+        for (i, key, name, time) in [(1, "atlas-job", "Atlas · Import tests", "3m"), (2, "notes-job", "Juniper · Sync fix", "8m")] {
+            jobs = jobs.child(utility(key, name, c).w_full()
+                .on_press(move |s: &mut State| s.preview_event = Some(i))
+                .child(el().size(6., 6.).radius(3.).fill(c.accent))
+                .child(label(name, META, c.secondary).grow(1.))
+                .child(label(time, META, c.muted)));
+        }
+    }
+    jobs.child(rail_selected(utility("preview-jobs", "2 jobs running", c).w_full().min_h(38.)
+        .on_press(|s: &mut State| s.preview_jobs_open = !s.preview_jobs_open)
+        .child(glyph(&icons::STATUS_WORKING, 16., c.accent))
+        .child(label("2 jobs running", NAV, c.text).grow(1.))
+        .child(glyph(if s.preview_jobs_open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP }, 13., c.secondary)), c))
+}
+
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 8. };
@@ -904,6 +968,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
     nav = nav.child(primary);
+
+    if !narrow && crate::development_directory().is_some() && s.catalog.project_bots.is_empty() {
+        return nav.child(preview_activity(s, c)).child(el().grow(1.))
+            .child(preview_jobs(s, c)).child(sidebar_footer(s, c));
+    }
 
     let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
         .gap(3.).items_center()
