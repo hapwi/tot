@@ -313,26 +313,24 @@ fn pin<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, ext: &StoredExt
 }
 
 fn store_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
-    controls::primary("extensions-store", "Chrome Web Store", b.human_tab(), c, move |s: &mut S, _| {
+    controls::button("extensions-store", "Chrome Web Store", b.human_tab(), c, move |s: &mut S, _| {
         let b = get(s);
         if b.human_tab() {
             b.new_tab(STORE);
         }
     })
-    .h(32.).gap(6.)
-    .child(icon(&crate::hugeicons::ARROW_UP_RIGHT, 14.).color(if b.human_tab() { c.on_action } else { c.muted }))
+    .min_h(32.).px(12.).gap(6.)
+    .fill(c.text.alpha(0.09)).border_gradient(1., c.text.alpha(0.22), c.text.alpha(0.12))
+    .hover_fill(c.text.alpha(0.15))
+    .child(icon(&crate::hugeicons::ARROW_UP_RIGHT, 14.).color(c.secondary))
     .help("Browse the Chrome Web Store in a new tab")
 }
 
 fn empty<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
-    let badge = el().size(42., 42.).center().radius(13.).continuous_corners()
-        .fill(c.action.alpha(0.12)).border_gradient(1., c.action.alpha(0.32), c.action.alpha(0.1))
-        .child(icon(&PUZZLE, 24.).color(c.action));
-    let body = col().w_full().items_center().gap(12.).py(20.)
-        .child(badge)
+    col().w_full().items_center().gap(10.).py(14.)
+        .child(icon(&PUZZLE, 28.).color(c.secondary))
         .child(text("No extensions yet").font(SECTION_TITLE).color(c.text))
-        .child(store_button(b, get, c));
-    ui::well_box(body, c, 11.)
+        .child(store_button(b, get, c))
 }
 
 fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
@@ -351,17 +349,10 @@ fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColor
         .children(installed.iter().map(|ext| {
             row().w_full().gap(4.).items_center().child(action_button(b, get, ext, false, c)).child(pin(b, get, ext, c))
         }))
-        .children((!installed.is_empty() || listing.is_some()).then(|| divider(c)))
-        .child(row().key("extensions-manage").w_full().h(34.).px(8.).items_center().gap(8.)
-            .radius(7.).hover_fill(c.well_hover).cursor(Cursor::Pointer).focusable(true)
-            .role("button").label("Manage extensions")
-            .child(icon(&crate::hugeicons::SETTINGS, 16.).color(c.secondary))
-            .child(text("Manage extensions").font(ROW).color(c.text).grow(1.).min_w(0.).truncate())
-            .child(icon(&CHEVRON_RIGHT, 14.).color(c.secondary))
-            .on_press_tx(move |s: &mut S, tx| {
-                get(s).extension_ui.manage = true;
-                tx.instant();
-            }))
+        .child(controls::button("extensions-manage", "Manage extensions", true, c, move |s: &mut S, tx| {
+            get(s).extension_ui.manage = true;
+            tx.instant();
+        }).w_full().justify_center().gap(5.).child(icon(&CHEVRON_RIGHT, 13.).color(c.secondary)))
 }
 
 fn access_label(access: &ExtensionAccess) -> &'static str {
@@ -668,7 +659,7 @@ pub(super) fn panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c:
     let rows = snapshot.installed.len();
     let compact = pending.is_none() && removing.is_none() && b.extension_ui.details.is_none()
         && client.error.is_none() && snapshot.warnings.is_empty() && !client.busy && b.human_tab()
-        && width >= 270. && height >= (if rows == 0 { 276. } else { 136. + rows as f32 * 60. });
+        && width >= 270. && height >= (if rows == 0 { 250. } else { 136. + rows as f32 * 60. });
     let body = col().w_full().gap(8.)
         .children(client.error.as_ref().map(|e| note(e, c.error).role("alert")))
         .children(snapshot.warnings.iter().map(|w| note(w, c.error).role("alert")))

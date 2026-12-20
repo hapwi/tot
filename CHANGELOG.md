@@ -7,7 +7,7 @@ Candidate: 2.30.2
 
 - Tot Dev groups finished worker threads across projects under **Finished** in Activity. Work that needs your attention appears first.
 
-- The Extensions popover separates the Chrome Web Store button from the Manage extensions row.
+- The Chrome Web Store button has a clearer background and outline in Extensions.
 
 - The model picker stays open while you adjust models and options. Click outside or press Escape to dismiss it. Access controls are no longer in the picker.
 
