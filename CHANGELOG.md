@@ -88,7 +88,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- In Settings → Updates, Check for updates and other update actions now sit above the App card, leaving the full width for version details and download progress.
+- In Settings → Updates, Check for updates sits beside the version and lines up with the channel selector. Download and install actions sit above the App card. Connected computers now shows dividers only between computers.
 
 - Project leads can split a change across parallel workers in separate worktrees, then give one worker the committed results to combine, resolve conflicts, check and submit in one pull request. Retries reconnect to the original task, and results return to the request that started the work.
 
