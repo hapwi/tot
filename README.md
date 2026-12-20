@@ -129,6 +129,12 @@ Before making Tot public, inventory dependencies in the bundles and staged packa
 
 Read the [product brief](docs/product-brief.md), [project ownership](docs/owned-projects.md), and [T3 source baseline](docs/t3-chat-baseline.md). Tot owns conversation, background coordination and project execution in separate threads of its pinned backend. T3 remains the read-only source reference; legacy external workers retain their original identities and gates.
 
+### Parallel development
+
+Keep the primary checkout on `main`. For each independent PR, choose **New worktree** in T3 Code with **From main (remote)** and **Start from remote** enabled. From the command line, run `git fetch origin` and then `git worktree add --no-track -b my-change ../tot-my-change origin/main` with a unique branch and path. Continue related work in the same checkout. For a stacked PR, start from its parent branch.
+
+Push the topic branch and open a PR. Refresh the base before merging and resolve any conflicts in the PR worktree. After merge, fetch again and run `git merge --ff-only origin/main` in the clean, idle primary checkout on `main`. If local sync is blocked, preserve that checkout. New work can still start from the fetched remote branch.
+
 <details>
 <summary>Development commands and setup details</summary>
 
