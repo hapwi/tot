@@ -22,25 +22,34 @@ for (const scenario of chosen) {
   try {
     await tot.connect();
     start = Date.now();
+    const settle = async () => {
+      // Wait for the conversation to go quiet, including worker updates that come back later.
+      let quietSince = Date.now();
+      while (Date.now() - start < scenario.timeout * 1000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const projection = await tot.projection();
+        const busyWork = tot.db
+          .prepare("SELECT count(*) AS n FROM work WHERE status IN ('queued','sending','running','waiting_for_workers','recovering')")
+          .get() as { n: number };
+        const leads = scenario.projectLeads ? await tot.projectLeads() : [];
+        const coordinating = leads.some(lead => lead.runs.some(run => active(run.status)) ||
+          lead.subagents?.some(task => task.origin === "app_owned" && !["completed", "failed", "cancelled", "interrupted"].includes(task.status)));
+        if (coordinating || projection.runs.some((run) => active(run.status)) || busyWork.n > 0) quietSince = Date.now();
+        else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) return true;
+      }
+      return false;
+    };
     for (const step of scenario.steps) {
-      const wait = start + step.at * 1000 - Date.now();
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      if (step.at === "settled") {
+        if (!await settle()) throw new Error("Conversation did not settle before the next step");
+      } else {
+        const wait = start + step.at * 1000 - Date.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      }
+      step.prepare?.();
       sends.push(await tot.send(step.say));
     }
-    // Wait for the conversation to go quiet, including worker updates that come back later.
-    let quietSince = Date.now();
-    while (Date.now() - start < scenario.timeout * 1000) {
-      await new Promise((r) => setTimeout(r, 3000));
-      const projection = await tot.projection();
-      const busyWork = tot.db
-        .prepare("SELECT count(*) AS n FROM work WHERE status IN ('queued','sending','running','waiting_for_workers','recovering')")
-        .get() as { n: number };
-      const leads = scenario.projectLeads ? await tot.projectLeads() : [];
-      const coordinating = leads.some(lead => lead.runs.some(run => active(run.status)) ||
-        lead.subagents?.some(task => task.origin === "app_owned" && !["completed", "failed", "cancelled", "interrupted"].includes(task.status)));
-      if (coordinating || projection.runs.some((run) => active(run.status)) || busyWork.n > 0) quietSince = Date.now();
-      else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) break;
-    }
+    await settle();
     const projection = await tot.projection();
     const background = tot.backgroundThreadId();
     const backgroundItems = background

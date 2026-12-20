@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { dev } from "./dev.ts";
 import { checkedOutcome } from "../backend/packages/shared/src/totOutcome.ts";
 // What using Tot should feel like, as checks on what Tot actually did.
 export type TraceItem = {
@@ -15,7 +19,7 @@ type Result = { pass: boolean; detail?: string };
 type Check = { name: string; run: (trace: Trace) => Result };
 export type Scenario = {
   name: string;
-  steps: { at: number; say: string }[];
+  steps: { at: number | "settled"; say: string; prepare?: () => void }[];
   timeout: number;
   settle?: number;
   projectLeads?: boolean;
@@ -91,7 +95,54 @@ const reviewed = (proof: "direct" | "execution", signal: RegExp): Check => ({
   },
 });
 
+// Only the fixture repo knows the new facts. Chat history must be insufficient.
+const ledgerUpdate = (report: string) => () => {
+  const cwd = join(dev.TOT_DATA_DIR, "eval-projects", "ledger-lib");
+  writeFileSync(join(cwd, "README.md"), "# Ledger lib\n\n" + report + "\n");
+  execFileSync("git", ["-c", "user.name=eval", "-c", "user.email=eval@localhost", "commit", "-qm", report, "--", "README.md"], { cwd });
+};
+
+const projectRefresh = (step: number, result: RegExp): Check => ({
+  name: `Request ${step + 1} gets one project check and reports the new evidence`,
+  run({ items, sends }) {
+    const turn = items.filter(item => item.t >= sends[step]! && item.t < (sends[step + 1] ?? Infinity));
+    const calls = turn.filter(item => item.lane === "main" && item.tool === "tot_act_as" &&
+      (item.input as { action?: string })?.action === "send");
+    const checked = turn.some(item => item.lane.startsWith("tot-project-bot:") &&
+      item.type === "command_execution" && item.status === "completed");
+    const reported = turn.some(item => item.lane === "main" && item.type === "assistant_message" && result.test(item.text ?? ""));
+    return { pass: calls.length === 1 && calls[0]?.status === "completed" && checked && reported,
+      detail: `${calls.length} sends, checked=${checked}, reported=${reported}` };
+  },
+});
+
+const latest = "what was the latest in the ledger-lib project";
 export const scenarios: Scenario[] = [
+  {
+    name: "repeat-project-update",
+    projectLeads: true, timeout: 300, settle: 8,
+    steps: [
+      { at: 0, say: latest, prepare: ledgerUpdate("CSV samples received. Validation passed on 47 rows. Release blocked on currency rounding review.") },
+      { at: "settled", say: "any news on ledger-lib?", prepare: ledgerUpdate("Rounding review complete. Duplicate invoices block release.") },
+      { at: "settled", say: latest, prepare: ledgerUpdate("Duplicates resolved. Release held for timezone review.") },
+      { at: "settled", say: "ask the project for a fresh update please", prepare: ledgerUpdate("Timezone review complete. Waiting on accessibility signoff.") },
+      { at: "settled", say: "Just from this chat, what was the original release blocker you told me about?" },
+    ],
+    checks: [
+      projectRefresh(0, /47/),
+      projectRefresh(1, /duplicat/i),
+      projectRefresh(2, /time[ -]?zone/i),
+      projectRefresh(3, /accessibility/i),
+      {
+        name: "Historical recap recalls rounding without another send",
+        run({ items, sends }) {
+          const recap = items.filter(item => item.lane === "main" && item.t >= sends[4]!);
+          return { pass: recap.some(item => item.type === "assistant_message" && /rounding/i.test(item.text ?? "")) &&
+            !recap.some(item => item.tool === "tot_act_as" && (item.input as { action?: string })?.action === "send") };
+        },
+      },
+    ],
+  },
   {
     name: "outcome-landing-page",
     steps: [{ at: 0, say: "Make sunrise-site look amazing for our launch." }],
