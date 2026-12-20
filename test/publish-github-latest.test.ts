@@ -194,6 +194,16 @@ test("publishes exact assets from a draft and moving the pointer always comes la
   assert.deepEqual(d.writes(), []);
 });
 
+test("publishes a verified build after main advances past its commit", async (t) => {
+  const f = await stage(t);
+  const d = demo();
+  const advanced = (...args: string[]) => args.join(" ") === "rev-list --first-parent origin/main"
+    ? `${"e".repeat(40)}\n${git(...args)}`
+    : git(...args);
+  assert.equal(await publishGithubLatest({ ...d.context, git: advanced }, f.folder), "published");
+  assert.deepEqual(d.state.pointer, signed(f.payload));
+});
+
 test("resumes only exact draft assets and never overwrites, even with matching size", async (t) => {
   const f = await stage(t);
   const d = demo();

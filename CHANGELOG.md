@@ -159,6 +159,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Latest updates now remain eligible for publication when more changes land during a build. A newer published update always takes precedence.
+
 - Long-running hosts renew chat, worker stream and project access before expiration, including when their credentials expire at different times.
 
 - Project bots are prompted to end their turn after dispatching work. Project chat shows when a worker result is queued for review.

@@ -159,7 +159,10 @@ not have this configuration stays on Stable.
 
 **Tot Latest snapshots** checks the exact `main` commit selected by GitHub
 Actions at :17 and :47 every hour. GitHub can delay or drop scheduled runs. A later tick checks the current tip without replaying the missed commits.
-A queued run whose commit is no longer the tip skips packaging. Runs serialize
+A queued run whose commit is no longer the tip skips packaging. Once packaging starts,
+a verified build can publish even if the tip advances, provided its commit
+remains on main’s first-parent history and no newer snapshot has been
+published for that platform. Runs serialize
 with each other, not with Stable. Use **Run workflow** on `main` only when
 authorized to check sooner. Do not build Latest locally.
 
