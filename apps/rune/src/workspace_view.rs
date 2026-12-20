@@ -945,10 +945,7 @@ fn demo_actions(s: &State, c: &Colors, i: usize) -> Vec<El> {
         actions.push(feed_action("Detailed", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| {
             s.demo_overrides.insert(i, (2, "Working"));
         }));
-    } else if status == "Working" {
-        actions.push(feed_action("Next step", &icons::CHECK, c, move |s| {
-            s.demo_overrides.insert(i, (phase + 1, if phase == 2 { "Finished" } else { "Working" }));
-        }));
+
     }
     actions
 }
@@ -1001,7 +998,7 @@ fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
         .child(menu.absolute(point.x.min(size.0 - 184.), point.y.min(size.1 - 116.))))
 }
 
-fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
+fn preview_activity(s: &State, c: &Colors) -> El {
     let demo = s.preview_demo;
     let mut live = Vec::new();
     for project in &s.catalog.project_bots {
@@ -1030,8 +1027,7 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
         .child(el().grow(1.))
         .child(well(row().padding(2.).child(tab("Live", false)).child(tab("Demo", true)), c, 8.));
     let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
-    let mut body = col().w_full().child(header);
-    let viewport = (height - 490.).clamp(100., 294.);
+    let body = col().w_full().grow(1.).min_h(0.).child(header);
     if demo {
         for (i, job) in DEMO_JOBS.iter().enumerate() {
             let key = i.to_string();
@@ -1061,7 +1057,7 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let msg = if s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false) {
                 "Worker status unavailable"
             } else { "No active workers" };
-            return body.child(row().w_full().px(10.).py(9.).gap(9.).items_center()
+            items = items.child(row().w_full().px(10.).py(9.).gap(9.).items_center()
                 .child(glyph(&crate::hugeicons::CHART_LINE, 16., c.muted))
                 .child(label(msg, NAV_ITEM, c.secondary)));
         }
@@ -1088,9 +1084,8 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
         }
     }
     let list = col().key(if demo { "sample-scroll" } else { "worker-scroll" }).w_full()
-        .max_h(viewport).scroll(ScrollSpec { stick_bottom: false }).child(items);
-    body = body.child(list_well(col().w_full().padding(5.).child(list), c, 13.));
-    body
+        .grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(items);
+    body.child(list_well(col().w_full().grow(1.).min_h(0.).padding(5.).child(list), c, 13.))
 }
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> El {
@@ -1165,9 +1160,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
     let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
     nav = nav.child(primary);
 
-    if !narrow && crate::development_directory().is_some() {
-        nav = nav.child(preview_activity(s, c, height));
-    }
+    let activity_rail = !narrow && crate::development_directory().is_some();
 
     let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
         .gap(3.).items_center()
@@ -1179,7 +1172,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
     nav = nav.child(projects_header);
 
     // Inset the rows without shifting their icon and status columns.
-    const INSET: f32 = 5.;
+    let project_inset = if activity_rail { 0. } else { 5. };
     let mut projects = col().key("project-scroll")
         .w_full()
         .shrink()
@@ -1202,7 +1195,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
             .hover_fill(if selected { c.active } else { c.hover })
             .min_h(row_h)
-            .pl(RAIL_ROW_PAD - INSET).pr(RAIL_TRAILING_PAD - INSET)
+            .pl(RAIL_ROW_PAD - project_inset).pr(RAIL_TRAILING_PAD - project_inset)
             .py(3.)
             .on_secondary_press(move |s: &mut State, press, tx| {
                 s.pins.open_menu(menu_id.clone(), press);
@@ -1276,11 +1269,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         };
         projects = projects.child(label(msg, META, c.muted).padding(10.));
     }
-    // Keep the rim outside the scroll viewport so its gutters never scroll or fade.
-    nav = nav.child(list_well(col().key("project-group"), c, 8. + INSET)
-        .w_full().min_h(0.).shrink().padding(INSET)
-        .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
-        .child(projects));
+    let group = col().key("project-group").w_full().min_h(0.).shrink();
+    nav = nav.child(if activity_rail {
+        // Let long project lists scroll independently of the workers below.
+        group.child(projects.max_h(((height - 300.) * 0.45).max(row_h)))
+    } else {
+        list_well(group, c, 8. + project_inset).padding(project_inset)
+            .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
+            .child(projects)
+    });
     if let Some(err) = &s.pins.error {
         nav = nav.child(project_pin::error_banner(
             err,
@@ -1292,7 +1289,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             |s: &mut State| s.pins.dismiss_error(),
         ));
     }
-    nav = nav.child(el().grow(1.));
+    nav = nav.child(if activity_rail { preview_activity(s, c) } else { el().grow(1.) });
 
     if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
