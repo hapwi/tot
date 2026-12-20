@@ -103,6 +103,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Latest update checks now look for newly published desktop builds directly on GitHub so a cached feed is less likely to show “Up to date” after a release.
+
 - New Git editing tasks use their own worktree even for small fixes, dependent work and local repositories with uncommitted changes.
 
 - Independent project workers can start from the remote default branch while unrelated local edits stay in your checkout. Shared dev previews default to local main, with separate previews available for unmerged work.
