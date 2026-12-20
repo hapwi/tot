@@ -48,7 +48,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   const { text } = policy;
   assert.match(text, /If search\/fetch is blocked or misses requested facts, open the source with tot_browser_open and inspect the rendered page in this turn/);
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
-  assert.match(text, /Reuse relevant facts, sources and tool results anywhere in this thread/);
+  assert.match(text, /Reuse stable facts and sources/);
   // Native Tot Chat receives these rules once, from the backend status, voice and handoff blocks.
   const backendOwned = [
     /Use tot_thread_findings if prior findings fell out of context/,
@@ -104,7 +104,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   const policy = providerInstructions(store);
   assert.match(policy.text, /tot_project_board action delivery/);
   assert.match(policy.text, /Tot carries the verified request for a single named or selected project/);
-  assert.equal(policy.version, 78);
+  assert.equal(policy.version, 79);
   assert.match(policy.text, /Use tot_terminal directly with projectId/);
   assert.match(policy.text, /Own the result even when a worker does the work/);
   assert.match(policy.text, /Report verified outcomes in your own words, without routing receipts/);
@@ -114,7 +114,8 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   assert.match(policy.guides.format, /Presentation choice\. Text first\./);
   assert.match(policy.guides.format, /weather card for sourced current conditions and forecasts, including a quick temperature check/);
   assert.match(policy.guides.format, /one label, optional meaningful artwork, and the value only/);
-  assert.match(policy.text, /Ask the owning project bot via tot_act_as action send for single-project status/);
+  assert.match(policy.text, /Ask the owning project bot via tot_act_as action send for single-project status.*fresh read-only check once per request/);
+  assert.match(policy.text, /Label unverified updates as last known/);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
   assert.match(policy.text, /respect declines, and wait for opt-in before setup/);
@@ -145,7 +146,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Ordinary chat needs one reply, no tools or commentary/,
     /Don't turn acknowledgment into work/,
     /Answer directly and resolve ambiguity from nearby context/,
-    /For mixed requests, answer what is known and perform every authorized part. Project bots' and personas' replies show in this conversation under their own names; never repeat or summarize them/,
+    /For mixed requests, answer what is known and perform every authorized part. Routed project results arrive privately.*give one concise answer/,
     /keep current, in-progress and verified apart/,
     /Use no-change for routine progress, not for answers to user questions/,
     /answer any question it settles, then say what is done/,

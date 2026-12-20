@@ -13,6 +13,23 @@ const fact = (id: string, text: string, offset = 0) => ({
 }) as unknown as OrchestrationV2ConversationMessage;
 
 describe("Tot conversation context", () => {
+  it("dates Main requests from completed turns without reading history or changing the transcript", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const store = { getThreadRecords() { throw new Error("Unexpected history read"); } };
+      const message = { ...fact("id", "What was the latest in BBP?"), createdBy: "user" as const };
+      const input = await Effect.runPromise(totConversationInput(store, message.threadId, message, undefined, undefined, [
+        { completedAt: DateTime.makeUnsafe(Date.now() - 90000000) },
+        { completedAt: null },
+      ]));
+      expect(input).toMatch(/^Host time: .*Z, previous turn ended 1d 1h/);
+      expect(input.endsWith(message.text)).toBe(true);
+      expect(message.text).toBe("What was the latest in BBP?");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("delivers worker references only on their own assignment or steer", async () => {
     const store = { getThreadRecords() { throw new Error("Unexpected history read"); } };
     const id = ThreadId.make("thread:delegated-task:fixture");
