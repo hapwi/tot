@@ -7,9 +7,10 @@ Candidate: 2.30.2
 
 - Create a persona uses the same icon as Personas in the sidebar.
 - Running tasks have a full-width title above the project and spinner. Expand a task for its provider, model, reasoning effort and elapsed time. The highlight stays steady when you open or close a hovered task.
-- Activity flags questions and approvals and shows the latest update or pending request inside the expanded card. Try answering Relay’s sample question in Demo.
+- Worker cards flag questions and approvals and show a short update or pending request.
 - Tot Dev shows 28 days of token usage above Usage. Hover to see daily totals or click the graph for the model breakdown.
-- Open Activity in Tot Dev to see live agent lanes. Running tasks shimmer as they advance, and dotted lines connect native subagents to their parent threads. Activity opens on five minutes. Drag right to browse earlier runs, use the arrows to skip gaps, or choose Latest to return. The plus and minus buttons increase and decrease the time shown. Parallel threads are grouped by project with branch names, provider icons and separate bars. Sequential runs on the same checkout share a row and the latest batch stays visible when work ends.
+- Finished uses the whole sidebar work area. Active cards return when it closes. The separate Activity menu and lanes view have been removed.
+- Desktop Resume waits for a busy checkout while the app stays open. Cancel wait leaves the thread paused. Worker errors and input requests appear in temporary notices.
 - Projects expands inline with search and add controls. Projects and Usage stay open when you switch conversations, and Finished sits above the footer.
 - Usage preloads provider limits and token totals. Expand a provider to see its subscription tier and reset times. The streak card includes lifetime active days and sessions.
 

@@ -334,11 +334,15 @@ struct State {
     terminals_menu: workspace_view::terminals_menu::TerminalsMenu,
     stash: workspace_view::composer_stash::Stash,
     turn_control: workspace_view::turn_control::Control,
-    worker_action: Latest<Result<Option<Page>, String>>,
+    worker_action: Latest<Result<(Option<Page>, host::WorkerControl), String>>,
+    worker_target: Option<(String, String, String)>,
+    checkout_waits: std::collections::VecDeque<(String, String, String)>,
+    next_checkout: f64,
     attention: in_flight::Attention,
     project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
-    worker_action_error: Option<String>,
+    worker_notice: Option<WorkerNotice>,
+    seen_requests: Vec<decisions::DecisionId>,
     media: workspace_view::chat_media::Media,
     reply_drafts: HashMap<Page, workspace_view::message_actions::Reply>,
     message_actions: Option<(Page,String)>,
@@ -1182,7 +1186,7 @@ impl State {
                 self.catalog_received = std::time::Instant::now();
                 self.order_projects_by_activity();
                 if !self.embedded && development_directory().is_some() {
-                    if !same_environment { self.insights = Default::default(); self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
+                    if !same_environment { self.checkout_waits.clear(); self.worker_notice = None; self.seen_requests.clear(); self.insights = Default::default(); self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
                     workspace_view::update_activity_order(self);
                 }
                 self.initialize_read_receipts();
@@ -1313,27 +1317,32 @@ impl State {
             self.wake.as_ref(),
         )
     }
+    fn waiting_for_checkout(&self, thread: &str, run: &str) -> bool {
+        self.checkout_waits.iter().any(|(env, id, source)| self.catalog.environment_id.as_ref() == Some(env)
+            && id == thread && source == run)
+    }
     pub(crate) fn control_worker_thread(
         &mut self, action: &'static str, environment: String, thread_id: String, run_id: String,
     ) {
         if self.worker_action.is_pending() || !self.can_operate { return; }
-        self.worker_action_error = None;
+        if !self.waiting_for_checkout(&thread_id, &run_id) { self.worker_notice = None; }
+        self.worker_target = Some((environment.clone(), thread_id.clone(), run_id.clone()));
         self.confirm_delete_worker = None;
         if let Some(wake) = &self.wake {
             self.worker_action.set_waker(wake.clone());
         }
         let host = self.host.clone();
         self.worker_action.request((), move |_| {
-            host.control_project_worker(action, &environment, &thread_id, &run_id)?;
-            Ok(None)
+            host.control_project_worker(action, &environment, &thread_id, &run_id).map(|result| (None, result))
         });
     }
     pub(crate) fn dismiss_worker_thread(&mut self, project_id: String, thread_id: String) {
         if self.worker_action.is_pending() || !self.can_operate {
             return;
         }
-        self.worker_action_error = None;
+        self.worker_notice = None;
         self.confirm_delete_worker = None;
+        self.worker_target = None;
         let navigate_to = match &self.page {
             Page::Worker { thread, .. } if thread == &thread_id => Some(Page::Project(project_id)),
             _ => None,
@@ -1344,11 +1353,10 @@ impl State {
         let host = self.host.clone();
         self.worker_action.request((), move |_| {
             host.dismiss_worker(&thread_id)?;
-            Ok(navigate_to)
+            Ok((navigate_to, host::WorkerControl::Accepted))
         });
     }
     fn open(&mut self, page: Page) {
-        self.insights.lanes_open = false;
         if page == Page::Main && let Some(phone) = &self.phone_host {
             (phone.open)(PhoneDestination::Main);
         }
@@ -2173,7 +2181,6 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key == Key::Escape && s.insights.lanes_open { s.insights.lanes_open = false; return true; }
     if ev.key == Key::Escape && s.feed_menu.take().is_some() { return true; }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
         host_quit::request(s, tx);
@@ -2291,6 +2298,12 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     true
 }
+struct WorkerNotice {
+    text: String,
+    expires: f64,
+    request: Option<(decisions::DecisionId, Page)>,
+}
+
 #[derive(Default)]
 struct FeedUpdate {
     read: worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>,
@@ -2567,21 +2580,47 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= workspace_view::composer_stash::poll(s);
     changed |= workspace_view::turn_control::poll(s, now);
     if let Some(result) = s.worker_action.take() {
+        let target = s.worker_target.as_ref();
+        s.checkout_waits.retain(|wait| Some(wait) != target);
         match result {
-            Ok(Some(page)) => {
-                s.worker_action_error = None;
-                s.open(page);
-                s.refresh_catalog();
+            Ok((_, host::WorkerControl::Waiting)) => {
+                if let Some(target) = target { s.checkout_waits.push_back(target.clone()); }
+                s.next_checkout = now + 2.;
             }
-            Ok(None) => {
-                s.worker_action_error = None;
+            Ok((page, host::WorkerControl::Accepted)) => {
+                if let Some(page) = page { s.open(page); }
                 s.refresh_catalog();
             }
             Err(err) => {
-                s.worker_action_error = Some(err);
+                let project = target.and_then(|(_, thread, _)| s.catalog.project_bots.iter()
+                    .find(|p| p.workers.iter().any(|w| &w.thread_id == thread)));
+                let reason = if err.contains("on hold") { "This request is on hold." }
+                    else if err.contains("pending decision") { "Answer the pending request first." }
+                    else if err.contains("another run") || err.contains("completed") { "The run changed. Refreshing its status." }
+                    else if err.contains("unavailable") { "The worker is unavailable. Try again shortly." }
+                    else { "Couldn’t update this worker. Check the thread." };
+                s.worker_notice = Some(WorkerNotice {
+                    text: project.map_or_else(|| reason.to_owned(), |p| format!("{} · {reason}", p.name)),
+                    expires: now + 7., request: None,
+                });
+                s.refresh_catalog();
             }
         }
         changed = true;
+    }
+    if !s.checkout_waits.is_empty() {
+        tx.wake_after(Duration::from_secs(1));
+        if now >= s.next_checkout && !s.worker_action.is_pending() && s.catalog_error.is_none()
+            && s.catalog.activity_workers_current != Some(false) {
+            s.checkout_waits.retain(|(env, thread, run)| s.can_operate
+                && s.catalog.environment_id.as_ref() == Some(env)
+                && s.catalog.project_bots.iter().flat_map(|p| &p.workers).any(|w|
+                    w.thread_id == *thread && w.run.exact_run_id() == Some(run.as_str()) && w.run.paused));
+            if let Some((env, thread, run)) = s.checkout_waits.front().cloned() {
+                s.control_worker_thread("resume", env, thread, run);
+            }
+            changed = true;
+        }
     }
     changed |= s.changes_menu.poll();
     changed |= s.add_project.poll();
@@ -2595,7 +2634,30 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.quit();
         return true;
     }
-    changed |= s.decisions.poll(&s.catalog);
+    let decisions_changed = s.decisions.poll(&s.catalog);
+    changed |= decisions_changed;
+    if decisions_changed && !s.embedded {
+        let mut pending = Vec::new();
+        for p in &s.catalog.project_bots {
+            for w in &p.workers {
+                let Some(card) = s.decisions.pending_for_thread(&w.thread_id) else { continue };
+                pending.push(card.id.clone());
+                if !s.seen_requests.contains(&card.id) && s.worker_notice.as_ref().is_none_or(|n| n.request.is_some()) {
+                    s.worker_notice = Some(WorkerNotice {
+                        text: format!("{} · {}", p.name, card.badge_label()), expires: now + 8.,
+                        request: Some((card.id.clone(), Page::Worker { project: p.id.clone(), thread: w.thread_id.clone() })),
+                    });
+                }
+            }
+        }
+        s.seen_requests = pending;
+    }
+    if let Some(notice) = &s.worker_notice {
+        if now >= notice.expires || notice.request.as_ref().is_some_and(|(id, _)| !s.seen_requests.contains(id)) {
+            s.worker_notice = None;
+            changed = true;
+        } else { tx.wake_after(Duration::from_secs_f64(notice.expires - now)); }
+    }
     if let Some(target) = &s.update_decision_focus {
         if !matches!(s.target(), History::Thread(thread) | History::OwnedWorker { thread, .. }
             if thread == target.thread_id)
@@ -3094,7 +3156,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if !s.embedded && !s.rail_hidden && development_directory().is_some() {
         changed |= s.insights.poll(&s.host, now, s.wake.clone(), &mut s.surfaces);
-        if s.insights.lanes_open { next_wake = next_wake.min(Duration::from_secs(1)); }
     }
     if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none() && s.preview_event.is_none()
         && development_directory().is_some() {
@@ -3414,10 +3475,14 @@ impl State {
             stash: Default::default(),
             turn_control: Default::default(),
             worker_action: Latest::default(),
+            worker_target: None,
+            checkout_waits: Default::default(),
+            next_checkout: 0.,
             attention: Default::default(),
             project_model_save: Latest::default(),
             confirm_delete_worker: None,
-            worker_action_error: None,
+            worker_notice: None,
+            seen_requests: Vec::new(),
             media: Default::default(),
             reply_drafts: HashMap::new(),
             message_actions: None,

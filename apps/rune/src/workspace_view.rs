@@ -963,7 +963,7 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
     let title_line = label(title, NAV, c.text).w_full().max_lines(1).help(title.to_owned());
-    let body = if feed_rank(status) <= 1 {
+    let body = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") {
         col().w_full().gap(2.).child(title_line)
             .child(row().w_full().items_center().gap(6.)
                 .child(project_icon)
@@ -971,6 +971,8 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
                 .child(if feed_rank(status) == 0 {
                     let badge = if status == "Approval needed" { "Approval" } else { "Needs you" };
                     label(badge, BADGE, summary).px(6.).py(2.).radius(5.).fill(summary.alpha(0.12))
+                } else if status == "Checkout wait" {
+                    label("Waiting", BADGE, c.waiting).px(6.).py(2.).radius(5.).fill(c.waiting_bg)
                 } else { feed_icon(s, c, status, orbit) }))
     } else {
         let mut copy = col().min_w(0.).grow(1.).gap(2.).child(title_line);
@@ -1070,11 +1072,18 @@ fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, sta
         _ => "Open thread",
     };
     let mut actions = vec![feed_action(open, &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| s.open(page.clone()))];
-    if s.can_operate && !s.worker_action.is_pending()
+    if s.can_operate
         && let Some(env) = s.catalog.environment_id.clone()
         && let Some(run) = worker.run.exact_run_id().map(str::to_owned)
     {
         let thread = worker.thread_id.clone();
+        if s.waiting_for_checkout(&thread, &run) {
+            let busy = s.worker_action.is_pending() && s.worker_target.as_ref().is_some_and(|(_, t, r)| t == &thread && r == &run);
+            actions.push(feed_action("Cancel wait", &icons::CLEAR, c, move |s| {
+                s.checkout_waits.retain(|(_, t, r)| t != &thread || r != &run);
+            }).disabled(busy));
+            return actions;
+        }
         let (action, name, icon) = match status {
             "Paused" if worker.run.active_run_id.is_none() => ("resume", "Resume", &icons::PLAY),
             "Working" | "Starting" | "Waiting" => ("pause", "Pause", &icons::PAUSE),
@@ -1082,7 +1091,7 @@ fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, sta
         };
         actions.push(feed_action(name, icon, c, move |s| {
             s.control_worker_thread(action, env.clone(), thread.clone(), run.clone());
-        }));
+        }).disabled(s.worker_action.is_pending()));
     }
     actions
 }
@@ -1141,14 +1150,21 @@ pub(super) fn update_activity_order(s: &mut State) {
 }
 
 fn feed_note(c: &Colors, text: &str, status: &str) -> El {
+    let prompt = feed_rank(status) == 0;
     let mut block = col().w_full().px(10.).pb(3.).gap(4.);
-    if feed_rank(status) == 1 {
+    if !prompt {
+        let (name, tint) = match status {
+            "Paused" => ("Paused", c.waiting),
+            "Checkout wait" => ("Waiting for checkout", c.waiting),
+            "Queued" => ("Queued", c.muted),
+            _ => ("Latest update", insights::mint(c)),
+        };
         block = block.child(row().w_full().gap(6.).items_center()
-            .child(el().size(5., 5.).radius(3.).fill(insights::mint(c)))
-            .child(label("Latest update", META, c.secondary)));
+            .child(el().size(5., 5.).radius(3.).fill(tint))
+            .child(label(name, META, c.secondary)));
     }
-    block.child(label(text, META, c.text).key("latest-update")
-        .w_full().wrap_anywhere().max_lines(4).help(text.to_owned()))
+    let note = label(text, META, c.text).key("latest-update").w_full().wrap_anywhere().help(text.to_owned());
+    block.child(if prompt { note.max_lines(4) } else { note.h(32.).max_lines(2) })
 }
 
 fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> Option<El> {
@@ -1157,8 +1173,12 @@ fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) 
             .or(request.summary.as_deref()).unwrap_or(&request.title);
         return Some(feed_note(c, prompt, status));
     }
+    if status == "Checkout wait" {
+        return Some(feed_note(c, "This thread will resume when the folder is free.", status));
+    }
     let text = (s.feed_update.key == key).then_some(s.feed_update.text.as_deref()).flatten()
-        .or(worker.preview.as_deref()).filter(|text| !text.trim().is_empty())?;
+        .or(worker.preview.as_deref()).filter(|text| !text.trim().is_empty())
+        .unwrap_or(if status == "Paused" { "Resume to continue from this point." } else { "Waiting for the first update…" });
     Some(feed_note(c, text, status))
 }
 
@@ -1168,7 +1188,9 @@ fn preview_activity(s: &State, c: &Colors) -> El {
     for project in &s.catalog.project_bots {
         for (worker, status) in TeamRoster::new(s, project).workers {
             if let Some(state) = status.filter(|state| *state != "Snoozed") {
-                live.push((project, worker, state));
+                let waiting = state == "Paused" && worker.run.exact_run_id()
+                    .is_some_and(|run| s.waiting_for_checkout(&worker.thread_id, run));
+                live.push((project, worker, if waiting { "Checkout wait" } else { state }));
             }
         }
     }
@@ -1184,14 +1206,8 @@ fn preview_activity(s: &State, c: &Colors) -> El {
     let finished = if demo { samples.iter().filter(|(i, _)| demo_state(s, *i).1 == "Finished").count() }
         else { history.len() };
     let count = if demo { samples.len() - finished } else { live.len() };
-    let header = utility("activity-lanes", "Activity", c).w_full().mt(3.).cursor(Cursor::Pointer)
-        .on_press(insights::open_lanes)
-        .child(rail_mark(glyph(&insights::LANES, 17., c.secondary)))
-        .child(label(if demo { "Activity · Demo" } else { "Activity" }, NAV_ITEM, c.text).grow(1.))
-        .children((count > 0).then(|| label(&count.to_string(), META, c.secondary)))
-        .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
     let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
-    let body = col().w_full().grow(1.).min_h(0.).child(header);
+    let body = col().w_full().grow(1.).min_h(0.);
     let mut past = col().key("finished-entries").w_full();
     let expanded_history = s.finished_open && finished > 0;
     let mut empty_state = None;
@@ -1212,7 +1228,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 }
                 detail
             };
-            let size = if feed_rank(status) <= 1 { 16. } else { 20. };
+            let size = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") { 16. } else { 20. };
             let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, size, c),
                 status, caption, i % 2 == 0);
             let actions = demo_actions(s, c, i);
@@ -1240,10 +1256,9 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 let time = elapsed_text(s, worker);
                 lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(),
                     worker.run.model.as_deref(), worker.run.reasoning_label.as_deref(), time).px(10.));
-                if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
             };
-            let size = if feed_rank(status) <= 1 { 16. } else { 20. };
+            let size = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") { 16. } else { 20. };
             let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), size, c),
                 status, preview, false);
             let actions = worker_actions(s, c, project, worker, status);
@@ -1260,14 +1275,16 @@ fn preview_activity(s: &State, c: &Colors) -> El {
         well_body = well_body.pt(6.).border_sides([1.,0.,0.,0.],c.edge_soft);
         let offset = s.feed_scroll.clone();
         let restore = s.feed_return.clone();
-        well_body = well_body.child(col().key(if demo { "sample-scroll" } else { "worker-scroll" })
+        let active = col().key(if demo { "sample-scroll" } else { "worker-scroll" })
             .on_scroll_offset(move |pos| {
                 offset.set(pos.offset[1]);
                 if matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum) {
                     restore.set(None);
                 }
             })
-            .w_full().h(0.).grow(1.).min_h(0.).frame_motion(RAIL_MOTION).scroll(ScrollSpec { stick_bottom: false }).child(items));
+            .w_full().h(0.).grow(if expanded_history { 0. } else { 1. }).min_h(0.).frame_motion(RAIL_MOTION)
+            .clip_rounded(0.).scroll(ScrollSpec { stick_bottom: false }).child(items);
+        well_body = well_body.child(if expanded_history { active.inert().a11y_hidden() } else { active });
     }
     if finished > 0 {
         well_body = well_body.child(team_disclosure(s, c, "Finished", finished, expanded_history)
@@ -2683,19 +2700,6 @@ fn project_team(
     if !roster.current {
         list = list.child(section("Worker status unavailable"));
     }
-    if let Some(err) = &s.worker_action_error {
-        list = list.child(
-            row()
-                .w_full()
-                .px(10.)
-                .py(7.)
-                .radius(8.)
-                .continuous_corners()
-                .fill(c.waiting_bg)
-                .border(1., c.error.alpha(0.35))
-                .child(label(err, META, c.error).w_full().wrap()),
-        );
-    }
     let worker_busy = s.worker_action.is_pending();
     type ProjectJobRow<'a> = (&'a crate::host::ProjectJob, Vec<(&'a Worker, Option<&'a str>)>);
     let mut jobs: Vec<ProjectJobRow<'_>> = Vec::new();
@@ -3074,7 +3078,26 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
         }
         if rail { window = window.children(feed_popup(s, &c, window_size)); }
-        if rail && s.insights.lanes_open { window = window.child(insights::lanes_popover(s, &c, window_size)); }
+        if let Some(notice) = &s.worker_notice {
+            let width = (window_size.0 - 32.).min(354.);
+            let mut toast = row().key("worker-notice").w(width).padding(8.).gap(8.).items_center()
+                .child(el().size(6., 6.).radius(3.).fill(if notice.request.is_some() { c.waiting } else { c.error }))
+                .child(label(&notice.text, META, c.text).min_w(0.).grow(1.).wrap().max_lines(2));
+            if let Some((id, page)) = notice.request.clone() {
+                toast = toast.child(utility("view-request", "View", &c).child(label("View", META, c.text))
+                    .on_press(move |s: &mut State| {
+                        s.worker_notice = None;
+                        s.open(page.clone());
+                        s.decisions.focus_decision(&id);
+                    }));
+            }
+            toast = toast.child(utility("dismiss-worker-notice", "Dismiss", &c)
+                .child(glyph(&icons::CLEAR, 12., c.secondary))
+                .on_press(|s: &mut State| s.worker_notice = None));
+            window = window.child(floating_surface(toast, &c, 11.)
+                .absolute(window_size.0 - width - 16., content_y + 10.)
+                .transition(rune::Transition::opacity()));
+        }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s
                 .catalog

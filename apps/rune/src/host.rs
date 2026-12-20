@@ -1425,11 +1425,15 @@ impl Host {
             _ => Err("The host did not acknowledge the request.".into()),
         }
     }
-    pub(crate) fn control_project_worker(&self, action: &str, environment: &str, thread: &str, run: &str) -> Result<(), String> {
+    pub(crate) fn control_project_worker(&self, action: &str, environment: &str, thread: &str, run: &str) -> Result<WorkerControl, String> {
         let receipt: Value = self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
             .header("x-tot-request", "1").json(&json!({
                 "action": action, "environmentId": environment, "threadId": thread, "runId": run,
             })))?;
+        if action == "resume" && receipt["threadId"] == thread && receipt["runId"] == run
+            && receipt["status"] == "waiting-for-checkout" {
+            return Ok(WorkerControl::Waiting);
+        }
         let confirmed = match action {
             "pause" => receipt["runId"] == run && matches!(receipt["status"].as_str(), Some("paused" | "pausing" | "completed")),
             "resume" => receipt["runId"].as_str().is_some_and(|id| !id.is_empty()) && receipt["messageId"].is_string(),
@@ -1439,7 +1443,7 @@ impl Host {
         if receipt["threadId"] != thread || !confirmed {
             return Err("Tot did not confirm the selected worker action.".into());
         }
-        Ok(())
+        Ok(WorkerControl::Accepted)
     }
     pub(crate) fn dismiss_worker(&self, thread_id: &str) -> Result<(), String> {
         let _: Value = self.execute(
@@ -1948,3 +1952,5 @@ mod tests {
         fixture.join().unwrap();
     }
 }
+
+pub(crate) enum WorkerControl { Accepted, Waiting }

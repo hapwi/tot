@@ -1,6 +1,7 @@
 import { resumeWorkerAssignment } from "../../backend/packages/shared/src/totOutcome.ts";
 import { idleThreadDeletionBlock } from "../../backend/packages/shared/src/idleThreadDeletion.ts";
 import { isProjectWorkerThread, isSupersededWorkerQuestion } from "../../backend/packages/shared/src/projectWorkerQuestion.ts";
+import { realpath } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { mergeRetained } from "../accepted-runs.ts";
@@ -807,7 +808,27 @@ export async function controlProjectWorker(
     effortPause.effortChangeId !== commandKey ||
     workerOwner(chat, environmentId, thread, runId, botThreadId)?.stopped !== false
   )) throw new Error("The worker pause changed before it could continue.");
-  const commandId = action === "resume" ? `tot-worker-resume:${commandKey}` : followupCommand;
+  // A desktop Resume is a user continuation. Sending the parent as the sender turns it
+  // into an ordinary agent follow-up, which correctly rejects interrupted runs.
+  const manualResume = action === "resume" && !!clientAccess && !botThreadId;
+  if (manualResume) {
+    const shell = await rpc.shellSnapshot();
+    const root = shell.projects.find(project => project.id === thread.projectId)?.workspaceRoot;
+    if (!root) throw new Error("The project folder is unavailable.");
+    const checkout = await realpath(thread.worktreePath ?? root);
+    const busy = shell.threads.filter(other =>
+      other.projectId === thread.projectId && other.id !== threadId &&
+      !other.id.startsWith("tot-project-bot:") && !other.deletedAt && !other.archivedAt &&
+      (other.activeRunId || other.pendingRuntimeRequest || other.heldQueueCount ||
+       other.pendingBackgroundTasks?.length ||
+       ["preparing", "starting", "running", "waiting", "queued"].includes(other.activityRunStatus ?? other.status)));
+    const paths = await Promise.all(busy.map(other => realpath(other.worktreePath ?? root)));
+    current();
+    if (paths.includes(checkout)) return { ...target, runId, status: "waiting-for-checkout" as const };
+  }
+  // Do not replay a rejected agent-follow-up receipt when the user retries.
+  const commandId = manualResume ? `tot-user-resume:${commandKey}` :
+    action === "resume" ? `tot-worker-resume:${commandKey}` : followupCommand;
   if (action === "follow-up" && deliveryMode === "steer" && requestedModel && changesActiveModel)
     throw new Error("Steering keeps the active model. Use a handoff to apply the new selection now.");
   const handoff = modelOnlyHandoff ||
@@ -839,7 +860,7 @@ export async function controlProjectWorker(
       mode,
       ...(handoff ? { targetRunId: runId } : {}),
       ...(requestedModel ? { modelSelection: requestedModel } : {}),
-      ...(thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
+      ...(!manualResume && thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
       ...(resumeWorker
         ? {
             resumeRunId: runId,
